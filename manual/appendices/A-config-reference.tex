@@ -144,9 +144,10 @@ levels & path or list & \code{null} & HEALPix: the $K$ interface depths (not the
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
 ncinput & str & required & Velocity input: a file, a Zarr store, or (FESOM2) a directory of per-variable files; \code{fesom14}: a file, a directory or a glob, the files grouped by the variables they hold (\cref{sec:input-reader}). \\
-ncinput\_v & str & \code{""} & Separate $v$-velocity file, if not in \conf{ncinput} (NEMO: overrides grid-V; HEALPix: refused). \\
-ncinput\_w & str & \code{""} & Separate vertical-velocity file (3-D), if applicable (HEALPix: refused). \\
+ncinput\_v & str & \code{""} & Separate $v$-velocity file, if not in \conf{ncinput} (NEMO: overrides grid-V; HEALPix: $v$'s own store, checked against the main store's time axis and cells). \\
+ncinput\_w & str & \code{""} & Separate vertical-velocity file (3-D), if applicable (HEALPix: a $w$-only store, e.g. written by \code{utils/reconstruct\_w\_healpix.py}). \\
 ncinput\_eta & str & \code{""} & HEALPix: separate sea-surface-height store. \\
+ncinput\_scalars & str or list & \code{""} & HEALPix only: stores for the sampled scalars and the beaching dry mask. \\
 inicloud & str & required & Release positions: rows of \code{lon lat [depth] [release\_sec]}, geographic (\cref{sec:life-release}). \\
 particle\_offset & int & \code{null} & Global index of the file's first particle in a sharded release (\cref{sec:perf-shard}); \code{null} = the file's \code{\# kelp particle\_offset N} header, else 0. Keys every random draw. \\
 output\_path & str & memory & Output; \code{.zarr} selects Zarr, otherwise NetCDF4 (\cref{ch:output}). \\

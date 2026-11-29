@@ -1,6 +1,6 @@
 # utils
 
-Standalone tools, kept out of the `kelp` package. The three data tools are
+Standalone tools, kept out of the `kelp` package. The data tools are
 driven by their own YAML config (separate from the run config: copy the matching
 `*.example.yaml`, edit the paths, and run); the others take command-line
 arguments (`--help`).
@@ -10,6 +10,7 @@ arguments (`--help`).
 | `extract_fesom_region.py` | YAML (`--config`) | Cut a region out of a large FESOM2 mesh + variable files → a smaller NetCDF/Zarr subset that the FESOM2 reader loads directly. |
 | `extract_healpix_region.py` | YAML (positional) | Cut a pixel subset out of a HEALPix store → one self-describing Zarr the HEALPix reader consumes transparently (docs/healpix.md §4). With an interface table (the store's own, else `source.levels`) every vertical axis is checked against it before any cut; `region.max_levels: M` then keeps M interfaces for w and M−1 entries for the layer variables, and the extract carries the table and the source's bed. `max_levels: 1` = a surface extract for 2-D runs (no table). |
 | `reconstruct_w.py` | YAML (`--config`) | Reconstruct Cartesian vertical velocity W from u, v, ssh when the model output has no W. |
+| `reconstruct_w_healpix.py` | YAML (positional) | Reconstruct the vertical velocity w from layer u, v and the sea-surface height of a HEALPix store (whole sphere, NEST) into a store in the DestinE layout that the HEALPix reader takes through `data.ncinput_w`; resumable, one flag per record (docs/w_reconstruction.md §6). |
 | `check_grid_hash_cell.py` | a run config | Report nodes per grid-hash window and widened anchors for candidate cells, at the seeds and the element centres. |
 | `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. |
 | `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. |
@@ -107,6 +108,91 @@ data:
   ncinput_v: path/to/v.nc
   ncinput_w: path/to/w.reconstructed.nc
 ```
+
+---
+
+## `reconstruct_w_healpix.py` — vertical velocity for HEALPix stores
+
+Rebuilds the vertical velocity w from continuity for a HEALPix store that carries
+the layer velocities u, v and the sea-surface height but no w (ICON in the
+DestinE stores, for example), and writes it into a Zarr store in the DestinE
+layout, which a 3-D run takes through `data.ncinput_w`. The method, its options,
+the output layout and the limits of the reconstructed field are in
+`docs/w_reconstruction.md` §6; read the limits there before using the result.
+The source must be the whole sphere in NEST order (no regional extract), with
+at least two records; it needs the `healpix` and `zarr` extras.
+
+```bash
+cp utils/reconstruct_w_healpix.example.yaml my_w_healpix.yaml   # edit paths
+NUMBA_NUM_THREADS=<cores of the job> python utils/reconstruct_w_healpix.py my_w_healpix.yaml
+```
+
+Set `NUMBA_NUM_THREADS` to the cores the job has: with Numba's default thread
+count on a login node the kernels ran about 30 times slower on small grids.
+Measured on one day of ICON data at nside 1024 with 72 layers and
+`filter_sigma_km: 13`: 69 s for the daily record on 32 cores (93 s including the
+geometry build and the Numba compilation), a peak memory of 19 GB, and 1.9 GB on
+disk per daily record with the default compression (about 230 GB for 120 days).
+
+The YAML (full example: `reconstruct_w_healpix.example.yaml`; unknown keys are
+refused, relative paths are taken from the current directory):
+
+- `source` — `path` (u, v and the sea-surface height), optionally `v_path` and
+  `eta_path` for v and the sea-surface height in their own stores (same time axis
+  and cells), `levels` (an `aux3d.out` path or a list of the K interface depths
+  in m, starting at 0; the store's own `level_interfaces_m` wins, and both given
+  and different is refused), `var_u` / `var_v` / `var_eta` (default: the HEALPix
+  reader's aliases);
+- `output` — `path` and `var_w` (default `avg_wo`);
+- `time_range` — `[start, stop]` record indices, stop excluded; `null` = every
+  record;
+- `filter_sigma_km` — `null` (default) = no filter; for ICON on the DestinE
+  nside-1024 stores use 13, the calibrated width (`docs/w_reconstruction.md`
+  §6.4); widths up to 2.85 km at nside 1024 round to no filter pass and are
+  refused;
+- `coastal_fill` — `true` (default) refills the ring of coastal pixels at each
+  interface from the open water;
+- `bed_zero` — `true` (default) sets w = 0 at each column's bed interface.
+
+The sea-surface height tendency is centred over the neighbouring records inside
+the store and one-sided at the store's first and last record, whatever
+`time_range` says.
+
+**Resume and parallel jobs.** The output store carries a flag `filled_<var_w>`
+per record, set to 1 after the record's w is written. A re-run with the same
+YAML computes only the records of `time_range` whose flag is not 1, so a job
+killed by its wall clock, or in the middle of a record, is continued by running
+it again; a re-run with other settings (filter, coastal fill, bed rule, sources,
+names, interface table) is refused, naming the attribute that differs. Once the
+store exists, jobs on disjoint `time_range`s may run at the same time; create the
+store with one job first (two jobs creating it at once collide). A record whose
+input flags (a `filled_<var>` variable in the source store) are not 1 is skipped
+with a warning and the tool exits with code 2; it is computed by a later re-run
+once its inputs are filled. u or v holding data in a K-th level stops the tool at
+that record with an error; the records already written keep their flags, and a
+re-run resumes after the store is fixed.
+
+Point the run at the result; `data.ncinput` must be the source store (or one on
+the same time axis), and the run's interface table the one the tool used:
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  var_w: avg_wo
+mesh:
+  type: healpix
+  meshpath: path/to/store.zarr
+  levels: path/to/aux3d.out       # the table the tool used, when the store carries none
+data:
+  ncinput:   path/to/store.zarr   # u, v and the sea-surface height: the tool's source
+  ncinput_w: path/to/w.zarr       # the tool's output
+```
+
+A run that reaches a record the tool has not written is refused at that record;
+reconstruct a margin around the run's period (a step also reads the next
+record, PCHIP the next two). The run uses the whole stores (`mesh.crop_bbox`
+for a region): the extractor cannot cut a store that holds only w.
 
 ---
 

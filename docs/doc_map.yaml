@@ -104,6 +104,7 @@ dev_numerics:
   - src/kelp/numerics/vertical_uv.py:uv_wet
   - src/kelp/numerics/nemo_cgrid.py:_interp_nemo_cgrid_core
   - src/kelp/numerics/nemo_cgrid.py:interp_nemo_cgrid3d
+  - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
   doc: docs/dev/numerics.md
   verified_at: 81b3cfd
 dev_readers:
@@ -185,6 +186,7 @@ healpix:
   - src/kelp/readers/healpix.py:HealpixReader
   - src/kelp/readers/healpix.py:_open_healpix_store
   - src/kelp/readers/healpix.py:_install_reference_na_shim
+  - src/kelp/readers/healpix.py:_join_separate_stores
   - utils/extract_healpix_region.py:extract_region
   - src/kelp/numerics/integrators.py:_bary_fused_anchor_exact
   - src/kelp/core/mesh.py:grid_hash_dense_for_elements
@@ -324,5 +326,7 @@ w_reconstruction:
   code:
   - src/kelp/w_reconstruct.py:reconstruct_w
   - src/kelp/w_reconstruct.py:compare_variants
+  - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
+  - utils/reconstruct_w_healpix.py:run
   doc: docs/w_reconstruction.md
   verified_at: d2df57d

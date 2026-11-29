@@ -87,7 +87,8 @@ node); when present it is OR-ed into the depth test, so a particle over an
 explicitly dry node strands regardless of `H_raw` — and the same mask vetoes
 resuspension (§3): a masked node is never wet, whatever its nominal depth
 (until 2026-09-23 a permanently masked deep node released its particle every
-step).
+step). On HEALPix the mask variable may come from a store of its own
+(`data.ncinput_scalars`, `healpix.md` §2).
 
 **`coastal_element`** — strand the particle when the mesh element it currently sits
 in is a *boundary* (coastal) element. The mesh marks an element as coastal if one

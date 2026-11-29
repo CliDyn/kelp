@@ -5,6 +5,46 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Added
+
+- `utils/reconstruct_w_healpix.py` reconstructs the vertical velocity from
+  continuity for HEALPix stores that carry the layer velocities and the
+  sea-surface height but no vertical velocity, such as ICON in the DestinE
+  stores. Starting from the tendency of the sea-surface height, it integrates the
+  divergence of the layer velocities from the surface down, on finite volumes
+  formed by the pixels themselves, with the velocities reconstructed linearly to
+  the pixel edges; an optional conservative filter smooths the divergence, the
+  ring of coastal pixels is refilled from the open water, and w is set to zero at
+  the bed of each column. The result is written positive up into a Zarr store in
+  the DestinE layout, on the time axis of the source, and a 3-D run reads it
+  through `data.ncinput_w`. The tool works one record at a time, marks each
+  record once it is written and continues from there when it is run again, so
+  several jobs can share a long period. The method was calibrated against the
+  vertical velocity stored by IFS-NEMO and IFS-FESOM, with all validation data in
+  the DestinE HEALPix format, and for ICON on the DestinE nside-1024 stores a
+  filter width of 13 km (`filter_sigma_km: 13`) was found to be needed. That
+  width applies to those stores only; the filtered field holds no vertical
+  motion on scales below about 13 km, matches the stored fields less well below
+  about 2000 m on steep slopes, and has w = 0 imposed at the bed, and another
+  resolution or product needs its own calibration. `docs/w_reconstruction.md` §6
+  describes the method, the calibration and these limits.
+- The HEALPix reader takes v, w and the sampled scalars from separate stores.
+  `data.ncinput` is then the store of u, `data.ncinput_v` and `data.ncinput_w`
+  each name the single store that holds v or w, and the new key
+  `data.ncinput_scalars` names one or more stores that are searched for the
+  variables of `mode.sample_vars` and for the beaching dry mask. Every separate
+  store must have the time axis, the grid and the cells of the main store, and
+  only the variables the run reads are joined. A vertical dimension whose name
+  is already used with another length is renamed, so that the check against the
+  interface table applies to it as to any other, and a joined variable without
+  data at a record the run reaches stops the run at that record instead of being
+  read as zero. `kelp info` names the store each variable comes from, and
+  `mesh.meshpath` may point at a store without v, whose wet mask then comes from
+  u alone. Until now `ncinput_v` and `ncinput_w` were refused for HEALPix; runs
+  that do not set these keys are unchanged.
+
 ## [1.2.0] - 2026-11-22
 
 ### Added — NEMO exact C-grid path (`mesh.nemo_grid: cgrid`)

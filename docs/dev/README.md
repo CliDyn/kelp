@@ -25,7 +25,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
 | [tracking.md](tracking.md) | `tracking.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
@@ -220,6 +220,10 @@ Paths are below `src/kelp/`.
   interface table, before any `mode.max_levels` cut — a direct caller cuts a mesh
   with `readers._apply_max_levels`, never by slicing `mesh.sigma` by hand; extracts
   of the extractor before version 1.1 are recognised by their `tool` attribute.
+  v, w and the sampled scalars may come from separate stores (`data.ncinput_v`,
+  `ncinput_w`, `ncinput_scalars`; joined as bare variables after explicit checks,
+  a joined variable without data at a record is refused at that read), and a
+  mesh store without v gives a wet mask from finite u alone.
   Notes: [readers.md](readers.md); the pixel geometry, `crop_bbox`, `levels`,
   `healpix_zoom`, `ncinput_eta` and the rotation in [config.md](config.md)
   (`MeshConfig.rotation` and the healpix-only keys bullet); topic doc
@@ -261,12 +265,22 @@ Paths are below `src/kelp/`.
   [writers.md](writers.md).
 - **`w_reconstruct.py`** — offline W from u, v and ssh (FESOM2 z-level only),
   positive down. Notes: [numerics.md](numerics.md).
+- **`w_reconstruct_healpix.py`** — offline w from layer u, v and d(ssh)/dt on
+  the full grid of HEALPix NEST pixels (not KELP's dual `Mesh`): finite-volume
+  pixel geometry, layer divergence, conservative masked filter, coastal ring
+  fill, `reconstruct_w_record` (one record, all interfaces, positive up); the
+  driver is `utils/reconstruct_w_healpix.py` (YAML, output store, resume).
+  Shares only `w_reconstruct.compute_ssh_tendency` with the FESOM2 tool. Trap:
+  the Numba kernels and their pure-Python fallback must give the same numbers
+  (no reductions across parallel iterations). Notes: [numerics.md](numerics.md);
+  user doc [../w_reconstruction.md](../w_reconstruction.md) §6.
 - **`cli/main.py`** — the `kelp run|info` console script; `--temporal-interp` and
   `--checkpoint-freq` default to None so the YAML values pass through; `info` opens the
   dataset as a run does (`readers._open_run_dataset`: the `max_levels` cut,
-  `ncinput_v` / `ncinput_w` / `ncinput_eta`, the `var_az` diffusion block, the stamp
-  options; then the reader's `prepare`, with the run's mode) without importing
-  `tracking.py`. Notes:
+  `ncinput_v` / `ncinput_w` / `ncinput_eta` / `ncinput_scalars`, the `var_az`
+  diffusion block, the stamp options; then the reader's `prepare`, with the run's
+  mode; for HEALPix the store of each variable read, `describe_stores`) without
+  importing `tracking.py`. Notes:
   [tracking.md](tracking.md); what `kelp info` applies and prints (the grid-hash
   cell) in [config.md](config.md) and [mesh.md](mesh.md).
 
@@ -288,7 +302,7 @@ of them exported):
 
 ## Dependency graph (imports)
 
-Generated from the import statements (2026-10-04; `vertical_uv` added 2026-10-17, `readers/fesom14/` 2026-10-19, `readers/nemo/` and `numerics/nemo_cgrid.py` 2026-11-18); "lazy" = imported inside a
+Generated from the import statements (2026-10-04; `vertical_uv` added 2026-10-17, `readers/fesom14/` 2026-10-19, `readers/nemo/` and `numerics/nemo_cgrid.py` 2026-11-18, `w_reconstruct_healpix.py` 2026-11-29); "lazy" = imported inside a
 function. Third-party: numpy everywhere, numba optional in the kernels, xarray
 in the readers, netCDF4/zarr in the writer.
 
@@ -304,6 +318,7 @@ core/particles_gen.py     ← geometry, mesh, particles
 core/release.py           ← particles
 writers.py                ← particles (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
+w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
 numerics/temporal_reconstruct.py ← io
 numerics/vertical_uv.py   ← io, mesh
 numerics/interpolate.py   ← geometry, io, mesh, particles, nemo_cgrid, temporal_reconstruct, vertical_uv

@@ -2,15 +2,18 @@
 
 > **Covers:** how a HEALPix product (nextGEMS / EERIE / DestinE) becomes a
 > trackable KELP `Mesh`, and how the native reader feeds it — store
-> carriers, the two-store ng5 recipe, config keys, polar limitations.
+> carriers, the two-store ng5 recipe, v, w and scalars from separate stores,
+> config keys, polar limitations.
 > **Does not cover:** the interpolation and time-stepping math the mesh feeds
 > (see `velocity_interpolation.md`, `time_integration.md`), the grid-hash search
-> (see `localization.md`) or the run configuration in general (see
-> `configuration.md`).
+> (see `localization.md`), the run configuration in general (see
+> `configuration.md`) or the offline reconstruction of w for stores without one
+> (see `w_reconstruction.md` §6).
 >
 > **Code:** `src/kelp/readers/healpix.py:build_healpix_dual_mesh`,
 > `src/kelp/readers/healpix.py:HealpixReader`,
-> `src/kelp/readers/healpix.py:_open_healpix_store`.
+> `src/kelp/readers/healpix.py:_open_healpix_store`,
+> `src/kelp/readers/healpix.py:_join_separate_stores`.
 >
 > **History:** phases 1–5 (dual mesh, reader, extracts, 3-D, validation)
 > shipped 2026-07/08.
@@ -112,7 +115,8 @@ well below the remap-vs-native error.
 `load_mesh` — signature-inspected, other readers keep the plain call — so
 `mode.var_u`/`var_v` overrides and the `mode.sigma_layer` pick shape the
 mask the run actually tracks on; direct `load_mesh(mesh_cfg)` callers get
-alias resolution + surface). Land is assumed **NaN-encoded** (ng5/CMIP
+alias resolution + surface; a mesh store without v gives the mask from finite
+u alone, see "Separate stores" below). Land is assumed **NaN-encoded** (ng5/CMIP
 convention); a `deptho`-like variable additionally refines the mask
 (`wet &= deptho > 0` — covers sentinel-filled land) and provides
 bathymetry, else deepest-finite-level × `mesh.levels`, else zeros.
@@ -134,6 +138,67 @@ picks another) and ssh comes from `data.ncinput_eta` (auto-derived
 `3D`→`2D` filename sibling when unset). Time axes must match exactly.
 Variable names: `mode.var_*` overrides first (set-but-absent → `KeyError`,
 never a silent fallback), then aliases `avg_uoe`/`uo`/`u` etc.
+
+**Separate stores** (2026-11). v, w and the sampled scalars may each come from
+a store of their own. `data.ncinput` is then u's store, the main store whose
+time axis and cells the others must match; `data.ncinput_v` holds v and
+`data.ncinput_w` holds w (one store each, a list is refused), and
+`data.ncinput_scalars` (one store or a list) is searched for the variables the
+run reads as scalars: `mode.sample_vars` and, with beaching enabled,
+`beaching.dry_mask_var`. Without these keys the dataset is exactly that of the
+main store (plus the eta store), and runs are unchanged. The rules:
+
+- *Checks before anything is joined.* The main store must hold u (refused,
+  naming `data.ncinput`). Every separate store must have the main store's time
+  axis (record count, exact stamps, the encoding of a numeric axis), the same
+  HEALPix grid when both carry `crs` attributes (nside and order), and the same
+  cells: `healpix_index` in both and equal, or in neither. The joined
+  variable's last dimension must have the main store's cell count.
+- *Which variable.* v is `mode.var_v`, else the first v alias, looked up in the
+  v store; w is `mode.var_w`, else the first w alias, in the w store; a variable
+  missing there is refused, naming the store and the key to set. Each scalar
+  comes from the first scalar store that holds it, else the main store's
+  variable is kept, else the run is refused when the data are opened, naming
+  `data.ncinput` and every scalar store; every scalar store is opened and
+  checked, also one that supplies nothing. A joined variable replaces a
+  variable of the same name in the main store. Only the variables the run reads
+  are joined, because a prefetch window loads every variable of the dataset.
+  After the join, v and w must resolve to the joined variables; when an alias of
+  the main store would come first, the run is refused with the `mode.var_v` /
+  `var_w` setting that fixes it.
+- *Vertical axes.* A vertical dimension that the dataset already has with
+  another size is renamed on the joined variable — to `level_w` for w, else
+  `level_<dim>` (or the next unused `…_1`, `…_2`) — so that a w store on
+  `level` with K entries can sit next to u on `level` with K−1. Any other
+  dimension already present with another size is refused, naming store,
+  variable, dimension and both sizes. The level axes are then checked by length
+  against the interface table like those of the main store (the table above),
+  and the messages name the store of a joined variable. The depths a separate
+  store may carry (such as `level_w_depth`) are not read.
+- *Empty records.* A joined variable with no finite value at the tracked node
+  columns at a record is refused at that read, naming store, variable and
+  record. A w store reconstructed for part of the period has such records, and
+  without the check the NaN rule below would track them with w = 0.
+- *Not opened.* In a 2-D run the w store is not opened (one warning); the
+  scalar stores are not opened when the run reads no scalar (one warning).
+  `data.ncinput_scalars` is refused for every other mesh type.
+- *`kelp info`* prints a `Separate stores:` block with one line per variable the
+  run reads (u, v, w in 3-D, the sea-surface height, the sampled scalars and the
+  dry mask) and the store it comes from. The time options apply to the joined
+  dataset, and their refusals name every configured store.
+- *The mesh store.* `mesh.meshpath` may be u's store when that store holds no v:
+  the wet mask is then finite u alone (`mesh.metadata["healpix_wet_mask"] =
+  "u"`, and `kelp info` prints `wet mask: finite u (mesh.meshpath holds no
+  v)`); with v in the mesh store nothing changes. A v found in no store of the
+  run is refused before any output file exists, in 2-D runs too.
+- *Regions.* The extractor (§4) reads one store (and its `source.eta_path`), so
+  a run with separate stores uses the whole stores, with `mesh.crop_bbox` for a
+  region.
+
+A store without w, such as ICON in the DestinE stores, gets one from
+`utils/reconstruct_w_healpix.py`, which reconstructs w from u, v and the
+sea-surface height and writes a store that `data.ncinput_w` takes
+(`w_reconstruction.md` §6, with the limits of the reconstructed field).
 
 **Where the stamps sit.** A HEALPix store of daily or monthly means stamps
 each record somewhere in its averaging window, and where depends on the tool
@@ -227,9 +292,11 @@ their K-th level) are not supported: the rule refuses them.
 
 **Fail-fasts:** the pixel geometry (§1b) refuses 3-D, `sample_vars` and
 `em`/`m1` spatial Kh (`NotImplementedError`; the dual mesh supports all
-three), `ncinput_v`/`ncinput_w` → `ValueError` (u/v/w always live in ONE
-healpix store), zoom mismatch between mesh and data store → `ValueError`,
-3-D without `mesh.levels` → `ValueError`, missing w in 3-D → `KeyError`,
+three), the separate-store refusals above (until 2026-11 `ncinput_v` /
+`ncinput_w` were refused, u, v and w had to live in one store), zoom mismatch
+between mesh and data store → `ValueError`,
+3-D without `mesh.levels` → `ValueError`, missing w in 3-D → `KeyError` (the
+message points to `data.ncinput_w` and `utils/reconstruct_w_healpix.py`),
 more than 5 % of the wet nodes with non-finite u/v at a record →
 `ValueError` (the wrong store, variable or level, not mask drift).
 `mesh.rotation` is supported (§3).
@@ -384,6 +451,10 @@ ordering; ssh is merged in at extraction (`source.eta_path` or the
 `3D`→`2D` sibling), so an extract needs no `ncinput_eta` downstream.
 Source encodings are stripped before the write (kerchunk-GRIB variables
 carry the gribscan read codec, which zarr rejects as a write codec).
+The extractor reads one store (and its `source.eta_path`) and needs u and v
+in it, so the separate stores of §2 are not extracted: a run with them uses
+the whole stores, with `mesh.crop_bbox` for a region (the reader refuses a
+separate store whose cells differ from the main store's).
 
 The reader consumes extracts transparently: `healpix_index` present →
 wet mask/depth scatter onto the full pixel space, node→cell compaction
