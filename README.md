@@ -307,9 +307,10 @@ annotated template: [`config.yaml`](config.yaml).
 |-----|---------|---------|
 | `ncinput` | `""` | **required**: velocity file or directory (u-file if split); NEMO: a file, glob or list of grid_T files |
 | `ncinput_u` | `""` | NEMO only: grid_U file(s) when their names lack the `grid_T` token |
-| `ncinput_v` | `""` | separate v file (NEMO: a file, glob or list) |
-| `ncinput_w` | `""` | separate w file (3D); refused for `nemo` (W from continuity) |
+| `ncinput_v` | `""` | separate v file (NEMO: a file, glob or list; HEALPix: v's own store) |
+| `ncinput_w` | `""` | separate w file (3D); refused for `nemo` (W from continuity); HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
+| `ncinput_scalars` | `""` | HEALPix only: one store or a list of stores for the sampled scalars and the beaching dry mask |
 | `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec]` per line |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
@@ -349,7 +350,7 @@ are measured see [`docs/validation_and_performance.md`](docs/validation_and_perf
 
 Preprocessing tools live in [`utils/`](utils/README.md): regional subsetting
 (`extract_fesom_region.py`) and offline vertical-velocity reconstruction
-(`reconstruct_w.py`). Plotting and animation helpers are in
+(`reconstruct_w.py` for FESOM2, `reconstruct_w_healpix.py` for HEALPix stores in the DestinE layout). Plotting and animation helpers are in
 [`src/kelp/visualization/`](src/kelp/visualization/README.md).
 
 ## Tests

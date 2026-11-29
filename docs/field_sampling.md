@@ -207,7 +207,10 @@ is never silently transposed. A variable that is **missing** from the dataset,
 or that turns out to be **element-based** rather than node-based, raises a
 `ValueError`. This check runs once at the very start of `run_tracking` — before
 any tracking I/O or output file is created — so a typo in a variable name fails
-fast rather than partway through a long run.
+fast rather than partway through a long run. On HEALPix a sampled variable may
+come from a store of its own (`data.ncinput_scalars`, `healpix.md` §2); it is
+joined to the dataset when the data are opened, and a name found in no store is
+refused there.
 
 Once read, the fields ride along on the velocity payload as
 `VelocityField.scalars`, a `{variable_name: array}` dictionary. When two

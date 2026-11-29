@@ -51,6 +51,9 @@ mesh:
 data:
   ncinput: path/to/ng5/3D_daily_healpix128_ocean.parq
   # avg_zos comes from the auto-derived 2D sibling store
+  # ncinput_w: path/to/w.zarr          # w from its own store (same time axis and cells), e.g. the output of
+  #                                    # utils/reconstruct_w_healpix.py for a store without w (docs/w_reconstruction.md §6)
+  # ncinput_scalars: path/to/ts.zarr   # store(s) searched for sample_vars and the beaching dry mask (healpix only)
   inicloud: seeds_3d.dat      # "lon lat depth" per line (metres, positive-down)
   output_path: tracks_healpix_3d.zarr
   time_averaging: mean        # stamps at the window END; START-stamped stores:

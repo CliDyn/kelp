@@ -148,7 +148,11 @@ Two newer capabilities extend the directory case:
 
 NEMO (`mesh.type: nemo`) has its own file rules (the grid_T token swap,
 `ncinput_u`/`ncinput_v`, globs and lists per grid): `nemo.md` §3 and
-`configuration.md` §5.
+`configuration.md` §5. HEALPix (`mesh.type: healpix`) takes one store per key:
+`ncinput` is u's store, and v, w and the sampled scalars may come from stores of
+their own (`ncinput_v`, `ncinput_w`, `ncinput_scalars`), each checked against
+`ncinput` (exact time axis, grid, cells) before its variable is joined:
+`healpix.md` §2, "Separate stores".
 
 ## §3 The time axis
 
@@ -284,7 +288,7 @@ fails. For such output set `data.time_stamp` and `data.time_window` in place of
 fixed amount. `readers.apply_time_options(ds, config.data, mesh_type)` then
 resolves the time coordinate of the opened dataset — one axis, with every file
 already joined (yearly files concatenated, the HEALPix `ncinput_eta` store
-merged) — once, in this order: the offset is added to every stamp; the stamp and
+and separate stores merged) — once, in this order: the offset is added to every stamp; the stamp and
 the window give each record's window (`start`: the window begins at the stamp,
 `end`: it ends there, `centre`: it is centred on it); the record's time is the
 centre of its window for a mean, the shifted stamp for `instant`. The arithmetic

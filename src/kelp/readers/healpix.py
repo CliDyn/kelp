@@ -65,6 +65,7 @@ out via wet_mask):
 """
 from __future__ import annotations
 
+import json
 import warnings
 from pathlib import Path
 from typing import List, Optional, Sequence, Union
@@ -751,7 +752,9 @@ def _w_name(ds, cfg):
         raise KeyError(
             f"healpix reader: 3-D mode needs a vertical velocity "
             f"(looked for {_W_ALIASES}, or set mode.var_w); "
-            "point data.ncinput at the 3-D store.")
+            "point data.ncinput at the 3-D store, or point data.ncinput_w "
+            "at a store with w (utils/reconstruct_w_healpix.py writes one "
+            "from u, v and the sea-surface height).")
     return w_name
 
 
@@ -912,6 +915,316 @@ def _validate_time_axes_match(ds_a, ds_b, what: str):
                 "axis.")
 
 
+#: ``ds.attrs`` key of a dataset with variables joined from separate stores:
+#: JSON ``{name: store path}`` (``open_dataset``; read by
+#: :func:`_variable_sources`, printed by ``kelp info``)
+_SOURCES_ATTR = "healpix_variable_sources"
+
+
+def _variable_sources(ds) -> dict:
+    """``{name: store path}`` of the variables of ``ds`` joined from
+    separate stores (``data.ncinput_v`` / ``ncinput_w`` /
+    ``ncinput_scalars``, and the eta store next to them); ``{}`` when none
+    was joined."""
+    raw = (getattr(ds, "attrs", None) or {}).get(_SOURCES_ATTR)
+    return json.loads(raw) if raw else {}
+
+
+def _source_text(ds, name) -> str:
+    """`` ('<name>' comes from <path>)`` for a variable ``ds`` joined from
+    a separate store, else empty (also without ``ds``)."""
+    if ds is None:
+        return ""
+    path = _variable_sources(ds).get(str(name))
+    return f" ({name!r} comes from {path})" if path else ""
+
+
+def _refuse_empty_joined(ds, name, arr, record) -> None:
+    """``ValueError`` when ``name`` was joined from a separate store and
+    its compacted record ``arr`` has no finite value at the tracked node
+    columns: the store has no data for that record (a w store written for
+    part of the period), which the read would otherwise zero.  ``record``
+    is the label, or the record index in ``ds`` (:func:`_record_label`,
+    built only for the refusal).  Nothing is checked for a variable of the
+    main store."""
+    path = _variable_sources(ds).get(str(name))
+    if path is None or np.isfinite(arr).any():
+        return
+    if not isinstance(record, str):
+        record = _record_label(ds, record)
+    raise ValueError(
+        f"healpix reader: {name!r} from {path} has no finite value at the "
+        f"tracked node columns at {record}; the store has no data for that "
+        "record (a w store reconstructed for part of the period?) — "
+        "reconstruct that record or run inside the records it covers")
+
+
+def _one_store(path, key):
+    """``path`` as one store path (str), or None when unset; a list or a
+    tuple is refused: ``key`` takes one store for the healpix reader."""
+    if isinstance(path, (list, tuple)):
+        raise ValueError(
+            f"healpix reader: {key} takes one store, got a list ({path!r}); "
+            "point it at the single store that holds the variable.")
+    return str(path) if path else None
+
+
+def _scalar_store_list(paths):
+    """``data.ncinput_scalars`` as a list of store paths: one string is one
+    store, an empty entry is refused."""
+    if not paths:
+        return []
+    if isinstance(paths, (str, Path)):
+        paths = [paths]
+    out = []
+    for p in paths:
+        if not p or not str(p).strip():
+            raise ValueError(
+                "healpix reader: data.ncinput_scalars has an empty entry "
+                f"({list(paths)!r}); list the stores to search, or leave the "
+                "key unset.")
+        out.append(str(p))
+    return out
+
+
+def _check_separate_store(ds, ds_x, what: str, cells: int) -> None:
+    """The store-level checks of a separate store ``ds_x`` against the main
+    store ``ds`` (``what`` = ``"<key> store '<path>'"`` names it): the same
+    time axis (record count, exact stamps, encodings of a numeric axis:
+    :func:`_validate_time_axes_match`); the same HEALPix grid when both
+    carry ``crs`` attributes (nside and order, :func:`_find_crs`); and the
+    same cells of a regional extract — ``healpix_index`` in both and equal
+    (``cells`` entries), or in neither.  ``ValueError`` otherwise."""
+    _validate_time_axes_match(ds, ds_x, what)
+    grid, grid_x = _find_crs(ds), _find_crs(ds_x)
+    if grid[0] is not None and grid_x[0] is not None and grid != grid_x:
+        raise ValueError(
+            f"healpix reader: {what} is on a HEALPix grid of nside "
+            f"{grid_x[0]}, order {grid_x[1]!r}, but the main store "
+            f"(data.ncinput) on nside {grid[0]}, order {grid[1]!r}; both "
+            "stores must be on the same grid.")
+    has, has_x = "healpix_index" in ds.variables, "healpix_index" in ds_x.variables
+    if has != has_x:
+        which = "the main store (data.ncinput)" if has else what
+        raise ValueError(
+            f"healpix reader: only {which} carries healpix_index (a regional "
+            f"extract); {what} and the main store (data.ncinput) must hold "
+            "the same cells — both the whole sphere, or both the same "
+            "extract.")
+    if has:
+        idx = np.asarray(ds["healpix_index"].values).reshape(-1)
+        idx_x = np.asarray(ds_x["healpix_index"].values).reshape(-1)
+        if idx_x.size != cells or not np.array_equal(idx, idx_x):
+            raise ValueError(
+                f"healpix reader: {what} carries another healpix_index "
+                f"({idx_x.size} cells) than the main store (data.ncinput, "
+                f"{idx.size} cells); both stores must hold the same cells "
+                "(the same extract).")
+
+
+def _unused_name(base, used):
+    """``base``, else the first of ``base_1``, ``base_2``, ... not in
+    ``used`` (the rule of ``utils/extract_healpix_region.py``)."""
+    name, i = base, 0
+    while name in used:
+        i += 1
+        name = f"{base}_{i}"
+    return name
+
+
+def _join_variable(ds, ds_x, name, what, cells, *, w=False):
+    """``ds`` with the variable ``name`` of the separate store ``ds_x``
+    joined as a bare ``xarray.Variable`` — no index alignment, so an index
+    coordinate of either store cannot move the values along an axis — and
+    replacing a same-named variable of ``ds``.  Its last dim must have the
+    main store's ``cells`` entries.  A dim already in ``ds`` with another
+    size: the variable's VERTICAL dim (:func:`_vertical_dim`) is renamed to
+    an unused ``level*`` name (``level_w`` for w, else ``level_<dim>``), so
+    the level-axis rule checks it against the table like any other; any
+    other dim is refused naming the store, the variable, the dim and both
+    sizes."""
+    da = ds_x[name]
+    var = da.variable
+    if var.ndim == 0 or int(var.shape[-1]) != cells:
+        n = int(var.shape[-1]) if var.ndim else 0
+        last = var.dims[-1] if var.ndim else None
+        raise ValueError(
+            f"healpix reader: {what}: {name!r} has {n} cells on its last dim "
+            f"{last!r}, but the main store (data.ncinput) has {cells}; both "
+            "stores must be on the same cells (zoom level, extract).")
+    rest = ds.drop_vars(name) if name in ds.variables else ds
+    try:
+        lev_dim = _vertical_dim(da, name)
+    except ValueError as exc:
+        raise ValueError(f"{exc} ({name!r} comes from {what})") from None
+    used = set(map(str, rest.dims)) | set(map(str, rest.variables))
+    dims = list(var.dims)
+    for i, d in enumerate(dims):
+        if d not in rest.dims or int(rest.sizes[d]) == int(var.shape[i]):
+            continue
+        if d != lev_dim:
+            raise ValueError(
+                f"healpix reader: {what}: {name!r} has dim {d!r} of size "
+                f"{int(var.shape[i])}, but the dataset already has {d!r} of "
+                f"size {int(rest.sizes[d])} (from the main store or a store "
+                "joined before); a dim name must mean one axis in all "
+                "stores of a run.")
+        dims[i] = _unused_name("level_w" if w else f"level_{d}", used)
+        used.add(dims[i])
+    if tuple(dims) != tuple(var.dims):
+        var = var.copy(deep=False)        # lazy data kept; the store's own
+        var.dims = tuple(dims)            # variable is left as it is
+    return rest.assign({name: var})
+
+
+def _join_separate_stores(ds, v_path, w_path, scalar_paths, scalar_names,
+                          mode_cfg, *, main_path, stores, eta_source=None):
+    """``ds`` (the main store, with eta joined from its store) with v, w
+    and the scalars ``scalar_names`` joined from their separate stores.
+
+    ``stores`` are the stores opened so far (main, eta); ``eta_source`` is
+    ``(eta name, eta store path)`` when an eta store was opened.  Every
+    separate store is opened and checked (:func:`_check_separate_store`);
+    v (``mode.var_v``, else the v aliases) from the v store, w
+    (``mode.var_w``, else the w aliases) from the w store; each scalar name
+    from the first scalar store that holds it, else the main store's
+    variable, else refused; every scalar store is opened and checked even
+    when it supplies nothing (:func:`_join_variable`).  After the join, v
+    and w must resolve to the joined variables.  The result carries
+    ``attrs["healpix_variable_sources"]`` and ONE close hook that closes
+    every store; on any refusal every store opened so far is closed.
+    """
+    opened = list(stores)
+    try:
+        cfg = mode_cfg
+        var_u = getattr(cfg, "var_u", None) if cfg else None
+        u_name = _first_soft(ds, _U_ALIASES, var_u)
+        if u_name is None:
+            looked = (f"mode.var_u={var_u!r}" if var_u
+                      else f"looked for {_U_ALIASES}")
+            raise KeyError(
+                f"healpix reader: the main store {str(main_path)!r} "
+                f"(data.ncinput) has no u variable ({looked}); with separate "
+                "stores for v, w or the scalars, data.ncinput is u's store.")
+        cells = int(ds[u_name].shape[-1])
+        sources = {}
+        if eta_source is not None:
+            sources[eta_source[0]] = eta_source[1]
+        joined_v = joined_w = None
+        for key, path, aliases, attr, label in (
+                ("data.ncinput_v", v_path, _V_ALIASES, "var_v", "v"),
+                ("data.ncinput_w", w_path, _W_ALIASES, "var_w",
+                 "vertical velocity")):
+            if not path:
+                continue
+            ds_x = _open_healpix_store(path)
+            opened.append(ds_x)
+            what = f"{key} store {path!r}"
+            _check_separate_store(ds, ds_x, what, cells)
+            override = getattr(cfg, attr, None) if cfg else None
+            name = _first_soft(ds_x, aliases, override)
+            if name is None:
+                looked = (f"mode.{attr}={override!r} is not in it" if override
+                          else f"looked for {aliases}")
+                raise KeyError(
+                    f"healpix reader: {what} has no {label} variable "
+                    f"({looked}; present: {sorted(ds_x.data_vars)[:12]}); "
+                    f"set mode.{attr} to its name in that store.")
+            ds = _join_variable(ds, ds_x, name, what, cells,
+                                w=(attr == "var_w"))
+            sources[name] = path
+            if attr == "var_v":
+                joined_v = (name, what)
+            else:
+                joined_w = (name, what)
+        if scalar_paths:
+            scalar_stores = []
+            for path in scalar_paths:
+                ds_x = _open_healpix_store(path)
+                opened.append(ds_x)
+                what = f"data.ncinput_scalars store {path!r}"
+                _check_separate_store(ds, ds_x, what, cells)
+                scalar_stores.append((path, ds_x, what))
+            for nm in scalar_names:
+                src = next(((p, d, wh) for p, d, wh in scalar_stores
+                            if nm in d.variables), None)
+                if src is not None:
+                    ds = _join_variable(ds, src[1], nm, src[2], cells)
+                    sources[nm] = src[0]
+                elif nm not in ds.variables:
+                    raise ValueError(
+                        f"healpix reader: {nm!r} (mode.sample_vars / "
+                        "beaching.dry_mask_var) is in none of the stores "
+                        f"searched: data.ncinput {str(main_path)!r}, "
+                        f"data.ncinput_scalars {list(scalar_paths)!r}.")
+        # the joined names must be the ones the reads resolve: an alias of
+        # the main store listed before the joined one would shadow it
+        if joined_v is not None:
+            resolved = _uv_names(ds, cfg)[1]
+            if resolved != joined_v[0]:
+                raise ValueError(
+                    f"healpix reader: v from {joined_v[1]} is "
+                    f"{joined_v[0]!r}, but the dataset resolves v to "
+                    f"{resolved!r} of the main store (data.ncinput); set "
+                    f"mode.var_v: {joined_v[0]}.")
+        if joined_w is not None:
+            resolved = _w_name(ds, cfg)
+            if resolved != joined_w[0]:
+                raise ValueError(
+                    f"healpix reader: w from {joined_w[1]} is "
+                    f"{joined_w[0]!r}, but the dataset resolves w to "
+                    f"{resolved!r} of the main store (data.ncinput); set "
+                    f"mode.var_w: {joined_w[0]}.")
+        # a new object even when nothing was assigned: the main store's
+        # dataset keeps its own attrs and close hook
+        out = ds.copy(deep=False)
+        out.attrs = {**ds.attrs, _SOURCES_ATTR: json.dumps(sources)}
+    except BaseException:
+        for st in opened:
+            st.close()
+        raise
+
+    def _close_all():
+        for st in opened:
+            st.close()
+
+    # Dataset.assign drops the close hook: one hook closes every store
+    out.set_close(_close_all)
+    return out
+
+
+def describe_stores(ds, mesh, mode_cfg, main_path, read_names=()) -> list:
+    """The ``kelp info`` lines on separate stores: with variables joined
+    from separate stores, ``"  Separate stores:"`` and one line
+    ``"    <name>: <store>"`` per variable the run reads (u, v, w in 3-D,
+    the sea-surface height, then ``read_names``: the sampled scalars and
+    the dry mask) — the joined ones from their stores, the rest from
+    ``main_path`` (``data.ncinput``); and ``"    wet mask: finite u
+    (mesh.meshpath holds no v)"`` when the mesh was built from u alone."""
+    lines = []
+    joined = _variable_sources(ds)
+    if joined:
+        names = []
+        try:
+            names.extend(_uv_names(ds, mode_cfg))
+            if mode_cfg is not None and getattr(mode_cfg, "Fdrift3D", False):
+                names.append(_w_name(ds, mode_cfg))
+        except KeyError:
+            pass                        # refused by prepare before this
+        eta = _first_soft(ds, _ETA_ALIASES,
+                          getattr(mode_cfg, "var_eta", None)
+                          if mode_cfg else None)
+        if eta is not None:
+            names.append(eta)
+        names.extend(str(n) for n in read_names)
+        lines.append("  Separate stores:")
+        for nm in dict.fromkeys(names):
+            lines.append(f"    {nm}: {joined.get(nm, str(main_path))}")
+    if (getattr(mesh, "metadata", None) or {}).get("healpix_wet_mask") == "u":
+        lines.append("    wet mask: finite u (mesh.meshpath holds no v)")
+    return lines
+
+
 def _compact_to_nodes(da, mesh, name: str, mode_cfg=None) -> np.ndarray:
     """One (…, cell) DataArray at one timestep -> (N,) node values."""
     da = _pick_level(da, mode_cfg)
@@ -951,7 +1264,7 @@ def _compact_3d(da, mesh, name: str, n_keep: int,
     if last not in ("refuse", "skip"):
         raise ValueError(f"_compact_3d: last must be 'refuse' or 'skip', "
                          f"got {last!r}")
-    lev_dim, cell_dim = _level_structure(da, mesh, name)
+    lev_dim, cell_dim = _level_structure(da, mesh, name, ds=ds)
     has_last = _level_rule(da, lev_dim, mesh, name, family, table=table,
                            ds=ds)
     check_last = has_last and last == "refuse"
@@ -1008,7 +1321,7 @@ def _compact_3d(da, mesh, name: str, n_keep: int,
                 dtype=np.float64).reshape(-1), mesh)
         if n_last:
             _refuse_last_plane(name, lev_dim, n_last, mesh, table=table,
-                               record=record)
+                               record=record, ds=ds)
     if check_prefix and ("prefix", name) not in _WARNED:
         # FIRST-READ structural gate (once per variable per process,
         # like the drift warning): scoped to the TRACKED node columns —
@@ -1131,16 +1444,23 @@ def _cut_text(mesh, ds=None) -> str:
     return ""
 
 
-def _level_structure(da, mesh, name) -> tuple:
+def _level_structure(da, mesh, name, ds=None) -> tuple:
     """``(lev_dim, cell_dim)`` of one record of a 3-D variable; refuses a
     variable without a vertical dim, with two (M-2), or with a cell count
-    other than the mesh's store.  Metadata only."""
-    lev_dim = _vertical_dim(da, name)
+    other than the mesh's store.  A variable ``ds`` joined from a separate
+    store is named with its store (:func:`_source_text`).  Metadata only."""
+    try:
+        lev_dim = _vertical_dim(da, name)
+    except ValueError as exc:
+        src = _source_text(ds, name)
+        if not src:
+            raise
+        raise ValueError(f"{exc}{src}") from None
     if lev_dim is None:
         raise ValueError(
             f"healpix reader: 3-D variable {name!r} has no level dim "
             f"(dims {da.dims}; known level names {sorted(_LEVEL_DIMS)}, "
-            "or any name starting with 'level').")
+            f"or any name starting with 'level'){_source_text(ds, name)}.")
     cell_dim = next(d for d in da.dims if d != lev_dim)
     ncells = getattr(mesh, "_healpix_data_ncells",
                      mesh.metadata["healpix_npix"])
@@ -1148,7 +1468,7 @@ def _level_structure(da, mesh, name) -> tuple:
         raise ValueError(
             f"healpix reader: variable {name!r} has "
             f"{int(da.sizes[cell_dim])} cells but the mesh was built "
-            f"for a {ncells}-cell store.")
+            f"for a {ncells}-cell store{_source_text(ds, name)}.")
     return lev_dim, cell_dim
 
 
@@ -1159,7 +1479,8 @@ def _level_rule(da, lev_dim, mesh, name, family, *, table,
     variable comes from).  ``family="interfaces"`` (w):
     exactly K entries, else M-W.  ``family="layers"`` (u, v, scalars): K-1
     entries (False), or K (True: the K-th plane must then be empty, which
-    the caller checks), else M-L.  Metadata only."""
+    the caller checks), else M-L.  A refusal names the store of a variable
+    joined from a separate store (:func:`_source_text`).  Metadata only."""
     big_k = int(_full_table(mesh, ds).size)
     n = int(da.sizes[lev_dim])
     if family == "interfaces":
@@ -1171,7 +1492,8 @@ def _level_rule(da, lev_dim, mesh, name, family, *, table,
                 f"{_cut_text(mesh, ds)}; w must sit on exactly the K "
                 "interfaces. Check that the table lists the INTERFACE "
                 "depths of this store (for FESOM-NG5: 70 interfaces, not "
-                "the 69 layer mid-depths).")
+                "the 69 layer mid-depths)."
+                f"{_source_text(ds, name)}")
         return False
     if family == "layers":
         if n == big_k - 1:
@@ -1183,7 +1505,7 @@ def _level_rule(da, lev_dim, mesh, name, family, *, table,
             f"{lev_dim!r}; with K = {big_k} interfaces ({table})"
             f"{_cut_text(mesh, ds)} a layer variable needs K-1 = {big_k - 1} "
             f"entries (layer mids), or K = {big_k} with an empty last "
-            "level.")
+            f"level.{_source_text(ds, name)}")
     raise ValueError(f"_level_rule: unknown family {family!r}")
 
 
@@ -1193,8 +1515,10 @@ def _last_plane_count(plane, mesh) -> int:
     return int((~np.isnan(plane[mesh._healpix_data_idx])).sum())
 
 
-def _refuse_last_plane(name, dim, m, mesh, *, table, record):
-    """Raises M-P: a layer variable on K entries with data in the K-th."""
+def _refuse_last_plane(name, dim, m, mesh, *, table, record, ds=None):
+    """Raises M-P: a layer variable on K entries with data in the K-th
+    (named with its store when ``ds`` joined it from a separate store,
+    :func:`_source_text`)."""
     big_k = int(_full_table(mesh).size)
     n_col = int(mesh._healpix_data_idx.size)
     raise ValueError(
@@ -1206,7 +1530,7 @@ def _refuse_last_plane(name, dim, m, mesh, *, table, record):
         "supported). An extract cut with region.max_levels without the "
         "interface table keeps one layer too many: extract it again from "
         "the whole store with the interface table (source.levels, or the "
-        "store's own).")
+        f"store's own).{_source_text(ds, name)}")
 
 
 def _warn_old_extract(ds, mesh, names) -> None:
@@ -1299,7 +1623,10 @@ class HealpixReader:
         reader's signature accepts it) supplies the ``var_u``/``var_v``
         overrides and the ``sigma_layer`` pick, so the wet mask is built
         from the SAME variable and level the run will track on.  Direct
-        callers may omit it (alias resolution, surface level).
+        callers may omit it (alias resolution, surface level).  A store
+        with u but no v (v in its own store, ``data.ncinput_v``) builds the
+        wet mask from finite u alone and sets
+        ``mesh.metadata["healpix_wet_mask"] = "u"``.
         """
         hp = _require_healpy()
         path = str(mesh_cfg.meshpath)
@@ -1322,9 +1649,12 @@ class HealpixReader:
             cfg = mode_cfg
             u_name = _first(ds, _U_ALIASES,
                             getattr(cfg, "var_u", None) if cfg else None)
-            v_name = _first(ds, _V_ALIASES,
-                            getattr(cfg, "var_v", None) if cfg else None)
-            if u_name is None or v_name is None:
+            # soft: v may live in its own store (data.ncinput_v), where
+            # mode.var_v names it; the run's prepare hook refuses a v that
+            # resolves nowhere
+            v_name = _first_soft(ds, _V_ALIASES,
+                                 getattr(cfg, "var_v", None) if cfg else None)
+            if u_name is None:
                 raise KeyError(
                     f"healpix store {path!r}: no u/v variable found "
                     f"(looked for {_U_ALIASES} / {_V_ALIASES}, plus any "
@@ -1337,17 +1667,20 @@ class HealpixReader:
             # time by product convention; families can differ per variable
             # (eta NaNs at u-wet coastal cells are zeroed at read).  Land
             # is assumed NaN-encoded (ng5/CMIP convention); a deptho-like
-            # variable additionally refines the mask below.
+            # variable additionally refines the mask below.  Without v in
+            # this store: finite u alone.
             u0 = ds[u_name]
-            v0 = ds[v_name]
             if "time" in u0.dims:
                 u0 = u0.isel(time=0)
-            if "time" in v0.dims:
-                v0 = v0.isel(time=0)
             u0s = np.asarray(_pick_level(u0, cfg).values,
                              dtype=np.float64).reshape(-1)
-            v0s = np.asarray(_pick_level(v0, cfg).values,
-                             dtype=np.float64).reshape(-1)
+            v0s = None
+            if v_name is not None:
+                v0 = ds[v_name]
+                if "time" in v0.dims:
+                    v0 = v0.isel(time=0)
+                v0s = np.asarray(_pick_level(v0, cfg).values,
+                                 dtype=np.float64).reshape(-1)
             npix = int(hp.nside2npix(nside))
 
             # Regional EXTRACT (utils/extract_healpix_region.py): the cell
@@ -1385,7 +1718,10 @@ class HealpixReader:
                     f"cells, expected {ncells} (npix for nside {nside}, "
                     "or the healpix_index length of an extract) — the "
                     "store and the mesh zoom/extract disagree.")
-            wet_cells = np.isfinite(u0s) & np.isfinite(v0s)
+            if v0s is not None:
+                wet_cells = np.isfinite(u0s) & np.isfinite(v0s)
+            else:
+                wet_cells = np.isfinite(u0s)
             if sub_idx is not None:
                 wet = np.zeros(npix, dtype=bool)
                 wet[sub_idx] = wet_cells
@@ -1528,6 +1864,8 @@ class HealpixReader:
                 mesh._healpix_data_idx = carrier_pix
             mesh._healpix_data_order = order
             mesh._healpix_data_ncells = ncells
+            if v_name is None:
+                mesh.metadata["healpix_wet_mask"] = "u"
             if (nfin_u is not None and geometry == "dual"
                     and nfin_u.size == ncells):
                 # mesh-node order through the same store index the data
@@ -1660,22 +1998,55 @@ class HealpixReader:
 
     @staticmethod
     def open_dataset(path, v_path=None, w_path=None, mode_cfg=None,
-                     eta_path=None):
-        """Open the velocity store; attach ssh from a second store if needed.
+                     eta_path=None, scalar_paths=None, scalar_names=None):
+        """Open the velocity store; attach ssh from a second store if needed,
+        and v, w and the sampled scalars from their own stores when given.
 
         ``eta_path`` (config ``data.ncinput_eta``) points at the store
         carrying ssh when the velocity store lacks it (the ng5 recipe);
         unset, a ``3D``→``2D`` filename sibling is tried automatically.
+
+        ``path`` (``data.ncinput``) is u's store, the main store.
+        ``v_path`` / ``w_path`` (``data.ncinput_v`` / ``ncinput_w``, one
+        store each) hold v / w; ``scalar_paths`` (``data.ncinput_scalars``:
+        one store or a list) are searched for ``scalar_names``, the names
+        the run reads as scalars (``mode.sample_vars``, the beaching dry
+        mask).  Each separate store is checked against the main store and
+        its variable joined (:func:`_join_separate_stores`).  w is not
+        opened in a 2-D run (one warning); scalar stores without names are
+        not opened (one warning).  Without any of them the dataset is
+        exactly the one of the main store (+ eta).
         """
-        if v_path:
-            raise ValueError(
-                "healpix reader: data.ncinput_v is not used — u and v live "
-                "in one healpix store; use data.ncinput_eta for a separate "
-                "ssh store.")
-        if w_path:
-            raise ValueError(
-                "healpix reader: data.ncinput_w is not used — w lives in "
-                "the same 3-D healpix store as u/v (ng5 layout).")
+        v_path = _one_store(v_path, "data.ncinput_v")
+        w_path = _one_store(w_path, "data.ncinput_w")
+        scalar_paths = _scalar_store_list(scalar_paths)
+        scalar_names = list(dict.fromkeys(str(n) for n in
+                                          (scalar_names or [])))
+        if (w_path and mode_cfg is not None
+                and not getattr(mode_cfg, "Fdrift3D", False)):
+            _warn_once(("unused-w", w_path),
+                       "healpix reader: data.ncinput_w is not used in a 2-D "
+                       "run")
+            w_path = None
+        if scalar_paths and not scalar_names:
+            _warn_once(("unused-scalars", tuple(scalar_paths)),
+                       "healpix reader: data.ncinput_scalars is set, but the "
+                       "run reads no scalar (no mode.sample_vars, no "
+                       "beaching.dry_mask_var) — the scalar stores are not "
+                       "opened")
+            scalar_paths = []
+        ds, stores, eta_source = HealpixReader._open_main(path, mode_cfg,
+                                                          eta_path)
+        if not (v_path or w_path or scalar_paths):
+            return ds
+        return _join_separate_stores(
+            ds, v_path, w_path, scalar_paths, scalar_names, mode_cfg,
+            main_path=path, stores=stores, eta_source=eta_source)
+
+    @staticmethod
+    def _open_main(path, mode_cfg, eta_path):
+        """The main store with ssh attached from the eta store when needed:
+        ``(dataset, stores opened, (eta name, eta path) or None)``."""
         ds = _open_healpix_store(path)
         cfg = mode_cfg
         var_eta = getattr(cfg, "var_eta", None) if cfg else None
@@ -1683,7 +2054,7 @@ class HealpixReader:
         # "look in the eta store" (the two-store recipe), not KeyError.
         eta_name = _first_soft(ds, _ETA_ALIASES, var_eta)
         if eta_name is not None:
-            return ds
+            return ds, [ds], None
         eta_p = eta_path or _derive_eta_sibling(path)
         if eta_p is None:
             if var_eta:
@@ -1695,7 +2066,7 @@ class HealpixReader:
                        "healpix reader: no ssh variable in the store and no "
                        "eta store found (data.ncinput_eta unset, no 2D "
                        "sibling) — eta = 0 for the whole run.")
-            return ds
+            return ds, [ds], None
         ds_eta = _open_healpix_store(eta_p)
         try:
             eta_name = _first(ds_eta, _ETA_ALIASES,
@@ -1714,7 +2085,8 @@ class HealpixReader:
         # dataset reads the assigned eta variable lazily from ds_eta's
         # backing store for the whole run (xarray's file manager owns the
         # handles; closing the returned ds releases its own store only).
-        return ds.assign({eta_name: ds_eta[eta_name]})
+        return (ds.assign({eta_name: ds_eta[eta_name]}), [ds, ds_eta],
+                (eta_name, str(eta_p)))
 
     @staticmethod
     def probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str:
@@ -1738,7 +2110,11 @@ class HealpixReader:
 
         Check only: changes neither ``mesh`` nor ``ds``.  Returns at once
         without a mode (``mode_cfg`` None: a caller that passes none checks
-        nothing new), in a 2-D run and on the pixel geometry (2-D only).
+        nothing new).  With a mode, u and v must resolve (``_uv_names``, the
+        ``KeyError`` of ``read_velocities``) — in 2-D too, so a v that is in
+        no store of the run (``mesh.meshpath`` without v, no
+        ``data.ncinput_v``) is refused before any output; then it returns
+        in a 2-D run and on the pixel geometry (2-D only).
         Else, in this order: a mesh with fewer than 2 interfaces; u, v and
         w resolved as ``read_velocities`` resolves them (the same
         ``KeyError``); record 0 of each with one vertical dim and the
@@ -1754,7 +2130,10 @@ class HealpixReader:
         of u and one of v.
         Scalars are checked where they are read (the probes of a run).
         """
-        if mode_cfg is None or not getattr(mode_cfg, "Fdrift3D", False):
+        if mode_cfg is None:
+            return
+        _uv_names(ds, mode_cfg)
+        if not getattr(mode_cfg, "Fdrift3D", False):
             return
         if (getattr(mesh, "metadata", None)
                 and mesh.metadata.get("healpix_geometry") == "pixel"):
@@ -1768,7 +2147,7 @@ class HealpixReader:
             da = ds[nm]
             if "time" in da.dims:
                 da = da.isel(time=0)
-            first[nm] = (da, _level_structure(da, mesh, nm)[0])
+            first[nm] = (da, _level_structure(da, mesh, nm, ds=ds)[0])
         table = _table_label(ds)
         # w first: a table one interface short is reported as M-W
         _level_rule(*first[w_name], mesh, w_name, "interfaces", table=table,
@@ -1788,7 +2167,7 @@ class HealpixReader:
                 continue
             if not old:
                 _refuse_last_plane(nm, lev_dim, m, mesh, table=table,
-                                   record=_record_label(ds, 0))
+                                   record=_record_label(ds, 0), ds=ds)
             with_data.append(nm)
         if with_data:
             _warn_old_extract(ds, mesh, with_data)
@@ -1927,6 +2306,9 @@ class HealpixReader:
             w = _compact_3d(ds[w_name].isel(time=timestep), mesh, w_name,
                             k_ifc, check_prefix=True, family="interfaces",
                             table=table, record=record, ds=ds)
+            # a w store written for part of the period has empty records,
+            # which the zeroing below would turn into w = 0
+            _refuse_empty_joined(ds, w_name, w, record)
             if resolve_w_sign(ds[w_name], cfg, "up") < 0.0:
                 np.negative(w, out=w)
             # an old extract's K-th layer plane holds the real layer below
@@ -1939,12 +2321,14 @@ class HealpixReader:
             v = _compact_3d(ds[v_name].isel(time=timestep), mesh, v_name,
                             k_ifc - 1, check_prefix=True, family="layers",
                             table=table, record=record, last=last, ds=ds)
+            _refuse_empty_joined(ds, v_name, v, record)
             surf_bad = ~(np.isfinite(u[0]) & np.isfinite(v[0]))
         else:
             u = _compact_to_nodes(ds[u_name].isel(time=timestep), mesh,
                                   u_name, cfg)
             v = _compact_to_nodes(ds[v_name].isel(time=timestep), mesh,
                                   v_name, cfg)
+            _refuse_empty_joined(ds, v_name, v, timestep)
             surf_bad = ~(np.isfinite(u) & np.isfinite(v))
 
         # Rotated frame: the store carries GEOGRAPHIC east/north — apply
@@ -2133,7 +2517,7 @@ class HealpixReader:
                 # _level_rule; every known healpix T/S product is
                 # mid-layer.)
                 table = _table_label(ds)
-                lev_dim, _ = _level_structure(da, mesh, nm)
+                lev_dim, _ = _level_structure(da, mesh, nm, ds=ds)
                 has_last = _level_rule(da, lev_dim, mesh, nm, "layers",
                                        table=table, ds=ds)
                 last = "refuse"
@@ -2148,13 +2532,15 @@ class HealpixReader:
                             dtype=np.float64).reshape(-1)
                         if _last_plane_count(plane, mesh):
                             old_with_data.append(nm)
+                record = _record_label(ds, timestep)
                 arr = _compact_3d(da, mesh, nm, int(mesh.sigma.size) - 1,
                                   family="layers", table=table,
-                                  record=_record_label(ds, timestep),
-                                  last=last, ds=ds)
+                                  record=record, last=last, ds=ds)
+                _refuse_empty_joined(ds, nm, arr, record)
                 out[nm] = _ffill_columns(arr)
             else:
                 out[nm] = _compact_to_nodes(da, mesh, nm, mode_cfg)
+                _refuse_empty_joined(ds, nm, out[nm], timestep)
         if old_with_data:
             _warn_old_extract(ds, mesh, old_with_data)
         return out

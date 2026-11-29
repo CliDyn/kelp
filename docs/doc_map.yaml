@@ -6,7 +6,7 @@ architecture:
   - src/kelp/core/io.py:VelocityField
   - src/kelp/core/particles.py:ParticleState
   doc: docs/architecture.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 beaching:
   code:
   - src/kelp/numerics/beaching.py:evaluate_beaching
@@ -15,7 +15,7 @@ beaching:
   - src/kelp/tracking.py:_apply_beaching_hook
   - src/kelp/core/mesh.py:build_boundary_info
   doc: docs/beaching.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -30,7 +30,7 @@ configuration:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/readers/nemo/reader.py:NemoReader
   doc: docs/configuration.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -42,7 +42,7 @@ coordinate_frame:
   - src/kelp/tracking.py:_validate_restart_frame
   - src/kelp/readers/healpix.py:_apply_rotation
   doc: docs/coordinate_frame.md
-  verified_at: f4d3bef
+  verified_at: c4f71cc
 dev_config:
   code:
   - src/kelp/core/config.py:load_config
@@ -53,7 +53,7 @@ dev_config:
   - src/kelp/core/mesh.py:find_nearest_nodes
   - src/kelp/core/shared_fields.py:SharedFieldCache
   doc: docs/dev/config.md
-  verified_at: afde846
+  verified_at: c4f71cc
 dev_core:
   code:
   - src/kelp/core/particles.py:ParticleState
@@ -104,8 +104,9 @@ dev_numerics:
   - src/kelp/numerics/vertical_uv.py:uv_wet
   - src/kelp/numerics/nemo_cgrid.py:_interp_nemo_cgrid_core
   - src/kelp/numerics/nemo_cgrid.py:interp_nemo_cgrid3d
+  - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
   doc: docs/dev/numerics.md
-  verified_at: 81b3cfd
+  verified_at: c4f71cc
 dev_readers:
   code:
   - src/kelp/readers/__init__.py:get_reader
@@ -124,7 +125,7 @@ dev_readers:
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
   - src/kelp/readers/nemo/reader.py:_read_raster
   doc: docs/dev/readers.md
-  verified_at: f4d3bef
+  verified_at: c4f71cc
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -138,7 +139,7 @@ dev_tracking:
   - src/kelp/tracking.py:_check_linear_element_mesh
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/dev/tracking.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 dev_visualization:
   code:
   - src/kelp/visualization/core.py:TrajectoryDataset
@@ -164,7 +165,7 @@ diffusion:
   - src/kelp/numerics/diffusion.py:DiffusionStepArgs
   - src/kelp/tracking.py:_resolve_composition
   doc: docs/diffusion.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 doc-sync:
   code:
   - docs/check_doc_sync.py
@@ -178,20 +179,21 @@ field_sampling:
   - src/kelp/tracking.py:_sample_record_fields
   - src/kelp/readers/fesom2.py:read_scalar_fields
   doc: docs/field_sampling.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 healpix:
   code:
   - src/kelp/readers/healpix.py:build_healpix_dual_mesh
   - src/kelp/readers/healpix.py:HealpixReader
   - src/kelp/readers/healpix.py:_open_healpix_store
   - src/kelp/readers/healpix.py:_install_reference_na_shim
+  - src/kelp/readers/healpix.py:_join_separate_stores
   - utils/extract_healpix_region.py:extract_region
   - src/kelp/numerics/integrators.py:_bary_fused_anchor_exact
   - src/kelp/core/mesh.py:grid_hash_dense_for_elements
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/healpix.md
-  verified_at: f4d3bef
+  verified_at: c4f71cc
 interpolation:
   code:
   - src/kelp/numerics/interpolate.py:_interp_leastsq_core
@@ -225,7 +227,7 @@ io_and_time:
   - src/kelp/readers/fesom14/_timeaxis.py:resolve_stamps
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/io_and_time.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -252,27 +254,27 @@ nemo:
   - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
   - src/kelp/tracking.py:_refuse_nemo_cgrid_unsupported
   doc: docs/nemo.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 performance:
   code:
   - src/kelp/tracking.py:run_single_realization
   - src/kelp/core/io.py:LazyLerpField
   - src/kelp/writers.py:TrajectoryWriter
   doc: docs/performance.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 running:
   code:
   - src/kelp/tracking.py:run_tracking
   - src/kelp/core/config.py:TimeConfig
   - src/kelp/cli/main.py:main
   doc: docs/running.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 shared_fields:
   code:
   - src/kelp/core/shared_fields.py:SharedFieldCache
   - src/kelp/tracking.py:_shared_fields_tag
   doc: docs/configuration.md
-  verified_at: f858d2e
+  verified_at: c4f71cc
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step
@@ -324,5 +326,7 @@ w_reconstruction:
   code:
   - src/kelp/w_reconstruct.py:reconstruct_w
   - src/kelp/w_reconstruct.py:compare_variants
+  - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
+  - utils/reconstruct_w_healpix.py:run
   doc: docs/w_reconstruction.md
-  verified_at: d2df57d
+  verified_at: c4f71cc

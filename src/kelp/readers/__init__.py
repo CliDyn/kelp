@@ -181,7 +181,10 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
     ``open_dataset`` gets ``data.ncinput`` with the separate v / w paths and
     only the keywords that are set — ``eta_path`` (``data.ncinput_eta``;
     only readers with a separate surface-elevation store accept it, another
-    reader fails loudly naming it), the diffusion block for the FESOM2
+    reader fails loudly naming it), ``scalar_paths`` / ``scalar_names``
+    (``data.ncinput_scalars``, HEALPix only — refused for another mesh type
+    before anything is cut or opened — with :func:`_scalar_names`), the
+    diffusion block for the FESOM2
     ``var_az`` field, the stamp options (:func:`_time_option_kwargs`) and
     the beaching dry mask (:func:`_dry_mask_kwargs`) — so the other
     readers' signatures stay untouched.  For a reader that does not resolve
@@ -208,10 +211,20 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
     ------
     ValueError
         The rules of :func:`_time_option_kwargs`; a refusal of
-        :func:`apply_time_options` (the dataset is closed first).
+        :func:`apply_time_options` (the dataset is closed first);
+        ``data.ncinput_scalars`` for a mesh type other than ``healpix``.
     """
+    scalar_paths = getattr(config.data, "ncinput_scalars", "")
+    if scalar_paths and config.mesh.type != "healpix":
+        raise ValueError(
+            "data.ncinput_scalars applies to mesh.type 'healpix' only")
     _apply_max_levels(mesh, config.mode, verbose)
     extra = {}
+    if scalar_paths:
+        # the stores searched for exactly the variables the run reads as
+        # scalars: a prefetch window loads every variable of the dataset
+        extra["scalar_paths"] = scalar_paths
+        extra["scalar_names"] = _scalar_names(config)
     if getattr(config.data, "ncinput_eta", ""):
         extra["eta_path"] = config.data.ncinput_eta
     diff = config.numerics.diffusion
@@ -533,6 +546,28 @@ def _time_option_kwargs(config) -> Dict[str, str]:
 _READER_OPENS_CONSUMED = ("fesom14",)
 
 
+def _scalar_names(config) -> list:
+    """The names a run reads as scalars: ``mode.sample_vars``, then
+    ``beaching.dry_mask_var`` when beaching is enabled and it is set (the
+    read set of ``run_tracking``).
+
+    Parameters
+    ----------
+    config : AppConfig
+
+    Returns
+    -------
+    list of str
+    """
+    names = [str(n) for n in (getattr(config.mode, "sample_vars", None)
+                              or [])]
+    beach = getattr(config.numerics, "beaching", None)
+    if (beach is not None and getattr(beach, "enabled", False)
+            and getattr(beach, "dry_mask_var", None)):
+        names.append(str(beach.dry_mask_var))
+    return names
+
+
 def _dry_mask_kwargs(config) -> Dict[str, str]:
     """``beaching.dry_mask_var`` as an ``open_dataset`` kwarg, for a reader
     that opens only the consumed variables (``mesh.type: fesom14``).
@@ -761,11 +796,12 @@ def _time_metadata(config, time_averaging) -> Dict[str, object]:
 
 def _time_axis_label(ds, data_cfg) -> str:
     """What messages about a dataset's time axis name: the configured paths
-    (``data.ncinput``, ``ncinput_v``, ``ncinput_w``, ``ncinput_eta``; the set
-    ones, each once, joined by ``", "``), else the dataset's ``source``
-    encoding, else ``"the dataset"``."""
+    (``data.ncinput``, ``ncinput_v``, ``ncinput_w``, ``ncinput_eta``,
+    ``ncinput_scalars``; the set ones, each once, joined by ``", "``), else
+    the dataset's ``source`` encoding, else ``"the dataset"``."""
     paths = []
-    for key in ("ncinput", "ncinput_u", "ncinput_v", "ncinput_w", "ncinput_eta"):
+    for key in ("ncinput", "ncinput_u", "ncinput_v", "ncinput_w", "ncinput_eta",
+                "ncinput_scalars"):
         v = getattr(data_cfg, key, "") or ""
         for p in ([str(q) for q in v] if isinstance(v, (list, tuple)) else [str(v)]):
             if p and p not in paths:

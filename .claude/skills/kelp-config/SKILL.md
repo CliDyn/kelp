@@ -46,7 +46,10 @@ campaign order-of-operations and the setup pitfalls.
    snapshots, write `mean`. Omitting it only produces a guess and a warning. Prefer
    explicit `numerics.dt` and `mode.var_u/var_v/var_w` when the
    dataset uses non-default names; remember FESOM2 silently runs *without*
-   vertical velocity if the W name doesn't resolve. **But do not declare an
+   vertical velocity if the W name doesn't resolve. A HEALPix 3-D run without w
+   is refused at its start (and by `kelp info`); for a store that has none (ICON in
+   the DestinE stores) reconstruct one with `utils/reconstruct_w_healpix.py` and set
+   `data.ncinput_w` to its output (`docs/w_reconstruction.md` §6). **But do not declare an
    optional variable the store lacks**: setting `var_eta: ssh` against a
    z-level store without ssh turns an optional input into a hard dependency
    (startup error), while leaving it unset gives eta = 0, which z-level
@@ -163,8 +166,9 @@ campaign order-of-operations and the setup pitfalls.
      numbered kept restarts + resubmit + concat) — that is a small run script,
      not a config key; see `docs/running.md` and `docs/io_and_time.md` §6.
 5. **Verify, don't assume — and never launch.** `load_config` and `kelp info`
-   are free (the mesh loads, `ncinput` opens, the time range prints — it does not
-   merge `ncinput_v`/`ncinput_w`). `kelp run` — a smoke run included — and
+   are free (the mesh loads, the data open as in a run — `ncinput_v`/`ncinput_w`
+   and the HEALPix `ncinput_scalars` included, HEALPix lists the store of each
+   variable — and the time range prints). `kelp run` — a smoke run included — and
    `sbatch` spend compute and need the user's explicit yes: PROPOSE the smoke
    run (`n_steps: 5`, `-v`; read the startup lines for the resolved dt, file
    step, time-averaging shift, diffusion composition, files used) in your
@@ -218,6 +222,9 @@ data:
   ncinput:    path/to/u.fesom.1958.nc     # pin files explicitly
   ncinput_v:  path/to/v.fesom.1958.nc
   # ncinput_w: path/to/w.fesom.1958.nc    # 3D only
+  # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
+  # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
+  # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars and beaching.dry_mask_var
   inicloud:   particles.dat                # lon lat [depth] [release_sec]
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)

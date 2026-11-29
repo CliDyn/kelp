@@ -60,7 +60,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     # tracking loop and its integrators
     from ..readers import (get_reader, _describe_record_times,
                            _open_run_dataset, _prepare_dataset,
-                           _time_option_kwargs)
+                           _scalar_names, _time_option_kwargs)
 
     config_path = Path(args.config).expanduser()
     if not config_path.exists():
@@ -143,6 +143,14 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(f"error: the dataset {config.data.ncinput!r} does not "
                   f"fit the mesh: {exc}", file=sys.stderr)
             return 1
+        if config.mesh.type == "healpix":
+            # the store of every variable the run reads, when v, w or the
+            # scalars come from separate stores; the wet mask from u alone
+            from ..readers.healpix import describe_stores
+            for line in describe_stores(ds, mesh, config.mode,
+                                        config.data.ncinput,
+                                        _scalar_names(config)):
+                print(line)
         if "time" in ds.dims:
             n_time = ds.sizes["time"]
             print(f"  Time range: {n_time} steps")
