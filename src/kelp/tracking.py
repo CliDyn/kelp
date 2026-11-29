@@ -859,6 +859,10 @@ def _shared_fields_tag(config) -> str:
                                     "velocity_float32", False),
         "diffusion": None,
     }
+    # healpix separate scalar stores: only when set, so a config without
+    # them keeps the tag it had before the key existed
+    if getattr(config.data, "ncinput_scalars", ""):
+        ident["data"]["ncinput_scalars"] = config.data.ncinput_scalars
     diff = getattr(config.numerics, "diffusion", None)
     if diff is not None and getattr(diff, "enabled", False):
         ident["diffusion"] = {
@@ -884,7 +888,7 @@ def _shared_fields_tag(config) -> str:
             ("mesh", getattr(config.mesh, "meshpath", None)),
             *((k, getattr(config.data, k, None))
               for k in ("ncinput", "ncinput_u", "ncinput_v", "ncinput_w",
-                        "ncinput_eta")))
+                        "ncinput_eta", "ncinput_scalars")))
         if v}
     ident["engine"] = _kelp_version()
     # The run GENERATION: stats cannot see an in-place rewrite of a nested

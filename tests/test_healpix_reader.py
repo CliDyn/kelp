@@ -346,13 +346,17 @@ class TestOpenDataset:
         with pytest.raises(ValueError, match="time"):
             HealpixReader.open_dataset(p, eta_path=str(pe))
 
-    def test_v_path_and_w_path_rejected(self, tmp_path):
-        # u/v/w always live in ONE healpix store (ng5 3-D layout)
+    def test_v_path_and_w_path_open_their_stores(self, tmp_path):
+        # v and w may come from their own stores (data.ncinput_v / _w):
+        # the path is opened, so a store that does not exist raises an
+        # error naming that path (tests/test_healpix_separate_stores.py
+        # has the joins and their checks)
+        import re
         p = _make_uv_store(tmp_path / "3D_vw.nc", with_eta=True)
-        with pytest.raises(ValueError, match="ncinput_v"):
-            HealpixReader.open_dataset(p, v_path="x.nc")
-        with pytest.raises(ValueError, match="ncinput_w"):
-            HealpixReader.open_dataset(p, w_path="w.nc")
+        for kw in ("v_path", "w_path"):
+            missing = str(tmp_path / f"absent_{kw}.nc")
+            with pytest.raises(OSError, match=re.escape(missing)):
+                HealpixReader.open_dataset(p, **{kw: missing})
 
     def test_kerchunk_path_detection(self):
         assert _is_kerchunk_path("a/b/store.parq")
