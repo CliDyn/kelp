@@ -639,3 +639,92 @@ def test_matches_reference_implementation(tmp_path, cli, key, sigma_px):
     assert (ref[expect] == 0.0).all()
     # 3) no other difference in finiteness
     assert not (np.isfinite(tool) & np.isnan(ref)).any()
+
+
+# ---------------------------------------------------------------------------
+# round trip: the tool's store runs in KELP (Task 6)
+# ---------------------------------------------------------------------------
+
+#: seeds (lon, lat, depth in m) of the round trip: open sea, above the
+#: shallowest bed of the synthetic store (60 m); the last one near the wet
+#: columns without zos
+_RT_SEEDS = [(-30.0, 0.0, 5.0), (-30.0, 0.0, 40.0), (-150.0, 30.0, 15.0),
+             (100.0, -40.0, 25.0), (10.0, 50.0, 8.0)]
+
+
+def test_written_store_runs_in_kelp(tmp_path, cli, capsys):
+    """The tool's w store, given to a 3-D run through ``data.ncinput_w``
+    (u, v and zos in the main store): the run tracks with w, the reader
+    returns the tool's w at the mesh nodes (positive up turned into the
+    tracker's positive down, NaN to 0), ``kelp info`` passes.  The store
+    has wet columns without zos (``ssh_gap``) among the mesh nodes; the
+    tool leaves them all NaN, so the reader's finite-prefix gate (cleared
+    first: it runs once per variable per process) passes."""
+    import json
+
+    import kelp.readers.healpix as hx
+    from kelp.cli.main import main
+    from kelp.core.config import MeshConfig, ModeConfig
+    from kelp.core.particles import ParticleStatus
+    from kelp.readers.healpix import HealpixReader
+    from kelp.tracking import run_tracking
+    from kelp.writers import load_trajectories
+    from tests.test_healpix_vertical_axes import _cfg as run_cfg
+    from tests.test_healpix_vertical_axes import _yaml as cfg_yaml
+
+    hx._WARNED.clear()
+    src = write_store(tmp_path / "src.zarr", nside=8, ssh_gap=True)
+    wst = tmp_path / "w.zarr"
+    rep = cli.run(_cfg(cli, src, wst))
+    assert rep.written == [0, 1, 2] and rep.skipped == []
+
+    # the configured run: mesh.meshpath = data.ncinput = the source store,
+    # data.ncinput_w = the tool's store, barycentric, rk2, two steps
+    cfg = run_cfg(tmp_path, src, "RT", levels=LEV_W, sample=(),
+                  seeds=_RT_SEEDS, ncinput_w=str(wst))
+    assert cfg.mesh.meshpath == cfg.data.ncinput == str(src)
+    run_tracking(cfg)
+    tr = load_trajectories(str(tmp_path / "traj_RT.nc"))
+    assert tr["status"].shape[0] == len(_RT_SEEDS)
+    assert (tr["status"] == int(ParticleStatus.ALIVE)).all()
+    vw = tr["vel_w"]
+    assert np.isfinite(vw).any() and (vw[np.isfinite(vw)] != 0.0).any()
+    assert (tr["z"][:, -1] != tr["z"][:, 0]).any()
+
+    # the reader's w = the tool's avg_wo at the mesh nodes, sign turned
+    mode = ModeConfig(Fdrift2D=False, Fdrift3D=True)
+    mesh = HealpixReader.load_mesh(
+        MeshConfig(type="healpix", meshpath=str(src), levels=LEV_W),
+        mode_cfg=mode)
+    ds = HealpixReader.open_dataset(str(src), w_path=str(wst),
+                                    mode_cfg=mode)
+    try:
+        assert json.loads(ds.attrs["healpix_variable_sources"]) == {
+            "avg_wo": str(wst)}
+        w = HealpixReader.read_velocities(ds, 1, mesh, mode).w
+    finally:
+        ds.close()
+    with xr.open_zarr(str(wst)) as o:
+        raw = np.asarray(o["avg_wo"].values)
+    nodes = mesh._healpix_data_idx
+    expect = -np.nan_to_num(raw[1][:, nodes])
+    assert w.shape == expect.shape == (K, nodes.size)
+    assert np.array_equal(w.astype(np.float32), expect)
+    # not vacuous: w nonzero on most nodes and different from record 0,
+    # and wet columns without zos (all NaN in the store, 0 in the read)
+    # are tracked nodes
+    assert (expect[0] != 0.0).mean() > 0.9
+    assert not np.array_equal(raw[0][:, nodes], raw[1][:, nodes],
+                              equal_nan=True)
+    wet0, _, surf = _ocean_columns(src, 1)
+    gap = np.isin(nodes, np.flatnonzero(wet0 & ~surf))
+    assert gap.sum() >= 3
+    assert np.isnan(raw[1][:, nodes[gap]]).all()
+    assert (w[:, gap] == 0.0).all()
+
+    # kelp info on the same config
+    path = cfg_yaml(tmp_path, cfg)
+    capsys.readouterr()
+    assert main(["info", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert f"    avg_wo: {wst}" in out, out
