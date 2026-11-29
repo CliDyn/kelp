@@ -1,0 +1,28 @@
+# Example config for utils/reconstruct_w_healpix.py: vertical velocity from
+# continuity on a HEALPix store (whole sphere, NEST order), written as
+# avg_wo (time, level_w, cell), positive up, for the KELP HEALPix reader's
+# data.ncinput_w. See docs/w_reconstruction.md for the method.
+#
+# Usage:
+#   python utils/reconstruct_w_healpix.py utils/reconstruct_w_healpix.example.yaml
+#
+# A re-run resumes: it computes the records of time_range not yet written.
+# Parallel jobs on disjoint time_range values are safe once the output exists.
+
+source:
+  path: path/to/store.zarr      # u, v and zos (unless v_path / eta_path); its time axis and cells are the output's
+  v_path: null                  # optional: v in its own store (same time axis and cells)
+  eta_path: null                # optional: zos in its own store (same time axis and cells)
+  levels: null                  # interface table (aux3d path or a list of K depths in m, 0 first); the store's level_interfaces_m wins
+  var_u: null                   # null = the HEALPix reader's aliases (avg_uoe, uo, uos, u)
+  var_v: null                   # null = avg_von, vo, vos, v
+  var_eta: null                 # null = avg_zos, zos, ssh, eta, sossheig
+
+output:
+  path: path/to/w.zarr          # created on the first run, resumed afterwards
+  var_w: avg_wo                 # name of w in the output (and of its flag filled_<var_w>)
+
+time_range: null                # [start, stop] record indices, stop excluded; null = every record
+filter_sigma_km: null           # null = no filter; ICON on the DestinE nside-1024 stores: 13 (docs/w_reconstruction.md §6)
+coastal_fill: true              # refill the coastal ring 1 at each interface from the open water
+bed_zero: true                  # w = 0 at each column's bed interface (false: the top-down value there)
