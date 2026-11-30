@@ -6,6 +6,8 @@ Pure functions on synthetic numbers; nothing here reads a file.  The time
 arithmetic is pinned bit for bit: every statistics time is computed with the
 integer part first, ``(t_g0 + (g * direction) * dt) + (frac * dt) * direction``.
 """
+import math
+
 import numpy as np
 import pytest
 
@@ -148,12 +150,32 @@ def test_calendar_month_windows():
     assert _key(w2, noleap.step_end(23)) == 200003
 
 
+def test_calendar_windows_from_year_one():
+    # standard and julian have no year zero (the year before 1 is -1); the
+    # month stepping must not ask for year 0 for its margin
+    for cal in ("standard", "julian", "proleptic_gregorian", "noleap"):
+        c = StatsClock(0.0, 3600.0, 1, "seconds since 0001-01-01 00:00:00", cal)
+        wm = resolve_windows(MONTHLY, c, 0, 23)
+        assert wm.keys.tolist() == [101], cal
+        assert wm.start.tolist() == [0.0] and wm.end.tolist() == [31 * DAY], cal
+        wd = resolve_windows(DAILY, c, 0, 23)
+        assert wd.keys.tolist() == [10101, 10102], cal
+    # backward across the start of year 1 on standard: December of the year -1
+    back = StatsClock(DAY, 3600.0, -1, "seconds since 0001-01-01 00:00:00", "standard")
+    wb = resolve_windows(MONTHLY, back, 0, 47)
+    assert wb.keys.size == 2 and wb.keys[-1] == 101
+    assert wb.start.tolist() == [-31 * DAY, 0.0] and wb.end.tolist() == [0.0, 31 * DAY]
+    assert _key(wb, back.step_end(30)) == int(wb.keys[0])
+
+
 def test_calendar_windows_need_a_calendar():
     clock = StatsClock(0.0, 3600.0, 1)
     for spec in (DAILY, MONTHLY):
         with pytest.raises(ValueError, match="calendar") as err:
             resolve_windows(spec, clock, 0, 10)
         assert "every: 1D | 1M" in str(err.value) and "calendar axis" in str(err.value)
+        with pytest.raises(ValueError, match="calendar axis"):
+            resolve_windows(spec, clock, 0, -1)           # an empty range too
     # an ISO origin of a fixed window needs one too
     with pytest.raises(ValueError, match="calendar axis"):
         resolve_windows(WindowSpec("ten", every_days=10.0, origin="2001-01-03T00:00:00"),
@@ -191,6 +213,20 @@ def test_fixed_windows():
     assert wi.start[0] == 2 * DAY and wi.keys.tolist() == [0, 1, 2]
     assert _key(wi, cal.step_end(0)) == 0
     assert _key(wi, cal.time(0, 0.0) + (7 * DAY - 7 * HOUR)) == 1
+    # one membership rule, k = floor((t - origin) / width), also where the
+    # nominal bound origin + k * width rounds onto a step end
+    fine = StatsClock(DAY, 60.0, 1)
+    width = 0.07 * 86400.0
+    t = fine.step_end(503)
+    assert t == 116640.0 and DAY + 5 * width == 116640.0
+    assert math.floor((t - DAY) / width) == 4
+    wf = resolve_windows(WindowSpec("w", every_days=0.07), fine, 0, 503)
+    assert wf.keys.tolist() == [0, 1, 2, 3, 4]
+    assert _key(wf, t) == 4
+    ends = fine.step_end(np.arange(504))
+    oracle = np.bincount(np.floor((ends - DAY) / width).astype(np.int64), minlength=5)
+    assert oracle.tolist() == [100, 101, 101, 101, 101]
+    assert steps_in_window([Coverage(0, 503)], fine, wf).tolist() == oracle.tolist()
 
 
 # ---------------------------------------------------------------------------
@@ -202,6 +238,10 @@ def test_age_bins_half_open():
     assert bins.n == 3 and bins.edges_days.tolist() == [0.0, 1.0, 2.0, 3.0]
     a = age_seconds(23, 1.0, 0, 3600.0)
     assert a == 86400.0
+    # whole steps first: (g - r) * dt + frac * dt; the fraction added to the
+    # step count first, ((g - r) + frac) * dt, gives 56400.0 (mutant M2i)
+    assert_bitwise(age_seconds(7, 0.6399999999999996, 2, 10000.0),
+                   np.float64(56399.99999999999), "age, integer part first")
     assert bins.index(a) == 1
     assert bins.index(86399.0) == 0
     assert bins.index(0.0) == 0
@@ -330,6 +370,13 @@ def test_steps_in_window_union():
     w24 = resolve_windows(DAILY, clock, 0, 23)
     assert steps_in_window([Coverage(0, 47, last_counted_g=23)], clock, w24).tolist() == [23, 1]
     assert steps_in_window([Coverage(0, 47)], clock, w48, from_g=24).tolist() == [0, 23, 1]
+    # sampling and the cutoff act on each coverage's own steps, then the
+    # rebase, then from_g (a filter after the rebase, mutant M2j: [0, 8, 0, 0])
+    back = StatsClock(0.0, 3600.0, -1, "seconds since 2001-02-01 00:00:00", "standard")
+    wb = resolve_windows(DAILY, back, 0, 71)
+    assert wb.keys.tolist() == [20010129, 20010130, 20010131, 20010201]
+    covs = [Coverage(0, 47, 3, 1, 42), Coverage(0, 47, 3, 0, last_counted_g=42, rebase=25)]
+    assert steps_in_window(covs, back, wb, from_g=32).tolist() == [7, 5, 0, 0]
     # an empty leg covers nothing
     assert steps_in_window([Coverage(10, 9)], clock, w48).tolist() == [0, 0, 0]
     assert steps_in_window([], clock, w48).tolist() == [0, 0, 0]

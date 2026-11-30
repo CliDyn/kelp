@@ -26,12 +26,19 @@ from __future__ import annotations
 
 import datetime as _dt
 import math
+import warnings
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from .config import AgeBinsSpec, CohortSpec, WindowSpec
+
+#: A float64 scalar for scalar inputs, an array for array inputs.
+FloatOrArray = Union[float, np.ndarray]
+#: A Python bool for a scalar input, a bool array for an array input.
+BoolOrArray = Union[bool, np.ndarray]
 
 __all__ = [
     "StatsClock", "Windows", "resolve_windows", "AgeBins", "age_seconds",
@@ -86,7 +93,7 @@ class StatsClock:
         if self.calendar is not None:
             object.__setattr__(self, "calendar", str(self.calendar))
 
-    def time(self, g, frac):
+    def time(self, g: ArrayLike, frac: ArrayLike) -> FloatOrArray:
         """Time of the fraction ``frac`` of step ``g``, integer part first.
 
         ``(t_g0 + (g * direction) * dt) + (frac * dt) * direction``.
@@ -107,7 +114,7 @@ class StatsClock:
         fr = np.asarray(frac, dtype=np.float64)
         return (self.t_g0 + (gi * self.direction) * self.dt) + (fr * self.dt) * self.direction
 
-    def step_end(self, g):
+    def step_end(self, g: ArrayLike) -> FloatOrArray:
         """End time of step ``g``: ``time(g, 1.0)`` (an array for an array ``g``)."""
         return self.time(g, 1.0)
 
@@ -153,9 +160,32 @@ class StatsClock:
 # Windows
 # ---------------------------------------------------------------------------
 
+_WINDOW_KINDS = ("calendar_day", "calendar_month", "fixed")
+
+
+def _fixed_key(t: ArrayLike, origin: float, every_days: float) -> np.ndarray:
+    """The key of a fixed window: ``floor((t - origin) / (every_days * 86400.0))``
+    (float64, NaN for a NaN ``t``).  The only membership rule of fixed windows."""
+    return np.floor((np.asarray(t, dtype=np.float64) - origin)
+                    / (every_days * _SECONDS_PER_DAY))
+
+
 @dataclass(frozen=True, eq=False)
 class Windows:
-    """Consecutive time windows ``[start, end)`` in increasing time order.
+    """Consecutive time windows in increasing time order.
+
+    Membership of an instant ``t``:
+
+    - calendar windows: ``start <= t < end``, where the bounds are the exact
+      calendar midnights or month starts on the clock axis;
+    - fixed windows: the key ``k = floor((t - origin) / (every_days *
+      86400.0))`` alone.  ``start = origin + k * (every_days * 86400.0)``
+      and ``end`` (the same with ``k + 1``) are the nominal bounds, kept for
+      display and for comparing time ranges; they never decide membership.
+      When the width or the origin is not a whole number of seconds, a
+      nominal bound can round onto an instant that the key formula puts in
+      the previous window (``every_days: 0.07``, origin 86400 s: the instant
+      116640.0 s equals the rounded start of key 5 but has key 4).
 
     Attributes
     ----------
@@ -165,13 +195,13 @@ class Windows:
         ``"calendar_day"`` (keys ``YYYYMMDD``), ``"calendar_month"``
         (``YYYYMM``) or ``"fixed"`` (the integer index ``k`` from the origin).
     keys : numpy.ndarray
-        int64 ``(W,)``.
+        int64 ``(W,)``, increasing.
     start, end : numpy.ndarray
         float64 ``(W,)``, seconds on the clock axis.
     origin : float, optional
-        Fixed windows: the origin in seconds on the clock axis.
+        Fixed windows (required): the origin in seconds on the clock axis.
     every_days : float, optional
-        Fixed windows: the window length in days.
+        Fixed windows (required): the window length in days.
     """
     name: str
     kind: str
@@ -181,8 +211,18 @@ class Windows:
     origin: Optional[float] = None
     every_days: Optional[float] = None
 
-    def index(self, t) -> np.ndarray:
-        """Index of the window with ``start <= t < end``; -1 outside every window.
+    def __post_init__(self) -> None:
+        if self.kind not in _WINDOW_KINDS:
+            raise ValueError(f"Windows {self.name!r}: kind {self.kind!r}; "
+                             f"valid: {', '.join(_WINDOW_KINDS)}")
+        if self.kind == "fixed" and (self.origin is None or self.every_days is None):
+            raise ValueError(f"Windows {self.name!r}: fixed windows need origin and every_days")
+
+    def index(self, t: ArrayLike) -> np.ndarray:
+        """Index of the window that holds ``t``; -1 outside every window.
+
+        Calendar windows: ``start <= t < end``.  Fixed windows: the window
+        whose key is ``floor((t - origin) / (every_days * 86400.0))``.
 
         Parameters
         ----------
@@ -195,9 +235,16 @@ class Windows:
             int32, the shape of ``t`` (0-d for a scalar).
         """
         t = np.asarray(t, dtype=np.float64)
-        n = self.start.size
+        n = self.keys.size
         if n == 0:
             return np.full(t.shape, -1, dtype=np.int32)
+        if self.kind == "fixed":
+            kf = _fixed_key(t, self.origin, self.every_days)
+            finite = np.isfinite(kf)
+            k = np.where(finite, kf, 0.0).astype(np.int64)
+            pos = np.clip(np.searchsorted(self.keys, k), 0, n - 1)
+            ok = finite & (self.keys[pos] == k)
+            return np.where(ok, pos, -1).astype(np.int32)
         i = np.searchsorted(self.start, t, side="right") - 1
         ok = (i >= 0) & (t < self.end[np.clip(i, 0, n - 1)])
         return np.where(ok, i, -1).astype(np.int32)
@@ -244,25 +291,36 @@ def _calendar_windows(spec: WindowSpec, clock: StatsClock, a: float, b: float) -
     cal, units = clock.calendar, clock.units
 
     def period_start(d):
-        if monthly:
-            return cftime.datetime(d.year, d.month, 1, calendar=cal)
-        return cftime.datetime(d.year, d.month, d.day, calendar=cal)
+        day = 1 if monthly else d.day
+        return cftime.datetime(d.year, d.month, day, calendar=cal,
+                               has_year_zero=d.has_year_zero)
 
     def shift(d, n):
-        if monthly:
-            m = d.month - 1 + n
-            return cftime.datetime(d.year + m // 12, m % 12 + 1, 1, calendar=cal)
-        return d + _dt.timedelta(days=n)
+        if not monthly:
+            return d + _dt.timedelta(days=n)
+        # month arithmetic on the astronomical year (with a year 0); a
+        # calendar without year 0 (standard, julian) numbers the year
+        # before 1 as -1
+        hyz = d.has_year_zero
+        year = d.year if (hyz or d.year > 0) else d.year + 1
+        m = d.month - 1 + n
+        year += m // 12
+        if not hyz and year <= 0:
+            year -= 1
+        return cftime.datetime(year, m % 12 + 1, 1, calendar=cal, has_year_zero=hyz)
 
-    da = cftime.num2date(a, units, calendar=cal, only_use_cftime_datetimes=True)
-    db = cftime.num2date(b, units, calendar=cal, only_use_cftime_datetimes=True)
-    # one period of margin on each side: the conversion to dates rounds to
-    # microseconds, the boundaries below are compared in seconds
-    first, last = shift(period_start(da), -1), shift(period_start(db), 2)
-    dates: List[Any] = [first]
-    while dates[-1] < last:
-        dates.append(shift(dates[-1], 1))
-    bounds = np.asarray(cftime.date2num(dates, units, calendar=cal), dtype=np.float64)
+    with warnings.catch_warnings():
+        # the margin dates may lie before year 1, which CF does not cover
+        warnings.simplefilter("ignore", cftime.CFWarning)
+        da = cftime.num2date(a, units, calendar=cal, only_use_cftime_datetimes=True)
+        db = cftime.num2date(b, units, calendar=cal, only_use_cftime_datetimes=True)
+        # one period of margin on each side: the conversion to dates rounds to
+        # microseconds, the boundaries below are compared in seconds
+        first, last = shift(period_start(da), -1), shift(period_start(db), 2)
+        dates: List[Any] = [first]
+        while dates[-1] < last:
+            dates.append(shift(dates[-1], 1))
+        bounds = np.asarray(cftime.date2num(dates, units, calendar=cal), dtype=np.float64)
     if monthly:
         keys = np.array([d.year * 100 + d.month for d in dates[:-1]], dtype=np.int64)
     else:
@@ -281,9 +339,12 @@ def resolve_windows(spec: WindowSpec, clock: StatsClock, g_first: int, g_last: i
 
     ``every: 1D | 1M`` are the calendar days and months of the clock's
     ``units`` / ``calendar`` (keys ``YYYYMMDD`` / ``YYYYMM``), refused without
-    a calendar axis.  ``every_days: N`` gives ``k = floor((t - origin) /
-    (N * 86400.0))``, ``start = origin + k * (N * 86400.0)``; ``origin`` is
-    the ISO date of ``spec`` on the calendar axis, else ``clock.t_g0``.
+    a calendar axis (also for an empty range).  ``every_days: N``: the keys
+    ``floor((t - origin) / (N * 86400.0))`` of the range's two ends and every
+    key between them (the membership rule of :class:`Windows`), with the
+    nominal bounds ``origin + k * (N * 86400.0)``; ``origin`` is the ISO date
+    of ``spec`` on the calendar axis, else ``clock.t_g0``.  An empty range
+    (``g_last < g_first``) gives no window.
 
     Raises
     ------
@@ -291,33 +352,29 @@ def resolve_windows(spec: WindowSpec, clock: StatsClock, g_first: int, g_last: i
         A calendar window or an ISO origin on a clock without a calendar axis.
     """
     path = f"statistics.windows.{spec.name}"
+    calendar = spec.every is not None
+    if calendar and not clock.has_calendar:
+        raise ValueError(
+            f"{path}: every: 1D | 1M needs a calendar axis; this run's time axis has "
+            "no calendar epoch (no 'seconds since' units and calendar); "
+            "valid: every_days: N")
+    origin = None if calendar else _origin_seconds(spec.origin, clock, f"{path}.origin")
+    every_days = None if calendar else float(spec.every_days)
     if g_last < g_first:
-        empty_i = np.zeros(0, dtype=np.int64)
-        empty_f = np.zeros(0, dtype=np.float64)
-        kind = ("fixed" if spec.every is None
+        kind = ("fixed" if not calendar
                 else "calendar_month" if spec.every == "1M" else "calendar_day")
-        origin = (_origin_seconds(spec.origin, clock, f"{path}.origin")
-                  if spec.every is None else None)
-        return Windows(spec.name, kind, empty_i, empty_f, empty_f.copy(), origin,
-                       spec.every_days)
+        return Windows(spec.name, kind, np.zeros(0, dtype=np.int64),
+                       np.zeros(0, dtype=np.float64), np.zeros(0, dtype=np.float64),
+                       origin, every_days)
     a, b = _steps_range(clock, g_first, g_last)
-    if spec.every is not None:
-        if not clock.has_calendar:
-            raise ValueError(
-                f"{path}: every: 1D | 1M needs a calendar axis; this run's time axis has "
-                "no calendar epoch (no 'seconds since' units and calendar); "
-                "valid: every_days: N")
+    if calendar:
         return _calendar_windows(spec, clock, a, b)
-    origin = _origin_seconds(spec.origin, clock, f"{path}.origin")
-    width = float(spec.every_days) * _SECONDS_PER_DAY
-    k_lo = math.floor((a - origin) / width)
-    k_hi = math.floor((b - origin) / width)
-    ks = np.arange(k_lo - 1, k_hi + 2, dtype=np.int64)
-    start = origin + ks * width
-    end = origin + (ks + 1) * width
-    keep = (start <= b) & (end > a)
-    return Windows(spec.name, "fixed", ks[keep], start[keep], end[keep], origin,
-                   float(spec.every_days))
+    k_lo = int(_fixed_key(a, origin, every_days))
+    k_hi = int(_fixed_key(b, origin, every_days))
+    ks = np.arange(k_lo, k_hi + 1, dtype=np.int64)
+    width = every_days * _SECONDS_PER_DAY
+    return Windows(spec.name, "fixed", ks, origin + ks * width, origin + (ks + 1) * width,
+                   origin, every_days)
 
 
 # ---------------------------------------------------------------------------
@@ -353,7 +410,7 @@ class AgeBins:
         """float64 ``(n + 1,)``: the bin edges in days."""
         return self.every_days * np.arange(self.n + 1, dtype=np.float64)
 
-    def index(self, age_s) -> np.ndarray:
+    def index(self, age_s: ArrayLike) -> np.ndarray:
         """``floor(age_s / (every_days * 86400.0))``; -1 when negative or ``>= n``.
 
         Returns
@@ -366,7 +423,8 @@ class AgeBins:
         return np.where(ok, k, -1.0).astype(np.int32)
 
 
-def age_seconds(g, frac, release_step, dt: float) -> np.ndarray:
+def age_seconds(g: ArrayLike, frac: ArrayLike, release_step: ArrayLike,
+                dt: float) -> FloatOrArray:
     """Age at the fraction ``frac`` of step ``g`` of a particle released at
     step ``release_step``: ``(g - r) * dt + frac * dt`` (whole steps first;
     ``frac = 1.0`` at a step end).
@@ -421,7 +479,7 @@ def sample_phase(clock: StatsClock, every_steps: int, origin: float) -> int:
     return k % n
 
 
-def sampled(g, every_steps: int, phase: int, direction: int):
+def sampled(g: ArrayLike, every_steps: int, phase: int, direction: int) -> BoolOrArray:
     """Whether step ``g`` is sampled: always for ``every_steps == 1``, else
     when ``(phase + direction * (g + 1)) % every_steps == 0`` (its step end
     lies on the sampling grid, in either run direction).
@@ -441,7 +499,8 @@ def sampled(g, every_steps: int, phase: int, direction: int):
 # Cohorts
 # ---------------------------------------------------------------------------
 
-def cohort_table(release_step, release_z, release_label, spec: CohortSpec,
+def cohort_table(release_step: Optional[ArrayLike], release_z: Optional[ArrayLike],
+                 release_label: Optional[ArrayLike], spec: CohortSpec,
                  clock: StatsClock) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
     """The cohort of every particle and the table of cohorts by value.
 
