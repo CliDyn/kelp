@@ -135,14 +135,23 @@ def test_decimal_edges_and_neighbours():
     assert np.array_equal(above, np.where(k < nlon, k, -1))
     # one float below edge k: column k - 1
     assert np.array_equal(below[1:], k[1:] - 1)
-    # k = 0: (start - 1 ulp) + 360 rounds to start + 360, the second whole shift
-    # brings it back to start, so it lands in column 0 -- deterministically
-    assert below[0] == 0
+    # the seam keeps its side: (start - 1 ulp) + 360 rounds onto start + 360, yet
+    # the point lies west of start -- outside a regional axis ...
+    assert g.cell_of(_arr(np.nextafter(-85.0, -np.inf)), lat1)[0] == -1
+    # ... and in the LAST column of a full-turn axis
+    full = _ll((10.0, 370.0, 1.0), (0.0, 1.0, 1.0))
+    assert full.cell_of(_arr(np.nextafter(10.0, -np.inf)), _arr(0.5))[0] == 359
     # the same literals in the 0..360 branch
     for lit, k in ((275.025, 1), (275.05, 2), (275.1, 4)):
         exp = np.searchsorted(e, lit - 360.0, side="right") - 1
         assert exp in (k, k - 1)
         assert g.cell_of(_arr(lit), lat1)[0] == exp
+
+
+def test_lonlat_grid_cell_count_refused():
+    # 72000 x 36000 = 2,592,000,000 cells: more than an int32 cell index holds
+    with pytest.raises(ValueError, match=r"fine.*2592000000.*int32"):
+        _ll((-180.0, 180.0, 0.005), (-90.0, 90.0, 0.005), name="fine")
 
 
 def test_irregular_grid_refused(tmp_path):
@@ -409,6 +418,33 @@ def test_labels_file_on_healpix(tmp_path):
         G.labels_shape(LabelsSpec("s", "hn", file=str(p2), var="lab"), gn)
 
 
+def test_healpix_labels_file_pixel_ids_must_be_nest(tmp_path):
+    nside = 2
+    npix = 12 * nside * nside
+    gn = G.build_grid(GridSpec("hn", "healpix", nside=nside))
+    nest = np.arange(npix, dtype=np.int64)
+    lab = (nest % 7).astype(np.int32)
+    # explicit pixel ids 0 .. 12 nside**2 - 1 in ascending NEST order: accepted
+    p = tmp_path / "nest.nc"
+    xr.Dataset({"lab": (("cell",), lab)}, coords={"cell": nest}).to_netcdf(p)
+    assert np.array_equal(G.load_labels(LabelsSpec("n", "hn", file=str(p), var="lab"), gn).data[0], lab)
+    # the same labels in RING order (rings north to south, each from longitude 0
+    # eastward), with each position's NEST id as the cell coordinate: refused
+    lon_c, lat_c = G.pix2ang_nest(nside, nest)
+    ring_to_nest = np.lexsort((lon_c, -lat_c))
+    assert not np.array_equal(ring_to_nest, nest)
+    p2 = tmp_path / "ring.nc"
+    xr.Dataset({"lab": (("cell",), lab[ring_to_nest])},
+               coords={"cell": ring_to_nest}).to_netcdf(p2)
+    spec = LabelsSpec("r", "hn", file=str(p2), var="lab")
+    with pytest.raises(ValueError, match=r"\(48,\).*NEST.*RING"):
+        G.load_labels(spec, gn)
+    # with a box the ids are checked before the subset
+    gb = G.build_grid(GridSpec("hb", "healpix", nside=nside, box=(-90.0, 90.0, -60.0, 60.0)))
+    with pytest.raises(ValueError, match="NEST"):
+        G.load_labels(LabelsSpec("r", "hb", file=str(p2), var="lab"), gb)
+
+
 def test_label_layer_required_for_layered_labels():
     assert G.label_layer(1, None, "x.layer") == 0
     assert G.label_layer(3, 2, "x.layer") == 2
@@ -431,6 +467,15 @@ def test_boxes_rasterised_by_centre():
     # the same rule on points: west / south edge inside, east / north edge outside
     box = [(1.5, 3.5, 0.0, 2.0)]
     assert G.boxes_label(_arr(1.5, 3.5, 2.0, 2.0), _arr(1.0, 1.0, 0.0, 2.0), box).tolist() == [0, -1, 0, -1]
+
+
+def test_full_turn_box_covers_every_longitude():
+    # (lon - 10) % 360 rounds up to 360 for the float just below 10; a box of
+    # width exactly 360 still holds it.  Latitude stays half-open.
+    full = [(10.0, 370.0, -10.0, 10.0)]
+    lon = _arr(np.nextafter(10.0, -np.inf), 10.0, 370.0)
+    assert G.boxes_label(lon, np.zeros(3), full).tolist() == [0, 0, 0]
+    assert G.boxes_label(_arr(123.4, 123.4, np.nan), _arr(-10.0, 10.0, 0.0), full).tolist() == [0, -1, -1]
 
 
 def _polygon_file(path, features):

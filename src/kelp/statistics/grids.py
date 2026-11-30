@@ -10,7 +10,10 @@ multiples of 360 into ``[start, start + 360)``.  A point equal to an edge
 belongs to the cell that starts there; a point one float below it to the cell
 before.  ``lon`` and ``lon + 360`` are different floats, so for a point within
 a few ulps of an edge the two may fall on different sides -- each one always on
-the same side.  A grid from a file takes the file's 1-D ``lon`` / ``lat``
+the same side.  The seam keeps its side: a point just west of ``start`` whose
+shift rounds onto ``start + 360`` is outside a regional axis and in the last
+column of a full-turn axis, never in column 0.  A grid with more cells than an
+int32 index holds is refused.  A grid from a file takes the file's 1-D ``lon`` / ``lat``
 coordinates as the cell CENTRES (regular to 1e-9 relative); its edges are
 ``(c[0] - step / 2) + k * step``.  A file bound to a grid (labels) must hold the
 centres of the grid's edge array.
@@ -82,7 +85,7 @@ def _readonly(a: np.ndarray) -> np.ndarray:
 
 
 def _head(a: np.ndarray, n: int = 3) -> str:
-    vals = ", ".join(repr(float(v)) for v in np.ravel(a)[:n])
+    vals = ", ".join(repr(v) for v in np.ravel(a)[:n].tolist())
     return f"{tuple(np.shape(a))} [{vals}{', ...' if np.size(a) > n else ''}]"
 
 
@@ -91,7 +94,7 @@ def _head(a: np.ndarray, n: int = 3) -> str:
 # ---------------------------------------------------------------------------
 
 @njit(cache=True)
-def wrap180(x):
+def wrap180(x: Union[float, np.ndarray]) -> Union[float, np.ndarray]:
     """Longitude difference wrapped into ``(-180, 180]``.
 
     ``x - 360 * ceil((x - 180) / 360)``; scalars or arrays, callable from
@@ -105,7 +108,7 @@ def wrap180(x):
 # ---------------------------------------------------------------------------
 
 @njit(parallel=True, cache=True)
-def ang2pix_nest(nside, lon, lat):
+def ang2pix_nest(nside: int, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
     """NEST pixel ids of positions.
 
     Parameters
@@ -124,8 +127,9 @@ def ang2pix_nest(nside, lon, lat):
     -----
     ``T_Healpix_Base::loc2pix`` (NEST) of ``healpix_base.cc`` with the inputs
     of healpy's ``ang2pix(..., lonlat=True)``: ``theta = pi/2 - lat*(pi/180)``,
-    ``phi = lon*(pi/180)``, ``z = cos(theta)``, ``tt = fmodulo(phi, twopi) *
-    inv_halfpi`` (the reduction of the library healpy bundles), and
+    ``phi = lon*(pi/180)`` normalised as healpy's wrapper does
+    (``pointing::normalize``, ``phi = fmodulo(phi, twopi)``), then loc2pix's
+    own ``tt = fmodulo(phi*inv_halfpi, 4)``, ``z = cos(theta)``, and
     ``sin(theta)`` near the poles (``theta < 0.01`` or ``theta > 3.14159 -
     0.01``) as in ``T_Healpix_Base::ang2pix``.  The same expressions in the
     same order give healpy's pixel even for a point on a pixel boundary.
@@ -146,13 +150,22 @@ def ang2pix_nest(nside, lon, lat):
         phi = lo * _DEG2RAD
         z = math.cos(theta)
         za = abs(z)
-        if phi >= 0.0:                               # fmodulo(phi, twopi)
+        # Two reductions, kept apart.  (1) healpy's wrapper normalises the
+        # pointing before it calls ang2pix (pointing::normalize: theta =
+        # fmodulo(theta, twopi), the identity for 0 <= theta <= pi, and
+        # phi = fmodulo(phi, twopi)).  (2) loc2pix then reduces on its own,
+        # tt = fmodulo(phi * inv_halfpi, 4).  (2) alone is not healpy's result
+        # for longitudes outside [0, 360); after (1) it is the identity
+        # (r * inv_halfpi <= 3.9999999999999996 for r < twopi), kept as written.
+        if phi >= 0.0:                               # (1) fmodulo(phi, twopi)
             r = phi if phi < _TWOPI else np.fmod(phi, _TWOPI)
         else:
             r = np.fmod(phi, _TWOPI) + _TWOPI
             if r == _TWOPI:
                 r = 0.0
-        tt = r * _INV_HALFPI                         # in [0, 4)
+        tt = r * _INV_HALFPI                         # (2) fmodulo(r * inv_halfpi, 4)
+        if tt >= 4.0:
+            tt = np.fmod(tt, 4.0)
         if za <= 2.0 / 3.0:                          # equatorial region
             t1 = nside * (0.5 + tt)
             t2 = nside * (z * 0.75)
@@ -203,7 +216,7 @@ def ang2pix_nest(nside, lon, lat):
 
 
 @njit(parallel=True, cache=True)
-def pix2ang_nest(nside, pix):
+def pix2ang_nest(nside: int, pix: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """Centres of NEST pixels.
 
     Parameters
@@ -292,10 +305,16 @@ def pix2ang_nest(nside, pix):
 # ---------------------------------------------------------------------------
 
 def _in_box(lon: np.ndarray, lat: np.ndarray, box: Sequence[float]) -> np.ndarray:
-    """``((lon - lon0) % 360) < ((lon1 - lon0) % 360 or 360)`` and ``lat0 <= lat < lat1``."""
+    """``((lon - lon0) % 360) < ((lon1 - lon0) % 360)`` and ``lat0 <= lat < lat1``; a box
+    of width exactly 360 holds every finite longitude."""
     lon0, lon1, lat0, lat1 = (float(v) for v in box)
-    width = (lon1 - lon0) % 360.0 or 360.0
-    return (np.mod(lon - lon0, 360.0) < width) & (lat >= lat0) & (lat < lat1)
+    width = (lon1 - lon0) % 360.0
+    lat_ok = (lat >= lat0) & (lat < lat1)
+    if width == 0.0:
+        # a full turn (lon1 = lon0 + 360) holds every finite longitude; the
+        # remainder can round up to 360 just west of lon0, so it is not used
+        return np.isfinite(lon) & lat_ok
+    return (np.mod(lon - lon0, 360.0) < width) & lat_ok
 
 
 def boxes_label(lon, lat, boxes: Sequence[Tuple[float, float, float, float]]) -> np.ndarray:
@@ -381,6 +400,12 @@ class LonLatGrid:
         self.nlon = self.lon_edges.size - 1
         self.nlat = self.lat_edges.size - 1
         self.n_cells = self.nlon * self.nlat
+        if self.n_cells > _INT32_MAX:
+            raise ValueError(f"statistics.grids.{name}: {self.nlon} x {self.nlat} = {self.n_cells} "
+                             f"cells, more than an int32 cell index holds; valid: at most "
+                             f"{_INT32_MAX} cells")
+        span = float(self.lon_edges[-1] - self.lon_edges[0])
+        self._full_turn = abs(span - 360.0) <= REL_TOL * 360.0
 
     def lon_centres(self) -> np.ndarray:
         """Centres of the longitude cells, ``(nlon,)``."""
@@ -402,6 +427,16 @@ class LonLatGrid:
         -------
         ndarray of int32
             ``j * nlon + i``, ``-1`` outside the grid (half-open cells).
+
+        Notes
+        -----
+        ``k = floor((lon - start) / 360)`` is never below the exact floor
+        (rounding is monotonic and ``360 * k`` is exact), so the exact shifted
+        value lies in ``[start, start + 360)``.  A computed ``lon_s >= start +
+        360`` is therefore always a point just WEST of the seam whose shift
+        rounded onto it, and it keeps that side: past the last edge (outside)
+        on a regional axis, in the last column on a full-turn axis.  It is
+        never shifted back to ``start``.
         """
         lon = np.asarray(lon, dtype=np.float64)
         lat = np.asarray(lat, dtype=np.float64)
@@ -410,8 +445,9 @@ class LonLatGrid:
             k = np.floor((lon - e0) / 360.0)
             lon_s = lon - 360.0 * k
             lon_s = np.where(lon_s < e0, lon_s + 360.0, lon_s)
-            lon_s = np.where(lon_s >= e0 + 360.0, lon_s - 360.0, lon_s)
         i = np.searchsorted(self.lon_edges, lon_s, side="right") - 1
+        if self._full_turn:     # [last edge, start + 360]: the last column
+            i = np.where((i >= self.nlon) & (lon_s >= e0), self.nlon - 1, i)
         j = np.searchsorted(self.lat_edges, lat, side="right") - 1
         ok = (i >= 0) & (i < self.nlon) & (j >= 0) & (j < self.nlat)
         return np.where(ok, j * self.nlon + i, -1).astype(np.int32)
@@ -701,6 +737,22 @@ def labels_shape(spec: LabelsSpec, grid: Grid) -> Tuple[int, int]:
     return n_layers, grid.n_cells
 
 
+def _check_nest_ids(ids: np.ndarray, npix: int, path: str, cname: str) -> None:
+    """Pixel ids a file supplies must be the full ascending NEST sequence; the file
+    is never reordered."""
+    expected = np.arange(npix, dtype=np.int64)
+    if ids.shape == expected.shape and np.array_equal(ids, expected):
+        return
+    where = ""
+    if ids.shape == expected.shape:
+        first = int(np.flatnonzero(ids != expected)[0])
+        where = f"; first difference at position {first}: {ids[first].item()!r} instead of {first}"
+    raise ValueError(f"{path}: the file's {cname} coordinate {_head(ids)} is not the ascending "
+                     f"NEST pixel sequence {_head(expected)}{where}; valid: pixel ids 0 ... "
+                     f"{npix - 1} in ascending NEST order (RING order, healpy's default, is not "
+                     f"accepted; the file is not reordered)")
+
+
 def _labels_from_file(spec: LabelsSpec, grid: Grid) -> Labels:
     import xarray as xr
 
@@ -709,6 +761,11 @@ def _labels_from_file(spec: LabelsSpec, grid: Grid) -> Labels:
         da, n_layers = _label_variable(ds, spec, grid)
         if not np.issubdtype(da.dtype, np.integer):
             raise ValueError(f"{path}: {spec.var!r} has dtype {da.dtype}; valid: an integer dtype")
+        if grid.kind == "healpix":
+            for cname in ("cell", "pixel"):
+                if cname in ds.variables and tuple(ds[cname].dims) == ("cell",):
+                    _check_nest_ids(np.asarray(ds[cname].values), 12 * grid.nside ** 2,
+                                    path, cname)
         if "layer" not in da.dims:
             da = da.expand_dims("layer")
         data = np.empty((n_layers, grid.n_cells), dtype=np.int32)
