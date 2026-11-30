@@ -8,9 +8,12 @@ import math
 import numbers
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 import yaml
+
+if TYPE_CHECKING:  # the section's parser is imported only when a config has one
+    from ..statistics.config import StatisticsConfig
 
 
 @dataclass
@@ -806,6 +809,9 @@ class AppConfig:
     mesh: MeshConfig = field(default_factory=MeshConfig)
     data: DataConfig = field(default_factory=DataConfig)
     time: TimeConfig = field(default_factory=TimeConfig)
+    # the optional ``statistics:`` section (strictly validated by
+    # ``kelp.statistics.config.parse_statistics``); None = no in-run statistics
+    statistics: Optional[StatisticsConfig] = None
 
     def __post_init__(self):
         # the exact C-grid scheme needs its own interpolator: ``mesh.nemo_grid:
@@ -916,12 +922,17 @@ def load_config(path: str) -> AppConfig:
         raise ValueError(
             "mesh.nemo_grid: cgrid uses numerics.uv_interp: nemo_cgrid (set "
             f"automatically); got {named!r}")
+    statistics = None
+    if "statistics" in data:  # strict parser, imported only when the section is there
+        from ..statistics.config import parse_statistics
+        statistics = parse_statistics(data["statistics"], config_path.parent)
     cfg = AppConfig(
         mode=_build_section(ModeConfig, data, "mode"),
         numerics=_build_section(NumericsConfig, data, "numerics"),
         mesh=_build_section(MeshConfig, data, "mesh"),
         data=_build_section(DataConfig, data, "data"),
         time=_build_section(TimeConfig, data, "time"),
+        statistics=statistics,
     )
     _resolve_paths(cfg, config_path.parent)
     return cfg

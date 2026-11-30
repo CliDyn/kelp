@@ -1,0 +1,1023 @@
+"""The ``statistics:`` section of a run configuration: strict parser and destinations.
+
+Validation is strict, unlike the lenient ``core.config._build_section``: an
+ignored statistics key yields a wrong number, not a crash.  Unknown keys,
+types, names and references are refused with a ``ValueError`` whose text
+starts with the dotted path of the key (``statistics.items[2].by``) and ends
+with the valid list (``valid: ...``).
+
+The module is import-light (no numba, no xarray, no tracking): ``kelp info``
+imports it.  Nothing here opens a data file; paths are only resolved, like
+the other config paths (``~`` expanded, relative to the config directory).
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import math
+import numbers
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Mapping, NoReturn, Optional, Sequence, Tuple
+
+#: Version of the statistics store layout (root attribute ``kelp_statistics_format``).
+STATISTICS_FORMAT = 1
+
+#: ``by:`` vocabulary per item type.  ``group`` is known and refused in this version.
+BY_KEYS: Dict[str, Tuple[str, ...]] = {
+    "counts":            ("cell", "label", "depth", "window", "cohort", "age", "group"),
+    "failures":          ("cell", "label", "depth", "window", "cohort", "age", "group"),
+    "crossings":         ("line", "line_segment", "direction", "depth", "window", "cohort", "age", "group"),
+    "horizon_crossings": ("label", "direction", "window", "cohort", "age", "group"),
+}
+
+ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
+COHORT_KEYS: Tuple[str, ...] = ("release_time", "release_depth", "release_label")
+COUNT_STATUSES: Tuple[str, ...] = ("alive", "alive_and_beached")
+WINDOW_EVERY: Tuple[str, ...] = ("1D", "1M")
+
+_TOP_KEYS = ("output_path", "max_memory_gb", "job", "trajectories", "grids", "labels",
+             "depth_bins", "age_bins", "headroom", "windows", "cohorts", "items")
+_PHASE2_TOP = ("fields", "variables", "groups")
+_PHASE2_TYPES = ("field_events", "regions", "sums", "age_moments")
+_PHASE2_BY = ("group",)
+_NOT_AVAILABLE = "not available in this version"
+
+_COMMON_ITEM_KEYS = ("name", "type", "by")
+_ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
+    "counts": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "age_bins",
+                                   "status", "every_steps", "every_steps_origin",
+                                   "min_follow_up_days"),
+    "failures": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "age_bins"),
+    "crossings": _COMMON_ITEM_KEYS + ("depth_bins", "window", "age_bins", "lines",
+                                      "max_piece_km", "per_particle", "log"),
+    "horizon_crossings": _COMMON_ITEM_KEYS + ("window", "age_bins", "depth", "area"),
+}
+
+_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
+_NAME_VALID = "a name of letters, digits and single underscores that starts with a letter"
+_ISO_RE = re.compile(
+    r"(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?\Z")
+_ISO_VALID = "an ISO date YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS], without a time zone"
+_BOX_VALID = ("[lon0, lon1, lat0, lat1] in degrees with lon0 < lon1 <= lon0 + 360 "
+              "and -90 <= lat0 < lat1 <= 90")
+_EDGES_VALID = "a list of at least two finite numbers, strictly increasing"
+_ZARR_VALID = "a path ending in .zarr"
+
+
+# ---------------------------------------------------------------------------
+# The parsed section
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class GridSpec:
+    """A named grid: ``kind`` ``"healpix"`` (``nside``, optional ``box``) or
+    ``"lonlat"`` (``lon`` / ``lat`` = ``(start, stop, step)`` cell edges, or ``file``)."""
+    name: str
+    kind: str
+    nside: Optional[int] = None
+    box: Optional[Tuple[float, float, float, float]] = None   # (lon0, lon1, lat0, lat1)
+    lon: Optional[Tuple[float, float, float]] = None          # (start, stop, step)
+    lat: Optional[Tuple[float, float, float]] = None
+    file: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class LabelsSpec:
+    """Integer labels bound to a named grid: from a ``file`` (``var``), from
+    ``boxes`` (ordered ``(name, (lon0, lon1, lat0, lat1))``; the first listed box
+    wins) or from ``polygons`` (a GeoJSON path)."""
+    name: str
+    grid: str
+    file: Optional[str] = None
+    var: Optional[str] = None
+    boxes: Optional[Tuple[Tuple[str, Tuple[float, float, float, float]], ...]] = None
+    polygons: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class WindowSpec:
+    """A time window family: ``every`` ``"1D"`` / ``"1M"`` (calendar), or
+    ``every_days`` from ``origin`` (normalised ISO date; ``None`` = the run's
+    first step start)."""
+    name: str
+    every: Optional[str] = None
+    every_days: Optional[float] = None
+    origin: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class AgeBinsSpec:
+    """Age bins of ``every_days`` up to ``max_days`` (a whole multiple)."""
+    name: str
+    every_days: float
+    max_days: float
+
+
+@dataclass(frozen=True)
+class ReleaseTimeSpec:
+    """``cohorts.release_time``: bins of ``bins_days`` from ``origin`` (ISO, optional)."""
+    bins_days: float
+    origin: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ReleaseDepthSpec:
+    """``cohorts.release_depth``: bin edges in metres, positive down."""
+    edges_m: Tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class ReleaseLabelSpec:
+    """``cohorts.release_label``: the label of the release position on ``labels``
+    (``layer`` required when the labels have more than one layer)."""
+    labels: str
+    layer: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class CohortSpec:
+    """``statistics.cohorts``: ``by`` in the listed order and the optional
+    definitions of its keys (``None`` = the plain key: the release step, each
+    distinct release depth)."""
+    by: Tuple[str, ...]
+    release_time: Optional[ReleaseTimeSpec] = None
+    release_depth: Optional[ReleaseDepthSpec] = None
+    release_label: Optional[ReleaseLabelSpec] = None
+
+
+@dataclass(frozen=True)
+class ItemSpec:
+    """One statistics item.  ``grid`` ... ``age_bins`` name definitions of the
+    section; ``options`` holds the type's own keys with their defaults filled in."""
+    name: str
+    type: str
+    by: Tuple[str, ...] = ()
+    grid: Optional[str] = None
+    labels: Optional[str] = None
+    depth_bins: Optional[str] = None
+    window: Optional[str] = None
+    age_bins: Optional[str] = None
+    options: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class TrajectorySelection:
+    """Which trajectories the run writes: ``all``, ``none`` or ``every_nth`` (``n``)."""
+    kind: str = "all"
+    n: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class StatisticsConfig:
+    """The parsed ``statistics:`` section (see :func:`parse_statistics`)."""
+    output_path: Optional[str] = None
+    max_memory_gb: float = 8.0
+    job: int = 0
+    trajectories: TrajectorySelection = field(default_factory=TrajectorySelection)
+    grids: Dict[str, GridSpec] = field(default_factory=dict)
+    labels: Dict[str, LabelsSpec] = field(default_factory=dict)
+    depth_bins: Dict[str, Tuple[float, ...]] = field(default_factory=dict)
+    age_bins: Dict[str, AgeBinsSpec] = field(default_factory=dict)
+    headroom: Optional[Dict[str, int]] = None          # {"particles": P, "steps": S}
+    windows: Dict[str, WindowSpec] = field(default_factory=dict)
+    cohorts: Optional[CohortSpec] = None
+    items: Tuple[ItemSpec, ...] = ()
+
+    def _canonical(self) -> Dict[str, Any]:
+        trajectories: Any = self.trajectories.kind
+        if self.trajectories.kind == "every_nth":
+            trajectories = {"every_nth": self.trajectories.n}
+        cohorts = None
+        if self.cohorts is not None:
+            c = self.cohorts
+            cohorts = {
+                "by": list(c.by),
+                "release_time": None if c.release_time is None else {
+                    "bins_days": c.release_time.bins_days, "origin": c.release_time.origin},
+                "release_depth": None if c.release_depth is None else {
+                    "edges_m": list(c.release_depth.edges_m)},
+                "release_label": None if c.release_label is None else {
+                    "labels": c.release_label.labels, "layer": c.release_label.layer},
+            }
+        return {
+            "output_path": self.output_path,
+            "max_memory_gb": self.max_memory_gb,
+            "job": self.job,
+            "trajectories": trajectories,
+            "grids": {n: _grid_canonical(g) for n, g in sorted(self.grids.items())},
+            "labels": {n: _labels_canonical(s) for n, s in sorted(self.labels.items())},
+            "depth_bins": {n: list(e) for n, e in sorted(self.depth_bins.items())},
+            "age_bins": {n: {"every_days": a.every_days, "max_days": a.max_days}
+                         for n, a in sorted(self.age_bins.items())},
+            "headroom": None if self.headroom is None else dict(self.headroom),
+            "windows": {n: {"every": w.every, "every_days": w.every_days, "origin": w.origin}
+                        for n, w in sorted(self.windows.items())},
+            "cohorts": cohorts,
+            "items": [_item_canonical(it) for it in self.items],
+        }
+
+    @property
+    def text(self) -> str:
+        """Canonical JSON of the whole parsed section.
+
+        Mapping keys whose order carries no meaning are sorted (the keys inside
+        every definition and item, the names of ``grids``, ``labels``,
+        ``depth_bins``, ``age_bins``, ``windows``); every order-sensitive
+        definition stays an ordered list: ``boxes`` as ``[name, [lon0, lon1,
+        lat0, lat1]]`` pairs in the listed order (the first box wins), inline
+        lines, the cohort ``by``, the items and every other list.
+        """
+        return json.dumps(self._canonical(), sort_keys=True, separators=(",", ":"),
+                          allow_nan=False)
+
+    def compat_dict(self) -> Dict[str, Any]:
+        """The canonical section minus ``output_path``, ``max_memory_gb``,
+        ``trajectories`` and ``job`` (the job key is compared on its own)."""
+        out = json.loads(self.text)
+        for key in ("output_path", "max_memory_gb", "trajectories", "job"):
+            out.pop(key, None)
+        return out
+
+
+@dataclass(frozen=True)
+class Destinations:
+    """The files of one realization: the trajectory file (``None`` when none is
+    written), the statistics store and the standalone statistics restart file
+    (``None`` without checkpoints)."""
+    trajectory: Optional[str]
+    store: str
+    restart: Optional[str]
+
+
+def _grid_canonical(g: GridSpec) -> Dict[str, Any]:
+    return {"kind": g.kind, "nside": g.nside,
+            "box": None if g.box is None else list(g.box),
+            "lon": None if g.lon is None else list(g.lon),
+            "lat": None if g.lat is None else list(g.lat),
+            "file": g.file}
+
+
+def _labels_canonical(s: LabelsSpec) -> Dict[str, Any]:
+    return {"grid": s.grid, "file": s.file, "var": s.var,
+            "boxes": None if s.boxes is None else [[n, list(b)] for n, b in s.boxes],
+            "polygons": s.polygons}
+
+
+def _item_canonical(it: ItemSpec) -> Dict[str, Any]:
+    return {"name": it.name, "type": it.type, "by": list(it.by), "grid": it.grid,
+            "labels": it.labels, "depth_bins": it.depth_bins, "window": it.window,
+            "age_bins": it.age_bins, "options": it.options}
+
+
+# ---------------------------------------------------------------------------
+# Small validators (each failure: "<dotted path>: <problem>; valid: <list>")
+# ---------------------------------------------------------------------------
+
+def _fail(path: str, problem: str, valid: str) -> NoReturn:
+    raise ValueError(f"{path}: {problem}; valid: {valid}")
+
+
+def _known(names: Iterable[Any], allowed: Sequence[str], path_of: Callable[[Any], str],
+           what: str, phase2: Sequence[str] = (), context: str = "") -> List[str]:
+    """Return ``names``; refuse a phase-2 name and an unknown name, naming the valid list."""
+    valid = ", ".join(allowed)
+    out = []
+    for name in names:
+        if isinstance(name, str) and name in phase2:
+            _fail(path_of(name), f"{what} {name!r}{context} is {_NOT_AVAILABLE}", valid)
+        if not isinstance(name, str) or name not in allowed:
+            _fail(path_of(name), f"unknown {what} {name!r}{context}", valid)
+        out.append(name)
+    return out
+
+
+def _check_keys(raw: Mapping[Any, Any], path: str, allowed: Sequence[str],
+                phase2: Sequence[str] = ()) -> None:
+    _known(raw.keys(), allowed, lambda k: f"{path}.{k}", "key", phase2)
+
+
+def _mapping(v: Any, path: str, valid: str) -> Dict[Any, Any]:
+    if not isinstance(v, dict):
+        _fail(path, f"got {v!r} ({type(v).__name__})", valid)
+    return v
+
+
+def _seq(v: Any, path: str, valid: str) -> List[Any]:
+    if not isinstance(v, (list, tuple)):
+        _fail(path, f"got {v!r} ({type(v).__name__})", valid)
+    return list(v)
+
+
+def _is_number(v: Any) -> bool:
+    return (isinstance(v, numbers.Real) and not isinstance(v, bool)
+            and math.isfinite(float(v)))
+
+
+def _positive(v: Any, path: str) -> float:
+    if not _is_number(v) or float(v) <= 0.0:
+        _fail(path, f"got {v!r} ({type(v).__name__})", "a finite number > 0")
+    return float(v)
+
+
+def _nonnegative(v: Any, path: str) -> float:
+    if not _is_number(v) or float(v) < 0.0:
+        _fail(path, f"got {v!r} ({type(v).__name__})", "a finite number >= 0")
+    return float(v)
+
+
+def _int(v: Any, path: str, minimum: int) -> int:
+    if not isinstance(v, numbers.Integral) or isinstance(v, bool) or int(v) < minimum:
+        _fail(path, f"got {v!r} ({type(v).__name__})", f"an integer >= {minimum}")
+    return int(v)
+
+
+def _bool(v: Any, path: str) -> bool:
+    if not isinstance(v, bool):
+        _fail(path, f"got {v!r} ({type(v).__name__})", "true, false")
+    return v
+
+
+def _text(v: Any, path: str, valid: str) -> str:
+    if not isinstance(v, str) or not v:
+        _fail(path, f"got {v!r} ({type(v).__name__})", valid)
+    return v
+
+
+def _name(v: Any, path: str) -> str:
+    if not isinstance(v, str) or not _NAME_RE.match(v) or "__" in v:
+        _fail(path, f"got {v!r}", _NAME_VALID)
+    return v
+
+
+def _ref(v: Any, path: str, what: str, defined: Mapping[str, Any], section: str) -> str:
+    """A reference to a named definition of the section."""
+    valid = ", ".join(sorted(defined)) or f"(none defined under {section})"
+    if not isinstance(v, str) or v not in defined:
+        _fail(path, f"unknown {what} {v!r}", valid)
+    return v
+
+
+def _iso(v: Any, path: str) -> str:
+    """An ISO date, normalised to ``YYYY-MM-DDTHH:MM:SS`` (its calendar is checked
+    against the run's time axis when the run starts)."""
+    if isinstance(v, _dt.datetime):        # YAML reads an unquoted timestamp
+        if v.tzinfo is not None or v.microsecond:
+            _fail(path, f"got {v!r}", _ISO_VALID)
+        parts = (v.year, v.month, v.day, v.hour, v.minute, v.second)
+    elif isinstance(v, _dt.date):          # ... and an unquoted date
+        parts = (v.year, v.month, v.day, 0, 0, 0)
+    elif isinstance(v, str) and _ISO_RE.match(v.strip()):
+        g = _ISO_RE.match(v.strip()).groups()
+        parts = tuple(int(x) if x is not None else 0 for x in g)
+    else:
+        _fail(path, f"got {v!r}", _ISO_VALID)
+    y, mo, d, h, mi, s = parts
+    if not (1 <= mo <= 12 and 1 <= d <= 31 and h <= 23 and mi <= 59 and s <= 59):
+        _fail(path, f"got {v!r}", _ISO_VALID)
+    return f"{y:04d}-{mo:02d}-{d:02d}T{h:02d}:{mi:02d}:{s:02d}"
+
+
+def _box(v: Any, path: str) -> Tuple[float, float, float, float]:
+    if (not isinstance(v, (list, tuple)) or len(v) != 4
+            or not all(_is_number(x) for x in v)):
+        _fail(path, f"got {v!r}", _BOX_VALID)
+    lon0, lon1, lat0, lat1 = (float(x) for x in v)
+    if not (lon0 < lon1 <= lon0 + 360.0 and -90.0 <= lat0 < lat1 <= 90.0):
+        _fail(path, f"got {v!r}", _BOX_VALID)
+    return (lon0, lon1, lat0, lat1)
+
+
+def _boxes(v: Any, path: str) -> Tuple[Tuple[str, Tuple[float, float, float, float]], ...]:
+    raw = _mapping(v, path, "a mapping of names to [lon0, lon1, lat0, lat1]")
+    if not raw:
+        _fail(path, "no box given", "a mapping of names to [lon0, lon1, lat0, lat1]")
+    out = []
+    for name, box in raw.items():        # the listed order: the first box wins
+        name = _text(name, f"{path}.{name}", "a box name (non-empty text)")
+        out.append((name, _box(box, f"{path}.{name}")))
+    return tuple(out)
+
+
+def _triple(v: Any, path: str, axis: str) -> Tuple[float, float, float]:
+    if axis == "lon":
+        valid = "[start, stop, step] in degrees with step > 0 and start < stop <= start + 360"
+    else:
+        valid = "[start, stop, step] in degrees with step > 0 and -90 <= start < stop <= 90"
+    if (not isinstance(v, (list, tuple)) or len(v) != 3
+            or not all(_is_number(x) for x in v)):
+        _fail(path, f"got {v!r}", valid)
+    start, stop, step = (float(x) for x in v)
+    ok = step > 0.0 and start < stop
+    ok = ok and (stop <= start + 360.0 if axis == "lon" else (-90.0 <= start and stop <= 90.0))
+    if not ok:
+        _fail(path, f"got {v!r}", valid)
+    return (start, stop, step)
+
+
+def _edges(v: Any, path: str) -> Tuple[float, ...]:
+    if (not isinstance(v, (list, tuple)) or len(v) < 2
+            or not all(_is_number(x) for x in v)):
+        _fail(path, f"got {v!r}", _EDGES_VALID)
+    edges = tuple(float(x) for x in v)
+    if any(b <= a for a, b in zip(edges, edges[1:])):
+        _fail(path, f"edges not strictly increasing: {list(v)!r}", _EDGES_VALID)
+    return edges
+
+
+def _resolve_path(p: str, config_dir: Path) -> str:
+    """As ``core.config._resolve_paths``: ``~`` expanded, relative to ``config_dir``."""
+    expanded = Path(p).expanduser()
+    if expanded.is_absolute():
+        return str(expanded)
+    return str((config_dir / expanded).resolve())
+
+
+def _path(v: Any, path: str, config_dir: Path) -> str:
+    return _resolve_path(_text(v, path, "a file path"), config_dir)
+
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+def _parse_trajectories(v: Any) -> TrajectorySelection:
+    path = "statistics.trajectories"
+    valid = "all, none, {every_nth: N} with N >= 1"
+    if isinstance(v, str) and v in ("all", "none"):
+        return TrajectorySelection(v, None)
+    if isinstance(v, dict):
+        _check_keys(v, path, ("every_nth",))
+        if "every_nth" not in v:
+            _fail(f"{path}.every_nth", "missing", "an integer >= 1")
+        return TrajectorySelection("every_nth", _int(v["every_nth"], f"{path}.every_nth", 1))
+    _fail(path, f"got {v!r}", valid)
+
+
+def _parse_headroom(v: Any) -> Dict[str, int]:
+    path = "statistics.headroom"
+    raw = _mapping(v, path, "{particles: P, steps: S}, both integers >= 1")
+    _check_keys(raw, path, ("particles", "steps"))
+    out = {}
+    for key in ("particles", "steps"):
+        if key not in raw:
+            _fail(f"{path}.{key}", "missing", "an integer >= 1")
+        out[key] = _int(raw[key], f"{path}.{key}", 1)
+    return out
+
+
+def _parse_grid(name: str, v: Any, config_dir: Path) -> GridSpec:
+    path = f"statistics.grids.{name}"
+    raw = _mapping(v, path, "{healpix: nside, box: [...]} or {lonlat: {lon: [...], lat: [...]}} "
+                            "or {lonlat: {file: path}}")
+    _check_keys(raw, path, ("healpix", "box", "lonlat"))
+    if ("healpix" in raw) == ("lonlat" in raw):
+        _fail(path, "a grid takes exactly one of healpix and lonlat", "healpix, lonlat")
+    if "healpix" in raw:
+        nside = raw["healpix"]
+        if (not isinstance(nside, numbers.Integral) or isinstance(nside, bool)
+                or not 1 <= int(nside) <= 2 ** 29 or int(nside) & (int(nside) - 1)):
+            _fail(f"{path}.healpix", f"got {nside!r}", "a power of 2 from 1 to 2**29")
+        box = _box(raw["box"], f"{path}.box") if "box" in raw else None
+        return GridSpec(name, "healpix", nside=int(nside), box=box)
+    if "box" in raw:
+        _fail(f"{path}.box", "only a healpix grid takes a box", "healpix (with box), lonlat")
+    ll_path = f"{path}.lonlat"
+    ll = _mapping(raw["lonlat"], ll_path, "{lon: [start, stop, step], lat: [start, stop, step]} "
+                                          "or {file: path}")
+    _check_keys(ll, ll_path, ("lon", "lat", "file"))
+    if "file" in ll:
+        if "lon" in ll or "lat" in ll:
+            _fail(ll_path, "a lonlat grid takes lon and lat, or file, not both", "lon and lat, file")
+        return GridSpec(name, "lonlat", file=_path(ll["file"], f"{ll_path}.file", config_dir))
+    for axis in ("lon", "lat"):
+        if axis not in ll:
+            _fail(f"{ll_path}.{axis}", "missing", "lon and lat, or file")
+    return GridSpec(name, "lonlat", lon=_triple(ll["lon"], f"{ll_path}.lon", "lon"),
+                    lat=_triple(ll["lat"], f"{ll_path}.lat", "lat"))
+
+
+def _parse_labels(name: str, v: Any, grids: Mapping[str, GridSpec],
+                  config_dir: Path) -> LabelsSpec:
+    path = f"statistics.labels.{name}"
+    forms = "{grid, file, var}, {grid, boxes: {name: [lon0, lon1, lat0, lat1]}}, {grid, polygons: path}"
+    raw = _mapping(v, path, forms)
+    _check_keys(raw, path, ("grid", "file", "var", "boxes", "polygons"))
+    if "grid" not in raw:
+        _fail(f"{path}.grid", "missing", ", ".join(sorted(grids)) or "(none defined under statistics.grids)")
+    grid = _ref(raw["grid"], f"{path}.grid", "grid", grids, "statistics.grids")
+    present = [k for k in ("file", "boxes", "polygons") if k in raw]
+    if len(present) != 1:
+        _fail(path, "labels take exactly one of file, boxes and polygons", forms)
+    if "var" in raw and present != ["file"]:
+        _fail(f"{path}.var", "var goes with file only", forms)
+    if present == ["file"]:
+        if "var" not in raw:
+            _fail(f"{path}.var", "missing (the label variable of the file)", "a variable name")
+        return LabelsSpec(name, grid, file=_path(raw["file"], f"{path}.file", config_dir),
+                          var=_text(raw["var"], f"{path}.var", "a variable name"))
+    if present == ["boxes"]:
+        return LabelsSpec(name, grid, boxes=_boxes(raw["boxes"], f"{path}.boxes"))
+    return LabelsSpec(name, grid, polygons=_path(raw["polygons"], f"{path}.polygons", config_dir))
+
+
+def _parse_age_bins(name: str, v: Any) -> AgeBinsSpec:
+    path = f"statistics.age_bins.{name}"
+    raw = _mapping(v, path, "{every_days: d, max_days: m}")
+    _check_keys(raw, path, ("every_days", "max_days"))
+    for key in ("every_days", "max_days"):
+        if key not in raw:
+            _fail(f"{path}.{key}", "missing", "a finite number > 0")
+    every = _positive(raw["every_days"], f"{path}.every_days")
+    max_days = _positive(raw["max_days"], f"{path}.max_days")
+    if not (max_days / every).is_integer():
+        _fail(f"{path}.max_days", f"max_days / every_days = {max_days} / {every} is not a whole "
+              "number", "max_days a whole multiple of every_days")
+    return AgeBinsSpec(name, every, max_days)
+
+
+def _parse_window(name: str, v: Any) -> WindowSpec:
+    path = f"statistics.windows.{name}"
+    forms = "{every: 1D}, {every: 1M}, {every_days: N, origin: ISO date}"
+    raw = _mapping(v, path, forms)
+    _check_keys(raw, path, ("every", "every_days", "origin"))
+    if ("every" in raw) == ("every_days" in raw):
+        _fail(path, "a window takes exactly one of every and every_days", forms)
+    if "every" in raw:
+        if "origin" in raw:
+            _fail(f"{path}.origin", "origin goes with every_days only", forms)
+        every = raw["every"]
+        if not isinstance(every, str) or every not in WINDOW_EVERY:
+            _fail(f"{path}.every", f"got {every!r}", ", ".join(WINDOW_EVERY))
+        return WindowSpec(name, every=every)
+    origin = _iso(raw["origin"], f"{path}.origin") if "origin" in raw else None
+    return WindowSpec(name, every_days=_positive(raw["every_days"], f"{path}.every_days"),
+                      origin=origin)
+
+
+def _single_layer_check(layer: Optional[int], labels: LabelsSpec, path: str) -> None:
+    if layer is not None and labels.boxes is not None and layer != 0:
+        _fail(path, f"labels {labels.name!r} come from boxes and have one layer", "0")
+
+
+def _parse_cohorts(v: Any, labels: Mapping[str, LabelsSpec]) -> CohortSpec:
+    path = "statistics.cohorts"
+    raw = _mapping(v, path, "{by: [release_time, release_depth, release_label]} plus the "
+                            "optional definitions of its keys")
+    _check_keys(raw, path, ("by",) + COHORT_KEYS)
+    valid_by = ", ".join(COHORT_KEYS)
+    if "by" not in raw:
+        _fail(f"{path}.by", "missing", valid_by)
+    by = _known(_seq(raw["by"], f"{path}.by", valid_by), COHORT_KEYS,
+                lambda k: f"{path}.by", "cohort key")
+    if not by:
+        _fail(f"{path}.by", "the list is empty", valid_by)
+    if len(set(by)) != len(by):
+        _fail(f"{path}.by", f"a key is listed twice in {by!r}", valid_by)
+    for key in COHORT_KEYS:
+        if key in raw and key not in by:
+            _fail(f"{path}.{key}", f"{key} is defined but not listed in {path}.by",
+                  f"add {key} to {path}.by, or remove {path}.{key}")
+    release_time = release_depth = release_label = None
+    if "release_time" in raw:
+        p = f"{path}.release_time"
+        rt = _mapping(raw["release_time"], p, "{bins_days: d, origin: ISO date}")
+        _check_keys(rt, p, ("bins_days", "origin"))
+        if "bins_days" not in rt:
+            _fail(f"{p}.bins_days", "missing", "a finite number > 0")
+        release_time = ReleaseTimeSpec(
+            _positive(rt["bins_days"], f"{p}.bins_days"),
+            _iso(rt["origin"], f"{p}.origin") if "origin" in rt else None)
+    if "release_depth" in raw:
+        p = f"{path}.release_depth"
+        rd = _mapping(raw["release_depth"], p, "{edges_m: [e0, e1, ...]}")
+        _check_keys(rd, p, ("edges_m",))
+        if "edges_m" not in rd:
+            _fail(f"{p}.edges_m", "missing", _EDGES_VALID)
+        release_depth = ReleaseDepthSpec(_edges(rd["edges_m"], f"{p}.edges_m"))
+    if "release_label" in by:
+        p = f"{path}.release_label"
+        if "release_label" not in raw:
+            _fail(p, "missing (release_label is in the cohort by)", "{labels: name, layer: k}")
+        rl = _mapping(raw["release_label"], p, "{labels: name, layer: k}")
+        _check_keys(rl, p, ("labels", "layer"))
+        if "labels" not in rl:
+            _fail(f"{p}.labels", "missing", ", ".join(sorted(labels)) or
+                  "(none defined under statistics.labels)")
+        name = _ref(rl["labels"], f"{p}.labels", "labels", labels, "statistics.labels")
+        layer = _int(rl["layer"], f"{p}.layer", 0) if "layer" in rl else None
+        _single_layer_check(layer, labels[name], f"{p}.layer")
+        release_label = ReleaseLabelSpec(name, layer)
+    return CohortSpec(tuple(by), release_time, release_depth, release_label)
+
+
+def _parse_inline_lines(v: Any, path: str) -> Tuple[Dict[str, Any], ...]:
+    valid = "a non-empty list of {name, coords: [[lon, lat], ...], depth_range: [lo, hi], segment_ids: [...]}"
+    lines = _seq(v, path, valid)
+    if not lines:
+        _fail(path, "the list is empty", valid)
+    out = []
+    seen = set()
+    for j, line in enumerate(lines):
+        p = f"{path}[{j}]"
+        raw = _mapping(line, p, valid)
+        _check_keys(raw, p, ("name", "coords", "depth_range", "segment_ids"))
+        for key in ("name", "coords"):
+            if key not in raw:
+                _fail(f"{p}.{key}", "missing", valid)
+        name = _text(raw["name"], f"{p}.name", "a line name (non-empty text)")
+        if name in seen:
+            _fail(f"{p}.name", f"duplicate line name {name!r}", "a name used by one line only")
+        seen.add(name)
+        cvalid = "at least two [lon, lat] pairs of finite numbers, -90 <= lat <= 90"
+        coords = _seq(raw["coords"], f"{p}.coords", cvalid)
+        if len(coords) < 2 or not all(
+                isinstance(c, (list, tuple)) and len(c) == 2 and all(_is_number(x) for x in c)
+                and -90.0 <= float(c[1]) <= 90.0 for c in coords):
+            _fail(f"{p}.coords", f"got {raw['coords']!r}", cvalid)
+        depth_range = None
+        if "depth_range" in raw:
+            dvalid = "[lo, hi] in metres positive down, finite, lo < hi"
+            dr = raw["depth_range"]
+            if (not isinstance(dr, (list, tuple)) or len(dr) != 2
+                    or not all(_is_number(x) for x in dr) or not float(dr[0]) < float(dr[1])):
+                _fail(f"{p}.depth_range", f"got {dr!r}", dvalid)
+            depth_range = (float(dr[0]), float(dr[1]))
+        segment_ids = None
+        if "segment_ids" in raw:
+            svalid = f"a list of {len(coords)} integers >= 0, one per vertex"
+            ids = _seq(raw["segment_ids"], f"{p}.segment_ids", svalid)
+            if len(ids) != len(coords) or not all(
+                    isinstance(i, numbers.Integral) and not isinstance(i, bool) and i >= 0
+                    for i in ids):
+                _fail(f"{p}.segment_ids", f"got {raw['segment_ids']!r}", svalid)
+            segment_ids = tuple(int(i) for i in ids)
+        out.append({"name": name,
+                    "coords": tuple((float(c[0]), float(c[1])) for c in coords),
+                    "depth_range": depth_range, "segment_ids": segment_ids})
+    return tuple(out)
+
+
+def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
+                cohorts: Optional[CohortSpec], config_dir: Path) -> ItemSpec:
+    p = f"statistics.items[{i}]"
+    raw = _mapping(v, p, "a mapping with name, type, by and the references its by keys need")
+    types = ", ".join(ITEM_TYPES)
+    if "type" not in raw:
+        _fail(f"{p}.type", "missing", types)
+    typ = raw["type"]
+    if isinstance(typ, str) and typ in _PHASE2_TYPES:
+        _fail(f"{p}.type", f"item type {typ!r} is {_NOT_AVAILABLE}", types)
+    if not isinstance(typ, str) or typ not in ITEM_TYPES:
+        _fail(f"{p}.type", f"unknown item type {typ!r}", types)
+    _check_keys(raw, p, _ITEM_KEYS[typ])
+    if "name" not in raw:
+        _fail(f"{p}.name", "missing", _NAME_VALID)
+    name = _name(raw["name"], f"{p}.name")
+
+    valid_by = [k for k in BY_KEYS[typ] if k not in _PHASE2_BY]
+    if "by" not in raw:
+        _fail(f"{p}.by", "missing", ", ".join(valid_by))
+    by = _known(_seq(raw["by"], f"{p}.by", "a list of " + ", ".join(valid_by)),
+                valid_by, lambda k: f"{p}.by", "by key", _PHASE2_BY, f" for a {typ} item")
+    if len(set(by)) != len(by):
+        _fail(f"{p}.by", f"a key is listed twice in {by!r}", ", ".join(valid_by))
+    if "cohort" in by and cohorts is None:
+        _fail(f"{p}.by", "by: cohort needs statistics.cohorts",
+              "statistics.cohorts: {by: [release_time, release_depth, release_label]}")
+
+    # references: a by key that needs a definition requires its reference, and a
+    # reference whose key is not in by would be ignored (refused)
+    pairs = [("depth", "depth_bins", "depth bins", "statistics.depth_bins"),
+             ("window", "window", "window", "statistics.windows"),
+             ("age", "age_bins", "age bins", "statistics.age_bins")]
+    if typ in ("counts", "failures"):
+        if "grid" in raw and "labels" in raw:
+            _fail(p, "an item takes grid or labels, not both",
+                  "grid (with by: cell), labels (with by: label)")
+        if "cell" in by and "label" in by:
+            _fail(f"{p}.by", "cell and label cannot both split one item",
+                  "cell (with grid), label (with labels)")
+        pairs = [("cell", "grid", "grid", "statistics.grids"),
+                 ("label", "labels", "labels", "statistics.labels")] + pairs
+    refs: Dict[str, Optional[str]] = {}
+    for by_key, ref_key, what, section in pairs:
+        if ref_key not in _ITEM_KEYS[typ]:
+            continue
+        defined = defs[section]
+        names = ", ".join(sorted(defined)) or f"(none defined under {section})"
+        if by_key in by and ref_key not in raw:
+            _fail(f"{p}.{ref_key}", f"by: {by_key} needs {ref_key}", names)
+        if ref_key in raw and by_key not in by:
+            _fail(f"{p}.{ref_key}", f"{ref_key} is given but {by_key!r} is not in by",
+                  f"add {by_key} to by, or remove {ref_key}")
+        refs[ref_key] = (_ref(raw[ref_key], f"{p}.{ref_key}", what, defined, section)
+                         if ref_key in raw else None)
+
+    options: Dict[str, Any]
+    if typ == "counts":
+        status = raw.get("status", "alive")
+        if not isinstance(status, str) or status not in COUNT_STATUSES:
+            _fail(f"{p}.status", f"got {status!r}", ", ".join(COUNT_STATUSES))
+        options = {
+            "status": status,
+            "every_steps": _int(raw.get("every_steps", 1), f"{p}.every_steps", 1),
+            "every_steps_origin": (_iso(raw["every_steps_origin"], f"{p}.every_steps_origin")
+                                   if "every_steps_origin" in raw else None),
+            "min_follow_up_days": (_nonnegative(raw["min_follow_up_days"],
+                                                f"{p}.min_follow_up_days")
+                                   if "min_follow_up_days" in raw else None),
+        }
+    elif typ == "failures":
+        options = {}
+    elif typ == "crossings":
+        lp = f"{p}.lines"
+        lvalid = "{file: path.geojson}, {inline: [{name, coords, depth_range, segment_ids}]}"
+        if "lines" not in raw:
+            _fail(lp, "missing", lvalid)
+        lines = _mapping(raw["lines"], lp, lvalid)
+        _check_keys(lines, lp, ("file", "inline"))
+        if ("file" in lines) == ("inline" in lines):
+            _fail(lp, "lines take exactly one of file and inline", lvalid)
+        if "file" in lines:
+            line_spec: Dict[str, Any] = {"file": _path(lines["file"], f"{lp}.file", config_dir)}
+        else:
+            line_spec = {"inline": _parse_inline_lines(lines["inline"], f"{lp}.inline")}
+        options = {
+            "lines": line_spec,
+            "max_piece_km": _positive(raw.get("max_piece_km", 5.0), f"{p}.max_piece_km"),
+            "per_particle": _bool(raw.get("per_particle", False), f"{p}.per_particle"),
+            "log": _bool(raw.get("log", False), f"{p}.log"),
+        }
+    else:  # horizon_crossings
+        if "depth" not in raw:
+            _fail(f"{p}.depth", "missing (the horizon depth in metres, positive down)",
+                  "a finite number > 0")
+        area = None
+        ap = f"{p}.area"
+        avalid = "{labels: name, layer: k}, {boxes: {name: [lon0, lon1, lat0, lat1]}}"
+        if "area" in raw:
+            a = _mapping(raw["area"], ap, avalid)
+            _check_keys(a, ap, ("labels", "layer", "boxes"))
+            if ("labels" in a) == ("boxes" in a):
+                _fail(ap, "an area takes exactly one of labels and boxes", avalid)
+            if "boxes" in a:
+                if "layer" in a:
+                    _fail(f"{ap}.layer", "layer goes with labels only", avalid)
+                area = {"boxes": _boxes(a["boxes"], f"{ap}.boxes")}
+            else:
+                lname = _ref(a["labels"], f"{ap}.labels", "labels", defs["statistics.labels"],
+                             "statistics.labels")
+                layer = _int(a["layer"], f"{ap}.layer", 0) if "layer" in a else None
+                _single_layer_check(layer, defs["statistics.labels"][lname], f"{ap}.layer")
+                area = {"labels": lname, "layer": layer}
+        elif "label" in by:
+            _fail(ap, "by: label needs area", avalid)
+        options = {"depth": _positive(raw["depth"], f"{p}.depth"), "area": area}
+
+    return ItemSpec(name=name, type=typ, by=tuple(by), grid=refs.get("grid"),
+                    labels=refs.get("labels"), depth_bins=refs.get("depth_bins"),
+                    window=refs.get("window"), age_bins=refs.get("age_bins"),
+                    options=options)
+
+
+def _named(raw: Mapping[str, Any], key: str, what: str) -> Dict[str, Any]:
+    """The mapping of names under ``statistics.<key>`` (empty when absent)."""
+    if key not in raw:
+        return {}
+    section = _mapping(raw[key], f"statistics.{key}", f"a mapping of names to {what}")
+    for name in section:
+        _name(name, f"statistics.{key}.{name}")
+    return section
+
+
+def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
+    """Parse and strictly validate the ``statistics:`` section.
+
+    Parameters
+    ----------
+    raw : object
+        The section as YAML loaded it.
+    config_dir : pathlib.Path
+        Directory of the config file; relative paths resolve against it.
+
+    Returns
+    -------
+    StatisticsConfig
+
+    Raises
+    ------
+    ValueError
+        For an empty section, an unknown or phase-2 key, a wrong type or value,
+        a missing or unknown reference, a duplicate item name, a destination
+        that does not end in ``.zarr``.  The text starts with the dotted path of
+        the key and ends with ``valid: <list>``.
+    """
+    config_dir = Path(config_dir)
+    top = ", ".join(_TOP_KEYS)
+    if raw is None or (isinstance(raw, dict) and not raw):
+        _fail("statistics", "the section is empty",
+              f"a mapping with at least one item under statistics.items (keys: {top})")
+    raw = _mapping(raw, "statistics", f"a mapping (keys: {top})")
+    _check_keys(raw, "statistics", _TOP_KEYS, _PHASE2_TOP)
+
+    items_valid = "a non-empty list of items, each with name, type and by"
+    if "items" not in raw:
+        _fail("statistics.items", "missing", items_valid)
+    items_raw = _seq(raw["items"], "statistics.items", items_valid)
+    if not items_raw:
+        _fail("statistics.items", "the list is empty", items_valid)
+
+    output_path = None
+    if "output_path" in raw:
+        output_path = _path(raw["output_path"], "statistics.output_path", config_dir)
+        if Path(output_path).suffix != ".zarr":
+            _fail("statistics.output_path", f"got {raw['output_path']!r}", _ZARR_VALID)
+    max_memory_gb = (_positive(raw["max_memory_gb"], "statistics.max_memory_gb")
+                     if "max_memory_gb" in raw else 8.0)
+    job = _int(raw["job"], "statistics.job", 0) if "job" in raw else 0
+    trajectories = (_parse_trajectories(raw["trajectories"]) if "trajectories" in raw
+                    else TrajectorySelection("all", None))
+    headroom = _parse_headroom(raw["headroom"]) if "headroom" in raw else None
+
+    grids = {n: _parse_grid(n, g, config_dir)
+             for n, g in _named(raw, "grids", "grids").items()}
+    labels = {n: _parse_labels(n, s, grids, config_dir)
+              for n, s in _named(raw, "labels", "labels").items()}
+    depth_bins = {n: _edges(e, f"statistics.depth_bins.{n}")
+                  for n, e in _named(raw, "depth_bins", "lists of edges").items()}
+    age_bins = {n: _parse_age_bins(n, a)
+                for n, a in _named(raw, "age_bins", "age bins").items()}
+    windows = {n: _parse_window(n, w)
+               for n, w in _named(raw, "windows", "windows").items()}
+    cohorts = _parse_cohorts(raw["cohorts"], labels) if "cohorts" in raw else None
+
+    defs: Dict[str, Mapping[str, Any]] = {
+        "statistics.grids": grids, "statistics.labels": labels,
+        "statistics.depth_bins": depth_bins, "statistics.age_bins": age_bins,
+        "statistics.windows": windows,
+    }
+    items: List[ItemSpec] = []
+    first: Dict[str, int] = {}
+    for i, item_raw in enumerate(items_raw):
+        item = _parse_item(i, item_raw, defs, cohorts, config_dir)
+        if item.name in first:
+            _fail(f"statistics.items[{i}].name",
+                  f"duplicate item name {item.name!r} (also statistics.items[{first[item.name]}])",
+                  "a name used by one item only")
+        first[item.name] = i
+        items.append(item)
+
+    return StatisticsConfig(
+        output_path=output_path, max_memory_gb=max_memory_gb, job=job,
+        trajectories=trajectories, grids=grids, labels=labels, depth_bins=depth_bins,
+        age_bins=age_bins, headroom=headroom, windows=windows, cohorts=cohorts,
+        items=tuple(items))
+
+
+# ---------------------------------------------------------------------------
+# Destinations
+# ---------------------------------------------------------------------------
+
+def resolve_destination(stats: StatisticsConfig, trajectory_path: Optional[str],
+                        realization: int, num_runs: int) -> str:
+    """The statistics store of one realization.
+
+    ``statistics.output_path`` when set (with ``num_runs > 1`` its stem gets
+    ``_r<realization>``, like the trajectory files); else
+    ``<trajectory stem>_stats.zarr`` beside the trajectory file.
+
+    Parameters
+    ----------
+    stats : StatisticsConfig
+    trajectory_path : str or None
+        This realization's own trajectory file as the run forms it: with
+        ``num_runs > 1`` it already carries its ``_r<realization>`` suffix, so the
+        default store inherits it (``out_r1.nc`` -> ``out_r1_stats.zarr``).
+    realization : int
+        0-based realization index.
+    num_runs : int
+        Number of realizations of the run.
+
+    Raises
+    ------
+    ValueError
+        Without ``statistics.output_path`` and without a trajectory path.
+    """
+    if num_runs < 1 or not 0 <= realization < num_runs:
+        raise ValueError(f"resolve_destination: realization {realization} of num_runs "
+                         f"{num_runs}; valid: 0 <= realization < num_runs")
+    if stats.output_path:
+        p = Path(stats.output_path)
+        dest = str(p.with_stem(f"{p.stem}_r{realization}")) if num_runs > 1 else str(p)
+    else:
+        if not trajectory_path:
+            _fail("statistics.output_path",
+                  "required when the run has no trajectory output path (data.output_path or "
+                  "the output argument)", _ZARR_VALID)
+        t = Path(trajectory_path)
+        dest = str(t.with_name(f"{t.stem}_stats.zarr"))
+    if Path(dest).suffix != ".zarr":
+        _fail("statistics.output_path", f"got {dest!r}", _ZARR_VALID)
+    return dest
+
+
+def _is_zarr_dir(path: str) -> bool:
+    # the trajectory writer writes Zarr for a .zarr suffix in any case
+    return Path(path).suffix.lower() == ".zarr"
+
+
+def check_destinations(stats: StatisticsConfig, trajectory_paths: Sequence[Optional[str]], *,
+                       checkpointing: bool) -> List[Destinations]:
+    """Build and check the files of every realization.
+
+    Parameters
+    ----------
+    stats : StatisticsConfig
+    trajectory_paths : sequence of str or None
+        One entry per realization: the trajectory file as the run resolved it
+        (a command-line override included, the ``_r<N>`` suffix of a
+        multi-realization run included), ``None`` without one.
+    checkpointing : bool
+        Whether the run writes checkpoints (then each realization has a
+        standalone statistics restart file ``<store without .zarr>_restart.nc``).
+
+    Returns
+    -------
+    list of Destinations
+        One per realization; ``trajectory`` is ``None`` under
+        ``trajectories: none`` or without a path.
+
+    Raises
+    ------
+    ValueError
+        When two of the paths of all realizations together are the same path,
+        or a path lies inside a ``.zarr`` destination of the run (the run
+        replaces that directory).  Paths are compared after ``os.path.abspath``
+        and ``os.path.normpath``; the message names both paths and what each is.
+    """
+    paths = list(trajectory_paths)
+    n = len(paths)
+    if n < 1:
+        raise ValueError("check_destinations: no realization; valid: one trajectory path "
+                         "(or None) per realization")
+    out: List[Destinations] = []
+    entries: List[Tuple[str, str, str]] = []           # (normalised, as given, what)
+
+    def add(p: str, what: str) -> None:
+        entries.append((os.path.normpath(os.path.abspath(p)), p, what))
+
+    for i, tp in enumerate(paths):
+        store = resolve_destination(stats, tp, i, n)
+        restart = store[: -len(".zarr")] + "_restart.nc" if checkpointing else None
+        trajectory = tp if (tp and stats.trajectories.kind != "none") else None
+        out.append(Destinations(trajectory=trajectory, store=store, restart=restart))
+        tag = f"realization {i} " if n > 1 else ""
+        if trajectory is not None:
+            add(trajectory, f"{tag}trajectory file")
+        add(store, f"{tag}statistics store")
+        if restart is not None:
+            add(restart, f"{tag}statistics restart file")
+
+    valid = ("distinct paths for every trajectory file, statistics store and statistics "
+             "restart file of every realization, none inside a .zarr destination (set "
+             "statistics.output_path or the trajectory output path)")
+    for a in range(len(entries)):
+        for b in range(a + 1, len(entries)):
+            na, pa, wa = entries[a]
+            nb, pb, wb = entries[b]
+            if na == nb:
+                _fail("statistics.output_path",
+                      f"the {wa} {pa!r} and the {wb} {pb!r} are the same path", valid)
+            for (ni, pi, wi), (no, po, wo) in (((na, pa, wa), (nb, pb, wb)),
+                                               ((nb, pb, wb), (na, pa, wa))):
+                if _is_zarr_dir(no) and ni.startswith(no + os.sep):
+                    _fail("statistics.output_path",
+                          f"the {wi} {pi!r} lies inside the {wo} {po!r}, which the run "
+                          "replaces", valid)
+    return out
+
+
+__all__ = [
+    "STATISTICS_FORMAT",
+    "BY_KEYS",
+    "ITEM_TYPES",
+    "COHORT_KEYS",
+    "GridSpec",
+    "LabelsSpec",
+    "WindowSpec",
+    "AgeBinsSpec",
+    "ReleaseTimeSpec",
+    "ReleaseDepthSpec",
+    "ReleaseLabelSpec",
+    "CohortSpec",
+    "ItemSpec",
+    "TrajectorySelection",
+    "StatisticsConfig",
+    "Destinations",
+    "parse_statistics",
+    "resolve_destination",
+    "check_destinations",
+]
