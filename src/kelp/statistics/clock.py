@@ -1,0 +1,602 @@
+"""The statistics clock: record-clock times, windows, age bins, follow-up,
+the sampling grid, the cohort table and the coverage counts.
+
+Every statistics time is on the format-2 record clock of the trajectory
+writer, never on the accumulated forcing time: global step ``g`` runs from
+``t_g0 + g*dt*direction`` to ``t_g0 + (g + 1)*dt*direction``, where ``t_g0``
+is the start of global step 0 (``tracking._record_clock_origin``).  An event
+at the fraction ``frac`` of step ``g`` has the time
+
+    (t_g0 + (g * direction) * dt) + (frac * dt) * direction
+
+evaluated with the integer part first: ``g * direction`` is an exact integer
+multiplied by ``dt`` once, and the fraction term is added last.  With
+whole-second ``t_g0`` and ``dt`` the step start is then an exact integer, so
+a step end equals the writer's record label ``t_g0 + (g + 1)*dt*direction``
+bit for bit, and a run whose steps are renumbered by a whole number of steps
+gives the same times.  For a ``dt`` that is not a whole number of seconds a
+step end may differ from the writer's label by roundoff.  Ages follow the
+same order: ``(g - r)*dt + frac*dt``.
+
+The functions here are pure NumPy (and ``cftime`` for calendar windows); the
+formulas are fixed, so another implementation that uses the same expressions
+in the same order gets the same bits.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import math
+from dataclasses import dataclass
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .config import AgeBinsSpec, CohortSpec, WindowSpec
+
+__all__ = [
+    "StatsClock", "Windows", "resolve_windows", "AgeBins", "age_seconds",
+    "follow_up_ok", "sample_phase", "sampled", "cohort_table", "Coverage",
+    "steps_in_window",
+]
+
+_SECONDS_PER_DAY = 86400.0
+
+
+# ---------------------------------------------------------------------------
+# The clock
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class StatsClock:
+    """The record clock of a run: global step ``g`` runs from
+    ``t_g0 + g*dt*direction`` to ``t_g0 + (g + 1)*dt*direction``.
+
+    Parameters
+    ----------
+    t_g0 : float
+        Start of global step 0, in seconds on the forcing time axis.
+    dt : float
+        Step length in seconds (> 0).
+    direction : int
+        +1 forward, -1 backward.
+    units, calendar : str, optional
+        CF ``units`` (``"seconds since ..."``) and ``calendar`` of the axis
+        when it carries a calendar epoch; ``None`` otherwise (relative times
+        only: no calendar windows, no ISO origins).
+    """
+    t_g0: float
+    dt: float
+    direction: int
+    units: Optional[str] = None
+    calendar: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        t_g0, dt = float(self.t_g0), float(self.dt)
+        if self.direction not in (1, -1):
+            raise ValueError(f"StatsClock: direction must be +1 or -1, got {self.direction!r}")
+        if not math.isfinite(t_g0):
+            raise ValueError(f"StatsClock: t_g0 must be finite, got {self.t_g0!r}")
+        if not (math.isfinite(dt) and dt > 0.0):
+            raise ValueError(f"StatsClock: dt must be a finite number > 0, got {self.dt!r}")
+        object.__setattr__(self, "t_g0", t_g0)
+        object.__setattr__(self, "dt", dt)
+        object.__setattr__(self, "direction", int(self.direction))
+        if self.units is not None:
+            object.__setattr__(self, "units", str(self.units))
+        if self.calendar is not None:
+            object.__setattr__(self, "calendar", str(self.calendar))
+
+    def time(self, g, frac):
+        """Time of the fraction ``frac`` of step ``g``, integer part first.
+
+        ``(t_g0 + (g * direction) * dt) + (frac * dt) * direction``.
+
+        Parameters
+        ----------
+        g : int or array_like of int
+            Global step(s).
+        frac : float or array_like of float
+            Fraction(s) of the step in ``[0, 1]``; ``1.0`` is the step end.
+
+        Returns
+        -------
+        numpy.float64 or numpy.ndarray
+            Seconds on the clock axis (an array when either input is one).
+        """
+        gi = np.asarray(g, dtype=np.int64)
+        fr = np.asarray(frac, dtype=np.float64)
+        return (self.t_g0 + (gi * self.direction) * self.dt) + (fr * self.dt) * self.direction
+
+    def step_end(self, g):
+        """End time of step ``g``: ``time(g, 1.0)`` (an array for an array ``g``)."""
+        return self.time(g, 1.0)
+
+    @property
+    def has_calendar(self) -> bool:
+        """Whether the clock axis carries a calendar epoch (``units`` and ``calendar``)."""
+        return self.units is not None and self.calendar is not None
+
+    @property
+    def integer_valued(self) -> bool:
+        """Whether ``t_g0`` and ``dt`` are whole numbers of seconds."""
+        return self.t_g0.is_integer() and self.dt.is_integer()
+
+    def to_attrs(self) -> Dict[str, Any]:
+        """The clock as attributes: ``t_g0``, ``t_g0_hex`` (``float.hex``),
+        ``dt``, ``direction``, and ``time_units`` / ``time_calendar`` (absent
+        without a calendar axis)."""
+        out: Dict[str, Any] = {
+            "t_g0": self.t_g0,
+            "t_g0_hex": float.hex(self.t_g0),
+            "dt": self.dt,
+            "direction": self.direction,
+        }
+        if self.units is not None:
+            out["time_units"] = self.units
+        if self.calendar is not None:
+            out["time_calendar"] = self.calendar
+        return out
+
+    @classmethod
+    def from_attrs(cls, attrs: Mapping[str, Any]) -> "StatsClock":
+        """The clock of :meth:`to_attrs`; ``t_g0`` is read from ``t_g0_hex``."""
+        units = attrs.get("time_units")
+        calendar = attrs.get("time_calendar")
+        return cls(t_g0=float.fromhex(str(attrs["t_g0_hex"])),
+                   dt=float(attrs["dt"]),
+                   direction=int(attrs["direction"]),
+                   units=None if units is None else str(units),
+                   calendar=None if calendar is None else str(calendar))
+
+
+# ---------------------------------------------------------------------------
+# Windows
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, eq=False)
+class Windows:
+    """Consecutive time windows ``[start, end)`` in increasing time order.
+
+    Attributes
+    ----------
+    name : str
+        The window definition's name.
+    kind : str
+        ``"calendar_day"`` (keys ``YYYYMMDD``), ``"calendar_month"``
+        (``YYYYMM``) or ``"fixed"`` (the integer index ``k`` from the origin).
+    keys : numpy.ndarray
+        int64 ``(W,)``.
+    start, end : numpy.ndarray
+        float64 ``(W,)``, seconds on the clock axis.
+    origin : float, optional
+        Fixed windows: the origin in seconds on the clock axis.
+    every_days : float, optional
+        Fixed windows: the window length in days.
+    """
+    name: str
+    kind: str
+    keys: np.ndarray
+    start: np.ndarray
+    end: np.ndarray
+    origin: Optional[float] = None
+    every_days: Optional[float] = None
+
+    def index(self, t) -> np.ndarray:
+        """Index of the window with ``start <= t < end``; -1 outside every window.
+
+        Parameters
+        ----------
+        t : float or array_like
+            Seconds on the clock axis.
+
+        Returns
+        -------
+        numpy.ndarray
+            int32, the shape of ``t`` (0-d for a scalar).
+        """
+        t = np.asarray(t, dtype=np.float64)
+        n = self.start.size
+        if n == 0:
+            return np.full(t.shape, -1, dtype=np.int32)
+        i = np.searchsorted(self.start, t, side="right") - 1
+        ok = (i >= 0) & (t < self.end[np.clip(i, 0, n - 1)])
+        return np.where(ok, i, -1).astype(np.int32)
+
+
+def _parse_iso(text: str) -> Tuple[int, int, int, int, int, int]:
+    """``YYYY-MM-DDTHH:MM:SS`` (the parser's normal form) → its six fields."""
+    date, _, hms = text.partition("T")
+    y, mo, d = (int(x) for x in date.split("-"))
+    h, mi, s = (int(x) for x in (hms or "00:00:00").split(":"))
+    return y, mo, d, h, mi, s
+
+
+def _origin_seconds(origin: Optional[str], clock: StatsClock, path: str) -> float:
+    """An origin in seconds on the clock axis: ``clock.t_g0`` when ``None``,
+    an ISO date converted on the clock's calendar axis otherwise."""
+    if origin is None:
+        return clock.t_g0
+    if not clock.has_calendar:
+        raise ValueError(
+            f"{path}: an ISO origin ({origin!r}) needs a calendar axis; this run's time "
+            "axis has no calendar epoch (no 'seconds since' units and calendar); "
+            "valid: no origin (the run's first step start)")
+    import cftime
+    try:
+        when = cftime.datetime(*_parse_iso(origin), calendar=clock.calendar)
+        return float(cftime.date2num(when, clock.units, calendar=clock.calendar))
+    except ValueError as exc:
+        raise ValueError(f"{path}: {origin!r} is not a date of the calendar "
+                         f"{clock.calendar!r} ({exc})") from None
+
+
+def _steps_range(clock: StatsClock, g_first: int, g_last: int) -> Tuple[float, float]:
+    """The closed time range covered by the steps ``g_first … g_last``."""
+    t_a = float(clock.time(g_first, 0.0))
+    t_b = float(clock.step_end(g_last))
+    return (t_a, t_b) if t_a <= t_b else (t_b, t_a)
+
+
+def _calendar_windows(spec: WindowSpec, clock: StatsClock, a: float, b: float) -> Windows:
+    import cftime
+
+    monthly = spec.every == "1M"
+    cal, units = clock.calendar, clock.units
+
+    def period_start(d):
+        if monthly:
+            return cftime.datetime(d.year, d.month, 1, calendar=cal)
+        return cftime.datetime(d.year, d.month, d.day, calendar=cal)
+
+    def shift(d, n):
+        if monthly:
+            m = d.month - 1 + n
+            return cftime.datetime(d.year + m // 12, m % 12 + 1, 1, calendar=cal)
+        return d + _dt.timedelta(days=n)
+
+    da = cftime.num2date(a, units, calendar=cal, only_use_cftime_datetimes=True)
+    db = cftime.num2date(b, units, calendar=cal, only_use_cftime_datetimes=True)
+    # one period of margin on each side: the conversion to dates rounds to
+    # microseconds, the boundaries below are compared in seconds
+    first, last = shift(period_start(da), -1), shift(period_start(db), 2)
+    dates: List[Any] = [first]
+    while dates[-1] < last:
+        dates.append(shift(dates[-1], 1))
+    bounds = np.asarray(cftime.date2num(dates, units, calendar=cal), dtype=np.float64)
+    if monthly:
+        keys = np.array([d.year * 100 + d.month for d in dates[:-1]], dtype=np.int64)
+    else:
+        keys = np.array([d.year * 10000 + d.month * 100 + d.day for d in dates[:-1]],
+                        dtype=np.int64)
+    start, end = bounds[:-1], bounds[1:]
+    keep = (start <= b) & (end > a)
+    return Windows(spec.name, "calendar_month" if monthly else "calendar_day",
+                   keys[keep], start[keep].copy(), end[keep].copy())
+
+
+def resolve_windows(spec: WindowSpec, clock: StatsClock, g_first: int, g_last: int) -> Windows:
+    """Every window of ``spec`` that meets the closed time range of the steps
+    ``g_first … g_last`` (from the start of ``g_first`` to the end of
+    ``g_last``, in either run direction).
+
+    ``every: 1D | 1M`` are the calendar days and months of the clock's
+    ``units`` / ``calendar`` (keys ``YYYYMMDD`` / ``YYYYMM``), refused without
+    a calendar axis.  ``every_days: N`` gives ``k = floor((t - origin) /
+    (N * 86400.0))``, ``start = origin + k * (N * 86400.0)``; ``origin`` is
+    the ISO date of ``spec`` on the calendar axis, else ``clock.t_g0``.
+
+    Raises
+    ------
+    ValueError
+        A calendar window or an ISO origin on a clock without a calendar axis.
+    """
+    path = f"statistics.windows.{spec.name}"
+    if g_last < g_first:
+        empty_i = np.zeros(0, dtype=np.int64)
+        empty_f = np.zeros(0, dtype=np.float64)
+        kind = ("fixed" if spec.every is None
+                else "calendar_month" if spec.every == "1M" else "calendar_day")
+        origin = (_origin_seconds(spec.origin, clock, f"{path}.origin")
+                  if spec.every is None else None)
+        return Windows(spec.name, kind, empty_i, empty_f, empty_f.copy(), origin,
+                       spec.every_days)
+    a, b = _steps_range(clock, g_first, g_last)
+    if spec.every is not None:
+        if not clock.has_calendar:
+            raise ValueError(
+                f"{path}: every: 1D | 1M needs a calendar axis; this run's time axis has "
+                "no calendar epoch (no 'seconds since' units and calendar); "
+                "valid: every_days: N")
+        return _calendar_windows(spec, clock, a, b)
+    origin = _origin_seconds(spec.origin, clock, f"{path}.origin")
+    width = float(spec.every_days) * _SECONDS_PER_DAY
+    k_lo = math.floor((a - origin) / width)
+    k_hi = math.floor((b - origin) / width)
+    ks = np.arange(k_lo - 1, k_hi + 2, dtype=np.int64)
+    start = origin + ks * width
+    end = origin + (ks + 1) * width
+    keep = (start <= b) & (end > a)
+    return Windows(spec.name, "fixed", ks[keep], start[keep], end[keep], origin,
+                   float(spec.every_days))
+
+
+# ---------------------------------------------------------------------------
+# Age, follow-up, sampling
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, eq=False)
+class AgeBins:
+    """Age bins of ``every_days`` up to ``max_days``: bin ``k`` holds the ages
+    in ``[k, k + 1) * every_days`` days, ``k < n = max_days / every_days``."""
+    every_days: float
+    max_days: float
+    name: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        n = self.max_days / self.every_days
+        if not (self.every_days > 0 and n >= 1 and float(n).is_integer()):
+            raise ValueError(f"age bins {self.name!r}: max_days ({self.max_days}) must be a "
+                             f"whole multiple of every_days ({self.every_days})")
+
+    @classmethod
+    def from_spec(cls, spec: AgeBinsSpec) -> "AgeBins":
+        """The bins of a parsed ``statistics.age_bins`` definition."""
+        return cls(float(spec.every_days), float(spec.max_days), spec.name)
+
+    @property
+    def n(self) -> int:
+        """The number of bins, ``max_days / every_days``."""
+        return int(round(self.max_days / self.every_days))
+
+    @property
+    def edges_days(self) -> np.ndarray:
+        """float64 ``(n + 1,)``: the bin edges in days."""
+        return self.every_days * np.arange(self.n + 1, dtype=np.float64)
+
+    def index(self, age_s) -> np.ndarray:
+        """``floor(age_s / (every_days * 86400.0))``; -1 when negative or ``>= n``.
+
+        Returns
+        -------
+        numpy.ndarray
+            int32, the shape of ``age_s`` (0-d for a scalar).
+        """
+        k = np.floor(np.asarray(age_s, dtype=np.float64) / (self.every_days * _SECONDS_PER_DAY))
+        ok = (k >= 0.0) & (k < self.n)
+        return np.where(ok, k, -1.0).astype(np.int32)
+
+
+def age_seconds(g, frac, release_step, dt: float) -> np.ndarray:
+    """Age at the fraction ``frac`` of step ``g`` of a particle released at
+    step ``release_step``: ``(g - r) * dt + frac * dt`` (whole steps first;
+    ``frac = 1.0`` at a step end).
+
+    Returns
+    -------
+    numpy.ndarray or numpy.float64
+        Seconds, positive in the run's direction.
+    """
+    gi = np.asarray(g, dtype=np.int64)
+    ri = np.asarray(release_step, dtype=np.int64)
+    return (gi - ri) * dt + np.asarray(frac, dtype=np.float64) * dt
+
+
+def follow_up_ok(g: int, planned_steps: int, dt: float, min_days: float) -> bool:
+    """Whether the end of step ``g`` leaves at least ``min_days`` of follow-up
+    to the planned end of the run: ``(planned_steps - (g + 1)) * dt >=
+    min_days * 86400.0``."""
+    return bool((int(planned_steps) - (int(g) + 1)) * float(dt)
+                >= float(min_days) * _SECONDS_PER_DAY)
+
+
+def sample_phase(clock: StatsClock, every_steps: int, origin: float) -> int:
+    """The phase of the sampling grid ``origin + k * every_steps * dt``.
+
+    ``every_steps == 1``: 0, nothing is checked (every executed step is
+    sampled, wherever the run starts).  ``every_steps = N > 1``: the run is
+    on the grid only when ``t_g0 - origin == k * dt`` exactly for
+    ``k = round((t_g0 - origin) / dt)``; the phase is ``k mod N``.
+
+    Raises
+    ------
+    ValueError
+        ``N > 1`` and the run's step grid is off the sampling grid (the
+        message gives ``t_g0``, the origin, ``dt`` and the nearest grid
+        instant).
+    """
+    n = int(every_steps)
+    if n == 1:
+        return 0
+    if n < 1:
+        raise ValueError(f"every_steps: got {every_steps!r}; valid: an integer >= 1")
+    origin = float(origin)
+    k = round((clock.t_g0 - origin) / clock.dt)
+    if clock.t_g0 - origin != k * clock.dt:
+        raise ValueError(
+            f"every_steps: {n}: the run's steps are off the sampling grid: t_g0 = "
+            f"{clock.t_g0!r} s is not every_steps_origin + k*dt (every_steps_origin = "
+            f"{origin!r} s, dt = {clock.dt!r} s); the nearest grid instant is "
+            f"{origin + k * clock.dt!r} s; valid: an every_steps_origin on the run's "
+            "step grid, or every_steps: 1")
+    return k % n
+
+
+def sampled(g, every_steps: int, phase: int, direction: int):
+    """Whether step ``g`` is sampled: always for ``every_steps == 1``, else
+    when ``(phase + direction * (g + 1)) % every_steps == 0`` (its step end
+    lies on the sampling grid, in either run direction).
+
+    Returns
+    -------
+    bool or numpy.ndarray of bool
+        An array for an array ``g``.
+    """
+    if every_steps == 1:
+        return True if np.ndim(g) == 0 else np.ones(np.shape(g), dtype=bool)
+    out = (phase + direction * (np.asarray(g, dtype=np.int64) + 1)) % every_steps == 0
+    return bool(out) if out.ndim == 0 else out
+
+
+# ---------------------------------------------------------------------------
+# Cohorts
+# ---------------------------------------------------------------------------
+
+def cohort_table(release_step, release_z, release_label, spec: CohortSpec,
+                 clock: StatsClock) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
+    """The cohort of every particle and the table of cohorts by value.
+
+    Key columns, in this order, each present only when its key is in
+    ``spec.by`` (the order of ``by`` does not matter):
+
+    - ``release_time`` → ``release_step`` int64 ``= max(r, 0)``; with
+      ``release_time.bins_days`` → ``release_bin`` int64 ``= floor((T_rel -
+      origin) / (bins_days * 86400.0))``, ``T_rel = t_g0 + max(r, 0) * dt *
+      direction``, ``origin`` the ISO date on the calendar axis or ``t_g0``;
+    - ``release_depth`` → float64, the release depth, or with ``edges_m`` the
+      lower edge of its bin ``[lo, hi)`` (outside the edges, or not finite:
+      no cohort);
+    - ``release_label`` → int32 (-1: no cohort).
+
+    The table holds the sorted unique rows (lexicographic in the column
+    order); with ``release_step`` a derived column ``release_time = t_g0 +
+    (release_step * direction) * dt`` follows the key columns.
+
+    Parameters
+    ----------
+    release_step, release_z, release_label : array_like or None
+        Per-particle release step, release depth (metres, positive down) and
+        release label; each is needed only when its key is in ``spec.by``.
+    spec : CohortSpec
+    clock : StatsClock
+
+    Returns
+    -------
+    (numpy.ndarray, dict)
+        int32 ``(P,)`` row index per particle (-1: no cohort), and the table
+        columns ``{name: (C,)}``.
+    """
+    by = set(spec.by)
+    given = [a for a in (release_step, release_z, release_label) if a is not None]
+    if not given:
+        raise ValueError("cohort_table: no release array given")
+    n = int(np.asarray(given[0]).shape[0])
+    valid = np.ones(n, dtype=bool)
+    columns: List[Tuple[str, np.ndarray]] = []
+
+    if "release_time" in by:
+        if release_step is None:
+            raise ValueError("cohort_table: release_time is a cohort key; release_step is needed")
+        r = np.maximum(np.asarray(release_step, dtype=np.int64), 0)
+        if spec.release_time is None:
+            columns.append(("release_step", r))
+        else:
+            origin = _origin_seconds(spec.release_time.origin, clock,
+                                     "statistics.cohorts.release_time.origin")
+            t_rel = clock.t_g0 + r * clock.dt * clock.direction
+            width = float(spec.release_time.bins_days) * _SECONDS_PER_DAY
+            columns.append(("release_bin",
+                            np.floor((t_rel - origin) / width).astype(np.int64)))
+    if "release_depth" in by:
+        if release_z is None:
+            raise ValueError("cohort_table: release_depth is a cohort key; release_z is needed")
+        z = np.asarray(release_z, dtype=np.float64) + 0.0        # -0.0 → 0.0
+        if spec.release_depth is None:
+            valid &= np.isfinite(z)
+            depth = z
+        else:
+            edges = np.asarray(spec.release_depth.edges_m, dtype=np.float64)
+            j = np.searchsorted(edges, z, side="right") - 1
+            inside = np.isfinite(z) & (j >= 0) & (j < edges.size - 1)
+            valid &= inside
+            depth = np.where(inside, edges[np.clip(j, 0, edges.size - 1)], 0.0)
+        columns.append(("release_depth", depth))
+    if "release_label" in by:
+        if release_label is None:
+            raise ValueError("cohort_table: release_label is a cohort key; "
+                             "release_label is needed")
+        lab = np.asarray(release_label).astype(np.int32)
+        valid &= lab != -1
+        columns.append(("release_label", lab))
+
+    sel = np.flatnonzero(valid)
+    index = np.full(n, -1, dtype=np.int32)
+    table: Dict[str, np.ndarray] = {}
+    if sel.size:
+        vals = [col[sel] for _, col in columns]
+        order = np.lexsort(vals[::-1])                 # the first column is the primary key
+        sorted_vals = [v[order] for v in vals]
+        new_row = np.ones(sel.size, dtype=bool)
+        if sel.size > 1:
+            new_row[1:] = np.any(np.stack([v[1:] != v[:-1] for v in sorted_vals]), axis=0)
+        row_sorted = np.cumsum(new_row) - 1
+        index[sel[order]] = row_sorted.astype(np.int32)
+        for (name, _), v in zip(columns, sorted_vals):
+            table[name] = v[new_row]
+    else:
+        for name, col in columns:
+            table[name] = col[:0]
+    if "release_step" in table:
+        table["release_time"] = (clock.t_g0
+                                 + (table["release_step"] * clock.direction) * clock.dt)
+    return index, table
+
+
+# ---------------------------------------------------------------------------
+# Coverage
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Coverage:
+    """The covered steps of one store: ``g_first … g_last`` (inclusive;
+    ``g_last = g_first - 1`` for an empty leg), the sampling grid of an item
+    (``every_steps``, ``phase``), the follow-up cutoff ``last_counted_g``
+    (``None``: none) and the ``rebase`` added to every ``g`` in a jobs merge."""
+    g_first: int
+    g_last: int
+    every_steps: int = 1
+    phase: int = 0
+    last_counted_g: Optional[int] = None
+    rebase: int = 0
+
+    def __post_init__(self) -> None:
+        if self.g_last < self.g_first - 1:
+            raise ValueError(f"Coverage: g_last ({self.g_last}) < g_first - 1 ({self.g_first - 1})")
+        if self.every_steps < 1 or not 0 <= self.phase < self.every_steps:
+            raise ValueError(f"Coverage: every_steps ({self.every_steps}) must be >= 1 and "
+                             f"0 <= phase ({self.phase}) < every_steps")
+        if self.rebase < 0:
+            raise ValueError(f"Coverage: rebase ({self.rebase}) must be >= 0")
+
+
+def steps_in_window(coverages: Sequence[Coverage], clock: StatsClock, windows: Windows, *,
+                    from_g: Optional[int] = None) -> np.ndarray:
+    """The number of covered (sampled) step ends per window.
+
+    For every coverage: the steps ``g_first … g_last`` that are sampled and
+    not after ``last_counted_g``, plus ``rebase``; with ``from_g`` only the
+    values ``>= from_g``.  The union over the coverages (a step covered twice
+    counts once) is counted per window with
+    ``windows.index(clock.step_end(g))``.
+
+    Returns
+    -------
+    numpy.ndarray
+        int64 ``(W,)``.
+    """
+    parts = []
+    for cov in coverages:
+        g = np.arange(cov.g_first, cov.g_last + 1, dtype=np.int64)
+        if cov.every_steps > 1:
+            g = g[sampled(g, cov.every_steps, cov.phase, clock.direction)]
+        if cov.last_counted_g is not None:
+            g = g[g <= cov.last_counted_g]
+        g = g + cov.rebase
+        if from_g is not None:
+            g = g[g >= from_g]
+        parts.append(g)
+    n = windows.keys.size
+    if not parts:
+        return np.zeros(n, dtype=np.int64)
+    steps = np.unique(np.concatenate(parts))
+    idx = windows.index(clock.step_end(steps))
+    return np.bincount(idx[idx >= 0], minlength=n).astype(np.int64)
