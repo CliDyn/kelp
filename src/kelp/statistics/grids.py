@@ -1,0 +1,857 @@
+"""Geometry inputs of the in-run statistics: grids, depth bins, labels, input hashes.
+
+Every bin is half-open ``[lo, hi)``; a position outside every bin gets ``-1``.
+
+**Lon-lat grids.**  ``lon: [start, stop, step]`` and ``lat: [start, stop, step]``
+are cell EDGES.  The edges are one float array, computed once,
+``edges[k] = start + k * step`` for ``k = 0 ... n``, and a position is binned
+by ``np.searchsorted`` against it, after its longitude is shifted by whole
+multiples of 360 into ``[start, start + 360)``.  A point equal to an edge
+belongs to the cell that starts there; a point one float below it to the cell
+before.  ``lon`` and ``lon + 360`` are different floats, so for a point within
+a few ulps of an edge the two may fall on different sides -- each one always on
+the same side.  A grid from a file takes the file's 1-D ``lon`` / ``lat``
+coordinates as the cell CENTRES (regular to 1e-9 relative); its edges are
+``(c[0] - step / 2) + k * step``.  A file bound to a grid (labels) must hold the
+centres of the grid's edge array.
+
+**HEALPix grids.**  NEST pixels from lon/lat through :func:`ang2pix_nest`, a
+port of ``T_Healpix_Base::loc2pix`` (NEST scheme) of the HEALPix C++ library
+(``healpix_base.cc``; Gorski et al. 2005, ApJ 622, 759) with the inputs formed
+as healpy forms them for ``lonlat=True``, so a point gets healpy's pixel even on
+a pixel boundary.  An optional ``box`` keeps the pixels whose CENTRES lie in it.
+
+**Labels** are integer arrays ``(layer, cell)`` bound to a grid, from a file, or
+rasterised by cell centre from boxes or GeoJSON polygons (the first listed
+shape that contains the centre wins).
+
+**Input hashes** identify every input file in the output.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+
+import numpy as np
+
+from .config import GridSpec, LabelsSpec
+
+try:
+    from numba import njit, prange
+    HAS_NUMBA = True
+except ImportError:  # pragma: no cover
+    HAS_NUMBA = False
+
+    def njit(*args, **kwargs):
+        def decorator(func):
+            return func
+        return decorator
+
+    prange = range
+
+__all__ = [
+    "wrap180", "ang2pix_nest", "pix2ang_nest", "LonLatGrid", "HealpixGrid", "build_grid",
+    "DepthBins", "Labels", "labels_shape", "load_labels", "label_layer", "boxes_label",
+    "input_sha256",
+]
+
+#: Relative tolerance of every regularity and coordinate comparison.
+REL_TOL = 1e-9
+_INT32_MAX = 2 ** 31 - 1
+_BOX_CHUNK = 1 << 22          # pixels per chunk when a box is resolved
+
+# Constants of the HEALPix C++ library and of NumPy's degree conversions.
+_INV_HALFPI = 0.6366197723675813430755350534900574   # healpix_base.cc inv_halfpi
+_TWOPI = 6.283185307179586476925286766559005768394   # healpix_base.cc twopi
+_HALFPI = 1.570796326794896619231321691639751442099  # healpix_base.cc halfpi
+_DEG2RAD = math.pi / 180.0                           # numpy.radians: x * (pi / 180)
+_RAD2DEG = 180.0 / math.pi                           # numpy.degrees: x * (180 / pi)
+_THETA_HALFPI = np.pi / 2.0                          # healpy: theta = pi / 2 - radians(lat)
+_JRLL = np.array([2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], dtype=np.int64)
+_JPLL = np.array([1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7], dtype=np.int64)
+
+Grid = Union["LonLatGrid", "HealpixGrid"]
+
+
+def _readonly(a: np.ndarray) -> np.ndarray:
+    a.flags.writeable = False
+    return a
+
+
+def _head(a: np.ndarray, n: int = 3) -> str:
+    vals = ", ".join(repr(float(v)) for v in np.ravel(a)[:n])
+    return f"{tuple(np.shape(a))} [{vals}{', ...' if np.size(a) > n else ''}]"
+
+
+# ---------------------------------------------------------------------------
+# Longitude wrap
+# ---------------------------------------------------------------------------
+
+@njit(cache=True)
+def wrap180(x):
+    """Longitude difference wrapped into ``(-180, 180]``.
+
+    ``x - 360 * ceil((x - 180) / 360)``; scalars or arrays, callable from
+    compiled kernels.
+    """
+    return x - 360.0 * np.ceil((x - 180.0) / 360.0)
+
+
+# ---------------------------------------------------------------------------
+# HEALPix NEST kernels
+# ---------------------------------------------------------------------------
+
+@njit(parallel=True, cache=True)
+def ang2pix_nest(nside, lon, lat):
+    """NEST pixel ids of positions.
+
+    Parameters
+    ----------
+    nside : int
+        HEALPix resolution, a power of 2.
+    lon, lat : ndarray of float64, shape (P,)
+        Positions in degrees; any longitude branch.
+
+    Returns
+    -------
+    ndarray of int64, shape (P,)
+        The pixel ids; ``-1`` for a non-finite position.
+
+    Notes
+    -----
+    ``T_Healpix_Base::loc2pix`` (NEST) of ``healpix_base.cc`` with the inputs
+    of healpy's ``ang2pix(..., lonlat=True)``: ``theta = pi/2 - lat*(pi/180)``,
+    ``phi = lon*(pi/180)``, ``z = cos(theta)``, ``tt = fmodulo(phi, twopi) *
+    inv_halfpi`` (the reduction of the library healpy bundles), and
+    ``sin(theta)`` near the poles (``theta < 0.01`` or ``theta > 3.14159 -
+    0.01``) as in ``T_Healpix_Base::ang2pix``.  The same expressions in the
+    same order give healpy's pixel even for a point on a pixel boundary.
+    """
+    n = lon.shape[0]
+    out = np.empty(n, dtype=np.int64)
+    order = 0
+    while (1 << order) < nside:
+        order += 1
+    npface = nside * nside
+    for i in prange(n):
+        lo = lon[i]
+        la = lat[i]
+        if not (math.isfinite(lo) and math.isfinite(la)):
+            out[i] = -1
+            continue
+        theta = _THETA_HALFPI - la * _DEG2RAD
+        phi = lo * _DEG2RAD
+        z = math.cos(theta)
+        za = abs(z)
+        if phi >= 0.0:                               # fmodulo(phi, twopi)
+            r = phi if phi < _TWOPI else np.fmod(phi, _TWOPI)
+        else:
+            r = np.fmod(phi, _TWOPI) + _TWOPI
+            if r == _TWOPI:
+                r = 0.0
+        tt = r * _INV_HALFPI                         # in [0, 4)
+        if za <= 2.0 / 3.0:                          # equatorial region
+            t1 = nside * (0.5 + tt)
+            t2 = nside * (z * 0.75)
+            jp = int(t1 - t2)                        # ascending edge line
+            jm = int(t1 + t2)                        # descending edge line
+            ifp = jp >> order
+            ifm = jm >> order
+            if ifp == ifm:
+                face = ifp | 4
+            elif ifp < ifm:
+                face = ifp
+            else:
+                face = ifm + 8
+            ix = jm & (nside - 1)
+            iy = nside - (jp & (nside - 1)) - 1
+        else:                                        # polar region
+            ntt = min(3, int(tt))
+            tp = tt - ntt
+            if theta < 0.01 or theta > 3.14159 - 0.01:
+                tmp = nside * math.sin(theta) / math.sqrt((1.0 + za) / 3.0)
+            else:
+                tmp = nside * math.sqrt(3.0 * (1.0 - za))
+            jp = min(int(tp * tmp), nside - 1)
+            jm = min(int((1.0 - tp) * tmp), nside - 1)
+            if z >= 0.0:
+                face = ntt
+                ix = nside - jm - 1
+                iy = nside - jp - 1
+            else:
+                face = ntt + 8
+                ix = jp
+                iy = jm
+        # xyf2nest: ix in the even bits, iy in the odd bits
+        a = ix
+        a = (a | (a << 16)) & 0x0000FFFF0000FFFF
+        a = (a | (a << 8)) & 0x00FF00FF00FF00FF
+        a = (a | (a << 4)) & 0x0F0F0F0F0F0F0F0F
+        a = (a | (a << 2)) & 0x3333333333333333
+        a = (a | (a << 1)) & 0x5555555555555555
+        b = iy
+        b = (b | (b << 16)) & 0x0000FFFF0000FFFF
+        b = (b | (b << 8)) & 0x00FF00FF00FF00FF
+        b = (b | (b << 4)) & 0x0F0F0F0F0F0F0F0F
+        b = (b | (b << 2)) & 0x3333333333333333
+        b = (b | (b << 1)) & 0x5555555555555555
+        out[i] = face * npface + a + (b << 1)
+    return out
+
+
+@njit(parallel=True, cache=True)
+def pix2ang_nest(nside, pix):
+    """Centres of NEST pixels.
+
+    Parameters
+    ----------
+    nside : int
+        HEALPix resolution, a power of 2.
+    pix : ndarray of int64, shape (N,)
+        Pixel ids in ``[0, 12 * nside**2)``.
+
+    Returns
+    -------
+    lon, lat : ndarray of float64, shape (N,)
+        Pixel centres in degrees, ``lon`` in ``[0, 360)``.
+
+    Notes
+    -----
+    ``T_Healpix_Base::pix2loc`` (NEST) and ``pix2ang`` of ``healpix_base.cc``;
+    degrees as healpy's ``pix2ang(..., lonlat=True)`` forms them.
+    """
+    n = pix.shape[0]
+    lon = np.empty(n, dtype=np.float64)
+    lat = np.empty(n, dtype=np.float64)
+    order = 0
+    while (1 << order) < nside:
+        order += 1
+    npface = nside * nside
+    fact2 = 4.0 / (12 * npface)
+    fact1 = (nside << 1) * fact2
+    for i in prange(n):
+        p = pix[i]
+        face = p >> (2 * order)
+        q = p & (npface - 1)
+        # nest2xyf: compress the even bits to ix, the odd bits to iy
+        a = q & 0x5555555555555555
+        a = (a | (a >> 1)) & 0x3333333333333333
+        a = (a | (a >> 2)) & 0x0F0F0F0F0F0F0F0F
+        a = (a | (a >> 4)) & 0x00FF00FF00FF00FF
+        a = (a | (a >> 8)) & 0x0000FFFF0000FFFF
+        a = (a | (a >> 16)) & 0x00000000FFFFFFFF
+        b = (q >> 1) & 0x5555555555555555
+        b = (b | (b >> 1)) & 0x3333333333333333
+        b = (b | (b >> 2)) & 0x0F0F0F0F0F0F0F0F
+        b = (b | (b >> 4)) & 0x00FF00FF00FF00FF
+        b = (b | (b >> 8)) & 0x0000FFFF0000FFFF
+        b = (b | (b >> 16)) & 0x00000000FFFFFFFF
+        ix = a
+        iy = b
+        jr = (_JRLL[face] << order) - ix - iy - 1
+        have_sth = False
+        sth = 0.0
+        if jr < nside:
+            nr = jr
+            tmp = (nr * nr) * fact2
+            z = 1.0 - tmp
+            if z > 0.99:
+                sth = math.sqrt(tmp * (2.0 - tmp))
+                have_sth = True
+        elif jr > 3 * nside:
+            nr = nside * 4 - jr
+            tmp = (nr * nr) * fact2
+            z = tmp - 1.0
+            if z < -0.99:
+                sth = math.sqrt(tmp * (2.0 - tmp))
+                have_sth = True
+        else:
+            nr = nside
+            z = (2 * nside - jr) * fact1
+        t = _JPLL[face] * nr + ix - iy
+        if t < 0:
+            t += 8 * nr
+        if nr == nside:
+            phi = 0.75 * _HALFPI * t * fact1
+        else:
+            phi = (0.5 * _HALFPI * t) / nr
+        if have_sth:
+            theta = math.atan2(sth, z)
+        else:
+            theta = math.acos(z)
+        lon[i] = phi * _RAD2DEG
+        lat[i] = 90.0 - theta * _RAD2DEG
+    return lon, lat
+
+
+# ---------------------------------------------------------------------------
+# Boxes
+# ---------------------------------------------------------------------------
+
+def _in_box(lon: np.ndarray, lat: np.ndarray, box: Sequence[float]) -> np.ndarray:
+    """``((lon - lon0) % 360) < ((lon1 - lon0) % 360 or 360)`` and ``lat0 <= lat < lat1``."""
+    lon0, lon1, lat0, lat1 = (float(v) for v in box)
+    width = (lon1 - lon0) % 360.0 or 360.0
+    return (np.mod(lon - lon0, 360.0) < width) & (lat >= lat0) & (lat < lat1)
+
+
+def boxes_label(lon, lat, boxes: Sequence[Tuple[float, float, float, float]]) -> np.ndarray:
+    """Index of the first box that contains each point.
+
+    Parameters
+    ----------
+    lon, lat : array_like of float
+        Points in degrees; any longitude branch.
+    boxes : sequence of (lon0, lon1, lat0, lat1)
+        Half-open in both directions: a point on a west or south edge is
+        inside, on an east or north edge outside; ``lon1 = lon0 + 360`` spans
+        every longitude.
+
+    Returns
+    -------
+    ndarray of int32
+        The box index, ``-1`` in none; the first listed box wins.
+    """
+    lon = np.asarray(lon, dtype=np.float64)
+    lat = np.asarray(lat, dtype=np.float64)
+    out = np.full(np.broadcast(lon, lat).shape, -1, dtype=np.int32)
+    for b, box in enumerate(boxes):
+        out[(out < 0) & _in_box(lon, lat, box)] = b
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Grids
+# ---------------------------------------------------------------------------
+
+def _edges_from_triple(triple: Sequence[float], path: str) -> np.ndarray:
+    start, stop, step = (float(v) for v in triple)
+    n = (stop - start) / step
+    nint = int(round(n))
+    if nint < 1 or abs(n - nint) > REL_TOL * n:
+        raise ValueError(f"{path}: (stop - start) / step = {n!r} is not a whole number "
+                         f"(to {REL_TOL:g} relative); valid: [start, stop, step] with "
+                         f"stop - start a whole number of steps")
+    return start + np.arange(nint + 1, dtype=np.float64) * step
+
+
+def _edges_from_centres(c: np.ndarray, path: str) -> np.ndarray:
+    c = np.asarray(c, dtype=np.float64)
+    valid = "strictly increasing, regularly spaced 1-D cell centres (at least two)"
+    if c.ndim != 1 or c.size < 2 or not np.all(np.isfinite(c)):
+        raise ValueError(f"{path}: got coordinates {_head(c)}; valid: {valid}")
+    step = (c[-1] - c[0]) / (c.size - 1)
+    if not step > 0.0 or np.any(np.abs(np.diff(c) - step) > REL_TOL * step):
+        raise ValueError(f"{path}: the coordinates {_head(c)} are not regular to "
+                         f"{REL_TOL:g} relative (mean step {step!r}); valid: {valid}")
+    return (c[0] - step / 2.0) + np.arange(c.size + 1, dtype=np.float64) * step
+
+
+def _centres_of(edges: np.ndarray) -> np.ndarray:
+    return 0.5 * (edges[:-1] + edges[1:])
+
+
+def _coords_equal(file_c: np.ndarray, grid_c: np.ndarray, step: float) -> bool:
+    if file_c.shape != grid_c.shape:
+        return False
+    tol = REL_TOL * np.maximum(np.abs(grid_c), step)
+    return bool(np.all(np.abs(file_c - grid_c) <= tol))
+
+
+class LonLatGrid:
+    """A regular lon-lat grid of ``nlat * nlon`` cells, ``cell = j * nlon + i``.
+
+    Parameters
+    ----------
+    name : str
+        The grid's name in the configuration.
+    lon_edges, lat_edges : ndarray of float64
+        Strictly increasing cell edges, ``(nlon + 1,)`` and ``(nlat + 1,)``.
+    """
+
+    kind = "lonlat"
+
+    def __init__(self, name: str, lon_edges: np.ndarray, lat_edges: np.ndarray) -> None:
+        self.name = name
+        self.lon_edges = _readonly(np.array(lon_edges, dtype=np.float64))
+        self.lat_edges = _readonly(np.array(lat_edges, dtype=np.float64))
+        self.nlon = self.lon_edges.size - 1
+        self.nlat = self.lat_edges.size - 1
+        self.n_cells = self.nlon * self.nlat
+
+    def lon_centres(self) -> np.ndarray:
+        """Centres of the longitude cells, ``(nlon,)``."""
+        return _centres_of(self.lon_edges)
+
+    def lat_centres(self) -> np.ndarray:
+        """Centres of the latitude cells, ``(nlat,)``."""
+        return _centres_of(self.lat_edges)
+
+    def cell_of(self, lon, lat) -> np.ndarray:
+        """Cell index of each position.
+
+        Parameters
+        ----------
+        lon, lat : array_like of float
+            Positions in degrees; any longitude branch.
+
+        Returns
+        -------
+        ndarray of int32
+            ``j * nlon + i``, ``-1`` outside the grid (half-open cells).
+        """
+        lon = np.asarray(lon, dtype=np.float64)
+        lat = np.asarray(lat, dtype=np.float64)
+        e0 = float(self.lon_edges[0])
+        with np.errstate(invalid="ignore"):
+            k = np.floor((lon - e0) / 360.0)
+            lon_s = lon - 360.0 * k
+            lon_s = np.where(lon_s < e0, lon_s + 360.0, lon_s)
+            lon_s = np.where(lon_s >= e0 + 360.0, lon_s - 360.0, lon_s)
+        i = np.searchsorted(self.lon_edges, lon_s, side="right") - 1
+        j = np.searchsorted(self.lat_edges, lat, side="right") - 1
+        ok = (i >= 0) & (i < self.nlon) & (j >= 0) & (j < self.nlat)
+        return np.where(ok, j * self.nlon + i, -1).astype(np.int32)
+
+    def centres(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Cell centres ``(lon, lat)``, ``(n_cells,)`` each, in the grid's own branch."""
+        return (np.tile(self.lon_centres(), self.nlat),
+                np.repeat(self.lat_centres(), self.nlon))
+
+    def coords(self) -> Dict[str, np.ndarray]:
+        """Coordinates over the cell axis: ``cell_lon``, ``cell_lat``."""
+        lon_c, lat_c = self.centres()
+        return {"cell_lon": lon_c, "cell_lat": lat_c}
+
+
+def _pixels_in_box(nside: int, box: Sequence[float]) -> np.ndarray:
+    npix = 12 * nside * nside
+    keep = []
+    for start in range(0, npix, _BOX_CHUNK):
+        pix = np.arange(start, min(start + _BOX_CHUNK, npix), dtype=np.int64)
+        lon_c, lat_c = pix2ang_nest(nside, pix)
+        keep.append(pix[_in_box(lon_c, lat_c, box)])
+    return np.concatenate(keep)
+
+
+class HealpixGrid:
+    """NEST pixels of one ``nside``, all of them or those whose centre lies in ``box``.
+
+    Parameters
+    ----------
+    name : str
+        The grid's name in the configuration.
+    nside : int
+        A power of 2.
+    box : (lon0, lon1, lat0, lat1), optional
+        Keeps the pixels whose centre has ``((lon_c - lon0) % 360) <
+        ((lon1 - lon0) % 360 or 360)`` and ``lat0 <= lat_c < lat1``; cells are
+        numbered in ascending pixel id.
+    """
+
+    kind = "healpix"
+
+    def __init__(self, name: str, nside: int,
+                 box: Optional[Tuple[float, float, float, float]] = None) -> None:
+        self.name = name
+        self.nside = int(nside)
+        self.box = None if box is None else tuple(float(v) for v in box)
+        npix = 12 * self.nside * self.nside
+        path = f"statistics.grids.{name}"
+        if box is None:
+            if npix > _INT32_MAX:
+                raise ValueError(f"{path}: nside {self.nside} without a box gives {npix} cells, "
+                                 f"more than an int32 cell index holds; valid: a box, or "
+                                 f"nside <= 8192")
+            self._pixel = None
+            self._lookup = None
+            self.n_cells = npix
+        else:
+            pixel = _pixels_in_box(self.nside, self.box)
+            if pixel.size == 0:
+                raise ValueError(f"{path}.box: {list(self.box)} holds no pixel centre at nside "
+                                 f"{self.nside}; valid: a larger box or a larger nside")
+            if pixel.size > _INT32_MAX:
+                raise ValueError(f"{path}: the box holds {pixel.size} cells, more than an int32 "
+                                 f"cell index holds; valid: a smaller box or nside")
+            lookup = np.full(npix, -1, dtype=np.int32)
+            lookup[pixel] = np.arange(pixel.size, dtype=np.int32)
+            self._pixel = _readonly(pixel)
+            self._lookup = _readonly(lookup)
+            self.n_cells = int(pixel.size)
+
+    @property
+    def pixel(self) -> np.ndarray:
+        """NEST id of each cell, int64 ``(n_cells,)``."""
+        if self._pixel is None:
+            return np.arange(self.n_cells, dtype=np.int64)
+        return self._pixel
+
+    def cell_of(self, lon, lat) -> np.ndarray:
+        """Cell index of each position (int32), ``-1`` outside the box."""
+        lon = np.asarray(lon, dtype=np.float64)
+        lat = np.asarray(lat, dtype=np.float64)
+        shape = np.broadcast(lon, lat).shape
+        pix = ang2pix_nest(self.nside,
+                           np.ascontiguousarray(np.broadcast_to(lon, shape)).ravel(),
+                           np.ascontiguousarray(np.broadcast_to(lat, shape)).ravel())
+        if self._lookup is None:
+            cell = pix.astype(np.int32)
+        else:
+            cell = np.where(pix >= 0, self._lookup[pix], -1).astype(np.int32)
+        return cell.reshape(shape)
+
+    def centres(self) -> Tuple[np.ndarray, np.ndarray]:
+        """Pixel centres ``(lon, lat)`` of the cells, ``lon`` in ``[0, 360)``."""
+        return pix2ang_nest(self.nside, self.pixel)
+
+    def coords(self) -> Dict[str, np.ndarray]:
+        """Coordinates over the cell axis: ``pixel``."""
+        return {"pixel": self.pixel}
+
+
+def _grid_from_file(spec: GridSpec) -> LonLatGrid:
+    import xarray as xr
+
+    path = f"statistics.grids.{spec.name}.lonlat.file"
+    with xr.open_dataset(spec.file, decode_times=False, mask_and_scale=False) as ds:
+        coords = {}
+        for axis in ("lon", "lat"):
+            if axis not in ds.variables:
+                raise ValueError(f"{path}: {spec.file} has no {axis!r} coordinate; valid: a file "
+                                 f"with 1-D lon and lat coordinates (the cell centres)")
+            coords[axis] = np.asarray(ds[axis].values, dtype=np.float64)
+    lon_edges = _edges_from_centres(coords["lon"], f"{path} (lon)")
+    lat_edges = _edges_from_centres(coords["lat"], f"{path} (lat)")
+    span = lon_edges[-1] - lon_edges[0]
+    if span > 360.0 * (1.0 + REL_TOL):
+        raise ValueError(f"{path} (lon): the cells span {span!r} degrees; valid: at most 360")
+    return LonLatGrid(spec.name, lon_edges, lat_edges)
+
+
+def build_grid(spec: GridSpec) -> Grid:
+    """The grid of a parsed ``statistics.grids`` entry.
+
+    A lon-lat grid from ``[start, stop, step]`` is refused unless
+    ``(stop - start) / step`` is a whole number to 1e-9 relative; from a file,
+    unless its coordinates are regular to 1e-9 relative.
+    """
+    if spec.kind == "healpix":
+        return HealpixGrid(spec.name, spec.nside, spec.box)
+    if spec.file is not None:
+        return _grid_from_file(spec)
+    path = f"statistics.grids.{spec.name}.lonlat"
+    return LonLatGrid(spec.name, _edges_from_triple(spec.lon, f"{path}.lon"),
+                      _edges_from_triple(spec.lat, f"{path}.lat"))
+
+
+# ---------------------------------------------------------------------------
+# Depth bins
+# ---------------------------------------------------------------------------
+
+class DepthBins:
+    """Half-open depth bins ``[edges[k], edges[k + 1])``, metres positive down.
+
+    Parameters
+    ----------
+    name : str
+        The bins' name in the configuration.
+    edges : sequence of float
+        At least two finite, strictly increasing values.
+    """
+
+    def __init__(self, name: str, edges: Sequence[float]) -> None:
+        e = np.array(edges, dtype=np.float64)
+        if e.ndim != 1 or e.size < 2 or not np.all(np.isfinite(e)) or np.any(np.diff(e) <= 0):
+            raise ValueError(f"statistics.depth_bins.{name}: got {list(np.ravel(e))!r}; valid: "
+                             f"at least two finite numbers, strictly increasing")
+        self.name = name
+        self.edges = _readonly(e)
+        self.n = e.size - 1
+
+    def index(self, z) -> np.ndarray:
+        """Bin of each depth (int32), ``-1`` for ``z < edges[0]``, ``z >= edges[-1]`` or NaN."""
+        z = np.asarray(z, dtype=np.float64)
+        b = np.searchsorted(self.edges, z, side="right") - 1
+        return np.where((b >= 0) & (b < self.n), b, -1).astype(np.int32)
+
+
+# ---------------------------------------------------------------------------
+# Labels
+# ---------------------------------------------------------------------------
+
+class Labels:
+    """Integer labels ``(n_layers, n_cells)`` of a grid's cells; ``-1`` = none.
+
+    Parameters
+    ----------
+    name : str
+        The labels' name in the configuration.
+    grid : str
+        The name of the grid they are bound to.
+    data : array_like of int, shape (n_layers, n_cells)
+        Values ``>= -1``.
+    names : list of str, optional
+        The name of each label (boxes and polygons).
+    n_labels : int, optional
+        Length of the label axis; default ``max(data) + 1`` (at least 1).
+    """
+
+    def __init__(self, name: str, grid: str, data: Any, names: Optional[List[str]] = None,
+                 n_labels: Optional[int] = None) -> None:
+        d = np.asarray(data)
+        if d.ndim == 1:
+            d = d[None, :]
+        n_layers, n_cells = d.shape
+        # one extra column of -1: ``at`` of cell -1 picks it
+        ext = np.empty((n_layers, n_cells + 1), dtype=np.int32)
+        ext[:, :n_cells] = d
+        ext[:, n_cells] = -1
+        self._ext = _readonly(ext)
+        self.name = name
+        self.grid = grid
+        self.data = self._ext[:, :n_cells]
+        self.n_layers = int(n_layers)
+        self.names = None if names is None else list(names)
+        if n_labels is None:
+            n_labels = max(int(d.max()) + 1, 1) if d.size else 1
+        self.n_labels = int(n_labels)
+
+    def at(self, cell) -> np.ndarray:
+        """Labels of cells, int32 ``(n_layers, P)``; ``-1`` where ``cell == -1``."""
+        return self._ext[:, np.asarray(cell)]
+
+
+def label_layer(n_layers: int, layer: Optional[int], path: str) -> int:
+    """The layer a label reference uses (``cohorts.release_label``, a horizon ``area``).
+
+    ``layer`` may be omitted only when the labels have one layer.
+    """
+    valid = f"0 ... {n_layers - 1}" if n_layers > 1 else "0"
+    if layer is None:
+        if n_layers > 1:
+            raise ValueError(f"{path}: missing; the labels have {n_layers} layers; valid: {valid}")
+        return 0
+    if not 0 <= int(layer) < n_layers:
+        raise ValueError(f"{path}: layer {layer} does not exist; the labels have {n_layers} "
+                         f"layer(s); valid: {valid}")
+    return int(layer)
+
+
+def _label_variable(ds: Any, spec: LabelsSpec, grid: Grid) -> Tuple[Any, int]:
+    """The label variable of an open dataset, its dims and coordinates checked;
+    returns ``(variable, n_layers)``."""
+    path = f"statistics.labels.{spec.name}"
+    if spec.var not in ds.variables:
+        raise ValueError(f"{path}.var: {spec.var!r} is not a variable of {spec.file}; "
+                         f"valid: {', '.join(sorted(map(str, ds.data_vars)))}")
+    da = ds[spec.var]
+    dims = tuple(da.dims)
+    if grid.kind == "lonlat":
+        forms = (("layer", "lat", "lon"), ("lat", "lon"))
+    else:
+        forms = (("layer", "cell"), ("cell",))
+    if dims not in forms:
+        raise ValueError(f"{path}: {spec.var!r} has dims {dims}; valid on the "
+                         f"{grid.kind} grid {grid.name!r}: {' or '.join(map(str, forms))}")
+    n_layers = int(da.sizes["layer"]) if "layer" in dims else 1
+    if n_layers < 1:
+        raise ValueError(f"{path}: {spec.var!r} has an empty layer dim; valid: at least one layer")
+    if grid.kind == "lonlat":
+        for axis, edges in (("lon", grid.lon_edges), ("lat", grid.lat_edges)):
+            if axis not in ds.variables:
+                raise ValueError(f"{path}: {spec.file} has no {axis!r} coordinate; valid: the "
+                                 f"cell centres of grid {grid.name!r}")
+            fc = np.asarray(ds[axis].values, dtype=np.float64)
+            gc = _centres_of(edges)
+            if not _coords_equal(fc, gc, float(edges[1] - edges[0])):
+                raise ValueError(f"{path}: the file's {axis} coordinate {_head(fc)} does not "
+                                 f"equal the cell centres of grid {grid.name!r} {_head(gc)} "
+                                 f"(to {REL_TOL:g} relative); valid: the grid's cell centres")
+    else:
+        npix = 12 * grid.nside * grid.nside
+        if int(da.sizes["cell"]) != npix:
+            raise ValueError(f"{path}: the cell dim of {spec.var!r} has length "
+                             f"{int(da.sizes['cell'])}; valid: {npix} (12 * nside**2 of grid "
+                             f"{grid.name!r}, NEST order)")
+    return da, n_layers
+
+
+def _check_grid_name(spec: LabelsSpec, grid: Grid) -> None:
+    if spec.grid != grid.name:
+        raise ValueError(f"statistics.labels.{spec.name}.grid: bound to {spec.grid!r}, "
+                         f"given grid {grid.name!r}; valid: {spec.grid}")
+
+
+def labels_shape(spec: LabelsSpec, grid: Grid) -> Tuple[int, int]:
+    """``(n_layers, n_cells)`` of labels, from the file's metadata only (no label values read).
+
+    Boxes and polygons give one layer.
+    """
+    _check_grid_name(spec, grid)
+    if spec.file is None:
+        return 1, grid.n_cells
+    import xarray as xr
+
+    with xr.open_dataset(spec.file, decode_times=False, mask_and_scale=False) as ds:
+        _da, n_layers = _label_variable(ds, spec, grid)
+    return n_layers, grid.n_cells
+
+
+def _labels_from_file(spec: LabelsSpec, grid: Grid) -> Labels:
+    import xarray as xr
+
+    path = f"statistics.labels.{spec.name}"
+    with xr.open_dataset(spec.file, decode_times=False, mask_and_scale=False) as ds:
+        da, n_layers = _label_variable(ds, spec, grid)
+        if not np.issubdtype(da.dtype, np.integer):
+            raise ValueError(f"{path}: {spec.var!r} has dtype {da.dtype}; valid: an integer dtype")
+        if "layer" not in da.dims:
+            da = da.expand_dims("layer")
+        data = np.empty((n_layers, grid.n_cells), dtype=np.int32)
+        for k in range(n_layers):
+            vals = np.asarray(da.isel(layer=k).values).ravel()
+            if grid.kind == "healpix" and grid.box is not None:
+                vals = vals[grid.pixel]
+            lo, hi = int(vals.min()), int(vals.max())
+            if lo < -1:
+                raise ValueError(f"{path}: {spec.var!r} holds the value {lo}; valid: integers "
+                                 f">= -1 (-1 = no label)")
+            if hi >= _INT32_MAX:
+                raise ValueError(f"{path}: {spec.var!r} holds the value {hi}; valid: integers "
+                                 f"below {_INT32_MAX}")
+            data[k] = vals
+    return Labels(spec.name, grid.name, data)
+
+
+def _read_polygons(file: str, path: str) -> List[Tuple[str, List[np.ndarray]]]:
+    valid = "a GeoJSON FeatureCollection of Polygon features, each with properties.name"
+    with open(file) as fh:
+        gj = json.load(fh)
+    feats = gj.get("features") if isinstance(gj, dict) else None
+    if not (isinstance(gj, dict) and gj.get("type") == "FeatureCollection"
+            and isinstance(feats, list) and feats):
+        raise ValueError(f"{path}: {file} is not a FeatureCollection with features; valid: {valid}")
+    out: List[Tuple[str, List[np.ndarray]]] = []
+    for n, feat in enumerate(feats):
+        where = f"{path}: feature {n}"
+        geom = feat.get("geometry") if isinstance(feat, dict) else None
+        props = feat.get("properties") if isinstance(feat, dict) else None
+        name = props.get("name") if isinstance(props, dict) else None
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"{where} has no properties.name; valid: {valid}")
+        if not isinstance(geom, dict) or geom.get("type") != "Polygon":
+            gtype = geom.get("type") if isinstance(geom, dict) else None
+            raise ValueError(f"{where} ({name!r}) is a {gtype!r}; valid: {valid}")
+        rings = []
+        for ring in geom.get("coordinates") or []:
+            try:
+                a = np.asarray(ring, dtype=np.float64)
+            except (TypeError, ValueError):
+                a = np.empty((0, 0))
+            if a.ndim != 2 or a.shape[0] < 3 or a.shape[1] < 2 or not np.all(np.isfinite(a)):
+                raise ValueError(f"{where} ({name!r}) has a ring that is not a list of at least "
+                                 f"three [lon, lat] positions; valid: {valid}")
+            rings.append(a[:, :2])
+        if not rings:
+            raise ValueError(f"{where} ({name!r}) has no ring; valid: {valid}")
+        out.append((name, rings))
+    names = [name for name, _ in out]
+    dup = sorted({x for x in names if names.count(x) > 1})
+    if dup:
+        raise ValueError(f"{path}: the polygon name(s) {dup} appear more than once; valid: "
+                         f"distinct names")
+    return out
+
+
+def _polygons_label(lon: np.ndarray, lat: np.ndarray,
+                    polygons: Sequence[Sequence[np.ndarray]]) -> np.ndarray:
+    """Index of the first polygon that contains each point (even-odd rule over all
+    rings, in ``x = wrap180(lon - lon_ref)``, ``y = lat``), ``-1`` in none."""
+    out = np.full(lon.shape, -1, dtype=np.int32)
+    for p, rings in enumerate(polygons):
+        lon_ref = float(rings[0][0, 0])
+        xs = [wrap180(r[:, 0] - lon_ref) for r in rings]
+        ys = [r[:, 1] for r in rings]
+        ax, ay = np.concatenate(xs), np.concatenate(ys)
+        # outside the bounding box the crossing count is even (or zero)
+        cand = np.flatnonzero((out < 0) & (lat >= ay.min()) & (lat <= ay.max()))
+        if cand.size == 0:
+            continue
+        x = wrap180(lon[cand] - lon_ref)
+        y = lat[cand]
+        m = (x >= ax.min()) & (x <= ax.max())
+        cand, x, y = cand[m], x[m], y[m]
+        inside = np.zeros(cand.size, dtype=bool)
+        for rx, ry in zip(xs, ys):
+            nv = rx.size
+            for a in range(nv):
+                b = (a + 1) % nv
+                xi, yi, xj, yj = rx[a], ry[a], rx[b], ry[b]
+                if yi == yj:                        # never straddles y
+                    continue
+                inside ^= ((yi > y) != (yj > y)) & (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+        out[cand[inside]] = p
+    return out
+
+
+def load_labels(spec: LabelsSpec, grid: Grid) -> Labels:
+    """The labels of a parsed ``statistics.labels`` entry on its built grid.
+
+    From a file: the variable has dims ``(layer, lat, lon)`` / ``(lat, lon)``
+    on a lon-lat grid (its coordinates equal to the grid's cell centres to
+    1e-9 relative) or ``(layer, cell)`` / ``(cell,)`` with ``12 * nside**2``
+    cells in NEST order on a HEALPix grid; integer dtype, values ``>= -1``.
+    From ``boxes`` or ``polygons``: one layer, rasterised by cell centre, the
+    first listed shape wins; ``names`` are the shapes' names.
+    """
+    _check_grid_name(spec, grid)
+    if spec.file is not None:
+        return _labels_from_file(spec, grid)
+    lon_c, lat_c = grid.centres()
+    if spec.boxes is not None:
+        data = boxes_label(lon_c, lat_c, [box for _, box in spec.boxes])
+        names = [name for name, _ in spec.boxes]
+    else:
+        polys = _read_polygons(spec.polygons, f"statistics.labels.{spec.name}.polygons")
+        data = _polygons_label(lon_c, lat_c, [rings for _, rings in polys])
+        names = [name for name, _ in polys]
+    return Labels(spec.name, grid.name, data[None, :], names=names, n_labels=len(names))
+
+
+# ---------------------------------------------------------------------------
+# Input hashes
+# ---------------------------------------------------------------------------
+
+def _feed(h: Any, file: str) -> None:
+    with open(file, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+
+
+def input_sha256(path: str) -> str:
+    """SHA-256 (hex) identifying an input.
+
+    A file: the hash of its bytes.  A directory (a Zarr input): the hash over
+    its files in sorted relative-path order (``/`` separators), each
+    contributing its UTF-8 path and a NUL byte, its length as 8 little-endian
+    bytes, and its bytes.
+    """
+    h = hashlib.sha256()
+    if not os.path.isdir(path):
+        _feed(h, path)
+        return h.hexdigest()
+    files = []
+    for root, _dirs, names in os.walk(path):
+        for name in names:
+            full = os.path.join(root, name)
+            files.append((os.path.relpath(full, path).replace(os.sep, "/"), full))
+    files.sort()
+    for rel, full in files:
+        h.update(rel.encode("utf-8") + b"\0")
+        h.update(os.path.getsize(full).to_bytes(8, "little"))
+        _feed(h, full)
+    return h.hexdigest()
