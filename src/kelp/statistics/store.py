@@ -99,6 +99,17 @@ def _is_text(a: np.ndarray) -> bool:
     return a.dtype.kind in "USOT"
 
 
+def _native(a: np.ndarray) -> np.ndarray:
+    """A numeric array in native byte order (text arrays are returned as they are).
+
+    Zarr reads every array back in native order, so an array of the other
+    order is converted once, before the checksum and the write.
+    """
+    if _is_text(a) or a.dtype.isnative:
+        return a
+    return a.astype(a.dtype.newbyteorder("="))
+
+
 def _text_array(a: Any) -> np.ndarray:
     """A text array as a numpy unicode array (``<U``), whatever it was stored as."""
     a = np.asarray(a)
@@ -401,6 +412,8 @@ class StatisticsStore:
         temporary file in ``gen_<n>/record/``, synced, renamed into place.
         ``_fault`` is called once in each: after the first array of (1) and
         (2) (at their end when they write none), after (3) and (4) complete.
+        Numeric arrays of the other byte order are converted to native order
+        once, before the checksums and the write.
 
         Parameters
         ----------
@@ -454,10 +467,10 @@ class StatisticsStore:
         for item in sorted(set(dense) | set(coords)):
             arrays = []
             for name, da in dense.get(item, {}).items():
-                arrays.append((name, np.asarray(da.data), tuple(da.dims), "dense"))
+                arrays.append((name, _native(np.asarray(da.data)), tuple(da.dims), "dense"))
             cd = coord_dims.get(item, {})
             for name, c in coords.get(item, {}).items():
-                c = np.asarray(c)
+                c = _native(np.asarray(c))
                 if c.ndim != 1:
                     raise ValueError(f"statistics store: coordinate {name!r} of item {item!r} "
                                      f"has {c.ndim} dims; valid: 1")
@@ -468,8 +481,10 @@ class StatisticsStore:
                                  f"dense array of the same name ({sorted(names)})")
             snap_arrays[item] = arrays
             snap_entries += [(item, name, a) for name, a, _d, _r in arrays]
-        table_entries = [(item, name, np.asarray(sa.data))
-                         for item, t in tables.items() for name, sa in t.items()]
+        table_arrays = {item: {name: (_native(np.asarray(sa.data)), tuple(sa.dims))
+                               for name, sa in t.items()} for item, t in tables.items()}
+        table_entries = [(item, name, a) for item, t in table_arrays.items()
+                         for name, (a, _d) in t.items()]
         snapshot_sha256 = _sha256_arrays(snap_entries)
         tables_sha256 = _sha256_arrays(table_entries)
 
@@ -496,10 +511,10 @@ class StatisticsStore:
 
         # 3. the tables
         tables_root = self._group(f"{gen}/tables")
-        for item in sorted(tables):
+        for item in sorted(table_arrays):
             grp = tables_root.create_group(item)
-            for name, sa in tables[item].items():
-                _write_array(grp, name, sa.data, sa.dims)
+            for name, (a, dims) in table_arrays[item].items():
+                _write_array(grp, name, a, dims)
         _fault("tables")
 
         # 4. the record

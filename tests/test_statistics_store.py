@@ -305,6 +305,44 @@ def test_snapshot_checksum(tmp_path):
     chunk.write_bytes(bytes(data))
     with pytest.raises(ValueError, match="generation 1"):
         read_generation(path, verify=True)
+    # a value of a table changed: only the tables checksum sees it
+    path = committed("c.zarr")
+    zarr.open_array(os.path.join(path, "gen_000001", "tables", "_set", "particle"),
+                    mode="r+")[0] += 10
+    with pytest.raises(ValueError, match="generation 1: the tables differ"):
+        read_generation(path, verify=True)
+    assert read_generation(path, verify=False)["tables"]["_set"]["particle"][0][0] == 10
+
+
+def test_non_native_byte_order_is_stored_native(tmp_path):
+    """Numeric arrays in the other byte order are converted once, before the
+    checksums and the write: the verified read passes and the checksums equal
+    those of the same values in native order."""
+    other = ">" if np.little_endian else "<"
+
+    def committed(name, order):
+        path = str(tmp_path / name)
+        kw = _gen_kwargs()
+        kw["dense"]["c"]["count"] = DenseArray(np.array([1, -2, 2**62], dtype=order + "i8"),
+                                               ("window",))
+        kw["coords"]["c"]["window_start"] = np.array([1.5, 2.5, -0.0], dtype=order + "f8")
+        kw["tables"]["_set"]["particle"] = StateArray(np.array([1, 2, 3, 4], dtype=order + "i8"),
+                                                      ("particle",))
+        rec = StatisticsStore.create(path, {}).commit_generation(1, covered=(0, 3), **kw)
+        return path, rec
+
+    path, rec = committed("other.zarr", other)
+    gen = read_generation(path, verify=True)
+    _, rec_native = committed("native.zarr", "=")
+    assert rec["snapshot_sha256"] == rec_native["snapshot_sha256"]
+    assert rec["tables_sha256"] == rec_native["tables_sha256"]
+    count = gen["dense"]["c"]["count"][0]
+    start = gen["coords"]["c"]["window_start"][0]
+    particle = gen["tables"]["_set"]["particle"][0]
+    assert count.dtype == np.dtype(np.int64) and count.tolist() == [1, -2, 2**62]
+    assert start.dtype == np.dtype(np.float64) and start.tobytes() == \
+        np.array([1.5, 2.5, -0.0]).tobytes()
+    assert particle.dtype == np.dtype(np.int64) and particle.tolist() == [1, 2, 3, 4]
 
 
 def test_canonical_rows(tmp_path):
