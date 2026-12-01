@@ -528,7 +528,7 @@ A lookup file with centres −85.000, −84.975, …, 1.000 (step 0.025°) is th
 |---|---|
 | `{grid: g, file: path, var: name}` | An integer variable of the file, `(layer, lat, lon)` or `(lat, lon)` on a lon-lat grid (centres as above), `(layer, cell)` or `(cell,)` on a HEALPix grid (a `cell` or `pixel` coordinate, when present, must hold the NEST pixel ids in ascending order). Values ≥ 0 are labels, −1 means no label. |
 | `{grid: g, boxes: {name: [lon0, lon1, lat0, lat1], ...}}` | One label per box, in the listed order: a cell gets the label of the **first** box that holds its centre. One layer. |
-| `{grid: g, polygons: path}` | A GeoJSON `FeatureCollection` of `Polygon` features with distinct `properties.name`; a cell gets the label of the first polygon that holds its centre. One layer. |
+| `{grid: g, polygons: path}` | A GeoJSON `FeatureCollection` of `Polygon` features with distinct `properties.name`; a cell gets the label of the first polygon that holds its centre. One layer. Each polygon is planar in its raw longitudes (holes by the even-odd rule); a centre is inside when it is inside at `lon`, `lon − 360` or `lon + 360`, so 170 … 190 holds −175 and a box from −180 to 180 holds every longitude. An edge spanning more than 180° of longitude (other than exactly 360°), e.g. an unsplit 170 → −170, is refused with its polygon, ring and edge named: split the polygon at the antimeridian (RFC 7946 §3.1.9) or write 170 … 190. |
 
 An item takes a `grid` (with `by: cell`) or `labels` (with `by: label`), never both.
 A label item counts once per label layer (dims `layer`, `label`).

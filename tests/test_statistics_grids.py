@@ -528,10 +528,11 @@ def test_polygon_centre_on_edge(tmp_path):
                                              [1, 0, 1, 1],
                                              [1, 0, 0, 1],
                                              [1, 1, 1, 1]]
-    # a polygon across the antimeridian, written in -180..180
+    # a polygon across the antimeridian, written with longitudes beyond 180 (the
+    # unsplit form 170 -> -170 is refused: test_polygon_unsplit_antimeridian_refused)
     g2 = _ll((160.0, 200.0, 1.0), (0.0, 1.0, 1.0), name="g2")
     p2 = tmp_path / "am.geojson"
-    _polygon_file(p2, [("am", [[[170.0, 0.0], [-170.0, 0.0], [-170.0, 10.0], [170.0, 10.0], [170.0, 0.0]]])])
+    _polygon_file(p2, [("am", [[[170.0, 0.0], [190.0, 0.0], [190.0, 10.0], [170.0, 10.0], [170.0, 0.0]]])])
     L2 = G.load_labels(LabelsSpec("am", "g2", polygons=str(p2)), g2)
     lab = L2.data[0]
     assert (lab[10:30] == 0).all() and (lab[:10] == -1).all() and (lab[30:] == -1).all()
@@ -541,6 +542,120 @@ def test_polygon_centre_on_edge(tmp_path):
         {"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [square]}}]}))
     with pytest.raises(ValueError, match="name"):
         G.load_labels(LabelsSpec("bad", "g", polygons=str(p3)), g)
+
+
+#: A band 10 S .. 10 N, 160 W .. 160 E, its long edges cut into pieces of 80 degrees.
+WIDE_BAND = [[-160.0, -10.0], [-80.0, -10.0], [0.0, -10.0], [80.0, -10.0], [160.0, -10.0],
+             [160.0, 10.0], [80.0, 10.0], [0.0, 10.0], [-80.0, 10.0], [-160.0, 10.0],
+             [-160.0, -10.0]]
+
+
+def test_polygon_wider_than_180_does_not_fold(tmp_path):
+    # every edge spans at most 160 degrees; the polygon spans 320 and is taken as
+    # written, a planar polygon in (lon, lat)
+    p = tmp_path / "band.geojson"
+    _polygon_file(p, [("band", [WIDE_BAND])])
+    g = _ll((4.0, 6.0, 2.0), (4.0, 6.0, 2.0))            # one cell, centre (5 E, 5 N)
+    assert G.load_labels(LabelsSpec("b", "g", polygons=str(p)), g).data.tolist() == [[0]]
+    # the whole band on a 10-degree grid: centres -175 .. 175, -15 .. 15
+    gw = _ll((-180.0, 180.0, 10.0), (-20.0, 20.0, 10.0), name="gw")
+    lab = G.load_labels(LabelsSpec("b", "gw", polygons=str(p)), gw).data[0].reshape(4, 36)
+    lon_c = -175.0 + 10.0 * np.arange(36)
+    inside_lon = np.abs(lon_c) < 160.0
+    assert (lab[1:3][:, inside_lon] == 0).all() and (lab[1:3][:, ~inside_lon] == -1).all()
+    assert (lab[0] == -1).all() and (lab[3] == -1).all()
+
+
+def test_polygon_wider_than_180_counted_by_a_configured_run(tmp_path):
+    import kelp.statistics.items  # noqa: F401  (registers the counts item type)
+    from kelp.core.config import NumericsConfig
+    from kelp.core.particles import make_state
+    from tests import _stats_synth as synth
+
+    p = tmp_path / "band.geojson"
+    _polygon_file(p, [("band", [WIDE_BAND])])
+    section = {"grids": {"g": {"lonlat": {"lon": [4.0, 6.0, 2.0], "lat": [4.0, 6.0, 2.0]}}},
+               "labels": {"band": {"grid": "g", "polygons": str(p)}},
+               "items": [{"name": "c", "type": "counts", "labels": "band", "by": ["label"]}]}
+    case = synth.case_2d(n_time=4)
+    init = make_state(np.array([5.0]), np.array([5.0]))
+    numerics = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    stats = synth.stats_for(section, case, tmp_path, n_particles=1, planned_steps=1,
+                            numerics=numerics)
+    synth.run(case, init, numerics, n_steps=1, stats=stats)
+    d = {k: v.data for k, v in stats.item("c").commit().items()}
+    assert d["count"].tolist() == [[1]] and d["outside"].tolist() == [0]
+
+
+def test_polygon_full_turn_box_covers_every_longitude(tmp_path):
+    # edges of exactly 360 degrees are taken literally: the box spans every longitude
+    p = tmp_path / "south.geojson"
+    _polygon_file(p, [("south", [[[-180.0, -90.0], [180.0, -90.0], [180.0, -60.0],
+                                  [-180.0, -60.0], [-180.0, -90.0]]])])
+    for name, lon in (("pm180", (-180.0, 180.0, 0.2)), ("p0to360", (0.0, 360.0, 0.2))):
+        g = _ll(lon, (-90.0, -50.0, 1.0), name=name)
+        lon_c, lat_c = g.centres()
+        lab = G.load_labels(LabelsSpec("s", name, polygons=str(p)), g).data[0]
+        assert ((lab == 0) == (lat_c < -60.0)).all() and ((lab == -1) == (lat_c > -60.0)).all()
+    # the two outermost columns of the -180 .. 180 grid
+    g = _ll((-180.0, 180.0, 0.2), (-90.0, -50.0, 1.0), name="pm180")
+    lon_c, lat_c = g.centres()
+    edge = np.isclose(np.abs(lon_c), 179.9) & (lat_c < -60.0)
+    assert edge.sum() == 2 * 30
+    assert (G.load_labels(LabelsSpec("s", "pm180", polygons=str(p)), g).data[0][edge] == 0).all()
+    # HEALPix centres, longitudes in [0, 360)
+    gh = G.build_grid(GridSpec("hp", "healpix", nside=8))
+    lon_h, lat_h = gh.centres()
+    lab = G.load_labels(LabelsSpec("s", "hp", polygons=str(p)), gh).data[0]
+    assert np.array_equal(lab == 0, lat_h < -60.0) and (lat_h < -60.0).sum() > 0
+
+
+def test_polygon_longitudes_beyond_180(tmp_path):
+    # a centre is inside when the even-odd rule holds at lon, lon - 360 or lon + 360
+    lon = _arr(-175.0, 160.0, 175.0, -165.0, 185.0)
+    lat = np.full(5, 5.0)
+    narrow = [np.array([[170.0, 0.0], [190.0, 0.0], [190.0, 10.0], [170.0, 10.0], [170.0, 0.0]])]
+    assert G._polygons_label(lon, lat, [narrow]).tolist() == [0, -1, 0, -1, 0]
+    # wider than 180, all beyond 180 in its east part (edges of 70 degrees)
+    wide = [np.array([[90.0, 0.0], [160.0, 0.0], [230.0, 0.0], [300.0, 0.0],
+                      [300.0, 10.0], [230.0, 10.0], [160.0, 10.0], [90.0, 10.0], [90.0, 0.0]])]
+    lon = _arr(-175.0, -80.0, -50.0, 80.0, 100.0, 185.0)
+    assert G._polygons_label(lon, np.full(6, 5.0), [wide]).tolist() == [0, 0, -1, -1, 0, 0]
+    # an edge of exactly 180 degrees is taken literally
+    half = [np.array([[0.0, 0.0], [180.0, 0.0], [180.0, 10.0], [0.0, 10.0], [0.0, 0.0]])]
+    assert G._polygons_label(_arr(90.0, -90.0, 270.0), np.full(3, 5.0), [half]).tolist() == [0, -1, -1]
+    # through the loader: the cell at -175 is labelled, the one at 160 is not
+    p = tmp_path / "am.geojson"
+    _polygon_file(p, [("am", [narrow[0].tolist()])])
+    g = _ll((-180.0, 180.0, 5.0), (0.0, 10.0, 10.0))     # centres -177.5 .. 177.5
+    lab = G.load_labels(LabelsSpec("am", "g", polygons=str(p)), g).data[0]
+    lon_c, _ = g.centres()
+    assert lab[np.isclose(lon_c, -177.5)].tolist() == [0] and lab[np.isclose(lon_c, 162.5)].tolist() == [-1]
+    assert np.array_equal(lab == 0, (lon_c > 170.0) | (lon_c < -170.0))
+    # the loader accepts the 180-degree edge (not refused) and keeps it literal
+    _polygon_file(p, [("half", [half[0].tolist()])])
+    lab = G.load_labels(LabelsSpec("half", "g", polygons=str(p)), g).data[0]
+    assert np.array_equal(lab == 0, lon_c > 0.0)
+
+
+def test_polygon_unsplit_antimeridian_refused(tmp_path):
+    ok = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]]
+    am = [[170.0, 0.0], [-170.0, 0.0], [-170.0, 10.0], [170.0, 10.0], [170.0, 0.0]]
+    p = tmp_path / "am.geojson"
+    _polygon_file(p, [("fine", [ok]), ("pacific", [am])])
+    g = _ll((160.0, 200.0, 1.0), (0.0, 1.0, 1.0))
+    with pytest.raises(ValueError) as exc:
+        G.load_labels(LabelsSpec("am", "g", polygons=str(p)), g)
+    msg = str(exc.value)
+    for part in (str(p), "'pacific'", "ring 0", "edge 0", "[170, 0]", "[-170, 0]", "340",
+                 "split the polygon at the antimeridian", "RFC 7946", "170..190"):
+        assert part in msg, (part, msg)
+    # the edge in a hole is named with its ring; a 200-degree edge is refused too
+    outer = [[100.0, -20.0], [260.0, -20.0], [260.0, 20.0], [100.0, 20.0], [100.0, -20.0]]
+    hole = [[150.0, 0.0], [160.0, 0.0], [160.0, 5.0], [-40.0, 5.0], [150.0, 0.0]]
+    _polygon_file(p, [("holed", [outer, hole])])
+    with pytest.raises(ValueError, match=r"'holed'.*ring 1, edge 2 .*\[160, 5\].*\[-40, 5\].*200"):
+        G.load_labels(LabelsSpec("am", "g", polygons=str(p)), g)
 
 
 # ---------------------------------------------------------------------------

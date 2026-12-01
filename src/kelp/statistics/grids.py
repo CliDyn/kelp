@@ -26,7 +26,9 @@ a pixel boundary.  An optional ``box`` keeps the pixels whose CENTRES lie in it.
 
 **Labels** are integer arrays ``(layer, cell)`` bound to a grid, from a file, or
 rasterised by cell centre from boxes or GeoJSON polygons (the first listed
-shape that contains the centre wins).
+shape that contains the centre wins).  A polygon is planar in its raw
+longitudes, the centre tested at ``lon`` and ``lon +- 360``; an edge longer
+than 180 degrees of longitude (other than exactly 360) is refused.
 
 **Input hashes** identify every input file in the output.
 """
@@ -787,6 +789,26 @@ def _labels_from_file(spec: LabelsSpec, grid: Grid) -> Labels:
     return Labels(spec.name, grid.name, data)
 
 
+def _check_edge_spans(ring: np.ndarray, file: str, path: str, n: int, name: str,
+                      r: int) -> None:
+    """Refuse a ring edge (the closing one included) that spans more than 180
+    degrees of longitude and not exactly 360: an unsplit polygon across the
+    antimeridian, which a planar polygon in raw longitudes cannot express."""
+    span = np.abs(np.diff(ring[:, 0], append=ring[:1, 0]))
+    bad = np.flatnonzero((span > 180.0) & (span != 360.0))
+    if bad.size == 0:
+        return
+    e = int(bad[0])
+    a, b = ring[e], ring[(e + 1) % ring.shape[0]]
+    raise ValueError(
+        f"{path}: {file}: polygon {name!r} (feature {n}), ring {r}, edge {e} from "
+        f"[{a[0]:g}, {a[1]:g}] to [{b[0]:g}, {b[1]:g}] spans {span[e]:g} degrees of longitude; "
+        f"polygons are taken in their raw longitudes, so an edge longer than 180 degrees "
+        f"(other than a full turn of 360) is ambiguous; valid: edges of at most 180 degrees "
+        f"of longitude or exactly 360 - split the polygon at the antimeridian (RFC 7946, "
+        f"section 3.1.9) or give longitudes beyond 180 (e.g. 170..190)")
+
+
 def _read_polygons(file: str, path: str) -> List[Tuple[str, List[np.ndarray]]]:
     valid = "a GeoJSON FeatureCollection of Polygon features, each with properties.name"
     with open(file) as fh:
@@ -815,6 +837,7 @@ def _read_polygons(file: str, path: str) -> List[Tuple[str, List[np.ndarray]]]:
             if a.ndim != 2 or a.shape[0] < 3 or a.shape[1] < 2 or not np.all(np.isfinite(a)):
                 raise ValueError(f"{where} ({name!r}) has a ring that is not a list of at least "
                                  f"three [lon, lat] positions; valid: {valid}")
+            _check_edge_spans(a[:, :2], file, path, n, name, len(rings))
             rings.append(a[:, :2])
         if not rings:
             raise ValueError(f"{where} ({name!r}) has no ring; valid: {valid}")
@@ -829,32 +852,41 @@ def _read_polygons(file: str, path: str) -> List[Tuple[str, List[np.ndarray]]]:
 
 def _polygons_label(lon: np.ndarray, lat: np.ndarray,
                     polygons: Sequence[Sequence[np.ndarray]]) -> np.ndarray:
-    """Index of the first polygon that contains each point (even-odd rule over all
-    rings, in ``x = wrap180(lon - lon_ref)``, ``y = lat``), ``-1`` in none."""
+    """Index of the first polygon that contains each point, ``-1`` in none.
+
+    Each polygon is planar in its raw ``(lon, lat)`` (no wrapping of its
+    vertices, as shapely and GeoPandas take it); a point is inside when the
+    even-odd rule over all the polygon's rings holds for it at ``lon``,
+    ``lon - 360`` or ``lon + 360``, so a polygon written as 170 .. 190 holds
+    -175 and one from -180 to 180 every longitude.  A point on an edge follows
+    the half-open crossing test (a west or south edge of a box inside, an east
+    or north edge outside).
+    """
     out = np.full(lon.shape, -1, dtype=np.int32)
     for p, rings in enumerate(polygons):
-        lon_ref = float(rings[0][0, 0])
-        xs = [wrap180(r[:, 0] - lon_ref) for r in rings]
+        xs = [r[:, 0] for r in rings]
         ys = [r[:, 1] for r in rings]
         ax, ay = np.concatenate(xs), np.concatenate(ys)
+        x_lo, x_hi = ax.min(), ax.max()
         # outside the bounding box the crossing count is even (or zero)
-        cand = np.flatnonzero((out < 0) & (lat >= ay.min()) & (lat <= ay.max()))
-        if cand.size == 0:
-            continue
-        x = wrap180(lon[cand] - lon_ref)
-        y = lat[cand]
-        m = (x >= ax.min()) & (x <= ax.max())
-        cand, x, y = cand[m], x[m], y[m]
-        inside = np.zeros(cand.size, dtype=bool)
-        for rx, ry in zip(xs, ys):
-            nv = rx.size
-            for a in range(nv):
-                b = (a + 1) % nv
-                xi, yi, xj, yj = rx[a], ry[a], rx[b], ry[b]
-                if yi == yj:                        # never straddles y
-                    continue
-                inside ^= ((yi > y) != (yj > y)) & (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
-        out[cand[inside]] = p
+        in_lat = np.flatnonzero((out < 0) & (lat >= ay.min()) & (lat <= ay.max()))
+        for shift in (0.0, -360.0, 360.0):
+            cand = in_lat[out[in_lat] < 0]
+            x = lon[cand] + shift
+            m = (x >= x_lo) & (x <= x_hi)
+            cand, x, y = cand[m], x[m], lat[cand[m]]
+            if cand.size == 0:
+                continue
+            inside = np.zeros(cand.size, dtype=bool)
+            for rx, ry in zip(xs, ys):
+                nv = rx.size
+                for a in range(nv):
+                    b = (a + 1) % nv
+                    xi, yi, xj, yj = rx[a], ry[a], rx[b], ry[b]
+                    if yi == yj:                    # never straddles y
+                        continue
+                    inside ^= ((yi > y) != (yj > y)) & (x < (xj - xi) * (y - yi) / (yj - yi) + xi)
+            out[cand[inside]] = p
     return out
 
 
@@ -866,7 +898,10 @@ def load_labels(spec: LabelsSpec, grid: Grid) -> Labels:
     1e-9 relative) or ``(layer, cell)`` / ``(cell,)`` with ``12 * nside**2``
     cells in NEST order on a HEALPix grid; integer dtype, values ``>= -1``.
     From ``boxes`` or ``polygons``: one layer, rasterised by cell centre, the
-    first listed shape wins; ``names`` are the shapes' names.
+    first listed shape wins; ``names`` are the shapes' names.  Polygons are
+    planar in their raw longitudes (:func:`_polygons_label`); a ring edge
+    spanning more than 180 degrees of longitude and not exactly 360 is refused
+    with its polygon, ring and edge named.
     """
     _check_grid_name(spec, grid)
     if spec.file is not None:

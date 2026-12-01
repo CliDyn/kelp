@@ -236,6 +236,17 @@ no label.
   with distinct `properties.name`): one layer, one label per shape, rasterised by
   cell centre. Where shapes overlap, the **first listed** shape that holds a cell
   centre gives the label, so the order of the boxes is part of the configuration.
+  A polygon is taken in its raw longitudes as a planar polygon in (lon, lat), as
+  shapely and GeoPandas take it, with holes by the even-odd rule over all its
+  rings; a cell centre is inside when that rule holds for the centre at `lon`,
+  `lon − 360` or `lon + 360`. So a polygon written as 170 … 190 holds a centre at
+  −175, a polygon may span more than 180° (a band from −160 to 160 is one
+  polygon), and a box with corners at −180 and 180 holds every longitude of its
+  latitude range. An edge that spans more than 180° of longitude, other than
+  exactly 360°, is ambiguous (an unsplit polygon across the antimeridian, such as
+  170 → −170) and is refused when the labels are built, naming the file, the
+  polygon, the ring and the edge: split the polygon at the antimeridian
+  (RFC 7946 §3.1.9) or give longitudes beyond 180 (e.g. 170 … 190).
 
 A label item has the dims `layer` and `label` (with `label_name` for boxes and
 polygons) and counts each contribution once per layer. A cohort's
