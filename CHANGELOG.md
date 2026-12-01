@@ -9,6 +9,31 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- In-run statistics: an optional `statistics:` section makes a run count, at
+  every step and for every particle, where the particles are, which status
+  changes they go through and which section lines and depth horizons they cross,
+  and write the counts into a statistics store (Zarr) beside the trajectory
+  output. Four item types are available: `counts` (particle-steps per HEALPix or
+  lon-lat cell or per label, depth layer, time window, release cohort and age),
+  `failures` (strandings, exits from the domain and resuspensions), `crossings`
+  (section lines, by line, segment, direction and depth, with an optional first
+  and last crossing per particle and an optional row per crossing) and
+  `horizon_crossings` (a depth horizon, by direction, optionally inside an area).
+  Directions are those of the water in physical time, also in backward runs.
+  Every count is an exact integer, so the result does not depend on the number
+  of threads, and stores written by the shards of a run, by the legs of a chain or
+  by independent jobs on one step grid are merged with
+  `utils/concat_statistics.py` into the store of the one run they stand for. A run
+  with statistics writes its checkpoints as standalone restart files beside the
+  store, and `kelp.statistics.open_statistics` reads a store with the denominators
+  (`steps_in_window`, per cohort from its release) and the end-of-store tables
+  censored at the last covered step. `statistics.trajectories` keeps every
+  trajectory, every N-th one, or none. The section is checked strictly at load,
+  and the memory the statistics need is estimated before the run starts and
+  checked against `statistics.max_memory_gb`; `kelp info` prints the items and
+  their sizes. Runs without the section are unchanged. `docs/statistics.md`
+  describes what is counted and how to read it, `docs/configuration.md` §7 lists
+  every key, and `examples/config_statistics.yaml` is a complete example.
 - `utils/reconstruct_w_healpix.py` reconstructs the vertical velocity from
   continuity for HEALPix stores that carry the layer velocities and the
   sea-surface height but no vertical velocity, such as ICON in the DestinE

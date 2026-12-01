@@ -13,6 +13,7 @@ forcing). Everything here is measured/verified, not guessed.
 - [references/timing-and-cost.md](references/timing-and-cost.md) — ranges, per-event costs, store or re-run.
 - [references/reversibility.md](references/reversibility.md) — forward → backward round trips.
 - [references/dt-ladder.md](references/dt-ladder.md) — convergence of an event statistic over dt.
+- [references/in-run-statistics.md](references/in-run-statistics.md) — a run's statistics store (`statistics:` section): store or trajectories, denominators, censoring, merged stores.
 
 ## The one rule: read COLUMN-major (by time), never row-major (by particle)
 

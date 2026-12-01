@@ -30,6 +30,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [tracking.md](tracking.md) | `tracking.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
 | [visualization.md](visualization.md) | `visualization/` |
+| [statistics.md](statistics.md) | `statistics/` (in-run statistics) |
 
 ## Modules
 
@@ -258,9 +259,12 @@ Paths are below `src/kelp/`.
   [integrators.md](integrators.md); the lazy payload in [core.md](core.md)
   (`core/io.py`); the `comment` the sampled variables get in [writers.md](writers.md);
   the surface elevation of the sigma step and the cache's rule for an all-NaN W
-  record in [readers.md](readers.md).
+  record in [readers.md](readers.md); the in-run statistics hook (`stats.begin`,
+  `stats.update`, the statistics checkpoints, the trajectory selection) in
+  [tracking.md](tracking.md) and [statistics.md](statistics.md).
 - **`writers.py`** — trajectory output, format 2 (CF trajectory; NetCDF4 or Zarr by
-  file extension), checkpoints and standalone restart files. A NetCDF file is
+  file extension), checkpoints and standalone restart files (with the in-run
+  statistics' state when given: `restart_stats__<item>__<name>`). A NetCDF file is
   locked while open; `numerics.output_flush_every` makes it readable mid-run. Notes:
   [writers.md](writers.md).
 - **`w_reconstruct.py`** — offline W from u, v and ssh (FESOM2 z-level only),
@@ -283,6 +287,23 @@ Paths are below `src/kelp/`.
   importing `tracking.py`. Notes:
   [tracking.md](tracking.md); what `kelp info` applies and prints (the grid-hash
   cell) in [config.md](config.md) and [mesh.md](mesh.md).
+
+### statistics/
+
+In-run statistics (the optional `statistics:` section): counts, failures, section
+and horizon crossings accumulated at every step into a Zarr statistics store, its
+merges and its reader. `statistics/config.py` (the strict parser, the destinations,
+the estimates and the `kelp info` lines; imports nothing heavy), `base.py` (the item
+contract `Statistic`, `StepView`, `check_headroom`), `clock.py` (the record clock,
+windows, cohorts, sampling, coverage), `grids.py`, `lines.py`, `items.py` (the four
+item types), `collection.py` (`build_statistics_set`, `StatisticsSet`, the
+compatibility record), `store.py` (generations, the commit protocol), `merge.py`
+(`concat_statistics`; CLI `utils/concat_statistics.py`), `read.py`
+(`open_statistics`). Trap: without the section nothing of the package may run or be
+imported — the dormant baseline pins the outputs bit for bit. Notes:
+[statistics.md](statistics.md); the hook sites in [tracking.md](tracking.md); the
+restart variables in [writers.md](writers.md); user doc
+[../statistics.md](../statistics.md).
 
 ### visualization/
 

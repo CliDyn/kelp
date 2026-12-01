@@ -418,6 +418,10 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   singularity off the ocean for Arctic / transpolar runs; output is geographic.
 - **Scalar sampling along trajectories** — temperature, salinity, or any
   node-based field, recorded at each particle.
+- **In-run statistics** — presence maps, strandings and section or depth-horizon
+  crossings counted at every step for every particle into a small Zarr store,
+  exact across threads, shards and restarts, so the trajectories can be thinned
+  or left out ([`docs/statistics.md`](docs/statistics.md)).
 - **Delayed / staggered release** — pulsed or continuous sources; not-yet-released
   particles are frozen (written as gaps) until their time.
 - **Streaming output** to NetCDF or Zarr with restart checkpoints; both readable

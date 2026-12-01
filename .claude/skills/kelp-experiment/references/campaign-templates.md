@@ -200,20 +200,26 @@ driver does NOT: part of the writer metadata (`diffusion_*`, `beaching_*`, sampl
 units; the driver writes the rest, and `run_single_realization` stamps `particle_offset`,
 `random_draws`, `kelp_version` and the time treatment itself) and the startup fail-fasts (`use_eta` without ssh, a missing sample variable) — run one
 `kelp info` / short CLI smoke on the same config first, and add the metadata if the
-analysis reads it. With a `statistics:` section every chunk writes its checkpoint as a
-standalone restart beside the segment (`part_<step>.restart.nc`), and `load_restart` of the
-segment itself returns no statistics. The statistics store of a chunk (`stats_<step>.zarr`) is
-named by its first global step, so a chunk that is run again after a kill replaces its store;
-the state of the statistics rides in the numbered restart. The legs are merged with
-`python utils/concat_statistics.py --kind legs` (legs first, then shards, then jobs). The
-driver keeps its scope (forward, `stop`), and its resume point stays the newest numbered
-restart, as for the trajectories: a chunk that is run again recreates its store from the same
-state, so the result is exact. Picking up a newer sidecar of a killed chunk is an
-optimisation the template does not make (that library path, a resume from the chunk's own
-standalone restart, is tested with `run_legs(resume="checkpoint")` in
-`tests/_stats_chain.py`). Every statistics refusal of a resumed chunk comes from
-`stats.preflight`, before the segment exists; the RK step-grid check of
-`run_single_realization` is the existing one and stays where it is.
+analysis reads it.
+
+**With a `statistics:` section** (`docs/statistics.md` §7) the driver needs nothing more:
+
+- Every chunk writes its checkpoint as a standalone restart beside its segment
+  (`part_<step>.restart.nc`), holding every particle and the statistics' state; the
+  segment's own embedded checkpoint holds no statistics. The numbered restart in the
+  restart directory carries that state on to the next job.
+- Every chunk writes its own statistics store, `stats_<step>.zarr` beside the segments,
+  named by its first global step: a chunk that is run again after a kill replaces its
+  store and recomputes it from the same restart, so nothing is counted twice.
+- A resumed chunk is checked before its segment exists: the configuration may change only
+  in the output, checkpoint and cache settings (`time.n_steps` stays as it is), and the
+  input files must be the same. A refusal names the key that differs.
+- At the end merge the stores of the legs into one: `python utils/concat_statistics.py
+  --kind legs <out>.zarr <segments>/stats_*.zarr` — legs first, then shards
+  (`--kind shards`), then jobs (`--kind jobs`). The merged store equals the store of the
+  uncut run bit for bit.
+- The driver resumes from the newest numbered restart, as for the trajectories, and keeps
+  its scope (forward runs, `on_exhausted: stop`).
 
 **Resume equals continuous — the check is this script in the run folder**, run once on a compute
 node before the chain is submitted (a PLAN line saying "compare bit for bit" is not the check):

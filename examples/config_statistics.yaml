@@ -1,0 +1,115 @@
+# =========================================================================
+# Example: in-run statistics on a 3-D HEALPix run.
+#
+# The tracking part is a copy of config_healpix_3d.yaml (read the comments
+# there for the HEALPix keys: mesh.levels, the vertical axes, the w sign).
+# The statistics: section below makes the run count, at every step, where
+# its particles are and what they cross, and write the result into a
+# statistics store beside the trajectory output
+# (tracks_statistics_stats.zarr for the output_path below).  The run keeps
+# every 100th trajectory only; the statistics see every particle.
+#
+# Items:
+#   presence     - particle-steps per HEALPix cell, depth layer and month
+#   strip_age    - particle-steps per strip (two boxes), release cohort and
+#                  weekly age bin
+#   strandings   - status changes (beached, left the domain, resuspended)
+#                  per cell and month
+#   section      - crossings of one section line, per direction and depth
+#                  layer, with a first/last crossing summary per particle
+#   thermocline  - crossings of the 200 m horizon, per direction and month
+#
+# Reference: docs/statistics.md (what is counted, the store, merging,
+# reading) and docs/configuration.md section 7 (every key).
+# Read the result with
+#   from kelp.statistics import open_statistics
+#   res = open_statistics("tracks_statistics_stats.zarr")
+#
+# Paths are placeholders -- edit for your machine.
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: avg_uoe
+  var_v: avg_von
+  var_w: avg_wo
+  var_eta: avg_zos
+
+numerics:
+  dt: 86400.0
+  integrator: rk2
+  uv_interp: barycentric      # REQUIRED for node-layout HEALPix velocities
+  w_interp: barycentric
+  temporal_interp: true
+  velocity_float32: true
+  checkpoint_freq: 30         # with statistics: a standalone restart beside the store
+                              # (tracks_statistics_stats_restart.nc) every 30 steps
+
+mesh:
+  type: healpix
+  meshpath: path/to/healpix_3d_store.zarr
+  levels: path/to/aux3d.out   # the interface depths of the model's levels
+
+data:
+  ncinput: path/to/healpix_3d_store.zarr
+  inicloud: seeds_3d.dat      # "lon lat depth" per line (metres, positive down)
+  output_path: tracks_statistics.zarr
+  time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 300
+  on_exhausted: stop
+
+statistics:
+  max_memory_gb: 8            # the run is refused before it starts when the estimate is larger
+  trajectories: {every_nth: 100}
+  grids:
+    hp64: {healpix: 64}                                     # global, NEST pixels
+    strip_grid: {healpix: 256, box: [-30.0, 10.0, 40.0, 70.0]}
+  labels:
+    strips:
+      grid: strip_grid
+      boxes:                  # rasterised by cell centre; the first box that holds a centre wins
+        west: [-30.0, -10.0, 40.0, 70.0]
+        east: [-10.0, 10.0, 40.0, 70.0]
+  depth_bins:
+    layers: [0.0, 100.0, 500.0, 1000.0, 6000.0]   # metres, positive down
+  age_bins:
+    weekly: {every_days: 7.0, max_days: 280.0}
+  windows:
+    month: {every: 1M}        # calendar months: needs a calendar time axis
+  cohorts:
+    by: [release_time]        # one cohort per release step
+  items:
+    - name: presence
+      type: counts
+      by: [cell, depth, window]
+      grid: hp64
+      depth_bins: layers
+      window: month
+    - name: strip_age
+      type: counts
+      by: [label, cohort, age]
+      labels: strips
+      age_bins: weekly
+    - name: strandings
+      type: failures
+      by: [cell, window]
+      grid: hp64
+      window: month
+    - name: section
+      type: crossings
+      by: [line, direction, depth]
+      depth_bins: layers
+      lines:
+        inline:
+          - name: ridge
+            coords: [[-25.0, 60.0], [-15.0, 61.0], [-5.0, 62.0]]
+      per_particle: true
+    - name: thermocline
+      type: horizon_crossings
+      by: [direction, window]
+      window: month
+      depth: 200.0

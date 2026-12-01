@@ -6,7 +6,7 @@ architecture:
   - src/kelp/core/io.py:VelocityField
   - src/kelp/core/particles.py:ParticleState
   doc: docs/architecture.md
-  verified_at: c4f71cc
+  verified_at: 7f93fb7
 beaching:
   code:
   - src/kelp/numerics/beaching.py:evaluate_beaching
@@ -29,8 +29,9 @@ configuration:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/readers/nemo/reader.py:NemoReader
+  - src/kelp/statistics/config.py:parse_statistics
   doc: docs/configuration.md
-  verified_at: c4f71cc
+  verified_at: 7f93fb7
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -53,7 +54,7 @@ dev_config:
   - src/kelp/core/mesh.py:find_nearest_nodes
   - src/kelp/core/shared_fields.py:SharedFieldCache
   doc: docs/dev/config.md
-  verified_at: c4f71cc
+  verified_at: 7f93fb7
 dev_core:
   code:
   - src/kelp/core/particles.py:ParticleState
@@ -126,6 +127,21 @@ dev_readers:
   - src/kelp/readers/nemo/reader.py:_read_raster
   doc: docs/dev/readers.md
   verified_at: c4f71cc
+dev_statistics:
+  code:
+  - src/kelp/statistics/config.py:parse_statistics
+  - src/kelp/statistics/base.py:Statistic
+  - src/kelp/statistics/collection.py:build_statistics_set
+  - src/kelp/statistics/collection.py:StatisticsSet
+  - src/kelp/statistics/store.py:StatisticsStore
+  - src/kelp/statistics/merge.py:concat_statistics
+  - src/kelp/statistics/read.py:open_statistics
+  - src/kelp/statistics/lines.py:build_line_set
+  - src/kelp/statistics/items.py:Counts
+  - src/kelp/tracking.py:_statistics_checkpoint
+  - src/kelp/writers.py:write_restart_file
+  doc: docs/dev/statistics.md
+  verified_at: 7f93fb7
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -139,7 +155,7 @@ dev_tracking:
   - src/kelp/tracking.py:_check_linear_element_mesh
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/dev/tracking.md
-  verified_at: c4f71cc
+  verified_at: 7f93fb7
 dev_visualization:
   code:
   - src/kelp/visualization/core.py:TrajectoryDataset
@@ -154,7 +170,7 @@ dev_writers:
   - src/kelp/writers.py:write_restart_file
   - src/kelp/writers.py:load_trajectories
   doc: docs/dev/writers.md
-  verified_at: 66e8006
+  verified_at: 7f93fb7
 diffusion:
   code:
   - src/kelp/numerics/diffusion.py:diffusion_uniform_step_meters
@@ -227,7 +243,7 @@ io_and_time:
   - src/kelp/readers/fesom14/_timeaxis.py:resolve_stamps
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/io_and_time.md
-  verified_at: c4f71cc
+  verified_at: 7f93fb7
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -275,6 +291,21 @@ shared_fields:
   - src/kelp/tracking.py:_shared_fields_tag
   doc: docs/configuration.md
   verified_at: c4f71cc
+statistics:
+  code:
+  - src/kelp/statistics/collection.py:StatisticsSet
+  - src/kelp/statistics/base.py:Statistic
+  - src/kelp/statistics/store.py:StatisticsStore
+  - src/kelp/statistics/merge.py:concat_statistics
+  - src/kelp/statistics/read.py:open_statistics
+  - src/kelp/statistics/config.py:parse_statistics
+  - src/kelp/statistics/clock.py:StatsClock
+  - src/kelp/statistics/grids.py:LonLatGrid
+  - src/kelp/statistics/lines.py:find_crossings
+  - src/kelp/statistics/items.py:Crossings
+  - utils/concat_statistics.py
+  doc: docs/statistics.md
+  verified_at: 7f93fb7
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step

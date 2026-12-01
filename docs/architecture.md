@@ -5,7 +5,7 @@
 > **Does not cover:** the method internals (see `localization.md`,
 > `velocity_interpolation.md`, `time_integration.md`, `vertical.md`,
 > `diffusion.md`, `beaching.md`, `coordinate_frame.md`, `field_sampling.md`,
-> `io_and_time.md`); config keys (see `configuration.md`).
+> `io_and_time.md`, `statistics.md`); config keys (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
 > `src/kelp/tracking.py:run_single_realization`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -102,7 +102,11 @@ into its own small dataclass. (Every key is documented in
    `TrajectoryWriter` for the output file (`.nc` for NetCDF, `.zarr` for Zarr;
    multi-realization runs get a `_rN` suffix per realization), stamps the run
    metadata onto it, and calls `run_single_realization` to execute the step
-   loop. The writer is always closed afterwards, even on error.
+   loop. The writer is always closed afterwards, even on error. With a
+   `statistics:` section the statistics of every realization are built and
+   checked first (`_build_run_statistics`: destinations, memory, the resume
+   rules), before the first writer of any realization exists, so a refusal
+   leaves no output (`statistics.md`).
 
 Each realization is the loop inside `run_single_realization`
 (`src/kelp/tracking.py:run_single_realization`); its per-step structure is
@@ -139,9 +143,10 @@ driver that calls `load_mesh` directly must apply them itself.
 time. Every step does the same things in order: release the particles whose
 delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE), get
 the velocity for this moment, move the particles, fold them back into the
-periodic window (when configured), optionally apply the beaching rules, and —
-on output steps — sample any requested scalar fields and append the snapshot to
-the writer (still-dormant particles written as NaN positions,
+periodic window (when configured), optionally apply the beaching rules, hand
+the step to the in-run statistics (when configured), and — on output steps —
+sample any requested scalar fields and append the snapshot to the writer
+(still-dormant particles written as NaN positions,
 `mask_dormant_for_record`; velocities of particles not alive through the whole
 step written as NaN, `mask_inactive_velocity`; the record labelled with the time
 at the end of the step — output format 2, `io_and_time.md` §5).
@@ -203,6 +208,17 @@ BEACHED, and may release previously beached particles back to ALIVE. When
 beaching is disabled the hook is skipped entirely and the path is unchanged.
 See `beaching.md`.
 
+**In-run statistics.** With a `statistics:` section the loop keeps the state
+of each step before the integrator (after the delayed releases of that step)
+and, after the beaching hook and the time advance, calls
+`stats.update(before, after, global_step)` (`StatisticsSet.update`). The items
+count from that pair only — positions, status, the step's time on the record
+clock — and never change the state, so the trajectories are those of the run
+without statistics. `stats.begin` runs once before the loop, when the record
+clock origin is known; after the loop (and at every checkpoint step) the set
+commits a generation of its store, and with checkpoints writes a standalone
+restart beside it. Without the section none of this runs. See `statistics.md`.
+
 **Recording.** Output is emitted every `output_freq` steps. On an output step,
 any requested scalar fields are sampled at the post-step particle positions
 (`_sample_record_fields`); on a rotated mesh the positions and velocity
@@ -228,6 +244,9 @@ sequenceDiagram
         S-->>L: new ParticleState (interp → integrate → diffusion kick)
         L->>B: beaching hook (if enabled)
         B-->>L: state, wet_streak
+        opt statistics section
+            L->>L: stats.update(state before, state after, global step)
+        end
         alt output step
             L->>P: sample scalars at record point
             P-->>L: sampled dict
@@ -361,6 +380,9 @@ names the boundaries; the depth lives there.
   scalar along trajectories.
 - **`io_and_time.md`** — time-coordinate handling, the snapshot cache, the time
   bracketing and lazy blending, and the trajectory writer / restart format.
+- **`statistics.md`** — in-run statistics: counts, failures, section and horizon
+  crossings accumulated at every step into a statistics store; its merges and
+  reading.
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

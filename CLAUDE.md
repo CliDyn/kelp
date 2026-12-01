@@ -19,6 +19,7 @@ A Python Lagrangian particle tracker for unstructured ocean meshes, reimplementi
 - **Per-particle FailureReason diagnostics** — why each particle died.
 - **Beaching model** (TODO 2.2) — 4 combinable criteria (depth/coastal_element/on_failure/stochastic), tidal resuspension (never/auto/stochastic/auto_or_stochastic), Fortran fix_* freeze via the alive-mask.
 - **Field sampling along trajectories** (TODO 2.4) — T/S/any node-based scalar sampled at record points, written to trajectory output; standalone `sample_field` API.
+- **In-run statistics** (`statistics:` section, package `statistics/`, `docs/statistics.md`, 2026-12) — `counts` / `failures` / `crossings` (section lines) / `horizon_crossings` accumulated at EVERY step from the pre-step and post-hook states (`stats.update` after the beaching hook and the time advance; the items never touch the state) into a Zarr statistics store of generations (`<trajectory stem>_stats.zarr`); exact int64 counts on the record clock `(g, frac)`, HEALPix / lon-lat grids (EDGES; a file holds centres), labels, GeoJSON or inline lines, windows, cohorts, age; strict parser (the one section that refuses unknown keys); with checkpoints a standalone restart beside the store (`load_restart(...)["statistics"]`, the resume compares the compatibility record, `time.n_steps` fixed); merges `legs` → `shards` → `jobs` (`utils/concat_statistics.py`) equal the one run; `open_statistics` with `steps_in_window`; `statistics.trajectories` all / none / every_nth; memory estimate against `max_memory_gb` before any output; without the section nothing of it runs (dormant baseline).
 - **Rotated-frame tracking** (FESOM2 + HEALPix + FESOM 1.4, opt-in `mesh.rotation`) — Euler-rotated sphere (default `None` byte-identical; `"fesom2"` = (50,15,−90)); transpolar-capable, geographic output, frame-validated restart.
 - **FESOM-style elemental interpolation + element tracking** (reviewer items, 2026-07) — `uv_interp: edge_leastsq` (LSQ over the containing element + its edge neighbors; boundary ghosts per `edge_leastsq_bc: freeslip|noslip`); `elem_search: walk` (containing element searched ONCE at release, then tracked across edges; verdict-identical to the per-step scan, unfused paths, ~3.6× faster containment); quad vertex weights = guard-free product-form Wachspress (convex quads are a mesh contract).
 - Streaming trajectory output (NetCDF **and Zarr**, both readable mid-run — Zarr is lock-free, NetCDF via `numerics.output_flush_every`; **output format 2**: CF trajectory layout with a calendar `time`, release positions/times, velocities NaN outside ALIVE steps) with restart checkpoints, temporal velocity interpolation, installable package (`pip install -e .`), `kelp` CLI (`run` / `info`).
@@ -55,12 +56,16 @@ capabilities from the source — the mechanics are already written down:
   (3D, W + T/S sampling), `config_nemo.yaml` / `config_nemo_cgrid_3d.yaml` (NEMO exact C-grid, 2-D / 3-D),
   `config_healpix_2d.yaml` / `config_healpix_3d.yaml` (HEALPix stores),
   `config_fesom14_levelwise.yaml` (3-D on FESOM 1.4 level-wise output, the mesh
-  from the files' cell polygons). Copy and set the paths.
+  from the files' cell polygons), `config_statistics.yaml` (3-D HEALPix run with
+  a `statistics:` section: maps, strip counts by cohort and age, strandings, a
+  section line, a depth horizon). Copy and set the paths.
 - **Tools** — `utils/extract_fesom_region.py` (crop a region/years → Zarr; the
   memory lever for big meshes so 3D / 4-snapshot reconstruction fits in RAM);
   `utils/reconstruct_w.py` (offline W when a dataset lacks vertical velocity);
   `utils/reconstruct_w_healpix.py` (the same for a HEALPix store, e.g. ICON in
   the DestinE stores; the result goes to `data.ncinput_w`);
+  `utils/concat_statistics.py` (merge the statistics stores of legs, shards or
+  jobs of a run with a `statistics:` section);
   the full list is in `utils/README.md`.
 - **Mesh ≠ data**: the mesh diagnostic (`fesom.mesh.diag*.nc` / dir / Zarr) and
   the model output normally live in *different* directories — set both.
@@ -144,6 +149,11 @@ kelp/                     ← repo root
 │   │                             healpix.py = HEALPix dual/pixel mesh builder + native reader, 2-D and 3-D — docs/healpix.md;
 │   │                             fesom14/ = FESOM 1.4 package: reader.py + _ascii_mesh, _polygons (triangles from cell
 │   │                             polygons), _layout (the two data forms, the validity predicate), _timeaxis (record times))
+│   ├── statistics/           ← in-run statistics (`statistics:` section): config.py (strict parser,
+│   │                            destinations, estimates, `kelp info` lines), base.py (item contract),
+│   │                            clock.py, grids.py, lines.py, items.py (counts, failures, crossings,
+│   │                            horizon_crossings), collection.py (StatisticsSet), store.py (Zarr
+│   │                            generations), merge.py (concat_statistics), read.py (open_statistics)
 │   ├── visualization/        ← matplotlib 2D/3D plots, animation, stats
 │   ├── tracking.py           ← orchestration: run_tracking, run_single_realization, track_particles
 │   ├── writers.py            ← trajectory writer (NetCDF4 / Zarr v3) + checkpoints + restart files
@@ -153,7 +163,7 @@ kelp/                     ← repo root
 ├── examples/                 ← runnable YAML configs only (genericized real runs):
 │      config_global_2d_10yr.yaml, config_global_2d_1yr.yaml,
 │      config_weddell_3d.yaml, config_nemo.yaml, config_nemo_cgrid_3d.yaml, config_healpix_2d.yaml,
-│      config_healpix_3d.yaml, config_fesom14_levelwise.yaml
+│      config_healpix_3d.yaml, config_fesom14_levelwise.yaml, config_statistics.yaml
 ├── utils/                    ← README.md (what each tool is for),
 │                               extract_fesom_region.py (region → Zarr subset),
 │                               extract_healpix_region.py (HEALPix pixel subset → self-describing Zarr),
@@ -167,7 +177,9 @@ kelp/                     ← repo root
 │                               split_seeds.py + concat_trajectories.py (particle sharding:
 │                               contiguous shards → parallel runs → order-preserving merge,
 │                               bit-identical to the unsharded run incl. stochastic runs — each
-│                               shard file carries `# kelp particle_offset N`), + example yamls
+│                               shard file carries `# kelp particle_offset N`),
+│                               concat_statistics.py (merge statistics stores: legs → shards → jobs),
+│                               + example yamls
 └── tests/                    ← pytest suite; one file per module + feature suites
        (test_vertical.py, test_vertical_sigma.py, test_w_reconstruct.py,
         test_w_spatial_interp.py, test_3d_analytical.py, test_analytical_3d_benchmarks.py,
@@ -205,6 +217,7 @@ this file:
 | [`docs/dev/tracking.md`](docs/dev/tracking.md) | `tracking.py`, `cli/main.py` |
 | [`docs/dev/readers.md`](docs/dev/readers.md) | `readers/` |
 | [`docs/dev/visualization.md`](docs/dev/visualization.md) | `visualization/` |
+| [`docs/dev/statistics.md`](docs/dev/statistics.md) | `statistics/` (in-run statistics) |
 
 ## Test patterns
 

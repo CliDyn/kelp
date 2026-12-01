@@ -1,7 +1,7 @@
 # KELP input/output and time control
 
 > **Covers:** how the tracker finds and opens its input data, how it interprets the time axis of that data (the time step, time-averaging, a calendar start date, and cycling), the small cache that avoids re-reading the same data, and how trajectories and restart checkpoints are written and read back — including the authoritative description of the trajectory output format (format 2, §5).
-> **Does not cover:** the configuration keys that set the data paths and the time window — see `configuration.md` §5 and §6; how velocity is *blended* between two snapshots in time — see `time_integration.md`; how scalar fields are sampled along trajectories — see `field_sampling.md`.
+> **Does not cover:** the configuration keys that set the data paths and the time window — see `configuration.md` §5 and §6; how velocity is *blended* between two snapshots in time — see `time_integration.md`; how scalar fields are sampled along trajectories — see `field_sampling.md`; the statistics store of a run with in-run statistics — see `statistics.md`.
 > **Code:** `src/kelp/readers/__init__.py:get_reader`, `src/kelp/readers/__init__.py:extract_time_info`, `src/kelp/writers.py:TrajectoryWriter` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -1026,6 +1026,24 @@ resubmissions. Restart files are never auto-deleted; the driver (and you) manage
 their cleanup. To change a parameter mid-run, edit the config before the next
 job: the driver restores only the *state* from the restart and reads everything
 else from the (possibly edited) config.
+
+**Chains with in-run statistics** (`statistics.md` §7). A run with a
+`statistics:` section writes its checkpoint as a standalone restart file instead
+(`write_restart_file(..., statistics=...)`, replaced atomically): it holds every
+particle and the statistics' own state, which `load_restart(path)["statistics"]`
+returns (`None` for a file without it and for the embedded block of a trajectory
+file, which never holds statistics). Each leg writes its own statistics store and
+resumes from the previous leg's standalone restart; the numbered restart of the
+driver carries the statistics state on (`write_restart_file(...,
+statistics=r["statistics"])` writes a loaded state again unchanged). The resume
+refuses a configuration that changed in anything but the output, checkpoint,
+prefetch and shared-field settings, the seed-file path, `statistics.max_memory_gb`
+and `statistics.trajectories` — in particular `time.n_steps` may not change, so
+"edit the config before the next job" is limited to those settings when
+statistics are on. At the
+end the legs' stores are merged with `utils/concat_statistics.py --kind legs`
+(then `--kind shards` across shards), and the merged store equals the uncut run's
+bit for bit.
 
 ## §7 What is called when
 

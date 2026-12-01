@@ -1,13 +1,15 @@
 # KELP configuration reference
 
 > **Covers:** every option of the run-config YAML (all five sections plus the
-> `diffusion`/`beaching` sub-configs), the input-file discovery rules, and the
-> common pitfalls.
+> `diffusion`/`beaching` sub-configs and the optional `statistics` section), the
+> input-file discovery rules, and the common pitfalls.
 > **Does not cover:** how the options are consumed at run time (see
 > `io_and_time.md`, `time_integration.md`, and the subsystem docs); writing a
-> config from a task description (see the `kelp-config` agent skill).
+> config from a task description (see the `kelp-config` agent skill); what the
+> in-run statistics count and how their store is read (see `statistics.md`).
 > **Code:** `src/kelp/core/config.py:load_config`,
-> `src/kelp/core/config.py:AppConfig`.
+> `src/kelp/core/config.py:AppConfig`,
+> `src/kelp/statistics/config.py:parse_statistics`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 This document describes **every option** of the YAML configuration file consumed by
@@ -32,19 +34,22 @@ numerics: { ... }   # dt, integrator, interpolation, diffusion, beaching
 mesh:     { ... }   # mesh type and path
 data:     { ... }   # input/output files
 time:     { ... }   # time window, realizations
+# statistics: { ... }  # optional sixth section: in-run statistics (§7)
 ```
 
 Rules enforced by `load_config` (verified against the code):
 
 1. **All five sections must be present.** A missing section raises
-   `ValueError: Config missing sections: [...]`.
+   `ValueError: Config missing sections: [...]`. The sixth, `statistics`, is
+   optional (§7).
 2. **A present-but-empty section must be written `{}`.** Writing a bare
    `mode:` with nothing under it parses to `None` and crashes with
    `AttributeError` — write `mode: {}` instead.
 3. **Unknown keys are silently ignored — including misspelled or
    wrong-case keys.** `Fdrift2d: true` (lowercase `d`) is *not* an error; it is
    dropped and the default `Fdrift2D: true` is used. There is no typo
-   protection: double-check key spelling against this document.
+   protection: double-check key spelling against this document. The exception
+   is the `statistics` section, which refuses every unknown key (§7).
 4. **Relative paths are resolved relative to the config file's directory**,
    not the current working directory. `~` is expanded. Applies to
    `mesh.meshpath`, `mesh.levels` (when it is a path), `data.ncinput`,
@@ -443,20 +448,186 @@ spaced records without known windows (§6, `on_exhausted`), come only when a run
 | `n_pulses` | `1` | **Delayed/staggered release.** Re-release the whole seed set this many times (pulses) at the *same* coordinates, `pulse_interval` seconds apart: pulse `p` is released `p·pulse_interval` after the run start. Total particles = `n_pulses × (seeds in inicloud)`. `1` (default) = single release. Composes additively with the per-particle `release_sec` seed column (pulse `p` adds `p·pulse_interval` to each seed's own offset). Release time is an offset from the run start (→ step index `round(sec/dt)`), so it behaves identically forward and backward. Frozen particles are written as NaN with status `not_released` until they activate; the output's `release_time` holds each particle's rounded release instant (`io_and_time.md` §5.3). `1` + `pulse_interval=0` + no seed column → byte-identical to no feature. |
 | `pulse_interval` | `0.0` | Seconds between release pulses (see `n_pulses`). Must be `> 0` when `n_pulses > 1`. |
 
-## 7. Command-line overrides
+## 7. `statistics` — in-run statistics
+
+An optional sixth section. With it the run counts, at every step and for every
+particle, where the particles are, which status changes they go through and which
+lines and depth horizons they cross, and writes the counts into a statistics store
+(a Zarr directory) beside the trajectory output. What each item counts, the store,
+the checkpoints, merging and reading are described in `statistics.md`; this section
+lists the keys. A complete example is `examples/config_statistics.yaml`.
+
+```yaml
+statistics:
+  grids:
+    hp64: {healpix: 64}
+  depth_bins:
+    layers: [0.0, 100.0, 500.0, 1000.0, 6000.0]
+  windows:
+    month: {every: 1M}
+  items:
+    - name: presence
+      type: counts
+      by: [cell, depth, window]
+      grid: hp64
+      depth_bins: layers
+      window: month
+```
+
+**The section is validated strictly**, unlike the five others: an unknown or
+misspelled key, a value of the wrong type, an explicit `null`, a reference to a
+definition that does not exist, an item option given without the `by` key it
+belongs to (and a `by` key without its option) are all refused at load, by
+`kelp run` and `kelp info` alike, with a message that starts with the dotted path of
+the key (`statistics.items[2].grid: ...`) and ends with `valid: ...`. Definitions
+that no item uses are allowed. Without the section the run is unchanged: nothing of
+the statistics is imported, read or written.
+
+### 7.1 Top-level keys
+
+| Key | Default | Meaning |
+|---|---|---|
+| `output_path` | `<trajectory stem>_stats.zarr` | The statistics store; must end in `.zarr`. By default it lies beside the trajectory file and takes its stem (`tracks.zarr` → `tracks_stats.zarr`; a realization's `tracks_r1.zarr` → `tracks_r1_stats.zarr`). A given path gets `_r<N>` in its stem when `time.num_runs > 1`. Required when the run has no trajectory path. Relative paths resolve against the config file's directory. |
+| `max_memory_gb` | `8` | Cap on the memory the statistics may use (GiB). The run prints its estimate at start and is refused before any output exists when the estimate is larger (`statistics.md` §11). |
+| `job` | `0` | Integer key (≥ 0) of this run among independent jobs of one experiment; a `jobs` merge needs distinct keys (`statistics.md` §8). |
+| `trajectories` | `all` | Which trajectories the run still writes: `all` (every particle, the file is the file of the run without statistics), `none` (no trajectory file at all), or `{every_nth: N}` (the particles whose global index is a multiple of N, under their global ids). The statistics always see every particle (`statistics.md` §10). |
+| `grids` | — | Named grids: `{healpix: nside}` with an optional `box: [lon0, lon1, lat0, lat1]`, `{lonlat: {lon: [start, stop, step], lat: [start, stop, step]}}`, or `{lonlat: {file: path}}` (§7.2). |
+| `labels` | — | Named integer label maps on a grid: `{grid, file, var}`, `{grid, boxes: {name: box}}` or `{grid, polygons: path}` (§7.2). |
+| `depth_bins` | — | Named lists of depth edges in metres, positive down, strictly increasing (`[0.0, 100.0, 500.0]`). |
+| `age_bins` | — | Named age bins `{every_days: d, max_days: m}`; `max_days` a whole multiple of `every_days`. Age is counted from each particle's release. |
+| `windows` | — | Named time windows: `{every: 1D}` (calendar days), `{every: 1M}` (calendar months), or `{every_days: N}` with an optional `origin: ISO date` (fixed windows of N days; default origin the start of the run's first step). Calendar windows need a calendar time axis. |
+| `cohorts` | — | How release cohorts are formed: `{by: [...]}` with the keys `release_time`, `release_depth`, `release_label`, and the definition of each listed key (§7.3). Needed by every item with `cohort` in its `by`. |
+| `headroom` | the full run: its particles (for a shard with `shards_meta.npz` beside its seed file, the whole release) × its planned steps | `{particles: P, steps: S}`: the size of the largest merged store this run will become part of, used for the integer-overflow check at start and in every merge (`statistics.md` §11). Both integers ≥ 1. |
+| `items` | — (required) | The non-empty list of statistics items (§7.4). |
+
+Names (of grids, labels, bins, windows and items) are letters, digits and single
+underscores, starting with a letter (`[A-Za-z][A-Za-z0-9_]*`, no `__`). Dates (`origin`,
+`every_steps_origin`) are ISO dates `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM[:SS]`, without a
+time zone or fractional seconds. A box `[lon0, lon1, lat0, lat1]` needs
+`lon0 < lon1 <= lon0 + 360` and `-90 <= lat0 < lat1 <= 90`; a box over the antimeridian
+is written with `lon1 > 180`, e.g. `[170, 190, -10, 10]`.
+
+Names that belong to a later version are refused with "not available in this
+version": the top-level keys `fields`, `variables`, `groups`, the item types
+`field_events`, `regions`, `sums`, `age_moments`, and the `by` key `group`.
+
+### 7.2 Grids and labels
+
+| Form | Meaning |
+|---|---|
+| `{healpix: nside}` | HEALPix NEST pixels; `nside` a power of 2 from 1 to 2**29. Above `nside` 8192 a `box` is required. |
+| `{healpix: nside, box: [lon0, lon1, lat0, lat1]}` | The pixels whose centres lie in the box (only a HEALPix grid takes a `box`; a box with no pixel centre is refused at run start). |
+| `{lonlat: {lon: [start, stop, step], lat: [start, stop, step]}}` | A regular lon-lat grid. The three numbers are cell **edges**: the edges are `start + k·step`, and `stop − start` must be a whole number of steps. `lon` needs `start < stop <= start + 360`, `lat` needs `-90 <= start < stop <= 90`. A point exactly on an edge belongs to the cell that starts there. |
+| `{lonlat: {file: path}}` | A lon-lat grid from a file whose 1-D `lon` and `lat` coordinates are the cell **centres** (regular to 1e-9 relative); the edges lie half a step outside them. |
+
+A lookup file with centres −85.000, −84.975, …, 1.000 (step 0.025°) is the grid
+`lon: [-85.0125, 1.0125, 0.025]`, or simply `lonlat: {file: <that file>}`
+(`statistics.md` §5.1 has the rule at the edges and at the 0/360 seam).
+
+| Label form | Meaning |
+|---|---|
+| `{grid: g, file: path, var: name}` | An integer variable of the file, `(layer, lat, lon)` or `(lat, lon)` on a lon-lat grid (centres as above), `(layer, cell)` or `(cell,)` on a HEALPix grid (a `cell` or `pixel` coordinate, when present, must hold the NEST pixel ids in ascending order). Values ≥ 0 are labels, −1 means no label. |
+| `{grid: g, boxes: {name: [lon0, lon1, lat0, lat1], ...}}` | One label per box, in the listed order: a cell gets the label of the **first** box that holds its centre. One layer. |
+| `{grid: g, polygons: path}` | A GeoJSON `FeatureCollection` of `Polygon` features with distinct `properties.name`; a cell gets the label of the first polygon that holds its centre. One layer. |
+
+An item takes a `grid` (with `by: cell`) or `labels` (with `by: label`), never both.
+A label item counts once per label layer (dims `layer`, `label`).
+
+### 7.3 Cohorts
+
+| Key | Meaning |
+|---|---|
+| `cohorts.by` | The cohort keys, a non-empty list of `release_time`, `release_depth`, `release_label`. Every key defined below must be listed here. |
+| `release_time` | Without a definition: one cohort per release step (cohort column `release_step`). With `{bins_days: d}` and an optional `origin: ISO date`: one cohort per release-time bin of `d` days counted from the origin (default the start of the run's first step; column `release_bin`). |
+| `release_depth` | `{edges_m: [e0, e1, ...]}`: the release depth binned by these edges (−1 outside them or for a missing depth). |
+| `release_label` | `{labels: name, layer: k}`: the label of the release position; `layer` may be left out only when the labels have one layer (box labels: `layer` 0). Required when `release_label` is listed. |
+
+The cohort of each particle is computed once, when it is released, and never
+changes.
+
+### 7.4 Items
+
+Every item has `name` (unique), `type` and `by` (the dimensions of its counts, in
+the listed order), and the options of its type:
+
+| `type` | `by` keys | Options (default) |
+|---|---|---|
+| `counts` | `cell`, `label`, `depth`, `window`, `cohort`, `age` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `status` (`alive`; or `alive_and_beached`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none) |
+| `failures` | `cell`, `label`, `depth`, `window`, `cohort`, `age` | `grid`, `labels`, `depth_bins`, `window`, `age_bins` |
+| `crossings` | `line`, `line_segment`, `direction`, `depth`, `window`, `cohort`, `age` | `lines` (required), `depth_bins`, `window`, `age_bins`; `max_piece_km` (`5.0`), `per_particle` (`false`), `log` (`false`) |
+| `horizon_crossings` | `label`, `direction`, `window`, `cohort`, `age` | `depth` (required, metres positive down), `area` (none), `window`, `age_bins` |
+
+The references go with their `by` key: `cell` ↔ `grid`, `label` ↔ `labels`, `depth` ↔
+`depth_bins`, `window` ↔ `window`, `age` ↔ `age_bins`; `cohort` needs the
+`statistics.cohorts` section. A key without its reference, or a reference without
+its key, is refused; `cell` and `label` cannot split one item.
+
+- `status` (counts): which particles are counted at a step end — `alive`, or
+  `alive_and_beached`.
+- `every_steps: N` (counts): count only the step ends on a sampling grid of every N
+  steps, `every_steps_origin + k·N·dt`. Without `every_steps_origin` the grid starts at
+  the first raw record of the forcing dataset (time 0 of the run's clock, not a
+  calendar epoch), so jobs on different datasets set the origin. `every_steps: 1`
+  counts every step wherever the run starts; `N > 1` needs a run whose steps lie
+  exactly on the sampling grid (refused at start otherwise).
+- `min_follow_up_days` (counts): count only the step ends that leave at least that
+  many days to the planned end of the run (`time.n_steps`), so every counted step has
+  the same follow-up.
+- `lines` (crossings): `{file: path.geojson}` (a `FeatureCollection` of `LineString`
+  features with `properties.name` and the optional `properties.depth_range` and
+  `properties.segment_ids`) or `{inline: [{name, coords: [[lon, lat], ...], depth_range: [lo, hi], segment_ids: [...]}]}`.
+  `depth_range` (metres, positive down, `lo < hi`, 3-D runs only) restricts the line to
+  crossings at depths in `[lo, hi)`; `segment_ids` (one integer ≥ 0 per vertex) names
+  the edge each vertex starts (the `line_segment` dim; default: the edge index).
+- `max_piece_km` (crossings): lines are cut into pieces of at most this length at
+  start; the counts do not depend on it beyond rounding.
+- `per_particle` (crossings): keep per particle and line the number of crossings and
+  the first and last crossing (time, direction, segment), as a table in the store.
+- `log` (crossings): write one row per crossing (particle, line, time, direction,
+  position) into the store.
+- `area` (horizon_crossings): `{labels: name, layer: k}` or `{boxes: {name: box}}`;
+  a crossing outside the area adds to `outside`, whether or not `label` is in `by`.
+  `by: label` needs an `area`.
+
+### 7.5 What is refused when the run starts
+
+Some combinations need the run, not the config alone; they are refused by
+`kelp run` before any output exists (and by `kelp info` where the dataset decides):
+
+- `depth` in a `by`, a `horizon_crossings` item, or a line with `depth_range` in a 2-D
+  run (`mode.Fdrift3D: false`);
+- a `crossings` or `horizon_crossings` item together with `numerics.periodic_lon` or
+  `numerics.periodic_lat` (the periodic fold moves a particle without a path between
+  its two positions);
+- a calendar window (`every: 1D` / `1M`), or any ISO `origin` / `every_steps_origin`, on
+  a dataset whose time axis has no calendar epoch;
+- `every_steps > 1` on a run whose steps are off the sampling grid;
+- a grid or label file that does not fit (a lon-lat grid whose `stop − start` is not a
+  whole number of steps, a file whose centres are not regular or do not match the
+  grid, a HEALPix label file in RING order, a box with no pixel centre);
+- the memory estimate above `max_memory_gb`, and a run larger than its `headroom`;
+- destinations that collide: the store, its restart file and the trajectory files of
+  every realization must be distinct paths, and none may lie inside a `.zarr`
+  destination of another.
+
+The CLI's `-o / --output` moves the default store with the trajectory file
+(`kelp run c.yaml -o other.zarr` writes `other_stats.zarr`); a given
+`statistics.output_path` stays where it is.
+
+## 8. Command-line overrides
 
 `kelp run config.yaml` accepts overrides that win over the YAML values:
 
 | Flag | Overrides |
 |---|---|
-| `-o / --output PATH` | `data.output_path` |
+| `-o / --output PATH` | `data.output_path` (the default statistics store follows it: `<stem>_stats.zarr`, §7.1) |
 | `--checkpoint-freq N` | `numerics.checkpoint_freq` |
 | `--temporal-interp` | `numerics.temporal_interp` (only forces *on*; absence keeps the YAML value) |
 | `--seed N` | `numerics.diffusion.seed` (re-validated) |
 | `--flush-every N` | `numerics.output_flush_every` (NetCDF only; re-validated) |
 | `-v / --verbose` | progress + per-step timing |
 
-## 8. Quick checklist for writing a config
+## 9. Quick checklist for writing a config
 
 1. Pick `mesh.type` (`fesom2`, `fesom14`, `fesomc`, `healpix` or `nemo`) — this fixes the
    vertical coordinate, the default variable names, and the file-discovery rules.
@@ -491,6 +662,9 @@ spaced records without known windows (§6, `on_exhausted`), come only when a run
    **watch the output as it grows** or the run might be interrupted, prefer
    `.zarr` (lock-free, readable mid-run; records appear a chunk of up to 256 at a time) or `numerics.output_flush_every: N`
    (buffered NetCDF) — a plain `.nc` is HDF5-locked and unreadable until close.
-9. Verify with `kelp info config.yaml` (mesh loads, dataset opens, time
-   range is what you expect), then a short `n_steps` smoke run with
-   `--verbose`.
+9. Want maps, section crossings or status changes of many particles without
+   writing every trajectory at every step? Add a `statistics:` section (§7,
+   `statistics.md`), and thin the trajectories with `statistics.trajectories`.
+10. Verify with `kelp info config.yaml` (mesh loads, dataset opens, time
+   range is what you expect, the statistics items and their sizes), then a short
+   `n_steps` smoke run with `--verbose`.

@@ -123,7 +123,7 @@ campaign order-of-operations and the setup pitfalls.
      need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the
      ASCII mesh and is refused); `fesom14` refuses `linear` — leave the key unset there (its u/v are always linear on the levels). Assert it in
      `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:
-     `docs/configuration.md` (`uv_vertical` row, §8 item 5).
+     `docs/configuration.md` (`uv_vertical` row, §9 item 5).
    - `max_levels` is a RAM lever that inserts an artificial bottom; a depth
      study keeps it `null` (full column).
    - Multi-year exact layout works for `.zarr` stores too (the tail must be
@@ -248,6 +248,54 @@ particles are written as NaN with status `not_released` until they activate.
 Size the window: `n_steps · dt` must cover the LAST release time plus the drift
 you want after it, or late pulses never activate (the run warns).
 
+## In-run statistics (`statistics:`)
+
+Maps, section crossings, horizon crossings or strandings of many particles, counted at
+every step without writing every trajectory: an optional sixth section,
+`statistics:`. Unlike the other five it refuses every unknown key, a wrong type and an
+explicit `null` at load, with the dotted path of the key. Definitions are named
+(`grids`, `labels`, `depth_bins`, `age_bins`, `windows`, `cohorts`) and every item names
+the ones it uses; each reference goes with its `by` key (`grid` ↔ `cell`,
+`labels` ↔ `label`, `depth_bins` ↔ `depth`, `window` ↔ `window`, `age_bins` ↔ `age`;
+`cohort` needs `cohorts`), and a key without its reference or a reference without its
+key is refused.
+
+```yaml
+statistics:
+  trajectories: {every_nth: 50}          # all (default) | none | {every_nth: N}
+  grids:
+    box_grid: {lonlat: {lon: [-40.0, 0.0, 0.25], lat: [50.0, 70.0, 0.25]}}   # cell EDGES
+  windows:
+    month: {every: 1M}                   # calendar windows need a calendar time axis
+  items:
+    - name: presence
+      type: counts
+      by: [cell, window]
+      grid: box_grid
+      window: month
+    - name: section
+      type: crossings
+      by: [line, direction]
+      lines:
+        inline:
+          - name: s1
+            coords: [[-30.0, 60.0], [-10.0, 62.0]]
+```
+
+- `lonlat` `[start, stop, step]` are cell edges; a file of cell centres goes in as
+  `lonlat: {file: path}` (centres −85.000 … 1.000 at 0.025° = edges
+  `[-85.0125, 1.0125, 0.025]`).
+- `depth` in a `by`, `horizon_crossings` and a line `depth_range` need a 3-D run;
+  crossings items are refused with `numerics.periodic_lon/lat`.
+- The store goes to `<trajectory stem>_stats.zarr` (set `statistics.output_path`,
+  ending in `.zarr`, when the run writes no trajectories); with `checkpoint_freq > 0`
+  the restart `<store>_restart.nc` lies beside it.
+- Check with `kelp info config.yaml`: it prints the items, their bins and bytes; the
+  run prints the peak memory and refuses above `statistics.max_memory_gb` (8 GiB by
+  default).
+- Every key: `docs/configuration.md` §7; what is counted and how to read it:
+  `docs/statistics.md`; template: `examples/config_statistics.yaml`.
+
 ## Beaching on a coastal mesh
 
 Counting strandings (which criterion can fire on this mesh, the default block, coast versus open sea) and the
@@ -292,7 +340,8 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
 
 ## Review checklist (when checking an existing config)
 
-- Every key spelled exactly as in `docs/configuration.md`? (silent-drop risk)
+- Every key spelled exactly as in `docs/configuration.md`? (silent-drop risk; the
+  `statistics:` section refuses unknown keys instead)
 - All five sections present, empty ones as `{}`?
 - Files pinned explicitly, or is directory discovery intentional and the
   directory clean?
