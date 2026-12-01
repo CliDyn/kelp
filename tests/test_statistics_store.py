@@ -222,13 +222,13 @@ def test_parts_are_immutable_and_listed(tmp_path):
     b = _rows([0, 2, 3, 1, 3], [1, 0, 0, 1, 1], [2, 2, 3, 3, 3], [0, 0, 0, 0, 1])
     s.append(a)
     rec1 = st.commit_generation(1, covered=(0, 1), **_gen_kwargs())
-    first = _files(os.path.join(path, "rows", "ev", "p000001"))
-    assert first and rec1["rows"]["ev"] == [["p000001", 5, 0, 1]]
+    first = _files(os.path.join(path, "rows", "ev", "p00000001"))
+    assert first and rec1["rows"]["ev"] == [["p00000001", 5, 0, 1]]
     s.append(b)
     rec2 = st.commit_generation(2, covered=(0, 3), **_gen_kwargs())
-    assert rec2["rows"]["ev"] == [["p000001", 5, 0, 1], ["p000002", 5, 2, 3]]
+    assert rec2["rows"]["ev"] == [["p00000001", 5, 0, 1], ["p00000002", 5, 2, 3]]
     assert read_record(path, 2)["rows"] == rec2["rows"]
-    assert _files(os.path.join(path, "rows", "ev", "p000001")) == first
+    assert _files(os.path.join(path, "rows", "ev", "p00000001")) == first
     got = _concat(iter_canonical_rows(path, "ev", 2))
     want = _canonical(_concat([a, b]))
     for k in COLS:
@@ -244,7 +244,7 @@ def test_uncommitted_rows_are_ignored(tmp_path):
     st.commit_generation(1, covered=(0, 1), **_gen_kwargs())
     s.append(_rows([0, 1], [0, 0], [2, 2], [0, 0]))
     s.flush()                                          # a part no record lists
-    assert os.path.isdir(os.path.join(path, "rows", "ev", "p000002"))
+    assert os.path.isdir(os.path.join(path, "rows", "ev", "p00000002"))
     got = _concat(iter_canonical_rows(path, "ev"))
     want = _canonical(a)
     assert got["particle"].tolist() == want["particle"].tolist() == [0, 1, 2]

@@ -4,7 +4,7 @@ Layout::
 
     <store>.zarr/
       zarr.json                         root group; attributes written once, at creation
-      rows/<item>/p<seq:06d>/<column>   one 1-D array per column, one chunk; never rewritten
+      rows/<item>/p<seq:08d>/<column>   one 1-D array per column, one chunk; never rewritten
       gen_<N:06d>/dense/<item>/<array>  the dense snapshot of generation N with the
                                         coordinate arrays of the item
       gen_<N:06d>/tables/<item>/<array> the end-of-store tables of N (``_set``: the
@@ -318,7 +318,7 @@ class EventStream:
         order = np.lexsort((cols["ordinal"], cols["g"], cols[self.subkey], cols["particle"]))
         n = int(order.size)
         self._seq += 1
-        name = f"p{self._seq:06d}"
+        name = f"p{self._seq:08d}"
         group = self.store._group(f"rows/{self.item}").create_group(name)
         for i, (col, dt) in enumerate(self.columns.items()):
             _write_array(group, col, cols[col][order].astype(dt, copy=False), ("row",),

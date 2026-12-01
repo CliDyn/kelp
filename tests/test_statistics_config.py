@@ -244,10 +244,11 @@ statistics:
     g: {lonlat: {file: grids/centres.nc}}
   labels:
     lf: {grid: g, file: lab/labels.nc, var: label}
-    lp: {grid: g, polygons: ~/polys.geojson}
+    lp: {grid: g, polygons: TILDE_POLYS}
   items:
     - {name: c, type: crossings, by: [line], lines: {file: lines/sections.geojson}}
 """
+    extra = extra.replace("TILDE_POLYS", os.path.join("~", "polys.geojson"))
     cfg = load_config(str(_write_config(tmp_path, extra)))
     st = cfg.statistics
     base = tmp_path.resolve()
@@ -255,7 +256,7 @@ statistics:
     assert Path(cfg.data.output_path).parent == Path(st.output_path).parent
     assert st.grids["g"].file == str(base / "grids" / "centres.nc")
     assert st.labels["lf"].file == str(base / "lab" / "labels.nc")
-    assert st.labels["lp"].polygons == str(Path("~/polys.geojson").expanduser())
+    assert st.labels["lp"].polygons == str(Path("~", "polys.geojson").expanduser())
     assert not st.labels["lp"].polygons.startswith("~")
     assert st.items[0].options["lines"]["file"] == str(base / "lines" / "sections.geojson")
 
@@ -264,20 +265,20 @@ def test_destination_rules(tmp_path):
     raw = _minimal()
     del raw["output_path"]
     st = parse_statistics(raw, tmp_path)
-    assert resolve_destination(st, "/d/traj.nc", 0, 1) == "/d/traj_stats.zarr"
-    assert resolve_destination(st, "/d/traj.zarr", 0, 1) == "/d/traj_stats.zarr"
+    assert resolve_destination(st, "d/traj.nc", 0, 1) == "d/traj_stats.zarr"
+    assert resolve_destination(st, "d/traj.zarr", 0, 1) == "d/traj_stats.zarr"
     # the realization's own trajectory file already carries its _r suffix
-    assert resolve_destination(st, "/d/traj_r1.nc", 1, 2) == "/d/traj_r1_stats.zarr"
+    assert resolve_destination(st, "d/traj_r1.nc", 1, 2) == "d/traj_r1_stats.zarr"
     with pytest.raises(ValueError) as exc:
         resolve_destination(st, None, 0, 1)
     assert str(exc.value).startswith("statistics.output_path")
 
-    raw["output_path"] = "/d/s.zarr"
+    raw["output_path"] = "d/s.zarr"
     st = parse_statistics(raw, tmp_path)
-    assert resolve_destination(st, None, 0, 1) == "/d/s.zarr"
-    assert resolve_destination(st, "/d/traj.nc", 0, 1) == "/d/s.zarr"
-    assert resolve_destination(st, "/d/traj_r1.nc", 1, 2) == "/d/s_r1.zarr"
-    assert resolve_destination(st, "/d/traj_r0.nc", 0, 2) == "/d/s_r0.zarr"
+    assert resolve_destination(st, None, 0, 1) == "d/s.zarr"
+    assert resolve_destination(st, "d/traj.nc", 0, 1) == "d/s.zarr"
+    assert resolve_destination(st, "d/traj_r1.nc", 1, 2) == "d/s_r1.zarr"
+    assert resolve_destination(st, "d/traj_r0.nc", 0, 2) == "d/s_r0.zarr"
 
     raw["output_path"] = "s.nc"
     _refused(raw, tmp_path, "statistics.output_path", ".zarr")

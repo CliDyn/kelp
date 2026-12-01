@@ -626,7 +626,7 @@ def test_compat_record(tmp_path):
         return _compat(c, inputs)["run"]["sha256"]
 
     h0 = rec["run"]["sha256"]
-    for same in ({"data__output_path": "/elsewhere/x.nc"}, {"data__inicloud": "/elsewhere/s"},
+    for same in ({"data__output_path": "elsewhere/x.nc"}, {"data__inicloud": "elsewhere/s"},
                  {"numerics__checkpoint_freq": 5}, {"numerics__output_freq": 3}):
         assert run_hash(**same) == h0, same
     seeded = dataclasses.replace(cfg.numerics.diffusion, seed=cfg.numerics.diffusion.seed + 7)
