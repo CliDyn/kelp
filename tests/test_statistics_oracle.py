@@ -1,0 +1,774 @@
+"""In-run statistics against an every-step NumPy oracle.
+
+Each scenario runs the tracker once with a statistics set and a trajectory
+file written at every step (``output_freq: 1``), on hourly records stamped
+from 2001-01-31T00:00 (proleptic Gregorian), with delayed release (three
+release steps), beaching with resuspension, RK2, no diffusion and the failure
+reason tracked.  ``tests/_stats_oracle.py`` recomputes every item from the
+trajectory records alone (the release block gives each particle's first
+point), and the store of the run must equal it: integers exactly, event
+steps and fractions, positions and coordinates bit for bit.
+
+* 2-D: ``case_2d`` (a flat mesh from 3 to 7 degrees, ``u = 0.3`` m/s east,
+  ``v = 0``), a shallow strip at 5.5 E that falls dry twice, particles that
+  leave the mesh at the east and west edges, lines in two latitude bands on
+  both sides of the crossing particles (the forward run meets the eastern
+  ones, the backward run the western ones);
+* 3-D: ``case_3d`` with the beaching settings of
+  ``tests/_gen_golden_3d.py::_beaching_resuspension_rk2``, the flow replaced
+  by ``u = 0.2`` m/s east, ``v = 0`` and a vertical velocity uniform in space
+  that oscillates with a 12-hour period, so the particles cross a 40-m
+  horizon both ways.
+
+``test_oracle_preconditions`` first checks, against numbers computed in the
+test from the seeds, the analytic flow, ``dt`` and the geometry, that the
+compared quantities are not empty.
+"""
+from __future__ import annotations
+
+import dataclasses
+import importlib.util
+import math
+from collections import Counter
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pytest
+
+from kelp.core.config import BeachingConfig, NumericsConfig
+from kelp.core.particles import ParticleStatus, make_state
+from tests import _stats_oracle as O
+from tests import _stats_synth as synth
+from tests._bitwise import assert_bitwise
+
+ALIVE = int(ParticleStatus.ALIVE)
+NOT_RELEASED = int(ParticleStatus.NOT_RELEASED)
+HAVE_HEALPY = importlib.util.find_spec("healpy") is not None
+#: Metres per degree of latitude (the tracker's constant).
+M_PER_DEG = 111120.0
+
+
+# ---------------------------------------------------------------------------
+# Scenarios
+# ---------------------------------------------------------------------------
+
+@dataclasses.dataclass
+class Scenario:
+    three_d: bool
+    direction: int
+    case: Any
+    init: Any
+    numerics: NumericsConfig
+    n_steps: int
+    section: dict
+    u: float                      # eastward speed of the flow (m/s)
+    crossers: List[int]           # the particles that meet the lines and the horizon
+    exiters: List[int]            # the particles that leave the mesh
+    w: Optional[np.ndarray]       # w per record (positive up), 3-D only
+    horizon: Optional[float]
+    sectors: Optional[dict]       # the horizon area boxes
+
+    @property
+    def dt(self) -> float:
+        return float(self.numerics.dt)
+
+
+def _vee(x: float, lat0: float, lat1: float, gap: float, step: int) -> List[List[float]]:
+    """A northward and a southward piece ``gap`` degrees apart at their ends
+    (``step = -1`` mirrors them westward)."""
+    return [[x, lat0], [x + step * gap / 2, lat1], [x + step * gap, lat0]]
+
+
+def _lines_2d() -> List[dict]:
+    """South band 3.55-3.95 N: a vee (two crossings in one step), a meridian met
+    after one day, a zigzag with segment ids; north band 6.05-6.45 N: a
+    southward meridian.  ``_e`` lines lie east of the crossing particles,
+    ``_w`` lines west."""
+    out = []
+    for tag, s, x_vee, x_late, x_zig, x_north in (("e", 1, 4.200, 4.345, 4.26, 4.30),
+                                                   ("w", -1, 4.000, 3.855, 3.94, 3.90)):
+        out += [
+            {"name": f"vee_{tag}", "coords": _vee(x_vee, 3.55, 3.95, 0.008, s)},
+            {"name": f"late_{tag}", "coords": [[x_late, 3.55], [x_late, 3.95]]},
+            {"name": f"zig_{tag}", "coords": [[x_zig, 3.55], [x_zig, 3.75],
+                                               [x_zig + s * 0.02, 3.95]],
+             "segment_ids": [3, 7, 0]},
+            {"name": f"north_{tag}", "coords": [[x_north, 6.45], [x_north, 6.05]]},
+        ]
+    return out
+
+
+def _lines_3d() -> List[dict]:
+    """Lines across 4.75-5.25 N: a vee, a meridian with a depth range [0, 40),
+    a meridian met after one day (``_e`` east of the crossing particles, ``_w``
+    west)."""
+    out = []
+    for tag, s, x_vee, x_shallow, x_late in (("e", 1, 4.985, 4.935, 5.035),
+                                              ("w", -1, 4.775, 4.83, 4.69)):
+        out += [
+            {"name": f"vee_{tag}", "coords": _vee(x_vee, 4.75, 5.25, 0.002, s)},
+            {"name": f"shallow_{tag}", "coords": [[x_shallow, 4.75], [x_shallow, 5.25]],
+             "depth_range": [0.0, 40.0]},
+            {"name": f"late_{tag}", "coords": [[x_late, 5.25], [x_late, 4.75]]},
+        ]
+    return out
+
+
+def _write_layered_labels(path: Path, x0: float, x1: float) -> str:
+    """Two label layers on the 0.5-degree grid over the mesh: layer 0 west 0 /
+    east 1 of the mesh centre; layer 1 label 2 south of the centre, none north."""
+    import xarray as xr
+    mid = 0.5 * (x0 + x1)
+    centres = x0 + 0.25 + 0.5 * np.arange(int(round((x1 - x0) / 0.5)))
+    lon, lat = np.meshgrid(centres, centres)
+    layer0 = np.where(lon < mid, 0, 1)
+    layer1 = np.where(lat < mid, 2, -1)
+    xr.Dataset({"label": (("layer", "lat", "lon"),
+                          np.stack([layer0, layer1]).astype(np.int32))},
+               coords={"lon": centres, "lat": centres}).to_netcdf(path)
+    return str(path)
+
+
+def _section(tmp: Path, three_d: bool) -> dict:
+    """The full set of items of one dimensionality (absolute paths, inline lines)."""
+    x0, x1 = (4.0, 6.0) if three_d else (3.0, 7.0)
+    mid = 0.5 * (x0 + x1)
+    depth = ["depth"] if three_d else []
+    cell_step = 0.1 if three_d else 0.25
+    sec: Dict[str, Any] = {
+        "grids": {
+            "west": {"lonlat": {"lon": [x0, mid, cell_step], "lat": [x0, x1, cell_step]}},
+            "lab": {"lonlat": {"lon": [x0, x1, 0.5], "lat": [x0, x1, 0.5]}},
+        },
+        "labels": {"layered": {"grid": "lab", "var": "label",
+                               "file": _write_layered_labels(tmp / "labels.nc", x0, x1)}},
+        "windows": {"d": {"every": "1D"}},
+        "age_bins": {"a": {"every_days": 1, "max_days": 2}},
+        "cohorts": {"by": ["release_time"]},
+        "items": [
+            {"name": "presence", "type": "counts", "grid": "west", "window": "d",
+             "age_bins": "a", "by": ["cell"] + depth + ["window", "cohort", "age"]},
+            {"name": "strips", "type": "counts", "labels": "layered", "age_bins": "a",
+             "by": ["label"] + depth + ["cohort", "age"]},
+            {"name": "per_day", "type": "counts", "by": ["window"], "window": "d"},
+            {"name": "followed", "type": "counts", "by": ["cohort", "age"], "age_bins": "a",
+             "status": "alive_and_beached", "min_follow_up_days": 0.25},
+            {"name": "lost", "type": "failures", "grid": "lab", "by": ["cell", "window"],
+             "window": "d"},
+            {"name": "sections", "type": "crossings", "window": "d", "age_bins": "a",
+             "by": ["line", "line_segment", "direction"] + depth + ["window", "cohort", "age"],
+             "per_particle": True, "log": True, "max_piece_km": 1000.0,
+             "lines": {"inline": _lines_3d() if three_d else _lines_2d()}},
+        ],
+    }
+    if HAVE_HEALPY:
+        sec["grids"]["hp"] = {"healpix": 64, "box": [x0, x1, x0, x1]}
+        sec["items"].append({"name": "hp_presence", "type": "counts", "grid": "hp",
+                             "by": ["cell"], "status": "alive_and_beached"})
+    if three_d:
+        sec["depth_bins"] = {"layers": [0.0, 10.0, 25.0, 50.0, 100.0]}
+        for it in sec["items"]:
+            if "depth" in it["by"]:
+                it["depth_bins"] = "layers"
+        sec["cohorts"] = {"by": ["release_time", "release_depth"],
+                          "release_depth": {"edges_m": [0.0, 25.0, 60.0]}}
+        sec["grids"]["g3"] = {"lonlat": {"lon": [4.0, 6.0, 0.05], "lat": [4.0, 6.0, 0.05]}}
+        sec["labels"]["sectors"] = {"grid": "g3", "boxes": dict(SECTORS_3D)}
+        sec["items"].append({"name": "h40", "type": "horizon_crossings", "depth": HORIZON,
+                             "area": {"labels": "sectors"}, "window": "d",
+                             "by": ["label", "direction", "window"]})
+    return sec
+
+
+HORIZON = 40.0
+SECTORS_3D = {"south": [4.5, 5.5, 4.5, 5.0], "mid": [4.5, 5.5, 5.0, 5.15]}
+#: 3-D w per record: amplitude (m/s) and period (records).
+W_AMP, W_PERIOD = 2e-3, 12.0
+
+
+def _scenario_2d(tmp: Path, direction: int) -> Scenario:
+    case = synth.case_2d(n_time=32, calendar="proleptic_gregorian")
+    strip = (case.mesh.nodes_lon == 5.5) & (case.mesh.nodes_lat >= 4.5) & (case.mesh.nodes_lat <= 5.5)
+    case.mesh.depth[strip] = 1.0
+    eta = np.zeros(32)
+    eta[6:10] = -0.9                       # the strip falls dry twice
+    eta[18:22] = -0.9
+    ds = case.ds.copy(deep=True)
+    ds["ssh"][:] = eta[:, None]
+    case = dataclasses.replace(case, ds=ds, mode=dataclasses.replace(case.mode, var_eta="ssh"))
+    #            lon    lat   release step
+    seeds = [(4.10, 3.80, 0), (4.115, 3.70, 2), (4.053, 3.65, 5),          # crossers, south band
+             (4.10, 6.20, 0), (4.20, 6.30, 2), (4.15, 6.35, 5),          # crossers, north band
+             (5.40, 4.70, 0), (5.45, 5.00, 2), (5.35, 5.30, 0),          # on the strip
+             (6.94, 4.20, 0), (6.90, 5.80, 2),                           # leave the mesh east
+             (3.06, 4.20, 0), (3.10, 5.80, 2),                           # leave the mesh west
+             (4.60, 4.50, 5)]
+    lon, lat, rel = (np.array(c, dtype=np.float64) for c in zip(*seeds))
+    rel = rel.astype(np.int32)
+    status = np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32)
+    init = make_state(lon, lat).replace(release_step=rel, status=status,
+                                        failure_reason=np.zeros(lon.size, dtype=np.int8))
+    beach = BeachingConfig(enabled=True, criteria=["depth"], depth_min=0.3, use_eta=True,
+                           resuspension="auto", min_wet_steps=1)
+    numerics = NumericsConfig(dt=3600.0, integrator="rk2", temporal_interp=True,
+                              beaching=beach, output_freq=1)
+    exiters = [9, 10] if direction > 0 else [11, 12]
+    return Scenario(False, direction, case, init, numerics, 30, _section(tmp, False), 0.3,
+                    list(range(6)), exiters, None, None, None)
+
+
+def _w_records(n: int) -> np.ndarray:
+    return W_AMP * np.cos(2.0 * np.pi * np.arange(n) / W_PERIOD)
+
+
+def _scenario_3d(tmp: Path, direction: int) -> Scenario:
+    from tests._gen_golden_3d import RUN_DT
+
+    def depth(lon, lat):
+        d = np.full(np.shape(lon), 90.0)
+        d[(lon == 5.5) & (lat >= 4.5) & (lat <= 5.5)] = 1.0   # the strip
+        return d
+    eta = [0.0, -0.45, -0.85, -0.85, -0.45, 0.0, 0.3, 0.0] * 4
+    case = synth.case_3d(n_time=len(eta), eta=eta, depth=depth, calendar="proleptic_gregorian")
+    ds = case.ds.copy(deep=True)
+    w = _w_records(len(eta))
+    ds["unod"][:] = 0.2
+    ds["vnod"][:] = 0.0
+    ds["w"][:] = w[:, None, None]
+    case = dataclasses.replace(case, ds=ds)
+    #            lon    lat    z    release step
+    seeds = [(4.85, 4.80, 30.0, 0), (4.80, 4.90, 45.0, 4), (4.90, 5.10, 35.0, 10),
+             (4.95, 5.20, 50.0, 0), (4.88, 4.85, 47.0, 0),               # crossers
+             (5.30, 4.60, 0.2, 0), (5.35, 4.60, 0.5, 4), (5.40, 5.40, 0.8, 0),
+             (5.35, 5.40, 0.5, 10),                                       # on the strip
+             (5.97, 4.30, 10.0, 0), (5.985, 5.70, 10.0, 4),              # leave the mesh east
+             (4.03, 4.30, 10.0, 0), (4.015, 5.70, 10.0, 4),              # leave the mesh west
+             (4.90, 5.30, 70.0, 4)]                                       # release depth off the cohort edges
+    lon, lat, z, rel = (np.array(c, dtype=np.float64) for c in zip(*seeds))
+    rel = rel.astype(np.int32)
+    from tests._gen_golden_3d import _init_state
+    init = _init_state(case.mesh, lon, lat, z)
+    init = init.replace(release_step=rel,
+                        status=np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32))
+    beach = BeachingConfig(
+        enabled=True, criteria=["depth", "stochastic"], depth_min=0.3, use_eta=True,
+        t_beach=10800.0, resuspension="auto_or_stochastic", t_resuspend=7200.0,
+        min_wet_steps=1, seed=4242)
+    numerics = NumericsConfig(dt=RUN_DT, integrator="rk2", uv_interp="barycentric",
+                              w_interp="barycentric", temporal_interp=True, beaching=beach,
+                              output_freq=1)
+    exiters = [9, 10] if direction > 0 else [11, 12]
+    return Scenario(True, direction, case, init, numerics, 60, _section(tmp, True), 0.2,
+                    list(range(5)), exiters, w, HORIZON, SECTORS_3D)
+
+
+def _build(tmp: Path, three_d: bool, direction: int) -> Scenario:
+    return (_scenario_3d if three_d else _scenario_2d)(tmp, direction)
+
+
+def _run(sc: Scenario, tmp: Path, *, name: str = "run", output_freq: int = 1,
+         statistics: bool = True) -> Dict[str, Path]:
+    """One run of the scenario: the trajectory file and the statistics store."""
+    numerics = dataclasses.replace(sc.numerics, output_freq=output_freq)
+    traj, store = tmp / f"{name}.nc", tmp / f"{name}_stats.zarr"
+    stats = None
+    if statistics:
+        stats = synth.stats_for(sc.section, sc.case, tmp, n_particles=sc.init.n_particles,
+                                planned_steps=sc.n_steps, numerics=numerics,
+                                output_path=str(store))
+    synth.run(sc.case, sc.init, numerics, n_steps=sc.n_steps, direction=sc.direction,
+              stats=stats, path=traj)
+    return {"traj": traj, "store": store}
+
+
+def _store_view(path: Path) -> dict:
+    """The run's latest generation and its canonical rows per logged item."""
+    from kelp.statistics.store import iter_canonical_rows, read_generation
+    gen = read_generation(str(path))
+    rows = {}
+    for item in gen["record"]["rows"]:
+        blocks = list(iter_canonical_rows(str(path), item))
+        cols = [c for c, _ in gen["record"]["streams"][item]["columns"]]
+        dtypes = dict(gen["record"]["streams"][item]["columns"])
+        rows[item] = {c: (np.concatenate([b[c] for b in blocks]) if blocks
+                          else np.zeros(0, dtype=np.dtype(dtypes[c]))) for c in cols}
+    return {"gen": gen, "rows": rows}
+
+
+_CACHE: Dict[Tuple[bool, int], dict] = {}
+
+
+@pytest.fixture(scope="module")
+def scenario_runs(tmp_path_factory):
+    """``(three_d, direction) -> {"sc", "paths", "steps", "oracle", "store"}``,
+    each scenario run once per module."""
+    from kelp.writers import load_trajectories
+
+    def get(three_d: bool, direction: int) -> dict:
+        key = (three_d, direction)
+        if key not in _CACHE:
+            tmp = tmp_path_factory.mktemp(f"oracle_{'3d' if three_d else '2d'}_{direction:+d}")
+            sc = _build(tmp, three_d, direction)
+            paths = _run(sc, tmp)
+            view = _store_view(paths["store"])
+            attrs = view["gen"]["root_attrs"]
+            traj = load_trajectories(str(paths["traj"]))
+            steps = O.steps_from_records(traj, t_g0=float.fromhex(attrs["t_g0_hex"]),
+                                         dt=float(attrs["dt"]), direction=int(attrs["direction"]))
+            orc = O.oracle(sc.section, steps, clock_attrs=attrs, planned_steps=sc.n_steps,
+                           particle_offset=0, three_d=three_d, reason=steps.get("reason1"))
+            _CACHE[key] = {"sc": sc, "tmp": tmp, "paths": paths, "steps": steps,
+                           "traj": traj, "oracle": orc, "store": view}
+        return _CACHE[key]
+    yield get
+    _CACHE.clear()
+
+
+DIRS = [pytest.param(1, id="forward"), pytest.param(-1, id="backward")]
+DIMS = [pytest.param(False, id="2d"), pytest.param(True, id="3d")]
+
+
+# ---------------------------------------------------------------------------
+# The analytic flow: positions, crossings, horizon crossings, exits
+# ---------------------------------------------------------------------------
+
+#: Smallest distance of an analytic event from a step end, a bin edge or a
+#: depth range end (fraction of a step / seconds / metres): the analytic
+#: expectation is then decided far above the roundoff of the tracker.
+FRAC_MARGIN = 0.02
+AGE_MARGIN_S = 60.0
+DEPTH_MARGIN_M = 0.25
+
+
+def _w_at(sc: Scenario, k: int) -> float:
+    """The uniform w at the boundary of global steps ``k - 1`` and ``k`` (linear
+    between the hourly records; the forward run starts at record 0, the
+    backward run at the last record)."""
+    hours = k * sc.dt / 3600.0
+    t = hours if sc.direction > 0 else (sc.w.size - 1) - hours
+    i = int(math.floor(t))
+    if i == t:
+        return float(sc.w[i])
+    a = t - i
+    return float(sc.w[i] * (1.0 - a) + sc.w[i + 1] * a)
+
+
+def _path(sc: Scenario, p: int) -> Tuple[np.ndarray, float, np.ndarray]:
+    """``(lon, lat, z)`` of particle ``p`` at the boundaries of its steps: entry
+    ``j`` is the start of global step ``r + j`` (lon and z ``(n - r + 1,)``)."""
+    r = int(sc.init.release_step[p])
+    lat = float(sc.init.lat[p])
+    delta = sc.u * sc.dt / (math.cos(math.radians(lat)) * M_PER_DEG)
+    n = sc.n_steps - r
+    lon = float(sc.init.lon[p]) + sc.direction * delta * np.arange(n + 1)
+    z = np.zeros(n + 1)
+    z[0] = float(sc.init.z[p])
+    if sc.three_d:
+        for j in range(n):
+            k = r + j
+            z[j + 1] = z[j] - sc.direction * sc.dt * 0.5 * (_w_at(sc, k) + _w_at(sc, k + 1))
+    return lon, lat, z
+
+
+def _age_bin(sc: Scenario, g: int, r: int, frac: float) -> int:
+    age = (g - r + frac) * sc.dt
+    k = int(age // 86400.0)
+    assert abs(age - round(age / 86400.0) * 86400.0) > AGE_MARGIN_S, (g, r, frac)
+    return k
+
+
+def analytic_crossings(sc: Scenario) -> List[dict]:
+    """Every line crossing of the crossing particles from the analytic flow:
+    particle, step, fraction, line, physical direction (1 for a northward
+    piece, 0 for a southward one: the water moves east), depth and age bin.
+    The design keeps every event away from step ends, depth range ends and
+    age bin edges."""
+    lines = sc.section["items"][5]["lines"]["inline"]
+    out = []
+    for p in sc.crossers:
+        r = int(sc.init.release_step[p])
+        lon, lat, z = _path(sc, p)
+        for j in range(lon.size - 1):
+            for line in lines:
+                v = np.asarray(line["coords"], dtype=np.float64)
+                lo, hi = line.get("depth_range", (-math.inf, math.inf))
+                for e in range(v.shape[0] - 1):
+                    (xa, ya), (xb, yb) = v[e], v[e + 1]
+                    if not min(ya, yb) < lat < max(ya, yb):
+                        continue
+                    xc = xa + (xb - xa) * (lat - ya) / (yb - ya)
+                    f = (xc - lon[j]) / (lon[j + 1] - lon[j])
+                    if not 0.0 < f < 1.0:
+                        continue
+                    assert FRAC_MARGIN < f < 1.0 - FRAC_MARGIN, (p, r + j, line["name"], f)
+                    zc = z[j] + f * (z[j + 1] - z[j])
+                    assert min(abs(zc - lo), abs(zc - hi)) > DEPTH_MARGIN_M, (p, line["name"], zc)
+                    if not lo <= zc < hi:
+                        continue
+                    out.append({"particle": p, "g": r + j, "frac": f, "line": line["name"],
+                                "direction": 1 if yb > ya else 0, "z": zc,
+                                "age": _age_bin(sc, r + j, r, f)})
+    return out
+
+
+def analytic_horizon(sc: Scenario) -> List[dict]:
+    """Every horizon crossing of the crossing particles: step, physical
+    direction (0 downward), sector (-1 outside the area)."""
+    out = []
+    for p in sc.crossers:
+        r = int(sc.init.release_step[p])
+        lon, lat, z = _path(sc, p)
+        for j in range(z.size - 1):
+            s0, s1 = z[j] >= sc.horizon, z[j + 1] >= sc.horizon
+            if s0 == s1:
+                continue
+            f = (sc.horizon - z[j]) / (z[j + 1] - z[j])
+            assert FRAC_MARGIN < f < 1.0 - FRAC_MARGIN, (p, r + j, f)
+            step_dir = 0 if z[j] < sc.horizon else 1
+            sector = -1
+            x = lon[j] + f * (lon[j + 1] - lon[j])
+            for k, (x0, x1, y0, y1) in enumerate(sc.sectors.values()):
+                if x0 <= x < x1 and y0 <= lat < y1:
+                    sector = k
+                    break
+            out.append({"particle": p, "g": r + j, "frac": f, "sector": sector,
+                        "direction": step_dir if sc.direction > 0 else 1 - step_dir})
+    return out
+
+
+def analytic_exits(sc: Scenario) -> Dict[int, int]:
+    """The step at which each exiting particle leaves the mesh: the first step
+    whose end would lie beyond the mesh edge."""
+    edge = (6.0 if sc.direction > 0 else 4.0) if sc.three_d else (7.0 if sc.direction > 0 else 3.0)
+    out = {}
+    for p in sc.exiters:
+        r = int(sc.init.release_step[p])
+        lon, _lat, _z = _path(sc, p)
+        beyond = np.nonzero((lon - edge) * sc.direction > 0)[0]
+        assert beyond.size, p
+        j = int(beyond[0])
+        assert abs(lon[j] - edge) > FRAC_MARGIN * abs(lon[1] - lon[0])
+        out[p] = r + j - 1
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Comparisons
+# ---------------------------------------------------------------------------
+
+def _same_values(got: np.ndarray, want: np.ndarray, name: str) -> None:
+    """Equal coordinate values: text as text, numbers exactly (bit for bit in
+    float64; integers whatever their width)."""
+    got, want = np.asarray(got), np.asarray(want)
+    if want.dtype.kind in "US":
+        assert got.astype(str).tolist() == want.astype(str).tolist(), name
+    elif want.dtype.kind == "f":
+        assert_bitwise(got.astype(np.float64), want.astype(np.float64), name)
+    else:
+        assert got.dtype.kind in "iu", (name, got.dtype)
+        assert got.astype(np.int64).tolist() == want.astype(np.int64).tolist(), name
+
+
+def assert_store_equals_oracle(view: dict, orc: dict) -> None:
+    """Every dense array, coordinate, per-particle table and canonical row of
+    the run's store equals the oracle's: integers exactly, floats bit for bit."""
+    gen = view["gen"]
+    assert sorted(gen["dense"]) == sorted(orc["dense"])
+    for item, arrays in orc["dense"].items():
+        assert sorted(gen["dense"][item]) == sorted(arrays), item
+        for name, (want, dims) in arrays.items():
+            got, got_dims = gen["dense"][item][name]
+            assert tuple(got_dims) == tuple(dims), (item, name, got_dims, dims)
+            assert_bitwise(got, want, f"{item}.{name}")
+        assert sorted(gen["coords"][item]) == sorted(orc["coords"][item]), item
+        for name, want in orc["coords"][item].items():
+            _same_values(gen["coords"][item][name][0], want, f"{item}.{name}")
+    assert sorted(gen["tables"]) == sorted(orc["tables"])
+    for item, cols in orc["tables"].items():
+        assert sorted(gen["tables"][item]) == sorted(cols), item
+        for name, want in cols.items():
+            assert_bitwise(gen["tables"][item][name][0], want, f"tables {item}.{name}")
+    assert sorted(view["rows"]) == sorted(orc["rows"])
+    for item, cols in orc["rows"].items():
+        assert list(view["rows"][item]) == list(cols), item
+        for name, want in cols.items():
+            assert_bitwise(view["rows"][item][name], want, f"rows {item}.{name}")
+
+
+def _sum_to(data: np.ndarray, dims, keep) -> np.ndarray:
+    """``data`` summed over every dim not in ``keep`` (kept dims in their order)."""
+    axes = tuple(i for i, d in enumerate(dims) if d not in keep)
+    return data.sum(axis=axes)
+
+
+def _dense(src: dict, item: str, name: str = "count") -> Tuple[np.ndarray, tuple]:
+    """``(data, dims)`` of a dense array from a store generation or an oracle."""
+    a = src["dense"][item][name]
+    return np.asarray(a[0]), tuple(a[1])
+
+
+# ---------------------------------------------------------------------------
+# Preconditions: the compared numbers are the expected, non-zero ones
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("direction", DIRS)
+@pytest.mark.parametrize("three_d", DIMS)
+def test_oracle_preconditions(scenario_runs, three_d, direction):
+    res = scenario_runs(three_d, direction)
+    sc, gen, orc, traj = res["sc"], res["store"]["gen"], res["oracle"], res["traj"]
+    sources = {"run": {"dense": gen["dense"], "rows": res["store"]["rows"]}, "oracle": orc}
+
+    # line crossings: the number per direction, the steps with two crossings of
+    # one particle and the age bins, from the analytic flow
+    want = analytic_crossings(sc)
+    assert want
+    want_dir = Counter(c["direction"] for c in want)
+    assert want_dir[0] > 0 and want_dir[1] > 0
+    want_double = {(c["particle"], c["g"]) for c in want
+                   if sum((d["particle"], d["g"]) == (c["particle"], c["g"]) for d in want) > 1}
+    assert want_double
+    want_age = Counter(c["age"] for c in want)
+    assert want_age[0] > 0 and want_age[1] > 0
+    for label, src in sources.items():
+        rows = src["rows"]["sections"]
+        assert Counter(rows["direction"].tolist()) == want_dir, label
+        pg = Counter(zip(rows["particle"].tolist(), rows["g"].tolist()))
+        assert {k for k, v in pg.items() if v > 1} == want_double, label
+        assert sorted(zip(rows["particle"].tolist(), rows["g"].tolist())) == sorted(
+            (c["particle"], c["g"]) for c in want), label
+        count, dims = _dense(src, "sections")
+        assert _sum_to(count, dims, ("age",)).tolist() == [want_age[0], want_age[1]], label
+        assert int(_dense(src, "sections", "outside")[0]) == 0, label
+    if three_d:
+        lines = sc.section["items"][5]["lines"]["inline"]
+        ranged = [ln["name"] for ln in lines if "depth_range" in ln]
+        assert any(c["line"] in ranged for c in want)        # a crossing kept by the range ...
+        # ... and one dropped by it: the same line met below 40 m
+        assert any(c["line"] in ranged and c["z"] >= 40.0
+                   for c in analytic_crossings(dataclasses.replace(
+                       sc, section=_without_depth_ranges(sc.section))))
+
+    # failures: the three transitions, two reason codes; the exits from the analytic flow
+    exits = analytic_exits(sc)
+    for label, src in sources.items():
+        count, dims = _dense(src, "lost")
+        by_tr = _sum_to(count, dims, ("transition", "reason"))
+        assert (by_tr.sum(axis=1) > 0).all(), (label, by_tr)
+        assert np.count_nonzero(by_tr.sum(axis=0)) >= 2, (label, by_tr)
+        if not three_d:                    # deterministic beaching: no other way out
+            assert int(by_tr[1].sum()) == len(exits), label
+    st = np.asarray(traj["status"])
+    for p, g in exits.items():
+        if not three_d:
+            assert st[p, g] == int(ParticleStatus.OUTSIDE) and st[p, g - 1] == ALIVE, (p, g)
+
+    # the part-domain grid has an outside count: the particle-steps east of its
+    # edge (and, in 3-D, those of the particle released below the cohort edges)
+    lon = np.asarray(traj["lon"])
+    alive = st == ALIVE
+    has_cohort = res["oracle"]["tables"]["_set"]["cohort"] >= 0
+    x0 = 4.0 if three_d else 3.0
+    want_out = int(np.count_nonzero(alive & ~((lon >= x0) & (lon < 5.0) & has_cohort[:, None])))
+    assert want_out > 0
+    for label, src in sources.items():
+        assert int(_dense(src, "presence", "outside")[0]) == want_out, label
+
+    # counts in both daily windows, the step that ends at midnight in the second
+    attrs = gen["root_attrs"]
+    t_g0, dt, d = float.fromhex(attrs["t_g0_hex"]), float(attrs["dt"]), int(attrs["direction"])
+    g_mid = int(round(abs(86400.0 - t_g0) / dt)) - 1
+    assert t_g0 + (g_mid + 1) * dt * d == 86400.0          # step g_mid ends at 2001-02-01T00:00
+    second = [g for g in range(sc.n_steps) if t_g0 + (g + 1) * dt * d >= 86400.0]
+    assert g_mid in second
+    want_day = [int(alive[:, [g for g in range(sc.n_steps) if g not in second]].sum()),
+                int(alive[:, second].sum())]
+    assert min(want_day) > 0
+    for label, src in sources.items():
+        assert _dense(src, "per_day")[0].tolist() == want_day, label
+
+    # counts in age bins 0 and 1 (layer 0 of the labels covers the whole mesh)
+    rel = np.maximum(np.asarray(sc.init.release_step, dtype=np.int64), 0)
+    age = ((np.arange(sc.n_steps)[None, :] - rel[:, None] + 1) * dt) // 86400.0
+    want_age_counts = [int((alive & (age == k) & has_cohort[:, None]).sum()) for k in (0, 1)]
+    assert min(want_age_counts) > 0
+    for label, src in sources.items():
+        count, dims = _dense(src, "strips")
+        layer0 = count[0]
+        assert _sum_to(layer0, dims[1:], ("age",)).tolist() == want_age_counts, label
+
+    # 3-D: horizon crossings in both directions, one outside the area
+    if three_d:
+        hz = analytic_horizon(sc)
+        inside = Counter(h["direction"] for h in hz if h["sector"] >= 0)
+        n_out = sum(h["sector"] < 0 for h in hz)
+        assert inside[0] > 0 and inside[1] > 0 and n_out > 0
+        for label, src in sources.items():
+            count, dims = _dense(src, "h40")
+            assert _sum_to(count, dims, ("direction",)).tolist() == [inside[0], inside[1]], label
+            assert int(_dense(src, "h40", "outside")[0]) == n_out, label
+
+
+def _without_depth_ranges(section: dict) -> dict:
+    """The section with the depth ranges of its lines removed (to find the
+    crossings a range drops)."""
+    import copy
+    sec = copy.deepcopy(section)
+    for ln in sec["items"][5]["lines"]["inline"]:
+        ln.pop("depth_range", None)
+    return sec
+
+
+# ---------------------------------------------------------------------------
+# The run equals the oracle
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("direction", DIRS)
+def test_oracle_2d(scenario_runs, direction):
+    res = scenario_runs(False, direction)
+    assert_store_equals_oracle(res["store"], res["oracle"])
+
+
+@pytest.mark.parametrize("direction", DIRS)
+def test_oracle_3d(scenario_runs, direction):
+    res = scenario_runs(True, direction)
+    assert_store_equals_oracle(res["store"], res["oracle"])
+
+
+# ---------------------------------------------------------------------------
+# The store does not depend on the output cadence or the thread count
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("direction", DIRS)
+@pytest.mark.parametrize("three_d", DIMS)
+def test_same_store_at_output_freq_24(scenario_runs, three_d, direction):
+    from tests.test_statistics_merge import assert_stores_equal
+    res = scenario_runs(three_d, direction)
+    other = _run(res["sc"], res["tmp"], name="freq24", output_freq=24)
+    assert_stores_equal(str(other["store"]), str(res["paths"]["store"]))
+
+
+@pytest.mark.parametrize("three_d", DIMS)
+def test_threads_1_and_8_identical_stores(tmp_path, three_d):
+    import numba
+    from tests.test_statistics_merge import assert_stores_equal
+    many = min(8, numba.config.NUMBA_NUM_THREADS)
+    if many < 2:
+        pytest.skip("one thread only on this machine")
+    sc = _build(tmp_path, three_d, 1)
+    before = numba.get_num_threads()
+    stores = []
+    try:
+        for threads in (1, many):
+            numba.set_num_threads(threads)
+            stores.append(_run(sc, tmp_path, name=f"threads{threads}")["store"])
+    finally:
+        numba.set_num_threads(before)
+    assert_stores_equal(str(stores[1]), str(stores[0]))
+    counts, _dims = _dense(_store_view(stores[0])["gen"], "presence")
+    assert int(counts.sum()) > 0
+
+
+# ---------------------------------------------------------------------------
+# The trajectories do not change with the full set
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("direction", DIRS)
+@pytest.mark.parametrize("three_d", DIMS)
+def test_trajectories_untouched_full_set(scenario_runs, three_d, direction):
+    import json
+    from tests import _gen_statistics_dormant_baseline as gen
+    res = scenario_runs(three_d, direction)
+    plain = _run(res["sc"], res["tmp"], name="plain", statistics=False)["traj"]
+    a, b = gen.read_file(str(res["paths"]["traj"])), gen.read_file(str(plain))
+    canon = lambda obj: json.dumps(obj, sort_keys=True)          # noqa: E731
+    assert sorted(a["vars"]) == sorted(b["vars"])
+    assert canon(a["attrs"]) == canon(b["attrs"])
+    assert canon(a["var_attrs"]) == canon(b["var_attrs"])
+    for name in b["vars"]:
+        assert a["vars"][name]["dims"] == b["vars"][name]["dims"], name
+        assert_bitwise(a["vars"][name]["data"], b["vars"][name]["data"], name)
+
+
+# ---------------------------------------------------------------------------
+# A rotated frame gives the statistics of the unrotated run
+# ---------------------------------------------------------------------------
+
+#: The rotated-frame experiment: one particle from (0 E, 5 N) in a 1 m/s
+#: eastward flow, RK2, dt = 3600 s, three steps; its step ends lie at
+#: 0.0325, 0.0650 and 0.0976 E.  Every cell edge and the line lie at least
+#: 1e-2 degrees from them.
+ROT_DX = 3600.0 / (math.cos(math.radians(5.0)) * M_PER_DEG)
+ROT_SECTION = {
+    "grids": {"g": {"lonlat": {"lon": [-0.5 * ROT_DX, 3.5 * ROT_DX, ROT_DX],
+                               "lat": [4.95, 5.05, 0.1]}}},
+    "windows": {"h": {"every_days": 0.0625}},           # 1.5 h: one step end in each
+    "items": [
+        {"name": "cells", "type": "counts", "grid": "g", "by": ["cell", "window"],
+         "window": "h"},
+        {"name": "fail", "type": "failures", "grid": "g", "by": ["cell"]},
+        {"name": "sec", "type": "crossings", "by": ["line", "direction", "window"],
+         "window": "h", "per_particle": True, "log": True,
+         "lines": {"inline": [{"name": "m", "coords": [[0.05, 4.9], [0.05, 5.1]]}]}},
+    ],
+}
+
+
+def _rotated_run(tmp: Path, rotation) -> dict:
+    from kelp.core.config import MeshConfig, ModeConfig
+    from kelp.readers import get_reader
+    from kelp.tracking import _maybe_rotate_seeds
+    from tests.test_rotated_frame import _midlat_fesom2_files
+    mp, dp, _lon, _lat = _midlat_fesom2_files(tmp, tag="head", lat_centre=5.0,
+                                               lon_centre=0.0, n_time=8)
+    reader = get_reader("fesom2")
+    mesh = reader.load_mesh(MeshConfig(type="fesom2", meshpath=str(mp), rotation=rotation))
+    ds = reader.open_dataset(str(dp))
+    case = synth.Case(mesh=mesh, ds=ds, reader=reader,
+                      mode=ModeConfig(Fdrift2D=True, Fdrift3D=False),
+                      file_times=np.arange(8, dtype=np.float64) * 3600.0, file_dt=3600.0)
+    init = _maybe_rotate_seeds(make_state(np.array([0.0]), np.array([5.0])), mesh)
+    numerics = NumericsConfig(dt=3600.0, integrator="rk2", temporal_interp=True, output_freq=1)
+    store = tmp / "rot_stats.zarr"
+    stats = synth.stats_for(ROT_SECTION, case, tmp, n_particles=1, planned_steps=3,
+                            numerics=numerics, output_path=str(store))
+    rec = synth.run(case, init, numerics, n_steps=3, stats=stats)["record"].to_arrays()
+    ds.close()
+    return {"view": _store_view(store), "lon": rec["lon"][:, 0]}
+
+
+def test_rotated_frame_matches_the_unrotated_run(tmp_path):
+    (tmp_path / "none").mkdir()
+    (tmp_path / "rot").mkdir()
+    plain = _rotated_run(tmp_path / "none", None)
+    rot = _rotated_run(tmp_path / "rot", "fesom2")
+    # the design: every step end at least 1e-2 degrees from every edge and the line
+    edges = list(-0.5 * ROT_DX + ROT_DX * np.arange(5)) + [0.05]
+    for lon in plain["lon"]:
+        assert min(abs(lon - e) for e in edges) >= 1e-2, lon
+    ga, gb = rot["view"]["gen"], plain["view"]["gen"]
+    assert sorted(ga["dense"]) == sorted(gb["dense"])
+    for item in gb["dense"]:
+        for name, (want, dims) in gb["dense"][item].items():
+            got, got_dims = ga["dense"][item][name]
+            assert tuple(got_dims) == tuple(dims)
+            np.testing.assert_array_equal(got, want, f"{item}.{name}")
+        for name, (want, _d) in gb["coords"][item].items():
+            _same_values(ga["coords"][item][name][0], want, f"{item}.{name}")
+    assert int(_dense(gb, "cells")[0].sum()) == 3
+    assert int(_dense(gb, "sec")[0].sum()) == 1
+    for item in gb["tables"]:
+        for name, (want, _d) in gb["tables"][item].items():
+            got = ga["tables"][item][name][0]
+            if np.asarray(want).dtype.kind == "f":
+                np.testing.assert_allclose(got, want, rtol=0, atol=1e-3, err_msg=name)
+            else:
+                np.testing.assert_array_equal(got, want, name)
+    ra, rb = rot["view"]["rows"]["sec"], plain["view"]["rows"]["sec"]
+    assert list(ra) == list(rb) and rb["g"].size == 1
+    for name in rb:
+        tol = {"frac": 1e-3, "lon": 1e-4, "lat": 1e-4}.get(name)
+        if tol is None:
+            np.testing.assert_array_equal(ra[name], rb[name], name)
+        else:
+            np.testing.assert_allclose(ra[name], rb[name], rtol=0, atol=tol, err_msg=name)
