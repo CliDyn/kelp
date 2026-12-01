@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from kelp.core.config import AppConfig, MeshConfig, NumericsConfig, TimeConfig
+from kelp.core.config import AppConfig, DataConfig, MeshConfig, NumericsConfig, TimeConfig
 from kelp.core.particles import ParticleStatus, make_state
 from tests import _gen_statistics_dormant_baseline as gen
 from tests import _stats_synth as synth
@@ -177,6 +177,47 @@ def _nc_layout(path):
                 {k: v.dimensions for k, v in ds.variables.items()}, set(ds.ncattrs()))
 
 
+#: Euler angles of the rotated frame of :func:`_extras_case` (``mesh.rotation:
+#: fesom2``).
+ANGLES = (50.0, 15.0, -90.0)
+
+
+def _extras_case():
+    """A 3-D run with everything a restart carries beside the state.
+
+    The stranding case of the golden 3-D runs (a shallow strip that falls
+    dry and rewets, beaching with resuspension on; three wet steps before a
+    stranded particle is resuspended, so the wet streak of steps 8 and 9 is
+    not zero), with ``mode.uv_vertical: linear``, on a mesh taken as given in
+    the rotated frame :data:`ANGLES` (identity vector factors, as the reader
+    would rotate u/v with them).  Returns ``(case, init, numerics)``.
+    """
+    from kelp.core.config import BeachingConfig
+    from tests._gen_golden_3d import RUN_DT, _init_state
+
+    def depth(lon, lat):
+        d = np.full(np.shape(lon), 90.0)
+        d[(lon == 5.5) & (lat >= 4.5) & (lat <= 5.5)] = 1.0
+        return d
+    eta = [0.0, -0.45, -0.85, -0.85, -0.45, 0.0, 0.3, 0.0]
+    case = synth.case_3d(n_time=len(eta), eta=eta, depth=depth)
+    case = dataclasses.replace(case, mode=dataclasses.replace(case.mode, uv_vertical="linear"))
+    m = case.mesh
+    m.rotation_angles = ANGLES
+    m._vec_rot_factors = {"node": (np.ones(m.n_nodes), np.zeros(m.n_nodes)),
+                          "element": (np.ones(m.n_elements), np.zeros(m.n_elements))}
+    lon = np.concatenate([np.repeat([5.22, 5.3, 5.45, 5.6], 3), [4.3, 4.7]])
+    lat = np.concatenate([np.tile([4.6, 5.0, 5.4], 4), [4.8, 5.2]])
+    z = np.concatenate([np.tile([0.2, 0.5, 0.8], 4), [30.0, 60.0]])
+    beach = BeachingConfig(
+        enabled=True, criteria=["depth", "stochastic"], depth_min=0.3, use_eta=True,
+        t_beach=10800.0, resuspension="auto_or_stochastic", t_resuspend=7200.0,
+        min_wet_steps=3, seed=4242)
+    numerics = NumericsConfig(dt=RUN_DT, integrator="rk2", uv_interp="barycentric",
+                              w_interp="barycentric", temporal_interp=True, beaching=beach)
+    return case, _init_state(m, lon, lat, z), numerics
+
+
 def _write_labels(path, values_offset=0):
     """A label file on the cell centres of :data:`GRID` (``lab``: (lat, lon) int32)."""
     import xarray as xr
@@ -297,6 +338,49 @@ def test_no_statistics_no_new_restart_content(tmp_path):
     assert r["step_i"] == 5 and r["file_idx"] == 6
 
 
+def test_statistics_restart_carries_the_run_extras(tmp_path, monkeypatch):
+    """The standalone restart of a statistics checkpoint carries the shard's
+    particle offset, the beaching wet streak, the frame's rotation angles and
+    ``mode.uv_vertical`` — at every checkpoint step and at the final step,
+    equal to the trajectory file's embedded block written at the same step."""
+    import shutil
+
+    from kelp import tracking
+    from kelp.writers import load_restart
+    case, init, numerics = _extras_case()
+    P, offset = init.n_particles, 7
+    traj, restart = tmp_path / "t.zarr", tmp_path / "r.nc"
+    embedded = {}
+    orig = tracking._statistics_checkpoint
+
+    def checkpoint(stats, restart_path, state, step_i, *a, **k):
+        orig(stats, restart_path, state, step_i, *a, **k)
+        shutil.copy(restart_path, tmp_path / f"r{step_i}.nc")
+        embedded[step_i] = load_restart(str(traj))     # written just before, same site
+    monkeypatch.setattr(tracking, "_statistics_checkpoint", checkpoint)
+    section = {"grids": GRID,
+               "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "g"}]}
+    s = synth.stats_for(section, case, tmp_path, n_particles=P, planned_steps=10,
+                        numerics=numerics, particle_offset=offset,
+                        output_path=str(tmp_path / "a.zarr"))
+    synth.run(case, init, numerics, n_steps=10, stats=s, path=traj, checkpoint_freq=3,
+              restart_path=str(restart), particle_offset=offset)
+    assert sorted(embedded) == [2, 5, 8, 9]            # checkpoints 2, 5, 8 and the final step
+    assert embedded[8]["wet_streak"].any() and embedded[9]["wet_streak"].any()
+    for step, emb in embedded.items():
+        r = load_restart(str(tmp_path / f"r{step}.nc"))
+        assert r["step_i"] == emb["step_i"] == step
+        assert r["statistics"]["meta"]["step"] == step
+        assert r["particle_offset"] == emb["particle_offset"] == offset, step
+        assert r["rotation_angles"] == emb["rotation_angles"] == ANGLES, step
+        assert r["uv_vertical"] == emb["uv_vertical"] == "linear", step
+        assert r["wet_streak"] is not None and r["wet_streak"].shape == (P,), step
+        assert_bitwise(r["wet_streak"], emb["wet_streak"], f"wet_streak of step {step}")
+        for k in ("lon", "lat", "z", "status"):
+            assert_bitwise(getattr(r["state"], k), getattr(emb["state"], k), f"{k} of {step}")
+    assert load_restart(str(restart))["step_i"] == 9
+
+
 # ---------------------------------------------------------------------------
 # Resume checks (all in preflight, before any writer)
 # ---------------------------------------------------------------------------
@@ -315,6 +399,8 @@ _REFUSALS = {
     "no_statistics": r"written without statistics",
     "step_off_by_one": r"global step 9",
     "origin": r"origin",
+    "resolved": r"resolved\.kelp_version differs",
+    "data_stat": r"data_stat\.data\.ncinput differs",
 }
 
 
@@ -332,6 +418,10 @@ def test_resume_refusals(name, tmp_path, monkeypatch):
         {"name": "ns", "type": "counts", "by": ["label"], "labels": "sec"}]
     numerics = _numerics("rk2")
     cfg = _config(case, numerics, tmp_path, section=section, n_steps=16)
+    forcing = tmp_path / "forcing.nc"
+    if name == "data_stat":                 # a forcing file the configuration names
+        case.ds.to_netcdf(forcing)
+        cfg = dataclasses.replace(cfg, data=DataConfig(ncinput=str(forcing)))
     restart = tmp_path / "r.nc"
     _leg(case, cfg, _init(), store=tmp_path / "l1.zarr", restart=restart, n_steps=8,
          t_start=DT if name == "origin" else 0.0)
@@ -371,6 +461,14 @@ def test_resume_refusals(name, tmp_path, monkeypatch):
         R = None
     elif name == "step_off_by_one":
         S += 1
+    elif name == "resolved":
+        # the same configuration under another installed kelp version
+        import kelp
+        monkeypatch.setattr(kelp, "__version__", f"{kelp.__version__}+other")
+    elif name == "data_stat":
+        # the forcing file replaced in place by one of another size
+        os.remove(forcing)
+        case.ds.isel(time=slice(0, 12)).to_netcdf(forcing)
 
     def _begin(self, **k):
         raise AssertionError("begin was reached: the resume was not refused by preflight")
@@ -459,6 +557,12 @@ def test_checkpoint_index_after_a_cycle_wrap(tmp_path, monkeypatch):
     r7 = load_restart(str(tmp_path / "r7.nc"))
     assert r7["step_i"] == 7 and seen["embedded"]["step_i"] == 7
     assert r7["file_idx"] == seen["embedded"]["file_idx"] == 7      # unwrapped
+    # the final restart: step 9 is no checkpoint step, so the last executed
+    # step is published after the loop, with the unwrapped index of the
+    # trajectory file's final block (wrapped it would be 9 % 6 = 3)
+    r9, embedded9 = load_restart(str(restart)), load_restart(str(traj))
+    assert r9["step_i"] == embedded9["step_i"] == 9
+    assert r9["file_idx"] == embedded9["file_idx"] == 9
     ref = _discrete_run(case, _init(), numerics, start_time_idx=0, n_steps=10)
     s2 = _set(case, cfg, store=tmp_path / "b.zarr", start_step_i=8,
               restart=r7["statistics"])
