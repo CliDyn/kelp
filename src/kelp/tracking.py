@@ -1934,7 +1934,10 @@ def run_single_realization(
         opened).  The loop calls ``stats.begin`` once the record clock origin
         is known and ``stats.update(prev_state, state, global_step)`` after
         every executed step (after the beaching hook and the time advance);
-        the trajectories are not changed.  ``None`` (default): no statistics.
+        after a loop that ended normally ``stats.commit(last executed step)``
+        writes the final generation of the statistics store, then
+        ``stats.retire_previous()``.  The trajectories are not changed.
+        ``None`` (default): no statistics.
     start_wet_streak : np.ndarray or None
         Initial beaching consecutive-wet-step counter (int32 ``(P,)``).
         Used by ``load_restart`` to resume the resuspension state bit-for-bit.
@@ -2889,6 +2892,14 @@ def run_single_realization(
             wet_streak=wet_streak if beach_enabled else None,
             rotation_angles=getattr(mesh, "rotation_angles", None),
             release_step=state.release_step)
+
+    # In-run statistics: the final generation of the store, after a loop that
+    # ended normally — also without checkpoints and when no step ran (an
+    # exception leaves the loop without one: a killed run has no final
+    # generation).
+    if stats is not None:
+        stats.commit(last_global_step_i)
+        stats.retire_previous()
 
     return record
 

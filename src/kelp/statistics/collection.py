@@ -5,14 +5,17 @@
 run), one item per configured item, and the configuration refusals.
 ``StatisticsSet.preflight`` makes every statistics check of a call before
 anything is written and keeps a light :class:`~kelp.statistics.base.RunPlan`;
-``begin`` (called by the step loop) builds the working context from the plan
-and starts the items; ``update`` (once per executed step) hands every item
-one :class:`~kelp.statistics.base.StepView`.
+``begin`` (called by the step loop) builds the working context from the plan,
+starts the items and creates the statistics store; ``update`` (once per
+executed step) hands every item one :class:`~kelp.statistics.base.StepView`
+and moves the item's event rows to the store; ``commit`` writes a generation
+of the store and ``retire_previous`` removes the generation before it.
 
 Nothing here is imported by a run without a ``statistics:`` section.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -21,17 +24,21 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from . import clock as _clock
-from .base import (ITEM_TYPES, Accumulator, ResolvedInputs, RunContext, RunPlan, Statistic,
-                   StepView, check_headroom)
+from .base import (ITEM_TYPES, Accumulator, DenseArray, ResolvedInputs, RunContext, RunPlan,
+                   StateArray, Statistic, StepView, check_headroom)
 from .clock import AgeBins, StatsClock
 from .config import StatisticsConfig, TrajectorySelection, resolve_destination
 from .grids import DepthBins, build_grid, input_sha256, label_layer, load_labels
 from .lines import build_line_set, load_lines
+from .store import STORE_FORMAT, EventStream, StatisticsStore
 
 __all__ = ["resolve_inputs", "StatisticsSet", "build_statistics_set"]
 
 #: Rough size of a plan's scalars and containers, added to its arrays.
 _PLAN_OVERHEAD_BYTES = 1024
+#: The row columns that can order the rows of one particle before the step
+#: (an item's ``row_subkey`` attribute wins), in this order of preference.
+_SUBKEY_COLUMNS = ("line", "field", "region")
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +177,29 @@ def _particle_keys(state, mesh, cfg: StatisticsConfig, inputs: ResolvedInputs,
     return release_step, index, table
 
 
+def _row_subkey(item: Statistic, columns: Dict[str, np.dtype]) -> str:
+    """The column that orders an item's rows of one particle before the step:
+    the item's ``row_subkey`` attribute, else the first of ``line``, ``field``,
+    ``region`` among its columns."""
+    key = getattr(item, "row_subkey", None)
+    if key is None:
+        key = next((c for c in _SUBKEY_COLUMNS if c in columns), None)
+    if key is None:
+        raise ValueError(f"statistics item {item.name!r}: its rows have no subkey column "
+                         f"(one of {', '.join(_SUBKEY_COLUMNS)}); columns: "
+                         f"{', '.join(columns)}")
+    return str(key)
+
+
+def _window_definition(w) -> Dict[str, Any]:
+    """What rebuilds the windows of a snapshot's ``window`` coordinate: the
+    definition's name, its kind and, for fixed windows, the origin (seconds on
+    the clock axis) and the width in days."""
+    return {"name": w.name, "kind": w.kind,
+            "origin": None if w.origin is None else float(w.origin),
+            "every_days": None if w.every_days is None else float(w.every_days)}
+
+
 def _tables_equal(a: Optional[Dict[str, np.ndarray]], b: Optional[Dict[str, np.ndarray]]) -> bool:
     if a is None or b is None:
         return a is None and b is None
@@ -199,6 +229,11 @@ class StatisticsSet:
         Set by :meth:`begin`: the working set of the running call.
     restart : dict or None
         The statistics restart state of a resumed run, as given.
+    store : StatisticsStore or None
+        Created by :meth:`begin` at :attr:`store_path` (None without a path:
+        nothing is written, and the items keep their event rows).
+    generation : int
+        The last generation :meth:`commit` wrote (0: none yet).
     """
 
     def __init__(self, cfg: StatisticsConfig, inputs: ResolvedInputs,
@@ -221,6 +256,10 @@ class StatisticsSet:
         self.temporal_interp = temporal_interp
         self._items = items
         self._R: Optional[np.ndarray] = None
+        self.store: Optional[StatisticsStore] = None
+        self._streams: Dict[str, EventStream] = {}
+        self.generation = 0
+        self._to_retire: Optional[int] = None
 
     def item(self, name: str) -> Statistic:
         """The item called ``name``."""
@@ -419,8 +458,10 @@ class StatisticsSet:
         that the loop's origin is bit-identical to the plan's and that the
         cohort table of the state equals the plan's (``RuntimeError``
         otherwise: preflight was made for another call), builds the
-        :class:`~kelp.statistics.base.RunContext` and calls every item's
-        ``start``.  It makes no refusal of its own.
+        :class:`~kelp.statistics.base.RunContext`, calls every item's
+        ``start`` and creates the store at :attr:`store_path` (an existing
+        tree there is replaced; no store without a path), with one row
+        stream per item that logs rows.  It makes no refusal of its own.
         """
         t_g0 = float(t_g0)
         if self.plan is None:
@@ -474,6 +515,43 @@ class StatisticsSet:
             inputs=self.inputs)
         for item in self._items.values():
             item.start(self.ctx, None)
+        self.generation = 0
+        self._to_retire = None
+        self._streams = {}
+        self.store = None
+        if self.store_path is not None:
+            self.store = StatisticsStore.create(self.store_path, self._root_attrs())
+            for name, item in self._items.items():
+                cols = item.stream_columns()
+                if cols is not None:
+                    self._streams[name] = self.store.stream(name, cols,
+                                                            _row_subkey(item, cols))
+
+    def _root_attrs(self) -> Dict[str, Any]:
+        """The root attributes of the store (``kelp_statistics_format`` and
+        ``store_uuid`` are added by the store)."""
+        from .. import __version__
+
+        ctx, cfg = self.ctx, self.cfg
+        scope = cfg.headroom or {"particles": self.n_particles, "steps": self.planned_steps}
+        attrs: Dict[str, Any] = {
+            "statistics_config": cfg.text,
+            "input_provenance": json.dumps(dict(self.inputs.provenance), sort_keys=True,
+                                           separators=(",", ":")),
+        }
+        attrs.update(ctx.clock.to_attrs())
+        attrs.update({
+            "job": int(cfg.job),
+            "realization": self.realization_id,
+            "particle_offset": self.particle_offset,
+            "n_particles": self.n_particles,
+            "particle_range": [self.particle_offset, self.particle_offset + self.n_particles],
+            "leg_first_step": int(ctx.start_step),
+            "planned_steps": self.planned_steps,
+            "headroom_scope": [int(scope["particles"]), int(scope["steps"])],
+            "kelp_version": __version__,
+        })
+        return attrs
 
     # -- update ------------------------------------------------------------
 
@@ -484,7 +562,8 @@ class StatisticsSet:
         activation), ``state`` the state after the step, the periodic fold
         and the beaching hook.  Rotated meshes: both positions are converted
         to geographic with ``core.rotation.unrotate_lonlat``.  Nothing is
-        written into either state.
+        written into either state.  With a store, the event rows of the
+        step are taken from the items and appended to their streams.
         """
         if self._R is not None:
             from ..core.rotation import unrotate_lonlat
@@ -495,6 +574,149 @@ class StatisticsSet:
         view = StepView(g, self.ctx, prev_state, state, lon0, lat0, lon1, lat1)
         for item in self._items.values():
             item.update(view)
+        self._take_rows()
+
+    def _take_rows(self) -> None:
+        """Move the items' event rows to their streams (with a store only)."""
+        for name, stream in self._streams.items():
+            rows = self._items[name].take_rows()
+            if rows is not None:
+                stream.append(rows)
+
+    # -- commit ------------------------------------------------------------
+
+    def _coverage(self, name: str, item: Statistic, g_first: int, g_last: int) -> _clock.Coverage:
+        ss = item.sample_spec()
+        every = int(ss[0]) if ss is not None else 1
+        phase = int(self.plan.phases.get(name, 0)) if every > 1 else 0
+        last = item.attrs().get("last_counted_g")
+        return _clock.Coverage(g_first=g_first, g_last=g_last, every_steps=every, phase=phase,
+                               last_counted_g=None if last is None else int(last))
+
+    def _kept_windows(self, item: Statistic, cov: _clock.Coverage) -> np.ndarray:
+        """bool ``(W,)`` over the leg's windows of ``item``: the windows this
+        store has covered so far.
+
+        ``window_rule == "step_end"``: the windows holding at least one covered
+        step end the item counts (sampled, not after the follow-up cutoff);
+        ``"event"``: the windows that meet the closed time range from the start
+        of the first covered step to the end of the last one.
+        """
+        ctx = self.ctx
+        wname = item.spec.window
+        windows = ctx.windows[wname]
+        rule = item.window_rule
+        if rule == "step_end":
+            return _clock.steps_in_window([cov], ctx.clock, windows) > 0
+        if rule == "event":
+            met = _clock.resolve_windows(self.inputs.window_specs[wname], ctx.clock,
+                                         cov.g_first, cov.g_last)
+            return np.isin(windows.keys, met.keys)
+        raise ValueError(f"statistics item {item.name!r}: window_rule {rule!r}; "
+                         "valid: step_end, event")
+
+    def commit(self, g_last: Optional[int]) -> dict:
+        """Write the next generation of the store; return the restart payload.
+
+        The generation covers the call's steps from its first step through
+        ``g_last`` (``None``: no step ran, ``covered_steps = [s, s - 1]``):
+        the event rows taken so far, the dense snapshot of every item (its
+        ``window`` dim and coordinates trimmed to the windows this store has
+        covered, see :meth:`_kept_windows`), the end-of-store tables (``_set``:
+        the global particle indices and, with cohorts, the cohort of every
+        particle and the cohort table) and the record.  Without a store
+        nothing is written.
+
+        Returns
+        -------
+        dict
+            ``{"meta": {...}}``: ``format``, ``store_uuid`` (None without a
+            store), ``generation``, ``step`` (the last covered global step),
+            ``job``, ``realization``, ``particle_range``, ``planned_steps``
+            and ``clock`` (``dt``, ``direction``, ``units``, ``calendar``,
+            ``t_g0_hex``).
+        """
+        ctx = self.ctx
+        if ctx is None:
+            raise RuntimeError("statistics: commit() before begin()")
+        g_first = int(ctx.start_step)
+        g_end = g_first - 1 if g_last is None else int(g_last)
+        if g_end < g_first - 1:
+            raise ValueError(f"statistics: commit({g_last}) before the call's first step "
+                             f"{g_first}")
+        n = self.generation + 1
+        if self.store is not None:
+            self._take_rows()
+            dense: Dict[str, Dict[str, DenseArray]] = {}
+            coords: Dict[str, Dict[str, np.ndarray]] = {}
+            coord_dims: Dict[str, Dict[str, str]] = {}
+            item_attrs: Dict[str, Dict[str, object]] = {}
+            coverage: Dict[str, dict] = {}
+            for name, item in self._items.items():
+                cov = self._coverage(name, item, g_first, g_end)
+                coverage[name] = dataclasses.asdict(cov)
+                d = item.commit()
+                c = item.coords()
+                cd_fn = getattr(item, "coord_dims", None)
+                cd = dict(cd_fn()) if cd_fn is not None else {k: k for k in c}
+                attrs = dict(item.attrs())
+                if "window" in item.spec.by and item.spec.window is not None:
+                    keep = self._kept_windows(item, cov)
+                    d = {k: (DenseArray(np.compress(keep, v.data, axis=v.dims.index("window")),
+                                        v.dims) if "window" in v.dims else v)
+                         for k, v in d.items()}
+                    c = {k: (np.compress(keep, v, axis=0) if cd.get(k) == "window" else v)
+                         for k, v in c.items()}
+                    attrs["window_definition"] = _window_definition(ctx.windows[item.spec.window])
+                dense[name], coords[name], coord_dims[name] = d, c, cd
+                item_attrs[name] = attrs
+            tables: Dict[str, Dict[str, StateArray]] = {"_set": self._set_table()}
+            for name, item in self._items.items():
+                t = item.write_open_state()
+                if t:
+                    tables[name] = t
+            self.store.commit_generation(n, covered=(g_first, g_end), dense=dense,
+                                         coords=coords, item_attrs=item_attrs, tables=tables,
+                                         coverage=coverage, coord_dims=coord_dims)
+        if self.generation > 0:
+            self._to_retire = self.generation
+        self.generation = n
+        clock = ctx.clock
+        meta = {
+            "format": STORE_FORMAT,
+            "store_uuid": None if self.store is None else self.store.uuid,
+            "generation": n,
+            "step": g_end,
+            "job": int(self.cfg.job),
+            "realization": self.realization_id,
+            "particle_range": [self.particle_offset, self.particle_offset + self.n_particles],
+            "planned_steps": self.planned_steps,
+            "clock": {"dt": clock.dt, "direction": clock.direction, "units": clock.units,
+                      "calendar": clock.calendar, "t_g0_hex": float.hex(clock.t_g0)},
+        }
+        return {"meta": meta}
+
+    def _set_table(self) -> Dict[str, StateArray]:
+        """``tables/_set``: ``particle`` (int64 global indices) and, with
+        cohorts, ``cohort`` (int32 per particle) and the cohort table columns
+        (dim ``cohort``)."""
+        ctx = self.ctx
+        out = {"particle": StateArray(
+            self.particle_offset + np.arange(self.n_particles, dtype=np.int64), ("particle",))}
+        if ctx.cohort is not None:
+            out["cohort"] = StateArray(np.asarray(ctx.cohort, dtype=np.int32).copy(),
+                                       ("particle",))
+            for col, v in (ctx.cohort_table or {}).items():
+                out[col] = StateArray(np.asarray(v).copy(), ("cohort",))
+        return out
+
+    def retire_previous(self) -> None:
+        """Remove the generation before the last committed one (nothing when
+        there is none, or it was removed already)."""
+        n = self._to_retire
+        if n is not None and self.store is not None:
+            self.store.retire_generation(n)
+        self._to_retire = None
 
 
 # ---------------------------------------------------------------------------
