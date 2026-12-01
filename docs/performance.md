@@ -103,9 +103,9 @@ candidate and for the seed positions (the rule samples the mesh, not the seeds).
 ### In-run statistics (the `statistics:` section)
 
 The statistics phase (` stat=…ms` in the verbose step line) runs after each step;
-its NumPy binning and accumulation (and in a rotated frame the conversion to
-geographic positions) run on one thread, only the HEALPix pixel lookup and the
-crossing search are parallel loops. Measured on one 128-core node, 1.55 M particles, the 3-D
+its NumPy binning and accumulation run on one thread; the HEALPix pixel lookup,
+the crossing search and, in a rotated frame, the conversion to geographic
+positions are parallel loops. Measured on one 128-core node, 1.55 M particles, the 3-D
 single-node benchmark (`benchmarks/single_node/statistics_cost.md`, 2026-12-01):
 
 | item | stat= per particle-step, geographic frame | stat= per particle-step, rotated frame |

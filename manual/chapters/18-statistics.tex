@@ -139,9 +139,15 @@ before the step is taken after the due releases have been activated; the state a
 the integration, the periodic fold, the beaching hook and the advance of the clock, immediately before the
 record check. The set's \fn{update} receives both states and the global step index $g$, hands every item a
 read-only view of them, and returns; nothing is written into either state. Because the post-step state is the
-one the trajectory writer records, the statistics and the trajectory file agree on every status and position.
-On a rotated mesh (\cref{ch:frame}) both positions are converted to geographic coordinates once per step,
-before any item sees them, so every grid, label, line and box of the section is geographic.
+one the trajectory writer records, the statistics and the trajectory file agree on every status and, in the
+geographic frame, bit for bit on every position. On a rotated mesh (\cref{ch:frame}) both positions are
+converted to geographic coordinates once per step, before any item sees them, so every grid, label, line and box
+of the section is geographic. The conversion is done particle by particle on all threads, so a particle's
+position in the statistics does not depend on the shard it runs in or on the thread count. It agrees with the
+position in the trajectory file to rounding, not bit for bit: the difference is well below
+\SI{1}{\micro\metre} further than \SI{100}{\kilo\metre} from a geographic pole and below \SI{1}{\milli\metre}
+down to \SI{10}{\metre} from it, so a particle that close to a cell edge, a section line or a label boundary can
+be counted on the other side than its stored position suggests.
 
 \Cref{tab:stats-contract} states which particles contribute to which item in a step. A particle released in
 the step is \code{ALIVE} in the pre-step state, at its release position, so its first step is counted like
@@ -827,9 +833,10 @@ and after the step to geographic coordinates, which cost about \SI{0.3}{\micro s
 counted (+58 to +70\,\% at 128 threads in that measurement). The phase does not shrink with the thread count, so
 its share of the step grows with it.
 
-The binning with NumPy, the serial accumulation (\fn{scatter\_add}) and the frame conversion
-(\fn{unrotate\_lonlat}) run on one thread; the HEALPix pixel lookup (\fn{ang2pix\_nest}) and the crossing search
-of lines and horizons (\fn{\_count\_pass}, \fn{\_fill\_pass}, \fn{\_horizon\_hits}) are compiled parallel loops.
+The binning with NumPy and the serial accumulation (\fn{scatter\_add}) run on one thread; the HEALPix pixel
+lookup (\fn{ang2pix\_nest}), the crossing search of lines and horizons (\fn{\_count\_pass}, \fn{\_fill\_pass},
+\fn{\_horizon\_hits}) and the conversion of rotated-frame positions (\fn{geographic\_positions}) are compiled
+parallel loops.
 
 \section{Verification}\label{sec:stats-tests}
 

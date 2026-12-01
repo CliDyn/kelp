@@ -90,9 +90,11 @@ step: `io` (record reads and payload preparation), `step` (the integrator),
   steps. `step=` of run (a) is the steady step of `run_bench.py` itself.
 - **Statistics cost per particle-step**, twice: from the total,
   `(T - T_a) / particles`, and from the hook alone, `stat= / particles`. The
-  hook's numpy work runs on one thread, so the cost per particle-step does not
-  shrink with Numba's thread count while the step does: the slowdown at a given
-  zoom grows with the thread count.
+  hook's NumPy binning and accumulation run on one thread (the HEALPix pixel
+  lookup, the crossing search and the conversion of rotated-frame positions are
+  parallel loops), so their cost per particle-step does not shrink with Numba's
+  thread count while the step does: the slowdown at a given zoom grows with the
+  thread count.
 - **Peak RSS** of the run's process and the **run wall** time (the whole run,
   set-up and the final statistics store included).
 

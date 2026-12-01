@@ -180,7 +180,13 @@ exactly as the run without them.
 
 On a rotated mesh (`mesh.rotation`) the positions are turned back into geographic
 coordinates once per step before any item sees them; every grid, label, line and
-box is geographic.
+box is geographic. The conversion is done particle by particle on all threads, so
+a particle's statistics position does not depend on the shard it runs in or on the
+thread count. These positions agree with the positions in the trajectory file to
+rounding, not bit for bit: the difference is well below a micrometre further than
+100 km from a geographic pole and below a millimetre down to 10 m from it. A
+particle that close to a cell edge, a section line or a label boundary can
+therefore be counted on the other side than its stored position suggests.
 
 ## §5 Where: grids, labels, lines and horizons
 
@@ -634,10 +640,10 @@ a `counts` map; five such items together added 9–10 % to the step at 16 and 12
 threads. In a rotated frame (`mesh.rotation`) every statistics step first
 converts the positions to geographic coordinates, which costs about 0.3 µs per
 particle-step whatever is counted (+60 to +70 % at 128 threads in that
-measurement). Most of the statistics phase (the binning, the accumulation and the frame
-conversion) runs on one thread; only the HEALPix pixel lookup and the crossing
-search are parallel loops. Its share of the step therefore grows with the
-thread count. The verbose step line gains a
+measurement). Most of the statistics phase (the binning and the accumulation)
+runs on one thread; the HEALPix pixel lookup, the crossing search and the
+conversion of rotated-frame positions are parallel loops. Its share of the step
+therefore grows with the thread count. The verbose step line gains a
 ` stat=…ms` field with the time of the statistics in that step.
 
 **`kelp info`.** With a `statistics:` section `kelp info config.yaml` prints the
