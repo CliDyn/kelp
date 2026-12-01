@@ -432,9 +432,10 @@ _EVENT_COORD_DIM = dict(_COORD_DIM, line="line", line_segment="line_segment",
 
 #: The per-particle summary of a ``crossings`` item with ``per_particle: true``, dims
 #: ``(particle, line)``: ``(name, dtype, value of a missing entry)``.  An entry is
-#: missing exactly when its ``count`` is 0; ``g`` has no sentinel value.
+#: missing exactly when its ``count`` is 0; ``g`` has no sentinel value.  ``net`` is
+#: the number of crossings in direction 0 minus that in direction 1 (physical time).
 SUMMARY_COLUMNS: Tuple[Tuple[str, type, float], ...] = (
-    ("count", np.int64, 0),
+    ("count", np.int64, 0), ("net", np.int64, 0),
     ("first_g", np.int64, 0), ("first_frac", np.float64, np.nan),
     ("first_direction", np.int8, 0), ("first_segment", np.int32, 0),
     ("last_g", np.int64, 0), ("last_frac", np.float64, np.nan),
@@ -636,9 +637,10 @@ class Crossings(_EventItem):
     depth, ``window`` of its time ``clock.time(g, frac)``, the particle's
     ``cohort`` and the ``age`` bin at ``(g, frac)``.
 
-    ``per_particle: true`` keeps, per particle and line, the count and the
-    first and last crossing (step, fraction, direction, segment) in the run's
-    order of steps; an entry is missing exactly when its count is 0.
+    ``per_particle: true`` keeps, per particle and line, the count, the net
+    count (+1 for a crossing in direction 0, -1 for one in direction 1) and
+    the first and last crossing (step, fraction, direction, segment) in the
+    run's order of steps; an entry is missing exactly when its count is 0.
     ``log: true`` keeps one row per crossing.  Both take every crossing within
     the line's depth range, whatever its bins.  The ``ordinal`` of a row is
     its rank among the particle's crossings of the item in the step (by
@@ -667,8 +669,8 @@ class Crossings(_EventItem):
         return int(self._ls.n_pieces)
 
     def state_bytes(self, n_particles: int) -> int:
-        """``50 * P * n_lines`` bytes of summary with ``per_particle``, else 0."""
-        return 50 * int(n_particles) * int(self._ls.n_lines) if self._per_particle else 0
+        """``58 * P * n_lines`` bytes of summary with ``per_particle``, else 0."""
+        return 58 * int(n_particles) * int(self._ls.n_lines) if self._per_particle else 0
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         """Allocate the leg's arrays; the per-particle summary starts empty, or
@@ -746,7 +748,8 @@ class Crossings(_EventItem):
     def _summarise(self, g: int, particle: np.ndarray, line: np.ndarray, frac: np.ndarray,
                    direction: np.ndarray, segment: np.ndarray) -> None:
         """Apply the step's events, in (particle, ordinal) order, to the summary:
-        ``first_*`` where ``count`` was 0, ``last_*`` and ``count`` always."""
+        ``first_*`` where ``count`` was 0, ``last_*``, ``count`` and ``net``
+        (``+1`` for direction 0, ``-1`` for direction 1) always."""
         t = self._table
         key = particle.astype(np.int64) * np.int64(self._ls.n_lines) + line.astype(np.int64)
         order = np.argsort(key, kind="stable")            # keeps the event order per entry
@@ -770,6 +773,8 @@ class Crossings(_EventItem):
         t["last_direction"].reshape(-1)[entry] = direction[last_ev]
         t["last_segment"].reshape(-1)[entry] = segment[last_ev]
         count[entry] += (ends - starts + 1)
+        sign = 1 - 2 * direction.astype(np.int64)            # +1 for direction 0, -1 for 1
+        t["net"].reshape(-1)[entry] += np.add.reduceat(sign[order], starts)
 
     def _own_coords(self) -> Dict[str, np.ndarray]:
         out: Dict[str, np.ndarray] = {}

@@ -34,7 +34,8 @@ ROW_COLUMNS = {"particle": np.int64, "line": np.int32, "segment": np.int32, "pie
                "g": np.int64, "frac": np.float64, "ordinal": np.int32, "direction": np.int8,
                "lon": np.float64, "lat": np.float64, "z": np.float64}
 #: The per-particle summary of a crossings item and the value of a missing entry.
-TABLE = {"count": (np.int64, 0), "first_g": (np.int64, 0), "first_frac": (np.float64, np.nan),
+TABLE = {"count": (np.int64, 0), "net": (np.int64, 0),
+         "first_g": (np.int64, 0), "first_frac": (np.float64, np.nan),
          "first_direction": (np.int8, 0), "first_segment": (np.int32, 0),
          "last_g": (np.int64, 0), "last_frac": (np.float64, np.nan),
          "last_direction": (np.int8, 0), "last_segment": (np.int32, 0)}
@@ -363,6 +364,9 @@ def test_per_particle_first_last_count(tmp_path):
     assert t["first_g"][2, straight] == t["last_g"][2, straight] == 0
     # particle 3 meets nothing: count 0 is the only sign of a missing entry
     assert t["count"][3].tolist() == [0, 0, 0]
+    # net: +1 per crossing in direction 0, -1 per crossing in direction 1
+    assert t["net"].tolist() == [[-1, 0, 0], [0, 0, 0], [0, 0, -1], [0, 0, 0]]
+    assert ((t["count"] - t["net"]) % 2 == 0).all()                  # parity: net and count agree mod 2
     assert t["first_g"][3].tolist() == [0, 0, 0] and np.all(np.isnan(t["first_frac"][3]))
     # every missing entry holds the fill values
     missing = t["count"] == 0
@@ -371,6 +375,47 @@ def test_per_particle_first_last_count(tmp_path):
             continue
         vals = t[name][missing]
         assert (np.all(np.isnan(vals)) if np.isnan(fill) else np.all(vals == fill)), name
+
+
+def test_net_is_direction_0_minus_direction_1(tmp_path):
+    """The per-particle net summed over the particles is the item's count of
+    direction 0 minus that of direction 1, per line (forward and backward)."""
+    case = synth.case_2d(n_time=10)
+    numerics = _euler()
+    section = {"items": [_crossings("sec", ["line", "direction"], [ZIG, VEE, STRAIGHT],
+                                    per_particle=True)]}
+    runs = ((1, BANDS_LON, [[1, 2], [1, 1], [0, 1]], [-1, 0, -1]),
+            (-1, [4.60, 4.80, 5.005, 3.5], [[1, 1], [1, 1], [0, 1]], [0, 0, -1]))
+    for direction, lon, want_dense, expected in runs:
+        stats = _stats(case, tmp_path, section, n_particles=4, planned_steps=8,
+                       numerics=numerics)
+        synth.run(case, _state(lon, BANDS_LAT), numerics, n_steps=8, direction=direction,
+                  stats=stats)
+        assert stats.plan.clock.direction == direction
+        dense = _dense(stats, "sec")["count"]
+        assert dense.tolist() == want_dense, direction
+        t = _table(stats, "sec")
+        assert t["net"].sum(axis=0).tolist() == (dense[:, 0] - dense[:, 1]).tolist() \
+            == expected, direction
+        assert t["count"].sum(axis=0).tolist() == dense.sum(axis=1).tolist(), direction
+
+
+def test_net_of_a_touch_and_return(tmp_path):
+    """Hand-driven (as test_per_particle_state_in_continues): a northward meridian at
+    5.0 E (its + side is the west); p0 starts east (5.01), lands exactly on the line,
+    goes back east; p1 starts west (4.99), lands on the line, goes back west."""
+    case = synth.case_2d(n_time=4)
+    numerics = _euler()
+    section = {"items": [_crossings("sec", ["line"], [_meridian("m", 5.0)], per_particle=True)]}
+    stats = _stats(case, tmp_path, section, n_particles=2, planned_steps=4, numerics=numerics)
+    a = _state([5.01, 4.99], [5.0, 5.0])
+    on = a.replace(lon=np.array([5.0, 5.0]))
+    _begin(stats, case, a, numerics, 4)
+    stats.update(a, on, 0)
+    stats.update(on, a, 1)
+    t = _table(stats, "sec")
+    assert t["count"][:, 0].tolist() == [2, 0] and t["net"][:, 0].tolist() == [0, 0]
+    assert (t["first_direction"][0, 0], t["last_direction"][0, 0]) == (0, 1)
 
 
 def test_log_rows(tmp_path):
@@ -476,6 +521,7 @@ def test_per_particle_state_in_continues(tmp_path):
     first.update(prev, post, 2)
     state = {k: v.data for k, v in first.item("sec").state_out().items()}
     assert state["count"][:, 0].tolist() == [1, 0]
+    assert state["net"][:, 0].tolist() == [-1, 0]                # direction 1: + side to - side
 
     second = _stats(case, tmp_path, section, n_particles=2, planned_steps=8, numerics=numerics)
     _begin(second, case, post, numerics, 8)
@@ -487,9 +533,12 @@ def test_per_particle_state_in_continues(tmp_path):
     assert t["count"][:, 0].tolist() == [2, 0]
     assert (t["first_g"][0, 0], t["first_direction"][0, 0]) == (2, 1)
     assert (t["last_g"][0, 0], t["last_direction"][0, 0]) == (5, 0)
+    assert t["net"][:, 0].tolist() == [0, 0]
     bad = dict(state, count=np.zeros((3, 1), dtype=np.int64))
     with pytest.raises(ValueError, match="count"):
         second.item("sec").start(second.ctx, bad)
+    with pytest.raises(ValueError, match="'net'"):
+        second.item("sec").start(second.ctx, {k: v for k, v in state.items() if k != "net"})
 
 
 # ---------------------------------------------------------------------------
@@ -613,7 +662,7 @@ def test_multiplicity_is_the_number_of_pieces(tmp_path):
     assert sec.accumulators() == [Accumulator("count", ls.n_pieces, 1),
                                   Accumulator("outside", ls.n_pieces, 1)]
     assert hor.accumulators() == [Accumulator("count", 1, 1), Accumulator("outside", 1, 1)]
-    assert sec.state_bytes(1000) == 50 * 1000 * 2 and plain.state_bytes(1000) == 0
+    assert sec.state_bytes(1000) == 58 * 1000 * 2 and plain.state_bytes(1000) == 0
     assert hor.state_bytes(1000) == 0
     for item in (sec, plain, hor):
         assert item.window_rule == "event"

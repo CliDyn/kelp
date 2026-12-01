@@ -795,6 +795,25 @@ def test_state_crosses_the_restart(tmp_path):
                    _table(tmp_path / "l1.zarr", "_set", "release_step"), "release_step")
 
 
+def test_restart_without_net_is_refused(tmp_path):
+    """A restart state of a per-particle crossings item without the ``net``
+    column is refused when the resumed leg begins (``Crossings.start``); the
+    second store is not created."""
+    from kelp.writers import load_restart
+    case = synth.case_2d(n_time=20)
+    cfg = _config(case, _numerics(), tmp_path, n_steps=16)
+    restart = tmp_path / "r.nc"
+    _leg(case, cfg, _init(), store=tmp_path / "l1.zarr", restart=restart, n_steps=8)
+    r = load_restart(str(restart))
+    assert r["step_i"] == 7
+    R = r["statistics"]
+    del R["arrays"]["x"]["net"]
+    with pytest.raises(ValueError, match=r"restart state has no 'net'"):
+        _leg(case, cfg, r["state"], store=tmp_path / "l2.zarr", restart=restart, n_steps=8,
+             start_step_i=8, R=R, wet_streak=r["wet_streak"])
+    assert not (tmp_path / "l2.zarr").exists()
+
+
 def test_resume_needs_only_the_restart_file(tmp_path):
     import shutil
     case = synth.case_2d(n_time=20)

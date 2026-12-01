@@ -548,7 +548,10 @@ def _dense(src: dict, item: str, name: str = "count") -> Tuple[np.ndarray, tuple
 def test_oracle_preconditions(scenario_runs, three_d, direction):
     res = scenario_runs(three_d, direction)
     sc, gen, orc, traj = res["sc"], res["store"]["gen"], res["oracle"], res["traj"]
-    sources = {"run": {"dense": gen["dense"], "rows": res["store"]["rows"]}, "oracle": orc}
+    sources = {"run": {"dense": gen["dense"], "rows": res["store"]["rows"],
+                       "tables": {it: {k: v[0] for k, v in cols.items()}
+                                  for it, cols in gen["tables"].items()}},
+               "oracle": orc}
 
     # line crossings: the number per direction, the steps with two crossings of
     # one particle and the age bins, from the analytic flow
@@ -571,6 +574,12 @@ def test_oracle_preconditions(scenario_runs, three_d, direction):
         count, dims = _dense(src, "sections")
         assert _sum_to(count, dims, ("age",)).tolist() == [want_age[0], want_age[1]], label
         assert int(_dense(src, "sections", "outside")[0]) == 0, label
+        # the per-particle net: some entries non-zero, and a particle that crossed a
+        # line twice in opposite directions (count 2, net 0)
+        net = np.asarray(src["tables"]["sections"]["net"])
+        pcount = np.asarray(src["tables"]["sections"]["count"])
+        assert np.count_nonzero(net) > 0, label
+        assert ((pcount == 2) & (net == 0)).any(), label
     if three_d:
         lines = sc.section["items"][5]["lines"]["inline"]
         ranged = [ln["name"] for ln in lines if "depth_range" in ln]

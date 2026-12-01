@@ -55,7 +55,7 @@ ROW_COLUMNS = (("particle", np.int64), ("line", np.int32), ("segment", np.int32)
                ("ordinal", np.int32), ("direction", np.int8), ("lon", np.float64),
                ("lat", np.float64), ("z", np.float64))
 #: Columns of the per-particle crossing summary, their dtypes and the value of a missing entry.
-TABLE_COLUMNS = (("count", np.int64, 0), ("first_g", np.int64, 0),
+TABLE_COLUMNS = (("count", np.int64, 0), ("net", np.int64, 0), ("first_g", np.int64, 0),
                  ("first_frac", np.float64, np.nan), ("first_direction", np.int8, 0),
                  ("first_segment", np.int32, 0), ("last_g", np.int64, 0),
                  ("last_frac", np.float64, np.nan), ("last_direction", np.int8, 0),
@@ -877,6 +877,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             tab["first_direction"][p, li] = phys
                             tab["first_segment"][p, li] = seg
                         tab["count"][p, li] += 1
+                        tab["net"][p, li] += 1 if phys == 0 else -1
                         tab["last_g"][p, li] = g
                         tab["last_frac"][p, li] = e["frac"]
                         tab["last_direction"][p, li] = phys
