@@ -2633,7 +2633,8 @@ def run_single_realization(
         # integrator returns a NEW state via .replace, so no copy needed:
         # ``prev_status`` keeps referencing the old array).
         prev_status = state.status
-        prev_state = state                  # the in-run statistics' pre-step state
+        if stats is not None:
+            prev_state = state              # the in-run statistics' pre-step state
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -2701,6 +2702,7 @@ def run_single_realization(
         # In-run statistics: the step from prev_state to the post-hook state
         if stats is not None:
             stats.update(prev_state, state, global_step_i)
+            prev_state = None               # no longer than a run without statistics
             _t_stat_end = _time.perf_counter() if verbose else 0.0
 
         # Output check — on the GLOBAL step count, so a run resumed in

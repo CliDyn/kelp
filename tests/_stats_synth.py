@@ -25,8 +25,10 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
-#: First record of the cases with a calendar axis.
+#: First record of the cases with a calendar axis (``360_day``: :data:`T0_360_DAY`).
 T0 = "2001-01-31T00:00"
+#: First record on the ``360_day`` calendar, which has no 31st.
+T0_360_DAY = "2001-01-30T00:00"
 #: Record spacing of every case (seconds).
 FILE_DT = 3600.0
 #: Node coordinates of the 2-D mesh along each axis: 3, 3.5, ..., 7 degrees.
@@ -44,9 +46,12 @@ class Case:
     file_dt: float
 
 
-def _time_coord(n_time: int, calendar: Optional[str], t0: str) -> np.ndarray:
+def _time_coord(n_time: int, calendar: Optional[str], t0: Optional[str]) -> np.ndarray:
     """Hourly stamps: seconds without epoch (``calendar`` None), datetime64
-    from ``t0`` (``"proleptic_gregorian"``) or cftime stamps of the calendar."""
+    from ``t0`` (``"proleptic_gregorian"``) or cftime stamps of the calendar.
+    ``t0`` None: :data:`T0`, or :data:`T0_360_DAY` on the ``360_day`` calendar."""
+    if t0 is None:
+        t0 = T0_360_DAY if calendar == "360_day" else T0
     hours = np.arange(n_time, dtype=np.int64)
     if calendar is None:
         return hours.astype(np.float64) * FILE_DT
@@ -74,7 +79,7 @@ def _grid_triangles(nx: int, ny: int) -> np.ndarray:
 
 
 def case_2d(*, n_time: int = 8, u: float = 0.3, v: float = 0.0,
-            calendar: Optional[str] = None, t0: str = T0) -> Case:
+            calendar: Optional[str] = None, t0: Optional[str] = None) -> Case:
     """The flat 2-D case: constant element ``u``/``v`` (m/s), zero ``ssh``.
 
     Parameters
@@ -87,8 +92,9 @@ def case_2d(*, n_time: int = 8, u: float = 0.3, v: float = 0.0,
         ``None``: a numeric time axis in seconds without epoch;
         ``"proleptic_gregorian"``: datetime64 stamps from ``t0``;
         ``"noleap"`` / ``"360_day"`` (any cftime calendar): cftime stamps.
-    t0 : str
-        First stamp of a calendar axis.
+    t0 : str, optional
+        First stamp of a calendar axis (default :data:`T0`; ``360_day``:
+        :data:`T0_360_DAY`).
     """
     import xarray as xr
     from kelp.core.config import ModeConfig
@@ -118,7 +124,8 @@ def case_3d(*, n_time: int = 8, eta=None, calendar: Optional[str] = None,
     eta : array_like, optional
         ``ssh`` per record (default zeros).
     calendar : str, optional
-        As in :func:`case_2d` (stamps from :data:`T0`).
+        As in :func:`case_2d` (stamps from :data:`T0`; ``360_day``:
+        :data:`T0_360_DAY`).
     depth : callable, optional
         ``depth(lon, lat)`` of the nodes (default 100 m everywhere).
     """
@@ -133,7 +140,7 @@ def case_3d(*, n_time: int = 8, eta=None, calendar: Optional[str] = None,
     eta = np.zeros(n_time) if eta is None else np.asarray(eta, dtype=np.float64)
     ds = _fesom2_node_ds(mesh, n_time, eta)
     if calendar is not None:
-        ds = ds.assign_coords(time=_time_coord(n_time, calendar, T0))
+        ds = ds.assign_coords(time=_time_coord(n_time, calendar, None))
     mode = ModeConfig(Fdrift2D=False, Fdrift3D=True, var_u="unod", var_v="vnod",
                       var_w="w", var_eta="ssh")
     return Case(mesh=mesh, ds=ds, reader=get_reader("fesom2"), mode=mode,
@@ -240,6 +247,8 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
     or at ``sim_time_start``.  With ``stats`` and ``preflight`` it first
     calls ``stats.preflight`` with the same arguments.  With ``path`` the
     records go to a trajectory file (NetCDF or Zarr by its suffix).
+    ``restart_path`` is refused (``NotImplementedError``): the engine does not
+    take that keyword yet.
 
     Returns
     -------
@@ -248,6 +257,10 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
     """
     from kelp.tracking import run_single_realization
 
+    if restart_path is not None:
+        raise NotImplementedError(
+            "synth.run: restart_path is not accepted yet: run_single_realization has no "
+            "restart_path keyword; run without it")
     mode = dataclasses.replace(case.mode, time_dir=float(direction))
     n_time = int(case.ds.sizes["time"])
     start_time_idx = 0 if direction > 0 else n_time - 1
@@ -267,8 +280,6 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
                 temporal_interp=True, dt=float(numerics.dt), direction=int(direction),
                 start_step_i=start_step_i, n_steps=n_steps,
                 particle_offset=particle_offset, realization_id=0)
-    if restart_path is not None:
-        kw["restart_path"] = restart_path
     writer = None
     if path is not None:
         from kelp.writers import TrajectoryWriter

@@ -380,3 +380,23 @@ def test_steps_in_window_union():
     # an empty leg covers nothing
     assert steps_in_window([Coverage(10, 9)], clock, w48).tolist() == [0, 0, 0]
     assert steps_in_window([], clock, w48).tolist() == [0, 0, 0]
+
+
+def test_cohort_table_empty_columns_own_their_data():
+    # every particle without a cohort: zero-length columns of the column types
+    # that own their data (no view into a particle-length array)
+    clock = StatsClock(0.0, 3600.0, 1)
+    n = 1000
+    spec = CohortSpec(("release_time", "release_depth", "release_label"),
+                      release_label=ReleaseLabelSpec("s"))
+    idx, table = cohort_table(np.arange(n), np.full(n, 5.0), np.full(n, -1), spec, clock)
+    assert (idx == -1).all()
+    assert list(table) == ["release_step", "release_depth", "release_label", "release_time"]
+    dtypes = {"release_step": np.int64, "release_depth": np.float64, "release_label": np.int32,
+              "release_time": np.float64}
+    for name, col in table.items():
+        assert col.shape == (0,) and col.dtype == dtypes[name], name
+        assert col.base is None, f"{name} is a view of an array of {col.base.size} entries"
+    spec = CohortSpec(("release_time",), release_time=ReleaseTimeSpec(1.0))
+    _, table = cohort_table(np.arange(3), None, None, spec, clock)
+    assert table["release_bin"].base is None

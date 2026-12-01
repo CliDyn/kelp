@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import re
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -425,7 +427,10 @@ def _arrays_in(obj, seen=None, depth=0):
         return []
     seen.add(id(obj))
     if isinstance(obj, np.ndarray):
-        return [obj]
+        out = [obj]
+        while isinstance(out[-1].base, np.ndarray):      # what a view keeps alive
+            out.append(out[-1].base)
+        return out
     if isinstance(obj, (str, bytes, int, float, bool, type(None))):
         return []
     out = []
@@ -625,3 +630,141 @@ def test_verbose_line_names_the_statistics_phase(tmp_path, capsys):
     out = capsys.readouterr().out
     steps = [ln for ln in out.splitlines() if ln.lstrip().startswith("step ")]
     assert len(steps) == 2 and all(re.search(r" stat=\d+\.\d rec=", ln) for ln in steps)
+
+
+# ---------------------------------------------------------------------------
+# Review round 1
+# ---------------------------------------------------------------------------
+
+def test_empty_cohort_table_keeps_no_particle_buffer(tmp_path):
+    # every seed outside the labelled boxes: an empty table that keeps nothing alive
+    case = synth.case_2d(n_time=10)
+    numerics = _euler()
+    n = 10_000
+    rng = np.random.default_rng(5)
+    init = _state(rng.uniform(5.2, 6.8, n), rng.uniform(3.2, 6.8, n),
+                  release_step=(np.arange(n) % 3).astype(np.int32))
+    section = {"grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+               "labels": {"west": {"grid": "g", "boxes": {"w": [3.0, 5.0, 3.0, 7.0]}}},
+               "cohorts": {"by": ["release_time", "release_label"],
+                           "release_label": {"labels": "west"}}}
+    stats = _probe_set(case, tmp_path, n_particles=n, planned_steps=6, numerics=numerics,
+                       section=section)
+    stats.preflight(**_preflight_kw(case, init, numerics, n_steps=6))
+    table = stats.plan.cohort_table
+    assert sorted(table) == ["release_label", "release_step", "release_time"]
+    for name, col in table.items():
+        assert col.shape == (0,), name
+        assert col.base is None, f"{name} keeps a buffer of {col.base.nbytes} bytes alive"
+    kept = sum(a.nbytes for a in _arrays_in(stats.plan))
+    assert kept < 100_000 and stats.plan.nbytes_plan < 100_000
+    big = [a.shape for a in _arrays_in(stats) if n in a.shape]
+    assert big == []
+
+
+@register_item("test_shape_only")
+class _ShapeOnly(Statistic):
+    """Declares one huge dense array and allocates nothing (preflight only)."""
+    SHAPE = (805306368, 64, 512, 512, 4096)            # product 3 * 2**64: wraps int64 to 0
+
+    def shapes(self, *, windows, cohort_table, three_d, track_reason):
+        return {"count": (("cell", "depth", "window", "cohort", "age"), self.SHAPE)}
+
+    def accumulators(self):
+        return [Accumulator("count", 1, 1)]
+
+    def start(self, ctx, state_in):
+        raise AssertionError("not started in this test")
+
+    def update(self, view):
+        raise AssertionError("not updated in this test")
+
+    def commit(self):
+        return {}
+
+
+def test_dense_bytes_do_not_wrap(tmp_path):
+    case = synth.case_2d(n_time=10)
+    numerics = _euler()
+    cfg = dataclasses.replace(_probe_config(tmp_path), items=(
+        ItemSpec(name="huge", type="test_shape_only"),))
+    stats = synth.stats_for(cfg, case, tmp_path, n_particles=4, planned_steps=6,
+                            numerics=numerics)
+    init = _state([4.0, 4.5, 5.0, 5.5], [5.0, 5.0, 5.0, 5.0])
+    stats.preflight(**_preflight_kw(case, init, numerics, n_steps=6))
+    dense = 8 * math.prod(_ShapeOnly.SHAPE)
+    assert stats.plan.nbytes_working == dense + 8 * 4       # + the release steps
+    assert stats.plan.shapes["huge"]["count"][1] == _ShapeOnly.SHAPE
+
+
+@pytest.mark.parametrize("with_stats", [False, True])
+def test_dormant_run_drops_the_previous_state(with_stats, monkeypatch, tmp_path):
+    # the loop holds no extra reference: the state a step started from is gone
+    # when the next step starts, as before the hook (with statistics too: the
+    # reference is dropped after the update)
+    import kelp.tracking as tr
+    case = synth.case_2d(n_time=8)
+    numerics = _euler()
+    init = _state([4.0, 4.5, 5.0], [4.5, 5.0, 5.5])
+    stats = (_probe_set(case, tmp_path, n_particles=3, planned_steps=4, numerics=numerics)
+             if with_stats else None)
+    refs, alive = [], []
+    real = tr.activate_released
+
+    def spy(state, g):
+        if refs:
+            st, lon = refs[-1]
+            alive.append((g, st() is not None, lon() is not None))
+        out = real(state, g)
+        refs.append((weakref.ref(out), weakref.ref(out.lon)))
+        return out
+    monkeypatch.setattr(tr, "activate_released", spy)
+    synth.run(case, init, numerics, n_steps=4, stats=stats)
+    assert [g for g, *_ in alive] == [1, 2, 3]
+    assert alive == [(g, False, False) for g in (1, 2, 3)], alive
+
+
+def test_begin_compares_bitwise_and_reason(tmp_path):
+    case = synth.case_2d(n_time=10)
+    numerics = _euler()
+    init = _state([4.0, 5.0, 6.0], [5.0, 5.0, 5.0])
+
+    def build():
+        s = _probe_set(case, tmp_path, n_particles=3, planned_steps=6, numerics=numerics)
+        s.preflight(**_preflight_kw(case, init, numerics, n_steps=6))
+        assert float.hex(s.plan.clock.t_g0) == "0x0.0p+0"
+        return s
+    stats = build()
+    with pytest.raises(RuntimeError) as err:
+        stats.begin(**_begin_kw(case, init, numerics, stats.plan, t_g0=-0.0))
+    assert "-0x0.0p+0" in str(err.value) and stats.ctx is None
+    stats = build()
+    tracked = init.replace(failure_reason=np.zeros(3, dtype=np.int8))
+    with pytest.raises(RuntimeError, match="track_reason"):
+        stats.begin(**_begin_kw(case, tracked, numerics, stats.plan))
+    assert stats.ctx is None and stats.item("probe").ctx is None
+
+
+def test_headroom_each_factor_counts():
+    for acc in (Accumulator("count", 2, 1), Accumulator("count", 1, 2)):
+        with pytest.raises(ValueError, match="'item'"):
+            check_headroom([("item", acc)], run_particles=1, run_steps=1,
+                           scope_particles=2 ** 62, scope_steps=1)
+    check_headroom([("item", Accumulator("count", 1, 1))], run_particles=1, run_steps=1,
+                   scope_particles=2 ** 62, scope_steps=1)
+
+
+def test_synth_refuses_restart_path(tmp_path):
+    case = synth.case_2d(n_time=8)
+    with pytest.raises(NotImplementedError, match="restart_path"):
+        synth.run(case, _state([4.0], [5.0]), _euler(), n_steps=2, checkpoint_freq=1,
+                  path=tmp_path / "t.nc", restart_path=str(tmp_path / "r.nc"))
+
+
+def test_synth_cases_on_360_day():
+    from kelp.readers import time_axis_epoch
+    for c in (synth.case_2d(calendar="360_day"), synth.case_3d(calendar="360_day")):
+        assert time_axis_epoch(c.ds) == ("seconds since 2001-01-30 00:00:00", "360_day")
+    for cal in ("noleap", "proleptic_gregorian"):
+        assert time_axis_epoch(synth.case_3d(calendar=cal).ds)[0] == \
+            "seconds since 2001-01-31 00:00:00"

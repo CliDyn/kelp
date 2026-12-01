@@ -592,8 +592,8 @@ def cohort_table(release_step: Optional[ArrayLike], release_z: Optional[ArrayLik
         for (name, _), v in zip(columns, sorted_vals):
             table[name] = v[new_row]
     else:
-        for name, col in columns:
-            table[name] = col[:0]
+        for name, col in columns:            # owning and typed: no view of a (P,) array
+            table[name] = np.zeros(0, dtype=col.dtype)
     if "release_step" in table:
         table["release_time"] = (clock.t_g0
                                  + (table["release_step"] * clock.direction) * clock.dt)

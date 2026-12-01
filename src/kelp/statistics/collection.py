@@ -341,12 +341,14 @@ class StatisticsSet:
         release_step, cohort, table = _particle_keys(state, mesh, cfg, inputs, clock,
                                                      numerics=numerics)
         del release_step, cohort                        # the plan keeps the table only
+        if table is not None:                           # columns that own their data
+            table = {k: (v if v.base is None else v.copy()) for k, v in table.items()}
         # 5. shapes and bytes
         shapes = {name: item.shapes(windows=windows, cohort_table=table, three_d=three_d,
                                     track_reason=track_reason)
                   for name, item in self._items.items()}
         p = self.n_particles
-        dense = sum(int(np.prod(shape, dtype=np.int64)) * 8
+        dense = sum(math.prod(int(x) for x in shape) * 8        # Python ints: no wrap
                     for item_shapes in shapes.values() for _dims, shape in item_shapes.values())
         nbytes_working = (dense + sum(item.state_bytes(p) for item in self._items.values())
                           + 8 * p + (4 * p if cfg.cohorts is not None else 0)
@@ -432,7 +434,7 @@ class StatisticsSet:
                                         n_steps=n_steps)
         plan = self.plan
         clock = plan.clock
-        if t_g0 != clock.t_g0:
+        if float.hex(t_g0) != float.hex(clock.t_g0):           # bit for bit (-0.0 too)
             raise RuntimeError(
                 f"statistics: the step loop's record clock origin t_g0 = {float.hex(t_g0)} "
                 f"differs from the one preflight computed for this call, "
@@ -446,7 +448,9 @@ class StatisticsSet:
             ("n_particles", state.n_particles, self.n_particles),
             ("particle_offset", int(particle_offset), self.particle_offset),
             ("realization_id", int(realization_id), self.realization_id),
-            ("three_d", bool(getattr(mode, "Fdrift3D", False)), plan.three_d)) if a != b]
+            ("three_d", bool(getattr(mode, "Fdrift3D", False)), plan.three_d),
+            ("track_reason", getattr(state, "failure_reason", None) is not None,
+             plan.track_reason)) if a != b]
         if mismatch:
             raise RuntimeError(f"statistics: the call differs from the one preflight was made "
                                f"for in {', '.join(mismatch)}")
