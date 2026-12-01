@@ -141,7 +141,7 @@ dev_statistics:
   - src/kelp/tracking.py:_statistics_checkpoint
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: 27052a7
+  verified_at: 2bfb9f3
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -305,7 +305,7 @@ statistics:
   - src/kelp/statistics/items.py:Crossings
   - utils/concat_statistics.py
   doc: docs/statistics.md
-  verified_at: 27052a7
+  verified_at: 2bfb9f3
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step
