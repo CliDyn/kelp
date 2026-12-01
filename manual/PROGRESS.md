@@ -58,6 +58,41 @@ Methods and code linkage only (no experiment results); 2 new TikZ figures, 5 new
 - [x] App B, App D — the new symbols and glossary entries
 - [x] App C — the new source files and a symbol table for the depth-linear rule and the FESOM 1.4 reader
 
+## In-run statistics (2026-12-01)
+
+The optional `statistics:` section, documented against `docs/statistics.md`, `docs/configuration.md` §7 and the
+code; a new chapter 18 (`chapters/18-statistics.tex`; the agent skills chapter moved to 19, `chapters/19-agent-skills.tex`); 3 new TikZ figures, 3 new tables in the chapter, 1 cost table in Ch 17, 2 key
+tables in App A, 1 symbol table in App C. `main.pdf`: 152 pages (128 before), 0 overfull boxes, all
+cross-references and citations resolved.
+
+- [x] Ch 18 (new) — In-run statistics: why count inside the run; the worked configuration (the statistics part of
+  `examples/config_statistics.yaml`) and the read; the step hook and the status contract *(TikZ: one step on the
+  record clock)*; the clock (event instant, age, windows, sampling, follow-up cutoff); grids and labels (cell edges,
+  HEALPix NEST); section lines and the crossing rule (pieces, lifted chart, side, ownership, directions, the whole
+  sphere) *(TikZ: crossing of a piece)*; depth horizons; the four items; the store and its commit protocol *(TikZ:
+  generation commit)*; checkpoints, the standalone restart and the compatibility record; merges legs → shards →
+  jobs; reading a store (denominators, age and calendar, censoring); thinned trajectories; memory, overflow
+  headroom and `kelp info`; measured cost; verification; limits of this version
+- [x] Ch 2 — the statistics preflight before the first writer; the hook in the step figure and in the step prose;
+  `stat=` in the verbose line; generations and the standalone restart
+- [x] Ch 13 — §13.6 the statuses as the in-run statistics count them
+- [x] Ch 14 — the clock of the statistics: `every_steps_origin` and calendar epochs
+- [x] Ch 15 — the statistics store beside the trajectories, thinned files (`statistics_trajectories`,
+  `n_particles_run`), the standalone restart, chains (`--kind legs`), shards (`--kind shards`)
+- [x] Ch 17 — §17.9 in-run statistics: the cost table from `benchmarks/single_node/statistics_cost.md` (geographic and
+  rotated frame, 128 and 16 threads), `stat=` in the phase split, the memory estimate
+- [x] Ch 19 (skills) — the statistics in `kelp-config`, the `kelp-analysis` reference
+  `references/in-run-statistics.md`, the leg driver of `kelp-experiment`
+- [x] App A — the `statistics` keys (top level, items, refusals at start); `-o`, `-v` and `kelp info`
+- [x] App B, App C, App D — the new symbols, the `statistics/` package and `utils/concat_statistics.py` with a
+  symbol table, the glossary entries (particle-step, particle-sample, generation, cohort, censoring, follow-up
+  cutoff, statistics store, section line, standalone restart)
+- [x] Front matter, Ch 1 — the chapter in the abstract, how-to-use and the organization paragraph
+- Two places where the code differs from the Markdown docs are documented as the code, with a
+  "Code vs. documentation" callout: the statistics phase is not single-threaded throughout (HEALPix lookup and
+  crossing search are parallel kernels), and an unused calendar window is refused on an axis without calendar
+  epoch.
+
 ## Bundled result figures (`figs/`, self-contained)
 The manual embeds one reused result PNG, `revtest_roundtrip.png` (Ch 16, a June 2026 measurement,
 labelled as such); every other figure is inline TikZ or pgfplots.

@@ -1,0 +1,864 @@
+\chapter{In-Run Statistics}\label{ch:stats}
+
+A Lagrangian experiment is usually analysed after the run: the trajectory file is read back, and a script
+counts where the particles were, which sections they crossed and when they stranded. For millions of
+particles followed over years the trajectory file becomes the largest cost of the experiment, and it still
+holds the positions only at the record steps. The optional sixth section of a configuration,
+\conf{statistics}, moves this counting into the run. After every step, and for every particle, the engine bins
+the particles by position, time, release cohort and age, and it counts their status changes and their
+crossings of section lines and depth horizons. The result is a set of small arrays of exact integer counts,
+optionally accompanied by one row per event, written into a \emph{statistics store} beside the trajectory
+output; the trajectory file itself may then be thinned or left out. This chapter describes where the
+statistics sit in the step and which particles they see, the clock they use, the grids, labels, lines and
+horizons that define their bins, the four item types, the store with its commit protocol, checkpoints and
+merges, the reading of a store, the memory and the measured cost, and the limits of this version. We
+characterize what the engine counts; the user-level description, with its worked cases, is
+\code{docs/statistics.md}, and every key with its form and default is listed in
+\code{docs/configuration.md}, section~7, and in \cref{app:config}.
+
+\section{Why count inside the run}\label{sec:stats-why}
+
+Four properties distinguish a count made in the run from one made afterwards from the trajectories. First, the
+count sees \emph{every step of every particle}, not only the record steps: a section crossing between two
+records, or a stay shorter than the record interval, is counted. Second, every count is an \emph{exact
+integer}, accumulated in a fixed order, so the result depends neither on the number of threads, nor on how the
+particles are split into shards, nor on where a long run was cut into legs; merged stores equal the store of
+the one uninterrupted run (\cref{sec:stats-merge}). Third, the output is \emph{small}: a presence map by
+HEALPix cell, depth layer and month has the size of its bins whatever the number of particles. Fourth, the
+counts use \emph{the same observable states as the trajectory file}: status, time and position are taken from
+the states the writer records, so a statistic computed in the run equals the one computed from a trajectory
+written at every step.
+
+Without the section nothing of the statistics is imported, read or written, the step loop keeps no extra
+state, and the outputs are bit for bit those of an engine without the feature. With the section the
+particles move exactly as they would without it: the statistics only read the state.
+
+\codeanchor{\raggedright The section is parsed by \fn{parse\_statistics} (\srcfile{statistics/config.py}), which
+\fn{load\_config} imports only when the section is present; the per-run object is \fn{StatisticsSet}
+(\srcfile{statistics/collection.py}). The dormant guarantee is pinned against the committed baseline
+\code{tests/data/statistics\_dormant\_baseline.json}.}
+
+\section{A worked configuration}\label{sec:stats-example}
+
+The section names its definitions --- grids, labels, depth bins, age bins, windows, cohorts --- and lists
+\emph{items}, each of which names the definitions it uses. The section below is the statistics part of the
+shipped example \code{examples/config\_statistics.yaml}, added to a three-dimensional HEALPix run whose
+trajectories go to \code{tracks\_statistics.zarr}:
+
+\begin{lstlisting}[style=cfg,columns=flexible,keepspaces=true]
+statistics:
+  max_memory_gb: 8
+  trajectories: {every_nth: 100}
+  grids:
+    hp64: {healpix: 64}
+    strip_grid: {healpix: 256, box: [-30.0, 10.0, 40.0, 70.0]}
+  labels:
+    strips:
+      grid: strip_grid
+      boxes:
+        west: [-30.0, -10.0, 40.0, 70.0]
+        east: [-10.0, 10.0, 40.0, 70.0]
+  depth_bins:
+    layers: [0.0, 100.0, 500.0, 1000.0, 6000.0]   # metres, positive down
+  age_bins:
+    weekly: {every_days: 7.0, max_days: 280.0}
+  windows:
+    month: {every: 1M}         # calendar months
+  cohorts:
+    by: [release_time]         # one cohort per release step
+  items:
+    - name: presence
+      type: counts
+      by: [cell, depth, window]
+      grid: hp64
+      depth_bins: layers
+      window: month
+    - name: strip_age
+      type: counts
+      by: [label, cohort, age]
+      labels: strips
+      age_bins: weekly
+    - name: strandings
+      type: failures
+      by: [cell, window]
+      grid: hp64
+      window: month
+    - name: section
+      type: crossings
+      by: [line, direction, depth]
+      depth_bins: layers
+      lines:
+        inline:
+          - name: ridge
+            coords: [[-25.0, 60.0], [-15.0, 61.0], [-5.0, 62.0]]
+      per_particle: true
+    - name: thermocline
+      type: horizon_crossings
+      by: [direction, window]
+      window: month
+      depth: 200.0
+\end{lstlisting}
+
+The five items count, respectively, the particle-steps per HEALPix cell of the global nside-64 grid, depth
+layer and calendar month; the particle-steps per strip (two boxes rasterised on a regional nside-256 grid),
+release cohort and weekly age bin; the status changes per cell and month; the crossings of one section line
+by direction and depth layer, with a first and last crossing per particle; and the crossings of the
+\SI{200}{\metre} horizon by direction and month. The run keeps every hundredth trajectory, while the
+statistics see every particle. When it starts, the run prints a summary --- the items, the store, the
+trajectory selection, the estimated peak memory against \conf{max\_memory\_gb}, one line per item with its
+number of bins and bytes, the shared inputs, and the volume the store will write --- and refuses before any
+output exists when something does not fit (\cref{sec:stats-memory}). At the end the counts are in
+\code{tracks\_statistics\_stats.zarr} and are read with
+
+\begin{lstlisting}[style=py,columns=flexible,keepspaces=true]
+from kelp.statistics import open_statistics
+
+res = open_statistics("tracks_statistics_stats.zarr")
+ds = res.items["presence"]              # an xarray Dataset
+count = ds["count"]                     # int64 (cell, depth, window): particle-steps
+mean_particles = count / ds["steps_in_window"]
+\end{lstlisting}
+
+\noindent where \code{count} holds \emph{particle-steps} (one particle counted at the end of one step), and its
+quotient by the number of covered step ends in each window is the mean number of particles per cell, layer and
+month (\cref{sec:stats-read}).
+
+The section is validated strictly, unlike the five others: an unknown or misspelled key, a value of the
+wrong type, an explicit \code{null}, a reference to a definition that does not exist, an item option given
+without the \conf{by} key it belongs to, and a \conf{by} key without its option, are refused at load by
+\code{kelp run} and \code{kelp info} alike. Each message starts with the dotted path of the key
+(\code{statistics.items[2].grid: \dots}) and ends with the valid values. The references go with their
+\conf{by} keys: \conf{cell} with \conf{grid}, \conf{label} with \conf{labels}, \conf{depth} with
+\conf{depth\_bins}, \conf{window} with \conf{window}, \conf{age} with \conf{age\_bins}, and \conf{cohort} needs
+the \conf{cohorts} definition. Definitions that no item uses are allowed at load.
+
+\section{The step hook and the status contract}\label{sec:stats-hook}
+
+The statistics are driven from the step loop of \fn{run\_single\_realization} (\cref{fig:pipeline}). The state
+before the step is taken after the due releases have been activated; the state after the step is taken after
+the integration, the periodic fold, the beaching hook and the advance of the clock, immediately before the
+record check. The set's \fn{update} receives both states and the global step index $g$, hands every item a
+read-only view of them, and returns; nothing is written into either state. Because the post-step state is the
+one the trajectory writer records, the statistics and the trajectory file agree on every status and position.
+On a rotated mesh (\cref{ch:frame}) both positions are converted to geographic coordinates once per step,
+before any item sees them, so every grid, label, line and box of the section is geographic.
+
+\Cref{tab:stats-contract} states which particles contribute to which item in a step. A particle released in
+the step is \code{ALIVE} in the pre-step state, at its release position, so its first step is counted like
+any other.
+
+\begin{table}[t]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\caption{The status contract of the in-run statistics: the particles that contribute in one step, and where
+and when their contribution is binned. ``Before'' is the state after the release activation; ``after'' is
+the state after the step, the periodic fold and the beaching hook.}
+\label{tab:stats-contract}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{27mm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+Item & Particles that count in a step & Position and time of the contribution \\
+\midrule
+\code{counts} & \code{ALIVE} after the step (with \conf{status: alive\_and\_beached} also \code{BEACHED}) &
+the post-step position, at the step end \\
+\code{crossings}, \code{horizon\_}\allowbreak\code{crossings} & \code{ALIVE} before the step, \code{ALIVE} or \code{BEACHED}
+after it, and moved & the crossing point, at the crossing instant \\
+\code{failures} & a status change from before to after: \code{ALIVE}$\to$\code{BEACHED},
+\code{ALIVE}$\to$\code{OUTSIDE}, \code{BEACHED}$\to$\code{ALIVE} (resuspension) & the post-step position (for a
+reverted step the position the particle was kept at), at the step end \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A transition is counted only when it is observable in the two states. A particle that the integrator removes
+and the beaching hook reclassifies (the \conf{on\_failure} criterion of \cref{sec:life-beach}) is
+\code{ALIVE} before and \code{BEACHED} after the step and counts as a stranding; a particle that the hook
+strands and resuspends within the same call is \code{ALIVE} in both states and is not counted by any item. A
+particle that is \code{NOT\_RELEASED}, or already \code{OUTSIDE}, contributes nothing.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm]
+  % record clock axis
+  \draw[-{Stealth[length=5pt]},gray] (-0.4,0) -- (11.2,0) node[right,font=\footnotesize,black]{$t$};
+  \foreach \x in {0,4.5,9} \draw[gray!80,line width=0.7pt] (\x,-0.12) -- (\x,0.12);
+  \node[font=\footnotesize,anchor=north] at (0,-0.15) {$\tau_{\text{run}}+(g{-}1)\dt\,\tdir$};
+  \node[font=\footnotesize,anchor=north] at (4.5,-0.15) {$\tau_{\text{run}}+g\,\dt\,\tdir$};
+  \node[font=\footnotesize,anchor=north] at (9,-0.15) {$\tau_{\text{run}}+(g{+}1)\dt\,\tdir$};
+  % steps g-1 and g
+  \draw[rounded corners=2pt,draw=gray!60,fill=gray!6] (0.04,0.3) rectangle (4.46,0.9);
+  \node[font=\footnotesize,gray!60!black] at (2.25,0.6) {step $g-1$};
+  \draw[rounded corners=2pt,draw=lagblue,fill=lagblue!8] (4.54,0.3) rectangle (8.96,0.9);
+  \node[font=\footnotesize] at (7.7,0.6) {step $g$};
+  % window boundary
+  \draw[lagelem,densely dashed,line width=0.8pt] (6.9,-0.9) -- (6.9,2.6);
+  \node[font=\footnotesize,lagelem!70!black,anchor=south] at (6.9,2.6) {window boundary};
+  \node[font=\footnotesize,lagelem!70!black] at (5.8,-0.85) {window $k$};
+  \node[font=\footnotesize,lagelem!70!black] at (8.0,-0.85) {window $k{+}1$};
+  % states
+  \node[sidebox,text width=29mm,align=center] (s0) at (2.0,2.1) {state before\\\footnotesize after the release activation};
+  \node[sidebox,text width=29mm,align=center] (s1) at (10.6,2.1) {state after\\\footnotesize after fold, beaching hook, clock};
+  \draw[-{Stealth[length=4pt]},gray] (s0.south east) -- (4.5,0.95);
+  \draw[-{Stealth[length=4pt]},gray] (s1.south west) -- (9,0.95);
+  % crossing event
+  \node[drifter,minimum size=7pt] at (5.6,0.6) {};
+  \draw[kelp!70!black,-{Stealth[length=4pt]}] (5.6,1.5) -- (5.6,0.8);
+  \node[font=\footnotesize,kelp!70!black,align=center,anchor=south] at (5.5,1.45) {crossing $(g,f)$:\\window $k$};
+  % step-end contributions
+  \draw[lagblue,line width=1.2pt] (9,0.25) -- (9,0.95);
+  \node[font=\footnotesize,lagblue!80!black,align=left,anchor=west] at (9.15,0.5) {counts, failures\\at $(g,1)$: window $k{+}1$};
+\end{tikzpicture}
+\caption{The statistics hook in one step on the record clock. Every item reads the two observable states of
+step $g$: the state before the step (after the release activation) and the state after the periodic fold, the
+beaching hook and the clock advance. Contributions made at the step end (counts, failures) are binned at
+$(g,1)$, events (line and horizon crossings) at their own instant $(g,f)$; a crossing and the step end of the
+same step can therefore fall into different windows (dashed boundary).}
+\label{fig:stats-step}
+\end{figure}
+
+\codeanchor{\raggedright The hook sites are in the loop of \fn{run\_single\_realization} (\srcfile{tracking.py}):
+\fn{StatisticsSet.begin} after the release arrays, the pre-step state after \fn{activate\_released}, and
+\fn{StatisticsSet.update} after the beaching hook and the clock advance (\srcfile{statistics/collection.py});
+the view is \fn{StepView} (\srcfile{statistics/base.py}); the transitions are \code{TRANSITIONS} and the
+crossing eligibility \fn{\_crossing\_eligible} in \srcfile{statistics/items.py}.}
+
+\section{The clock}\label{sec:stats-clock}
+
+\paragraph{Steps and the instant of an event.} The statistics use the run's record clock, the clock of the
+trajectory file's time (\cref{eq:out-time}), never the accumulated simulation time. Global step $g$ --- zero
+for the run's first step and counted on across legs --- runs from $\tau_{\text{run}}+g\,\dt\,\tdir$ to
+$\tau_{\text{run}}+(g+1)\,\dt\,\tdir$, where $\tau_{\text{run}}$ is the start of step zero in seconds on the
+axis of the trajectory file's time (stored as the attribute \code{t\_g0}). Every event is stored as the pair
+$(g,f)$ of its step and a double-precision fraction $f\in[0,1]$ of the way through it, and its instant is
+\begin{equation}\label{eq:stats-time}
+  t(g,f)=\bigl(\tau_{\text{run}}+(g\,\tdir)\,\dt\bigr)+(f\,\dt)\,\tdir ,
+\end{equation}
+evaluated with the integer part first. With a whole-second $\tau_{\text{run}}$ and $\dt$ --- every run on a
+forcing stamped in whole seconds --- the end of a step, $t(g,1)$, equals the trajectory time label of that step
+bit for bit; for another step the two may differ by roundoff. $\tau_{\text{run}}$ is computed once, at the
+run's first start, carried in every statistics checkpoint and reused by every later leg, so the times of a
+chain do not drift. The \emph{age} of a particle released at step $r$ is
+\begin{equation}\label{eq:stats-age}
+  a(g,f)=(g-r)\,\dt+f\,\dt ,
+\end{equation}
+counted in the run's order of steps, so it grows in a backward run too. Contributions made at a step end
+(counts, failures) use $f=1$; crossings use their own $f$ (\cref{fig:stats-step}). The store keeps
+$\tau_{\text{run}}$ (also in its exact hexadecimal form \code{t\_g0\_hex}), $\dt$, the direction and, when the
+time axis has a calendar, its CF units and calendar, from which absolute dates follow; a run whose axis has no
+calendar epoch has relative times only.
+
+\paragraph{Windows.} A window splits time into consecutive intervals. Calendar windows, \code{every: 1D} and
+\code{every: 1M}, are the calendar days and months of the axis (keys \code{YYYYMMDD} and \code{YYYYMM}); an
+instant belongs to the window whose exact calendar bounds satisfy $t_{\text{start}}\le t<t_{\text{end}}$.
+Fixed windows, \code{every\_days:} $n_{\mathrm{d}}$ with an optional ISO \code{origin} $t_o$, have the integer key
+\begin{equation}\label{eq:stats-window}
+  k=\Bigl\lfloor\frac{t-t_o}{n_{\mathrm{d}}\cdot 86400}\Bigr\rfloor ,
+\end{equation}
+which alone decides membership; without an origin $t_o=\tau_{\text{run}}$, the start of step zero. Calendar
+windows and ISO origins need a calendar time axis. Under \conf{time.on\_exhausted: cycle} the record clock runs
+on through the repeated forcing, so windows follow the run's own time. The window axis of a store holds the
+windows the store \emph{covered}: for counts and failures the windows that hold at least one counted step end,
+for crossings the windows that meet the covered time range. A merge takes their union.
+
+\paragraph{Cohorts.} \conf{cohorts} groups the particles by their release: \conf{release\_time} (one cohort per
+release step, or per bin of \conf{bins\_days} days from an origin), \conf{release\_depth} (one cohort per
+distinct release depth, or bins of \conf{edges\_m}, $-1$ outside them; three-dimensional runs only) and
+\conf{release\_label} (the label of the release position). The cohort of each particle is computed once, at
+its release, and never changes; the store holds the cohort table, one row per cohort with its key columns and,
+for release steps, the derived release time.
+
+\paragraph{Sampling and the follow-up cutoff.} A \code{counts} item counts at every step end by default
+(\conf{every\_steps: 1}), wherever the run starts. With \conf{every\_steps} $=n_{\mathrm{s}}>1$ it counts only
+the step ends on the grid $t_s+k\,n_{\mathrm{s}}\,\dt$, with $t_s$ the \conf{every\_steps\_origin}, and then measures
+\emph{particle-samples} instead of particle-steps. The run must lie on that grid: with
+$k_0=\operatorname{round}\bigl((\tau_{\text{run}}-t_s)/\dt\bigr)$ the equality $\tau_{\text{run}}-t_s=k_0\,\dt$
+must hold exactly, or the run is refused at start with the nearest grid instant in the message. Step $g$ is then
+sampled when
+\begin{equation}\label{eq:stats-sample}
+  \bigl(\varphi+\tdir\,(g+1)\bigr)\bmod n_{\mathrm{s}}=0,\qquad \varphi=k_0\bmod n_{\mathrm{s}} ,
+\end{equation}
+in either direction of the run; the phase $\varphi$ is the item attribute \code{sample\_phase}. Without
+\conf{every\_steps\_origin} the grid starts at time zero of the clock axis, the epoch of its time units: the
+first raw record of the forcing, or its first resolved record when the stamp keys or the FESOM~1.4 reader
+resolved the record times (\cref{sec:input-timeavg}). It is not a calendar epoch. Jobs on different datasets,
+and runs under \conf{time\_averaging: mean} whose step equals the record interval --- their first step starts
+half an interval before the first record --- therefore set the origin. With \conf{min\_follow\_up\_days} $=D_{\mathrm{f}}$ a
+\code{counts} item counts only the step ends that leave at least $D_{\mathrm{f}}$ days to the planned end of the run,
+\begin{equation}\label{eq:stats-followup}
+  \bigl(G-(g+1)\bigr)\,\dt\;\ge\;D_{\mathrm{f}}\cdot 86400 ,
+\end{equation}
+with $G$ the planned number of steps (\conf{time.n\_steps}), so that every counted step has the same follow-up;
+the attribute \code{last\_counted\_g} names the last step that qualifies.
+
+\codeanchor{\raggedright \fn{StatsClock} (\fn{time}, \fn{step\_end}), \fn{resolve\_windows} and \fn{Windows.index},
+\fn{age\_seconds}, \fn{sample\_phase}, \fn{sampled}, \fn{follow\_up\_ok} and \fn{cohort\_table} in
+\srcfile{statistics/clock.py}; the clock origin is \fn{\_record\_clock\_origin} (\srcfile{tracking.py}), the
+same one the writer uses.}
+
+\section{Grids and labels}\label{sec:stats-where}
+
+Every bin is half-open, $[\text{lo},\text{hi})$. A contribution that falls outside every bin of one of its keys
+adds one to the item's \code{outside} counter instead (once per label layer for a label item), so nothing is
+lost. A depth beyond the last edge of \conf{depth\_bins}, an age beyond \conf{max\_days}, a position outside a
+regional grid and a cell without a label all go to \code{outside}.
+
+\paragraph{Lon-lat grids.} \code{lonlat: \{lon: [start, stop, step], lat: [start, stop, step]\}} gives the cell
+\emph{edges}: one array $\text{start}+k\cdot\text{step}$, $k=0,\dots,n$, computed once, with
+$\text{stop}-\text{start}$ a whole number of steps. A position is placed by a binary search against that
+array, after its longitude has been shifted by whole multiples of $360^\circ$ into
+$[\text{start},\text{start}+360)$. A point exactly on an edge belongs to the cell that starts there, a point
+one floating-point number below it to the cell before; at the seam a point keeps its side, so a longitude just
+west of the start whose shift rounds onto $\text{start}+360$ is outside a regional axis and in the last column
+of a full-turn axis, never in the first. A grid with more than $2^{31}-1$ cells is refused. The alternative
+form \code{lonlat: \{file: path\}} reads the one-dimensional \code{lon} and \code{lat} coordinates of a file as
+the cell \emph{centres} (regular to $10^{-9}$ relative), so the edges lie half a step outside them; a label or
+lookup file is bound to a grid in the same way. For instance, a lookup file whose longitudes run from
+$-85.000$ to $1.000$ in steps of $0.025^\circ$ has the edges $-85.0125,\dots,1.0125$, so its grid is
+\code{lon: [-85.0125, 1.0125, 0.025]}; the frequent mistake \code{lon: [-85.0, 1.0, 0.025]} shifts every cell
+by half a step. Cell $j\,n_{\text{lon}}+i$ is row $j$, column $i$, with the centres as the coordinates
+\code{cell\_lon} and \code{cell\_lat}.
+
+\paragraph{HEALPix grids.} \code{healpix: nside} gives the HEALPix pixels \citep{gorski2005healpix} in NEST
+order, $1\le\text{nside}\le 2^{29}$ a power of two. A position receives the pixel that healpy gives it, also
+on a pixel boundary, because the lookup is a port of the HEALPix library's own NEST rule with the inputs formed
+as healpy forms them; a position that is not finite gets no cell. With \code{box: [lon0, lon1, lat0, lat1]} the
+grid keeps the pixels whose centres lie in the box, a box with no pixel centre is refused, and above nside 8192
+a box is required. The item's \code{pixel} coordinate holds the NEST index of every cell.
+
+\paragraph{Labels.} Labels are integer maps on a grid, one value per cell and label layer, with $-1$ meaning no
+label. From a file (\code{\{grid, file, var\}}) the variable is $(\text{layer},\text{lat},\text{lon})$ or
+$(\text{lat},\text{lon})$ on a lon-lat grid, $(\text{layer},\text{cell})$ or $(\text{cell})$ on a HEALPix grid,
+whose \code{cell} or \code{pixel} coordinate, when present, must hold NEST indices in ascending order (a file
+in RING order is refused); the number of labels is the largest value plus one. From boxes
+(\code{\{grid, boxes: \{name: box\}\}}) and from polygons (\code{\{grid, polygons: path\}}, a GeoJSON
+\code{FeatureCollection} of \code{Polygon} features with distinct \code{properties.name}) the labels form one
+layer, one label per shape, rasterised by cell centre; where shapes overlap, the \emph{first listed} shape that
+holds a cell centre gives the label, so the order of the boxes is part of the configuration. A polygon is taken
+in its raw longitudes as a planar polygon in $(\lonx,\latx)$, as shapely and GeoPandas take it, with holes by
+the even--odd rule over all its rings, and a cell centre is inside when that rule holds at $\lonx$,
+$\lonx-360^\circ$ or $\lonx+360^\circ$. A polygon written from $170^\circ$ to $190^\circ$ therefore holds a
+centre at $-175^\circ$, a polygon may span more than $180^\circ$, and a box from $-180^\circ$ to $180^\circ$
+holds every longitude of its latitude band. An edge that spans more than $180^\circ$ of longitude, other than
+exactly $360^\circ$, is ambiguous --- an unsplit polygon across the antimeridian, such as
+$170^\circ\to-170^\circ$ --- and is refused with the file, polygon, ring and edge named; the remedy is to split
+the polygon at the antimeridian, as the GeoJSON specification asks \citep[section 3.1.9]{rfc7946geojson}, or to
+write longitudes beyond $180^\circ$. A label item has the dimensions \code{layer} and \code{label} (with
+\code{label\_name} for boxes and polygons) and counts each contribution once per layer. A box needs
+$\text{lon0}<\text{lon1}\le\text{lon0}+360$ and $-90\le\text{lat0}<\text{lat1}\le90$; a box over the
+antimeridian is written with $\text{lon1}>180$.
+
+\codeanchor{\raggedright \fn{LonLatGrid}, \fn{HealpixGrid} with \fn{ang2pix\_nest}, \fn{DepthBins}, \fn{Labels} and
+\fn{label\_layer} in \srcfile{statistics/grids.py}.}
+
+\section{Section lines and the crossing rule}\label{sec:stats-lines}
+
+A \code{crossings} item counts the crossings of \emph{section lines}, polylines in longitude and latitude, read
+from a GeoJSON \code{FeatureCollection} of \code{LineString} features (with \code{properties.name} and the
+optional \code{properties.depth\_range} and \code{properties.segment\_ids}; a third coordinate is dropped) or
+given inline in the configuration. The order of the lines gives each line its index and is part of the
+configuration.
+
+\paragraph{Pieces.} At start every edge of a line, from vertex A to vertex B, is cut into
+\begin{equation}\label{eq:stats-pieces}
+  n=\Bigl\lceil \frac{111.12\,\sqrt{(\Delta\lonx\,c)^2+(\Delta\latx)^2}}{L_{\max}}\Bigr\rceil
+\end{equation}
+equal pieces, linear in $(\Delta\lonx,\Delta\latx)$, where $\Delta\lonx$ is the longitude difference wrapped into
+$(-180^\circ,180^\circ]$, $L_{\max}$ is \conf{max\_piece\_km} (\SI{5}{km} by default) and $c$ is the largest
+cosine of latitude along the edge --- one when the edge meets the equator, otherwise the cosine of the end
+nearer the equator --- so that no piece is longer than $L_{\max}$ at its own latitude. The original vertices are
+kept; an edge of zero length (a repeated vertex) gives no piece, and a line without an edge of non-zero length is
+refused. A line whose last vertex equals its first is a closed ring. Every piece takes the segment index of the
+vertex that starts its edge (\code{segment\_ids}, one per vertex; without them the edge index), which is the
+\code{line\_segment} dimension of the counts.
+
+\paragraph{The side rule.} For a piece from A to B and a step from $P_0=(\lonx_0,\latx_0)$ to
+$P_1=(\lonx_1,\latx_1)$ the rule works in a local chart of degrees centred at A, in which the step is lifted
+continuously across the antimeridian from its start. With $\operatorname{w}(\cdot)$ the wrap into
+$(-180,180]$,
+\begin{equation}\label{eq:stats-chart}
+\begin{aligned}
+  u_0&=\operatorname{w}(\lonx_0-\lonx_A), & v_0&=\latx_0-\latx_A, & u_B&=\operatorname{w}(\lonx_B-\lonx_A),\\
+  u_1&=\operatorname{w}(\lonx_1-\lonx_A)+360\,m, & v_1&=\latx_1-\latx_A, & v_B&=\latx_B-\latx_A,\\
+  m&=\operatorname{round}\Bigl(\tfrac{1}{360}\bigl[u_0+\operatorname{w}(\lonx_1-\lonx_0)-\operatorname{w}(\lonx_1-\lonx_A)\bigr]\Bigr), &&&&
+\end{aligned}
+\end{equation}
+and the side of a point $(u,v)$ is the sign of the cross product
+\begin{equation}\label{eq:stats-side}
+  d(u,v)=u_B\,v-v_B\,u,\qquad \text{side}=\begin{cases}+&d\ge0,\\-&d<0.\end{cases}
+\end{equation}
+The $+$ side is the left of the piece's direction (the order of the line's vertices), and a point exactly on
+the line is on the $+$ side. The step crosses the piece when its two ends lie on different sides and the meeting
+point lies on the piece:
+\begin{equation}\label{eq:stats-frac}
+  f=\frac{d_0}{d_0-d_1},\qquad (u_q,v_q)=(u_0,v_0)+f\,(u_1-u_0,\;v_1-v_0),\qquad
+  \beta=\begin{cases}u_q/u_B & \lvert u_B\rvert\ge\lvert v_B\rvert,\\ v_q/v_B & \text{otherwise,}\end{cases}
+\end{equation}
+with $d_0=d(u_0,v_0)$ and $d_1=d(u_1,v_1)$; $f$ is where along the step the crossing lies and $\beta$ where along
+the piece (\cref{fig:stats-crossing}). The integer $m$ is zero for every step that does not pass the branch
+$180^\circ$ away from A, so the end of one step and the start of the next have the same side bit for bit. The
+sign of $d$, $f$ and $\beta$ do not change under a positive scaling of the longitude axis, so the rule is that of a
+local tangent plane.
+
+\paragraph{Who owns a point.} Every point of a line belongs to exactly one piece: a piece owns its start and not
+its end, $0\le \beta<1$, except the last piece of an open line, which also owns the end vertex ($\beta=1$); the closing
+vertex of a ring belongs to the first piece. A step through an interior vertex is therefore counted once.
+Because a point on the line is on the $+$ side, a particle that arrives exactly on the line from the $-$ side
+crosses at $f=1$ of that step, one that leaves the line to the $-$ side crosses at $f=0$ of the next step, a
+touch from the $-$ side and back gives two crossings, one each way, which cancel in a net count, and a touch
+from the $+$ side gives none; a chain cut exactly at the touch gives the result of the uncut run. A crossing at
+$f$ exactly 0 or 1 takes the step's own end point as its position, and several crossings of one particle in one
+step are ordered by $f$, then by piece.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.15cm,y=1.15cm]
+  % + side shading (left of A->B)
+  \fill[laggreen!10] (0,0) -- (8,2) -- (8,3.6) -- (0,3.6) -- cycle;
+  \fill[kelp!6] (0,0) -- (8,2) -- (8,-0.9) -- (0,-0.9) -- cycle;
+  \node[font=\footnotesize,laggreen!50!black,anchor=west] at (0.15,3.25) {$+$ side: $d\ge0$ (left of A$\to$B; the line itself)};
+  \node[font=\footnotesize,kelp!70!black,anchor=east] at (7.9,-0.6) {$-$ side: $d<0$};
+  % the line and its pieces
+  \draw[lagblue,line width=1.3pt] (0,0) -- (8,2);
+  \draw[-{Stealth[length=6pt]},lagblue,line width=1.3pt] (6.4,1.6) -- (7.2,1.8);
+  \foreach \x/\y in {0/0,8/2} \node[meshnode,minimum size=5pt] at (\x,\y) {};
+  \node[nodelbl,anchor=north] at (0,-0.08) {A};
+  \node[nodelbl,anchor=north west] at (8,1.95) {B};
+  % piece ends: start owned (filled), end not owned (open)
+  \foreach \x/\y in {2.667/0.667,5.333/1.333} {
+    \node[meshnode,minimum size=4pt] at (\x,\y) {};
+  }
+  \node[font=\footnotesize,lagblue!80!black,anchor=north west] at (4.6,0.55) {piece $j$: $0\le \beta<1$};
+  \draw[decorate,decoration={brace,amplitude=4pt,mirror},lagblue!70] (2.72,0.52) -- (5.28,1.18);
+  % the step
+  \coordinate (P0) at (3.2,-0.55);
+  \coordinate (P1) at (4.6,2.6);
+  \draw[-{Stealth[length=5pt]},kelp!80!black,line width=1pt] (P0) -- (P1);
+  \node[interfacept,minimum size=5pt,draw=kelp!80!black] at (P0) {};
+  \node[drifter] at (P1) {};
+  \node[font=\footnotesize,anchor=west] at ($(P0)+(0.12,-0.05)$) {$P_0$: $d_0<0$};
+  \node[font=\footnotesize,anchor=west] at ($(P1)+(0.18,0)$) {$P_1$: $d_1\ge0$};
+  % crossing point Q: intersection of P0P1 with AB
+  \coordinate (Q) at (3.875,0.96875);
+  \node[circle,fill=black,inner sep=0pt,minimum size=3.5pt] at (Q) {};
+  \draw[gray,thin] (Q) -- ($(Q)+(-0.3,0.45)$);
+  \node[font=\footnotesize,anchor=south east,align=right] at ($(Q)+(-0.3,0.45)$) {$Q$: $f=d_0/(d_0-d_1)$\\[-1pt]along the step};
+  \node[font=\footnotesize,anchor=west] at (5.3,2.2) {direction 0: $-\to+$};
+\end{tikzpicture}
+\caption{The crossing rule of a section line. The line from A to B is cut into pieces of at most
+\conf{max\_piece\_km}; the $+$ side lies to the left of the piece's direction and includes the line itself.
+A step from $P_0$ on the $-$ side to $P_1$ on the $+$ side crosses the piece that owns the meeting point $Q$:
+each piece owns its start (filled marker) and not its end, so a step through a piece boundary is counted
+once. The fraction $f$ places the event on the record clock (\cref{eq:stats-time}); the direction is stated in
+physical time, also in a backward run.}
+\label{fig:stats-crossing}
+\end{figure}
+
+\paragraph{Directions.} \code{direction} 0 is a crossing from the $-$ side to the $+$ side, 1 the reverse,
+\emph{in physical time}: in a backward run the direction of the step is reversed, so that the result describes
+the water's motion as a forward run would. ``First'', ``last'' and the age follow the run's order of steps.
+Both conventions are written into the item's attributes (\code{direction\_convention},
+\code{first\_last\_order}).
+
+\paragraph{Depth range.} In a three-dimensional run a line with \code{depth\_range: [lo, hi]} counts only the
+crossings whose depth, interpolated linearly along the step, lies in $[\text{lo},\text{hi})$; a crossing
+outside the range is not a crossing of that line at all --- it is absent from the counts, the per-particle
+summary and the rows. A crossing outside the item's \conf{depth\_bins}, by contrast, goes to \code{outside} but
+stays in the summary and the rows.
+
+\paragraph{The whole sphere.} Lines have no latitude limit and may run across the antimeridian and near a pole.
+Within about $1^\circ$ of a pole the degree chart distorts distances along a line, while the sides stay
+consistent. A step that changes longitude by almost $180^\circ$ (near a pole) is also tested against the images
+of a piece shifted by $\pm360^\circ$, so that no crossing is lost there; the event longitude is normalised to
+$[-180^\circ,180^\circ)$. A spatial hash of the pieces, with cells of $\max(0.05^\circ, 2L_{\max}/111.12)$ (at
+most $90^\circ$), only selects the candidate pieces of a step and changes no result.
+
+\section{Depth horizons}\label{sec:stats-horizons}
+
+A \code{horizon\_crossings} item counts the crossings of the depth $z_{\mathrm{h}}$ given by \conf{depth} (metres,
+positive down) in three-dimensional runs. A depth $\depx$ lies on the lower side when $\depx\ge z_{\mathrm{h}}$, and a step from
+$\depx_0$ to $\depx_1$ crosses when its two ends lie on different sides, at
+\begin{equation}\label{eq:stats-horizon}
+  f=\frac{z_{\mathrm{h}}-\depx_0}{\depx_1-\depx_0}.
+\end{equation}
+\code{direction} 0 is downward (depth increasing through the horizon), 1 upward, in physical time as for lines.
+An \conf{area} (\code{\{labels: name, layer: k\}} or \code{\{boxes: \{\dots\}\}}) restricts the item whether or
+not \conf{label} is in its \conf{by}: a crossing outside the area adds to \code{outside}. With
+\code{by: [label, \dots]} the count is split by the area label at the crossing point.
+
+\codeanchor{\raggedright \fn{load\_lines}, \fn{edge\_piece\_count}, \fn{build\_line\_set}, \fn{find\_crossings} (the side
+rule, ownership and the $\pm360^\circ$ images in the compiled \fn{\_scan} and \fn{\_image\_crossing}) and
+\fn{find\_horizon\_crossings} in \srcfile{statistics/lines.py}; the physical direction is
+\fn{\_physical\_direction} in \srcfile{statistics/items.py}.}
+
+\section{The four items}\label{sec:stats-items}
+
+All four item types keep int64 counts with one dimension per \conf{by} key, in the listed order, plus the
+\code{outside} counter (\cref{tab:stats-items}). Each step builds one flat bin index per contribution and adds
+the contributions serially, so the result does not depend on the thread count.
+
+\begin{table}[t]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\caption{The four item types: their \conf{by} keys, what one count is, and the further products and
+attributes they write.}
+\label{tab:stats-items}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{23mm}>{\raggedright\arraybackslash}p{33mm}>{\raggedright\arraybackslash}p{27mm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Type & \conf{by} keys & One count & Further products and attributes \\
+\midrule
+\code{counts} & \code{cell}, \code{label}, \code{depth}, \code{window}, \code{cohort}, \code{age} &
+a particle-step (a particle-sample with \conf{every\_steps} $>1$) &
+attributes \code{status}, \code{every\_steps}, \code{sample\_phase}, \code{min\_follow\_up\_days},
+\code{last\_counted\_g}, \code{measure} \\
+\code{failures} & as \code{counts}; adds \code{transition} and, when the run tracks failure reasons, \code{reason} &
+a transition &
+\code{transition} = \code{alive\_to\_beached}, \code{alive\_to\_outside}, \code{beached\_to\_alive};
+\code{reason} = the failure-reason code 0--4 (\cref{sec:life-reason}) \\
+\code{crossings} & \code{line}, \code{line\_segment}, \code{direction}, \code{depth}, \code{window},
+\code{cohort}, \code{age} & a crossing of a line &
+\conf{per\_particle}: per particle and line \code{count}, \code{first\_g}, \code{first\_frac},
+\code{first\_direction}, \code{first\_segment} and the same for the last crossing (\SI{50}{B} per particle and
+line); \conf{log}: one row per crossing \\
+\code{horizon\_}\allowbreak\code{crossings} & \code{label}, \code{direction}, \code{window}, \code{cohort}, \code{age} &
+a crossing of the horizon & \conf{area} restricts the item \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+A \code{counts} item bins every counted particle at its post-step position and the step end; \conf{status}
+chooses \conf{alive} or \conf{alive\_and\_beached}. A \code{failures} item bins every transition at the
+post-step position and the step end. A \code{crossings} item bins every crossing by its line, its segment, its
+direction, the depth interpolated to the crossing, the window and age of the crossing instant, and the
+particle's cohort. Its per-particle summary has an entry that is missing exactly when its \code{count} is zero
+--- no value of \code{first\_g} marks a missing entry --- and its rows hold the global particle index, the line,
+segment and piece, $g$, $f$, the \code{ordinal} (the rank among the particle's crossings of this item in the
+step), the direction and the position $(\lonx,\latx,\depx)$ of the crossing. A \code{horizon\_crossings} item
+bins every crossing by the area label, direction, window, cohort and age.
+
+\codeanchor{\raggedright \fn{Counts}, \fn{Failures}, \fn{Crossings} (with \code{SUMMARY\_COLUMNS} and
+\code{ROW\_COLUMNS}) and \fn{HorizonCrossings} in \srcfile{statistics/items.py}, registered with
+\fn{register\_item}; the abstract contract is \fn{Statistic} and the serial accumulation \fn{scatter\_add} in
+\srcfile{statistics/base.py}.}
+
+\section{The statistics store}\label{sec:stats-store}
+
+\paragraph{Layout.} The store is a Zarr version-3 directory of parts that are never written over:
+\begin{lstlisting}[style=cfg,columns=flexible,keepspaces=true]
+<store>.zarr/
+  zarr.json                  root attributes, written once
+  rows/<item>/p<8 digits>/   one part of event rows (at most 1,000,000 rows)
+  gen_<N>/dense/<item>/      the counts and coordinates of generation N
+  gen_<N>/tables/<item>/     the tables at the end of N (_set: the particles and
+                             their cohorts; per-particle crossing summaries)
+  gen_<N>/record/zarr.json   the record of generation N
+\end{lstlisting}
+By default the store lies beside the trajectory file and takes its stem with the suffix \code{\_stats.zarr}:
+\code{tracks.zarr} gives \code{tracks\_stats.zarr}, and the file of a second realization, \code{tracks\_r1.zarr},
+gives \code{tracks\_r1\_stats.zarr}. An explicit \conf{statistics.output\_path} must end in \code{.zarr}, gains the
+suffix \code{\_r}$N$ when the run has several realizations, and is required when the run writes no trajectory
+file. The store, its restart file and the trajectory files of every realization must be distinct paths as the
+file system resolves them, and none may lie inside another. The root attributes describe the run: the format
+(\code{kelp\_statistics\_format} = 1), a unique identifier, the canonical configuration text (every mapping
+sorted, every list in its given order, since boxes, lines, items and cohort keys are order-sensitive), the
+SHA-256 of every statistics input file, the clock, the job key, the realization, the particle range, the first
+step of the leg, the planned steps, the overflow scope, the engine version, the compatibility record of
+\cref{sec:stats-restart} and, for a resumed leg, the store and generation it continues. Each part of event rows
+is sorted by particle, line, step and ordinal (in a jobs-merged store by job first).
+
+\paragraph{Generations and the commit protocol.} The store grows in \emph{generations}. Generation $N$ is written
+in a fixed order (\cref{fig:stats-commit}): the event rows buffered since generation $N-1$, as new parts; the
+dense snapshot; the tables; and finally the record, which lists the row parts and the checksums of the snapshot
+and the tables and is written to a temporary file, synced and renamed into place. A generation is
+\emph{complete} when its record exists and holds its own number. Readers and merges use one complete generation
+and ignore every row part its record does not list. The previous generation is removed only after the next one
+--- and, with checkpoints, its restart --- is in place, its record first. ``In place'' means written and closed
+by the process: the protocol survives a killed process, not the loss of power before the file system has
+flushed its buffers.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=3.5mm,
+  cb/.style={flowbox,text width=19mm,minimum height=12mm,font=\footnotesize},
+  ca/.style={-{Stealth[length=4pt]},line width=0.8pt,draw=lagblue}]
+  \node[cb] (r) {event rows\\new parts};
+  \node[cb,right=of r] (d) {dense\\snapshot};
+  \node[cb,right=of d] (t) {tables};
+  \node[cb,right=of t,fill=laggreen!12,draw=laggreen] (rec) {record\\tmp, sync, rename};
+  \node[cb,right=of rec,fill=lagelem!10,draw=lagelem] (rs) {restart\\naming $N$};
+  \node[cb,right=of rs,fill=gray!8,draw=gray!60] (ret) {remove $N{-}1$\\record first};
+  \foreach \a/\b in {r/d,d/t,t/rec,rec/rs,rs/ret} \draw[ca] (\a) -- (\b);
+  \draw[decorate,decoration={brace,amplitude=5pt},gray] ($(r.north west)+(0,0.12)$) -- ($(rec.north east)+(0,0.12)$)
+    node[midway,above=5pt,font=\footnotesize]{generation $N$ (complete when its record exists)};
+  \node[font=\footnotesize,lagelem!70!black,below=2mm of rs,align=center] {with\\checkpoints};
+\end{tikzpicture}
+\caption{The commit of generation $N$ of a statistics store. Nothing is written over: rows, snapshot and
+tables are new files, and the record that makes the generation complete comes last, by an atomic rename. With
+checkpoints the standalone restart naming $N$ follows, and only then is generation $N-1$ removed, so after a
+kill the newest restart always names a complete generation.}
+\label{fig:stats-commit}
+\end{figure}
+
+A run that ends normally always writes a final generation, also without checkpoints and also when no step ran
+(an empty generation). A run that stops with an exception writes none: its store holds the last checkpoint
+generation, or no complete generation at all. A new run replaces a store at its destination; a fresh run with
+checkpoints (not a resume) first removes the standalone restart an earlier run left beside it, so that no
+restart names a generation of the deleted store, even when the new run is killed before its first checkpoint.
+
+\codeanchor{\raggedright \fn{StatisticsStore} (\fn{create}, \fn{commit\_generation}, \fn{retire\_generation}),
+\fn{EventStream}, \fn{complete\_generations}, \fn{read\_generation} and \fn{iter\_canonical\_rows} in
+\srcfile{statistics/store.py}; \fn{StatisticsSet.commit} and \fn{retire\_previous}
+(\srcfile{statistics/collection.py}); the destinations are \fn{resolve\_destination} and
+\fn{check\_destinations} (\srcfile{statistics/config.py}). The commit order and every kill point are pinned by
+\code{tests/test\_statistics\_store.py} and \code{tests/test\_statistics\_restart.py}.}
+
+\section{Checkpoints, restarts and resuming}\label{sec:stats-restart}
+
+With \conf{numerics.checkpoint\_freq} $>0$ a run with statistics writes its statistics checkpoint as a
+\emph{standalone restart file beside the store}, named after the store without \code{.zarr} with the suffix
+\code{\_restart.nc} (for example \code{tracks\_stats\_restart.nc}), and replaced atomically at every
+checkpoint. It holds every particle, as the restart files of \cref{sec:out-restart} do, together with the
+statistics' own state (variables \code{restart\_stats\_\_<item>\_\_<name>} and the attribute
+\code{restart\_statistics}). Each checkpoint step, $(g+1)\bmod\text{\conf{checkpoint\_freq}}=0$, and the last
+executed step are statistics checkpoints, in the order of \cref{fig:stats-commit}: generation $N$ complete, the
+restart naming $N$, generation $N-1$ removed. The trajectory file's embedded checkpoint is unchanged and holds
+no statistics; with \conf{trajectories: all} the trajectory file is the file of the run without statistics.
+
+A statistics run is resumed from the standalone restart: \fn{load\_restart} returns its state under the key
+\code{"statistics"} (\code{None} for a file without one, and always for a trajectory file's embedded block), and
+a driver passes it to the next leg through \fn{build\_statistics\_set}; the leg driver of the experiment skill
+does this (\cref{sec:skills-seven}). A resume without the \conf{statistics} section is allowed and writes no
+store; a resume with it from a restart that holds no statistics is refused, because the counts of the earlier
+steps would be lost. Before the resumed leg opens any output it compares, in this order:
+\begin{itemize}[nosep]
+  \item the five sections of the \emph{compatibility record}: \code{run} (the \conf{mode}, \conf{numerics},
+    \conf{mesh}, \conf{data} and \conf{time} sections without the output paths, the seed file, the particle
+    offset and the output, flush, checkpoint, read-ahead and shared-cache settings), \code{resolved} (what the
+    run resolved: the integrator, the interpolation, the time averaging, the rotation, the engine version and
+    so on), \code{data\_stat} (name, size and modification time of the mesh and of every input file),
+    \code{statistics} (the section without its destination, memory cap, trajectory selection and job key) and
+    \code{provenance} (the SHA-256 of every statistics input);
+  \item the job key, the realization, the particle range and the planned steps, so the planned length of the
+    run (\conf{time.n\_steps}) may not change;
+  \item that the leg starts at the step after the restart's step;
+  \item the clock: $\dt$, the direction, the time units and the calendar, and the start of step zero within
+    \SI{1e-6}{s}, after which the restart's $\tau_{\text{run}}$ is reused.
+\end{itemize}
+The input files must therefore be the same unchanged files, and the engine version the same. Each leg writes its
+own store, whose attribute \code{resumed\_from} names the store and generation it continues, and the legs are
+merged afterwards (\cref{sec:stats-merge}).
+
+\paragraph{Chains.} A run longer than one batch allocation is a chain of legs (\cref{fig:out-chain}). With
+statistics every leg writes its store and its standalone restart, and the next leg resumes from that restart.
+The leg driver of the experiment skill names each leg's store by its first global step (\code{stats\_<step>.zarr}
+beside the segments), so a leg run again after a kill replaces its own store, and the numbered restarts carry
+the statistics state from leg to leg. At the end the legs are merged with \code{--kind legs} into one store,
+which equals the store of the uncut run bit for bit.
+
+\codeanchor{\raggedright \fn{\_statistics\_checkpoint} (\srcfile{tracking.py}) and \fn{write\_restart\_file} with the
+\code{statistics} payload, \fn{load\_restart} (\srcfile{writers.py}); the resume checks are
+\fn{StatisticsSet.preflight} with \fn{\_resume\_clock}, and the record is \fn{compat\_record}
+(\srcfile{statistics/collection.py}).}
+
+\section{Merging stores}\label{sec:stats-merge}
+
+The tool \code{utils/concat\_statistics.py} (in Python \fn{concat\_statistics}) merges stores into one store of
+the same format with one generation, in three kinds that compose in the order \emph{legs, then shards, then
+jobs}: the legs of each shard first, then the shards of each job, then the jobs. A jobs-merged store cannot be
+the input of any further merge.
+
+\begin{lstlisting}[style=cfg,columns=flexible,keepspaces=true]
+python utils/concat_statistics.py --kind legs   leg_merged.zarr segments/stats_*.zarr
+python utils/concat_statistics.py --kind shards run_merged.zarr s0_stats.zarr s1_stats.zarr
+python utils/concat_statistics.py --kind jobs   all_jobs.zarr jobA.zarr jobB.zarr
+\end{lstlisting}
+
+Every check runs before anything is written, and a refusal names the kind, the input and the field.
+\begin{description}[font=\normalfont\bfseries,style=nextline,leftmargin=1.5em]
+  \item[legs] The consecutive legs of one particle set. They must agree in the five sections of the
+    compatibility record, the job key, the realization, the particle range and the clock. Every leg but the
+    last is read through its complete generation that ends at the step before the next leg starts, and each
+    later leg must have been resumed from exactly that store and generation; gaps, overlaps, an input given
+    twice and two legs that start at the same step are refused. The merged store equals the store of the uncut
+    run bit for bit.
+  \item[shards] The particle shards of one run (\cref{sec:perf-shard}). They must agree in the five sections,
+    the job key, the realization, the clock and the covered steps, so a killed shard and its resumed leg are
+    merged as legs first. Their particle ranges must be disjoint and together form the expected range, taken
+    from the stores themselves, from \code{--expected-particles N} or from the \code{shards\_meta.npz} manifest
+    of the splitting tool (every source given must agree); a missing shard is refused. The merged store equals
+    the unsharded run's bit for bit wherever the shards' trajectories equal the unsharded run's --- which sharded
+    runs do, stochastic ones included, except on rotated meshes, where the seed rotation rounds differently for
+    different batch sizes.
+  \item[jobs] Independent runs of one experiment, such as releases in different years. They must agree in the
+    five sections except the time window, in the realization, $\dt$, the direction, the time units and the
+    calendar; their job keys (\conf{statistics.job}) must be distinct, every job needs a calendar axis,
+    whole-second $\tau_{\text{run}}$ and $\dt$, and a start a whole, non-negative number of steps after the
+    first job in run order; sampling phases, fixed-window origins and follow-up cutoffs must agree. Each job's
+    steps move onto the step grid of the first job, step $g$ becoming $g$ plus the job's \code{rebase}, and
+    rows and tables gain a \code{job} column. Equal time units mean the same epoch: jobs whose datasets start
+    at different first records are refused, since no conversion between epochs is made. The merged store
+    equals the store of one combined run bit for bit only when the flow is deterministic.
+\end{description}
+Because the compatibility record includes the engine version and the fingerprints of the input files, every kind
+needs inputs written by one engine version from the same files. Dense counts are added on the union of their
+coordinates (cohorts by their cohort-table row, windows by key), rows are merged in canonical order, and the
+merged particles and covered step span must fit the smallest overflow scope of the inputs, per axis
+(\cref{sec:stats-memory}). The merge writes directly at the output path, so an interrupted merge leaves a store
+without a complete generation, which readers refuse; \code{--force} replaces an existing output.
+
+\codeanchor{\raggedright \fn{concat\_statistics} with \fn{\_plan\_legs}, \fn{\_plan\_shards}, \fn{\_plan\_jobs} and
+\fn{\_check\_headroom} in \srcfile{statistics/merge.py}; the command-line tool is
+\code{utils/concat\_statistics.py}. That two legs, two or three shards and two jobs equal the uncut, unsharded
+or combined run is pinned by \code{tests/test\_statistics\_merge.py}.}
+
+\section{Reading a store}\label{sec:stats-read}
+
+\fn{open\_statistics}\code{(path, *, generation=None, verify=True)} opens a store through one complete
+generation --- the latest by default --- and verifies the checksums of the snapshot and the tables; it refuses a
+store without a complete generation and a store of another format. The result holds \code{items[name]}, an
+xarray dataset per item with \code{count}, \code{outside}, the coordinates, the item attributes and the derived
+variables below; \code{rows(item)}, the event rows in canonical order in blocks that never split one particle's
+rows, each with a derived \code{time} column; \code{table(item)}, the end-of-store tables, each row with its
+\code{last\_covered\_step}; \code{calendar\_day(item)}; and \code{attrs}, the root attributes with the
+generation, the covered steps and the coverage. The item attributes keep the store's JSON values and must be
+serialised before an item is written to NetCDF.
+
+\paragraph{Denominators.} \code{steps\_in\_window} (dimension \code{window}) is the number of covered step ends
+per window that the item counts --- sampled, and not after the follow-up cutoff --- and is the denominator of a
+particle-step count per window; in a merged store it is the union of the covered steps on the common grid, a
+step covered twice counting once. \code{steps\_in\_window\_cohort} (dimensions \code{window}, \code{cohort}, with
+release-step cohorts) counts the same from each cohort's release on, so that a cohort released late is not
+diluted by the windows before it existed.
+
+\paragraph{Age and calendar.} With release-step cohorts the coordinates \code{age\_interval\_start} and
+\code{age\_interval\_end} give the instants at which age bin $k$ of each cohort starts and ends,
+$t_{\text{rel}}+k\,w$ and $t_{\text{rel}}+(k+1)\,w$ for the bin width $w$, running backward in time in a backward
+run; on a calendar axis these instants, the window bounds and the release times carry the clock's CF units and
+calendar. A calendar day from cohort and age is exact only for releases at a calendar midnight with daily age
+bins in a forward run on a calendar axis; \fn{calendar\_day} then returns it as an integer \code{YYYYMMDD} and
+refuses otherwise, and calendar-day totals need a \conf{window} axis in the item's \conf{by}.
+
+\paragraph{Censoring.} Nothing in a store knows whether the run ended at its last step, so per-particle state
+that is still open --- a crossing summary --- is the state at the store's last covered step and is to be read as
+\emph{censored} there: a particle without a crossing may cross later. In a jobs store every table row is censored
+at the last covered step of its own job, particles are keyed by the pair (job, particle), and the time of a row
+is that of its own job's clock, bit for bit the time of the same row in the job's own store.
+
+\codeanchor{\raggedright \fn{open\_statistics} and \fn{StatisticsResult} (\fn{rows}, \fn{table}, \fn{calendar\_day}) in
+\srcfile{statistics/read.py}; \fn{steps\_in\_window} and \fn{Coverage} in \srcfile{statistics/clock.py}.}
+
+\section{Trajectories beside the statistics}\label{sec:stats-traj}
+
+\conf{statistics.trajectories} decides what the trajectory file still holds, while the statistics always see
+every particle. With \conf{all} (the default) the file holds every particle and is the file of the run without
+statistics. With \code{\{every\_nth: N\}} it holds the particles whose \emph{global} index is a multiple of $N$,
+under their global identifiers, with the attributes \code{statistics\_trajectories = "every\_nth:N"} and
+\code{n\_particles\_run}; the thinned file has no embedded checkpoint (the standalone restart holds every
+particle), and \code{utils/concat\_trajectories.py} merges thinned shards. A shard that selects no particle
+cannot be written as NetCDF: a Zarr output (a store of zero trajectories), a smaller $N$ or \conf{none} is
+needed. The scalar sampling at the records and the un-rotation still run on every particle. With \conf{none} no
+trajectory file is written and no record point is sampled; the output path then only names the default
+statistics store.
+
+\codeanchor{\raggedright \fn{select\_trajectories} and \fn{StatisticsSet.selection}, \fn{n\_trajectories} and
+\fn{trajectory\_attrs} (\srcfile{statistics/collection.py}); the writer receives the selection in
+\fn{run\_single\_realization} (\srcfile{tracking.py}).}
+
+\section{Memory, overflow headroom and \texttt{kelp info}}\label{sec:stats-memory}
+
+\paragraph{The preflight.} The statistics of every realization are built and checked before the first writer
+of any realization is opened (\cref{sec:arch-assembly}), so a refusal leaves no output: the destinations of every
+realization are resolved, the inputs are estimated from the files' metadata before anything is decoded, the
+inputs are decoded once for all realizations, and each realization's set is built and checked from that
+realization's start. What the configuration alone decides is refused there too: \conf{depth} in a \conf{by}, a
+\code{horizon\_crossings} item, a line with a depth range and \conf{release\_depth} cohorts in a two-dimensional
+run; a crossing item together with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}, because the periodic
+fold moves a particle without a path between its two positions; a calendar window or an ISO origin on a time
+axis without calendar epoch; \conf{every\_steps} $>1$ off the sampling grid; and grid or label files that do not
+fit their grid.
+
+A calendar window is refused on such an axis even when no item uses it (\fn{\_config\_refusals}), in
+\code{kelp run} and in \code{kelp info} alike.
+
+\paragraph{Memory.} The estimate is made part by part: the decoded inputs (grids, labels, lines; shared by every
+realization), every dense array (its bins times \SI{8}{B}), the per-step scratch ($P\,(8+4k)$ bytes per item
+for $P$ particles and $k$ its \conf{by} keys times its label layers, plus $48\,P$ on a rotated mesh), the
+pre-step state the loop already holds ($32\,P$), the event buffers (up to one million rows per item that logs
+rows, about \SI{62}{MiB} for a crossings item with \conf{log}), the per-particle state (the crossing summaries,
+the release steps and the cohorts) and one checkpoint copy of the state and of the snapshot. The crossing events
+of one step are not in the estimate: while they are found and binned they need about \SI{90}{B} each (up to
+about \SI{140}{B} with window and age keys, \conf{per\_particle} or \conf{log}), which matters only when very many
+particles cross many lines in one step. The printed peak is the shared inputs once, plus the largest working set
+of one realization, plus the light plans of all realizations; a run above \conf{max\_memory\_gb} (\SI{8}{GiB} by
+default) is refused before any output exists, with the parts listed. The summary also prints the volume the store
+will write: the dense snapshot times the number of generations,
+$\lceil\text{\conf{n\_steps}}/\text{\conf{checkpoint\_freq}}\rceil$, or one without checkpoints.
+
+\paragraph{Overflow headroom.} Every count is an int64. At start, and in every merge, the statistics check, per
+axis, that the run fits its scope $(P_s,S_s)$ --- the key \conf{statistics.headroom: \{particles, steps\}}, by
+default the expected full particle range (the whole release for a shard with \code{shards\_meta.npz} beside its
+seed file) times the planned steps --- and that no accumulator can reach $2^{63}$ over that scope:
+\begin{equation}\label{eq:stats-headroom}
+  P_s\,S_s\,\mu\,c_{\max}<2^{63},
+\end{equation}
+with $\mu$ the contributions one particle can make to the accumulator in one step (the label layers of a label
+item, the pieces of a crossings item's lines, otherwise one) and $c_{\max}$ the largest term of one contribution
+(one for every item of this version). A run that will be merged into a larger store declares the merged scope in
+every run.
+
+\paragraph{\texttt{kelp info}.} With a \conf{statistics} section \code{kelp info config.yaml} prints the items
+with their number of bins and bytes and the inputs estimated from metadata. It reads no label array, so sizes that
+depend on label values or on the release are reported as known only at run start, and others as upper bounds; the
+peak memory is printed by the run. An error in the section, and what the configuration and the dataset's time
+axis already decide (the two-dimensional keys except a line's depth range, a crossing item with a periodic
+window, a calendar window without calendar epoch), are printed as \code{error: statistics: \dots} with exit
+status~1.
+
+\codeanchor{\raggedright \fn{\_build\_run\_statistics} (\srcfile{tracking.py}); \fn{inputs\_estimate}, \fn{memory\_estimate}
+and \fn{info\_lines} (\srcfile{statistics/config.py}); \fn{\_config\_refusals}, \fn{resolve\_inputs},
+\fn{build\_statistics\_set} and \fn{StatisticsSet.preflight} (\srcfile{statistics/collection.py});
+\fn{check\_headroom} (\srcfile{statistics/base.py}).}
+
+\section{Measured cost}\label{sec:stats-cost}
+
+The statistics phase appears in the verbose step line as \code{stat=} (\cref{sec:perf-measure}).
+\Cref{sec:perf-stats} gives the measured cost per item on one 128-core node with 1.55~million particles. In the
+geographic frame the phase cost about 3--6~ns per particle-step for \code{failures}, 6--7~ns for
+\code{horizon\_crossings}, 11--22~ns for a section line of \num{4004} pieces and 27--32~ns for a \code{counts}
+map; five such items together added 8.9\,\% to the steady step at 128 threads and 10.4\,\% at 16 threads, and
+\SI{0.2}{GB} to the peak memory. In a rotated frame every statistics step first converts the positions before
+and after the step to geographic coordinates, which cost about \SI{0.3}{\micro s} per particle-step whatever was
+counted (+58 to +70\,\% at 128 threads in that measurement). The phase does not shrink with the thread count, so
+its share of the step grows with it.
+
+The binning with NumPy, the serial accumulation (\fn{scatter\_add}) and the frame conversion
+(\fn{unrotate\_lonlat}) run on one thread; the HEALPix pixel lookup (\fn{ang2pix\_nest}) and the crossing search
+of lines and horizons (\fn{\_count\_pass}, \fn{\_fill\_pass}, \fn{\_horizon\_hits}) are compiled parallel loops.
+
+\section{Verification}\label{sec:stats-tests}
+
+Four groups of tests carry the claims of this chapter. An every-step oracle, the test helper
+\code{tests/\_stats\_oracle.py}, re-implements the counting rules with NumPy and plain loops from the trajectory records of a run written at every
+step, and \code{tests/test\_statistics\_oracle.py} requires the run's store to equal it exactly, in two and three
+dimensions, forward and backward; the same file pins the store against the record cadence, the thread count
+(one and eight threads give identical stores) and the rotated frame. The merges are pinned by
+\code{tests/test\_statistics\_merge.py}: two legs equal the uncut run, two and three shards the unsharded run, two
+jobs one pulsed run, and a resume after each kill point of the commit protocol equals the uncut run. The commit
+order, the kill points and the resume refusals are pinned by \code{tests/test\_statistics\_store.py} and
+\code{tests/test\_statistics\_restart.py}. Finally, the dormant guarantee of \cref{sec:stats-why} is checked
+against a committed baseline. The oracle covers what those tests use: daily calendar windows, numeric origins,
+inline lines without densification and \conf{every\_steps: 1}.
+
+\section{Limits of this version}\label{sec:stats-limits}
+
+\begin{itemize}[nosep]
+  \item A failure that the beaching hook remaps and resuspends within one call is not counted
+    (\cref{sec:stats-hook}).
+  \item Calendar windows need a calendar time axis.
+  \item A single particle with more than a million logged events in one store is held in memory as one block when
+    the rows are read or merged.
+  \item A step through an interior vertex of a line whose meeting point rounds to neither piece exactly may, in
+    rare cases, count zero or two crossings instead of one (a case of measure zero, kept as an expected failure in
+    \code{tests/test\_statistics\_lines.py}).
+  \item The item types and keys of a later version (\code{field\_events}, \code{regions}, \code{sums},
+    \code{age\_moments}; the keys \code{fields}, \code{variables}, \code{groups}; the \conf{by} key
+    \code{group}) are refused with ``not available in this version''.
+  \item Not in this version: a connectivity helper built on the per-particle summaries, and the sampling of
+    fields at the end points of events.
+\end{itemize}

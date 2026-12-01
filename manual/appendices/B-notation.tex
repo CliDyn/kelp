@@ -33,5 +33,13 @@ $s$ & Sigma fraction $z/H_p$ of the particle's column, clipped to $[0,1]$ (\cref
 $\bwt{i}^{+}$ & Barycentric weight counted as zero when negative, in the wall rule (\cref{eq:vert-uv-bary}). \\
 $\alpha_0,\ \alpha_k$ & Bracket fraction of a lazy blend and stage fraction of a stage blend (\cref{ch:temporal}). \\
 $A_k,\ C_k$ & Doubled fan- and corner-triangle areas in the Wachspress weights (\cref{eq:wachspress}). \\
+$g$ & Global step index, zero for the run's first step and counted on across restarts (\cref{eq:out-time}). \\
+$\tau_{\text{run}}$ & Start of global step zero on the forcing time axis (the store attribute \code{t\_g0}), \cref{eq:out-time,eq:stats-time}. \\
+$f$ & Fraction of a step at which an event of the in-run statistics lies, $f\in[0,1]$ (\cref{eq:stats-time}). \\
+$r,\ a$ & Release step of a particle and its age, \cref{eq:stats-age}. \\
+$n_{\mathrm{d}},\ n_{\mathrm{s}},\ D_{\mathrm{f}}$ & Length of a fixed window in days, the sampling interval \conf{every\_steps} and the follow-up cutoff in days (\cref{sec:stats-clock}). \\
+$d(u,v),\ \beta$ & Side function of a line piece and the fraction along the piece of a crossing (\cref{eq:stats-side,eq:stats-frac}). \\
+$z_{\mathrm{h}}$ & Depth of a horizon of the in-run statistics (\cref{eq:stats-horizon}). \\
+$P_s,\ S_s$ & Particle and step scope of the int64 overflow check (\cref{eq:stats-headroom}). \\
 \bottomrule
 \end{longtable}

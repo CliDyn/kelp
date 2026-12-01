@@ -4,7 +4,7 @@ A particle is not simply a position that updates each step: it carries a status 
 being advected, has been removed, has stranded, or has not yet been released. This chapter describes the four
 statuses and the transitions between them (\cref{fig:lifecycle}), the record of why a particle died, the
 treatments of the domain's boundaries --- removal at the lateral boundary, clamping at the surface and floor,
-and the optional periodic fold --- the optional beaching model, and the delayed-release mechanism by which
+and the optional periodic fold --- the optional beaching model, the statuses as the in-run statistics count them, and the delayed-release mechanism by which
 particles enter the simulation on a schedule.
 
 \section{The four statuses}\label{sec:life-status}
@@ -114,6 +114,20 @@ criteria and the resuspension. Its containment test runs only for alive, beached
 coastal flags are built only when a criterion needs them. A configuration asking for $\eta$ without a
 sea-surface height in the dataset, or naming a dry-mask variable that is absent, is refused at startup. On a
 HEALPix mesh with neither a bathymetry variable nor \conf{mesh.levels} the node depths are zero, and the depth criterion would strand every particle.
+
+\section{Statuses as the in-run statistics see them}\label{sec:life-stats}
+
+The in-run statistics of \cref{ch:stats} count from two observable states of every step: the state before the
+step, taken after the release activation, and the state after the step, the periodic fold and the beaching hook
+--- the state the trajectory file records. A \code{counts} item counts the particles that are \code{ALIVE} after
+the step (optionally also the \code{BEACHED} ones); a crossing item tests the particles that are \code{ALIVE}
+before the step and \code{ALIVE} or \code{BEACHED} after it; a \code{failures} item counts the status changes
+between the two states, \code{ALIVE}$\to$\code{BEACHED}, \code{ALIVE}$\to$\code{OUTSIDE} and
+\code{BEACHED}$\to$\code{ALIVE}, split by the failure reason of \cref{sec:life-reason} when the run tracks it. A
+removal that the \conf{on\_failure} criterion turns into a stranding is therefore counted as a stranding, while a
+particle that the hook strands and resuspends within the same call appears \code{ALIVE} in both states and is not
+counted. A particle released in a step is \code{ALIVE} in its pre-step state, at its release position, and a
+\code{NOT\_RELEASED} or \code{OUTSIDE} particle contributes nothing. The statistics never change a status.
 
 \section{Delayed and pulsed release}\label{sec:life-release}
 

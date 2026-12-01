@@ -42,6 +42,11 @@ Step payload \& snapshot cache & core/io.py, tracking.py & \cref{sec:input-paylo
 Node-shared snapshot cache & core/shared\_fields.py & \cref{sec:input-shared} \\
 Trajectory output \& restart & writers.py & \cref{ch:output} \\
 Sharding and merging & utils/sort\_seeds.py, utils/split\_seeds.py, utils/concat\_trajectories.py & \cref{sec:out-merge,sec:perf-shard} \\
+In-run statistics: parser, clock, grids, lines, items & statistics/ (config.py, base.py, clock.py, grids.py, lines.py, items.py) & \cref{ch:stats} \\
+In-run statistics: the set, the step hook, the preflight & statistics/collection.py, tracking.py & \cref{sec:stats-hook,sec:stats-memory} \\
+Statistics store and its checkpoint & statistics/store.py, writers.py & \cref{sec:stats-store,sec:stats-restart} \\
+Reading a statistics store & statistics/read.py & \cref{sec:stats-read} \\
+Merging statistics stores & statistics/merge.py, utils/concat\_statistics.py & \cref{sec:stats-merge} \\
 Plotting and statistics & visualization/ (plots, animation, presence statistics) & --- (module README) \\
 Region extraction & utils/extract\_fesom\_region.py, utils/extract\_healpix\_region.py & \cref{sec:perf-io} \\
 Configuration & core/config.py & \cref{app:config} \\
@@ -81,6 +86,36 @@ resolve\_axis, resolve\_stamps, TimeOptions & readers/fesom14/\_timeaxis.py & \c
 \_prepare\_dataset, \_time\_option\_kwargs, \_describe\_record\_times & readers/\_\_init\_\_.py & \cref{sec:input-reader,sec:input-timeavg} \\
 HealpixReader.prepare, \_vertical\_dim, \_level\_rule, \_is\_old\_extract & readers/healpix.py & \cref{sec:vert-coord,sec:input-reader} \\
 apply\_time\_options, \_time\_metadata & readers/\_\_init\_\_.py & \cref{sec:input-timeavg} \\
+\bottomrule
+\end{longtable}
+
+\noindent The in-run statistics form one package, \code{statistics/}, which the engine imports only when a
+configuration has a \conf{statistics} section; \cref{tab:codemap-stats} lists its principal symbols.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.40\linewidth} >{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.31\linewidth} >{\footnotesize}l@{}}
+\caption{Principal symbols of the in-run statistics.}\label{tab:codemap-stats}\\
+\toprule
+\normalfont Symbol & \normalfont File & \normalfont Manual \\
+\midrule \endfirsthead
+\toprule
+\normalfont Symbol & \normalfont File & \normalfont Manual \\
+\midrule \endhead
+parse\_statistics, StatisticsConfig, resolve\_destination, check\_destinations & statistics/config.py & \cref{sec:stats-example,sec:stats-store} \\
+inputs\_estimate, memory\_estimate, info\_lines & statistics/config.py & \cref{sec:stats-memory} \\
+Statistic, register\_item, StepView, scatter\_add, check\_headroom & statistics/base.py & \cref{sec:stats-items,sec:stats-memory} \\
+StatsClock, resolve\_windows, Windows, age\_seconds, sample\_phase, sampled, follow\_up\_ok, cohort\_table, steps\_in\_window & statistics/clock.py & \cref{sec:stats-clock,sec:stats-read} \\
+LonLatGrid, HealpixGrid, ang2pix\_nest, DepthBins, Labels, label\_layer & statistics/grids.py & \cref{sec:stats-where} \\
+load\_lines, edge\_piece\_count, build\_line\_set, find\_crossings, find\_horizon\_crossings & statistics/lines.py & \cref{sec:stats-lines,sec:stats-horizons} \\
+Counts, Failures, Crossings, HorizonCrossings, TRANSITIONS, SUMMARY\_COLUMNS, ROW\_COLUMNS & statistics/items.py & \cref{sec:stats-items} \\
+resolve\_inputs, build\_statistics\_set, compat\_record & statistics/collection.py & \cref{sec:stats-memory,sec:stats-restart} \\
+select\_trajectories & statistics/collection.py & \cref{sec:stats-traj} \\
+StatisticsSet (preflight, begin, update, commit, retire\_previous) & statistics/collection.py & \cref{sec:stats-hook,sec:stats-store} \\
+StatisticsStore, EventStream, complete\_generations, read\_generation, iter\_canonical\_rows & statistics/store.py & \cref{sec:stats-store} \\
+concat\_statistics & statistics/merge.py, utils/concat\_statistics.py & \cref{sec:stats-merge} \\
+open\_statistics, StatisticsResult & statistics/read.py & \cref{sec:stats-read} \\
+\_build\_run\_statistics, \_statistics\_checkpoint & tracking.py & \cref{sec:stats-memory,sec:stats-restart} \\
+\_record\_clock\_origin & tracking.py & \cref{sec:stats-clock} \\
+write\_restart\_file (statistics payload), load\_restart & writers.py & \cref{sec:stats-restart} \\
 \bottomrule
 \end{longtable}
 

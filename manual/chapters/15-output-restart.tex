@@ -4,8 +4,10 @@ The product of a run is a set of trajectories: the recorded position, and any sa
 particle through time. This chapter describes the two output backends and how to choose between them, the
 variables written and their arrangement (output format~2, the format of release 1.0), the record time, the
 provenance recorded with the trajectories, the checkpoint mechanism that allows a long run to be resumed and
-continued in a chain of jobs, and the merging of a release split across processes. The authoritative
-variable-by-variable description is \code{docs/io\_and\_time.md}, section~5.
+continued in a chain of jobs, and the merging of a release split across processes. A run with in-run
+statistics writes a second product, the statistics store, beside the trajectory output; its contents are the
+subject of \cref{ch:stats}, and here we note only where it touches the trajectory file and its checkpoints. The
+authoritative variable-by-variable description is \code{docs/io\_and\_time.md}, section~5.
 
 \section{Two backends}\label{sec:out-backends}
 
@@ -59,6 +61,16 @@ separate release variables instead. The size of the output is proportional to
 the number of particles times the number of records; for a large pulsed release this product, not the number
 of live particles, sets the size, because the frozen particles occupy rows in the pre-allocated arrays. A run
 with several realizations writes one file per realization, with the suffix \code{\_r}$N$.
+
+\paragraph{The statistics store and thinned trajectories.} With a \conf{statistics} section the run also writes a
+statistics store, by default beside the trajectory file under its stem with the suffix \code{\_stats.zarr}
+(\code{tracks.zarr} gives \code{tracks\_stats.zarr}; the command-line option \code{-o} moves this default with
+the trajectory file, while an explicit \conf{statistics.output\_path} stays where it is), one per realization
+(\cref{sec:stats-store}). The key \conf{statistics.trajectories} then decides what the trajectory file still
+holds. With \conf{all}, the default, it is the file of the run without statistics. With \code{\{every\_nth: N\}}
+it holds the particles whose global index is a multiple of $N$, under their global identifiers, with the global
+attributes \code{statistics\_trajectories = "every\_nth:N"} and \code{n\_particles\_run}, and without an
+embedded checkpoint. With \conf{none} no trajectory file is written at all (\cref{sec:stats-traj}).
 
 \paragraph{The record time.} The time is stored in seconds since the first record of the forcing time axis
 as it appears in the file --- with the FESOM~1.4 reader or the stamp keys, the first resolved record time ---
@@ -168,6 +180,17 @@ every later checkpoint, and set only after all arrays are written; a checkpoint 
 first one included, is therefore detected rather than trusted. Checkpoints are off by default: a run killed
 at a wall limit without them leaves nothing to resume from.
 
+\paragraph{Checkpoints of a run with statistics.} The embedded checkpoint never holds statistics, and with
+\conf{trajectories: all} the trajectory file of a run with statistics, its checkpoint arrays included, is that of
+the run without them. When \conf{checkpoint\_freq} is set, the statistics checkpoint is a \emph{standalone restart file beside the statistics store}
+(\code{tracks\_stats\_restart.nc} for \code{tracks\_stats.zarr}), written with \fn{write\_restart\_file} at
+every checkpoint step and after the last step, whether or not a trajectory writer exists. It holds every particle
+--- a thinned trajectory file has no embedded checkpoint --- and the statistics state, and it is written only
+after the store's generation for the same step is complete, so the newest restart always names a complete
+generation (\cref{fig:stats-commit}). \fn{load\_restart} returns that state under the key
+\code{"statistics"} (\code{None} for a file without it), and a resume with statistics compares the
+compatibility record of the run before it opens any output (\cref{sec:stats-restart}).
+
 Resuming is done by the calling program rather than by a configuration key. It loads the checkpoint
 (\fn{load\_restart}), checks its frame against the mesh, and continues with the next step index, the saved
 counts of re-wetted steps and the forcing position; in the interpolated mode it also supplies the simulation
@@ -200,7 +223,10 @@ and drops a numbered restart at every checkpoint (\cref{fig:out-chain}). At the 
 concatenated along time. The concatenated chain equals one uninterrupted run bit for bit, because everything
 that depends on time --- the random draws of diffusion and beaching, the release activation, the record and
 checkpoint cadence --- is keyed to the global step index, never to the step within a job. The library supplies
-these pieces; the driver that submits the chain belongs to the experiment.
+these pieces; the driver that submits the chain belongs to the experiment. With in-run statistics each job also
+writes its own statistics store and resumes from the standalone restart of the previous job, and the stores of the
+legs are merged with \code{utils/concat\_statistics.py --kind legs} into the store of the uncut run
+(\cref{sec:stats-merge}).
 
 \begin{figure}[t]
 \centering
@@ -238,7 +264,9 @@ order, the pulsed refusal and the seed equality, refuses shards that share any s
 use over the same particle indices, and records each shard's particle count, offset and seeds in the merged store. Checkpoint
 arrays are not merged. The merge keeps the time attributes and the release variables, and refuses shards that
 differ in the output format, in the name of the record dimension, or in the units or calendar of the time;
-shards of the earlier format merge as before.
+shards of the earlier format merge as before. Shards thinned by \conf{statistics.trajectories} merge in the same
+way; their statistics stores are merged separately, with \code{utils/concat\_statistics.py --kind shards}
+(\cref{sec:stats-merge}).
 
 \section{Outputs of earlier engines}\label{sec:out-format1}
 
@@ -260,4 +288,7 @@ come from \fn{time\_axis\_epoch} (\srcfile{readers/\_\_init\_\_.py}); the veloci
 \fn{mask\_inactive\_velocity} (\srcfile{core/release.py}); the frame check on resume is
 \fn{\_validate\_restart\_frame} and the rule check \fn{\_validate\_restart\_uv\_vertical}
 (\srcfile{tracking.py}); sharding and merging are
-\code{utils/sort\_seeds.py}, \code{utils/split\_seeds.py} and \code{utils/concat\_trajectories.py}.}
+\code{utils/sort\_seeds.py}, \code{utils/split\_seeds.py} and \code{utils/concat\_trajectories.py}; the
+statistics checkpoint is \fn{\_statistics\_checkpoint} (\srcfile{tracking.py}) with the \code{statistics}
+payload of \fn{write\_restart\_file}, and the trajectory selection \fn{select\_trajectories}
+(\srcfile{statistics/collection.py}).}

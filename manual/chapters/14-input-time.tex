@@ -230,6 +230,23 @@ sits at 12:00), the summary line in the run and in \code{kelp info}, and
 \code{time\_averaging = "resolved\_from\_options"} in the output, next to each of the three keys that is set.
 A run without the keys is unchanged.
 
+\paragraph{The clock of the in-run statistics.} The in-run statistics of \cref{ch:stats} keep their times on the
+record clock of the trajectory output (\cref{eq:out-time}), in seconds on the forcing axis as opened --- after the
+midpoint shift, or on the resolved instants of the FESOM~1.4 reader or the stamp keys --- never on the
+accumulated simulation time (\cref{sec:stats-clock}). Two consequences follow from this section. First, the
+sampling grid of a \code{counts} item with \conf{every\_steps} $>1$ starts, unless
+\conf{every\_steps\_origin} is set, at time zero of that axis, the epoch of its time units: the first raw record,
+or the first resolved record, which for daily means stamped at the start of their day is 12:00 and not 00:00. It
+is not a calendar epoch. Runs on different datasets that will be merged as jobs, and runs under
+\conf{time\_averaging: mean} whose step equals the record interval --- their first step starts half an interval
+before the first record --- therefore set the origin explicitly, and a run whose steps are off the grid is refused
+with the nearest grid instant. Second, calendar windows and ISO origins need a time axis with a calendar epoch --- a
+datetime or calendar-aware axis, or a numeric axis with units ``\emph{unit} since \emph{epoch}'' --- while an
+axis with a bare unit, an index axis or no axis gives relative times only; a run that asks for either on such
+an axis is refused at start.
+Under \conf{time.on\_exhausted: cycle} the clock runs on through the repeated forcing, so the windows follow the
+run's own time.
+
 \codeanchor{\raggedright The record times are \fn{resolve\_axis} in \srcfile{readers/fesom14/\_timeaxis.py}, called per
 consumed variable by \fn{Fesom14Reader.open\_dataset} (\srcfile{readers/fesom14/reader.py}); for the other
 readers \fn{apply\_time\_options} (\srcfile{readers/\_\_init\_\_.py}), called by \fn{\_open\_run\_dataset},

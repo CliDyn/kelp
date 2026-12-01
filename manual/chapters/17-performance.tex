@@ -13,8 +13,8 @@ values depend on the hardware and the mesh; the structure of the budget does not
 \section{The per-step budget}\label{sec:perf-model}
 
 A step consists of four phases, and \code{kelp run --verbose} prints each of them for every step
-(\code{io=}, \code{step=}, \code{beach=} when beaching is enabled, \code{rec=}) together with their
-means at the end of the run:
+(\code{io=}, \code{step=}, \code{beach=} when beaching is enabled, \code{stat=} with in-run statistics,
+\code{rec=}) together with their means at the end of the run:
 \begin{equation}\label{eq:perf-model}
   t_{\text{step}} \approx t_{\text{read}} + t_{\text{blend}} + N\,c_{\text{kernel}} + t_{\text{record}},
 \end{equation}
@@ -27,7 +27,9 @@ before. The \emph{kernel} term is the tracking itself --- locate, interpolate, a
 with the number of live particles; dead and not-yet-released particles cost nothing. The
 \emph{record} term writes a trajectory record every \conf{output\_freq} steps. The phases inside the
 kernel are not separable in the fused kernels (\cref{ch:fused}); the verbose split is the finest
-the engine reports.
+the engine reports. A run with in-run statistics adds a fifth term, the statistics hook after each step,
+whose cost grows with the number of particles and does not shrink with the thread count
+(\cref{sec:perf-stats}).
 
 Two consequences follow. A step that reads no snapshot and writes no record measures the kernel
 alone; the \emph{steady step} of a run is therefore defined as the median, over the steps after
@@ -334,7 +336,9 @@ fitted through one-node releases of $10^{9}$ (\SI{230}{GiB}) and $4\times10^{9}$
 \SI{166.2}{GiB} was measured. Below about $4\times10^{8}$ particles per process the snapshot read,
 not the particles, sets the peak (122--146 GiB on this mesh). A small probe therefore measures the
 read, not the cost per particle; a new configuration is sized from two releases large enough for the
-particles to dominate.
+particles to dominate. The in-run statistics estimate their own memory part by part before any output exists
+and refuse a run above \conf{statistics.max\_memory\_gb} (\cref{sec:stats-memory}); in the measurement of
+\cref{sec:perf-stats} five items added \SI{0.2}{GB}.
 
 \section{Input and output}\label{sec:perf-io}
 
@@ -369,6 +373,61 @@ array at every record, released or not.
 \fn{SharedFieldCache} in \srcfile{core/shared\_fields.py}; region extraction:
 \srcfile{utils/extract\_fesom\_region.py} and \srcfile{utils/extract\_healpix\_region.py}; sharding:
 \srcfile{utils/sort\_seeds.py}, \srcfile{utils/split\_seeds.py}, \srcfile{utils/concat\_trajectories.py}.}
+
+\section{In-run statistics}\label{sec:perf-stats}
+
+The statistics of \cref{ch:stats} add the \code{stat=} phase to every step. Its cost was measured with the
+single-node benchmark of \cref{sec:perf-measure} --- its synthetic three-dimensional HEALPix store (a zonal flow of
+\SI{0.3}{m/s}), zoom 8 with \num{1548988} particles at \SI{100}{m} and \SI{500}{m}, fused RK2 with temporal
+interpolation and barycentric velocities, twelve steps of six hours --- run once without a \conf{statistics}
+section and once with each of five items alone and with all five together, every run a fresh process after a
+warm-up process, on one exclusive node with two AMD EPYC 7763 processors (December 2026).
+\Cref{tab:perf-stats} gives the \code{stat=} phase per particle-step, the mean over the last five steps divided by
+the particles; the benchmark runs in the rotated frame, and a second set of runs without \conf{mesh.rotation}
+gives the geographic frame.
+
+\begin{table}[t]
+\centering\footnotesize\setlength{\tabcolsep}{3.5pt}
+\caption{Cost of the in-run statistics: the \code{stat=} phase per particle-step in nanoseconds, in the
+geographic and in the rotated frame at 128 and 16 threads, and the slowdown of the total steady step that all
+five items together cause; \num{1548988} particles, two AMD EPYC 7763 processors. Repeated runs without
+statistics differed by about $\pm3$\,\%.}
+\label{tab:perf-stats}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X rrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{geographic} & \multicolumn{2}{c@{}}{rotated} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+item & 128 thr. & 16 thr. & 128 thr. & 16 thr. \\
+\midrule
+\code{counts} by cell, depth, window (HEALPix nside 128, six layers, days) & 28.7 & 32.4 & 321.3 & 318.8 \\
+\code{counts} by label, cohort, age (seven boxes; release time and depth; daily ages to 365 days) & 27.3 & 31.9 & 325.3 & 324.4 \\
+\code{failures} by cell, window & 3.0 & 6.3 & 301.4 & 301.1 \\
+\code{crossings} of one \SI{20000}{km} line of \num{4004} pieces by line, direction, window, per particle and log & 10.8 & 22.0 & 308.6 & 319.6 \\
+\code{horizon\_crossings} at \SI{100}{m} in an area, by label, direction, window & 6.2 & 7.4 & 306.9 & 304.0 \\
+\midrule
+all five together & 64.1 & 78.0 & 372.6 & 383.4 \\
+slowdown of the total steady step, all five & +8.9\,\% & +10.4\,\% & +70.4\,\% & +38.2\,\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Three readings follow. In the geographic frame the five items together add 8.9\,\% to the total steady step at 128
+threads and 10.4\,\% at 16 threads; a single cheap item lies within the noise of the total, and its \code{stat=}
+column is the measurement. In a rotated frame the phase costs 300--380~ns per particle-step whatever is counted,
+because almost all of it is the conversion of the positions before and after each step from the rotated frame to
+geographic coordinates; a rotated run with statistics therefore costs about \SI{0.3}{\micro s} more per
+particle-step than the same run in the geographic frame. And the phase does not shrink with the thread count, so
+its share of the step grows with the threads. Two items of this workload measure the per-step test rather than
+the cost per event: few particles change status, and the vertical velocity depends on depth only, so all the
+particles at \SI{100}{m} cross the horizon in the first step and none later. All five items together raised the
+peak resident memory by \SI{0.2}{GB} (2.3 against \SI{2.1}{GB} in the geographic frame at 128 threads). The
+per-step numbers leave out the decoding of the inputs at the start and the final generation of the store; this
+configuration wrote no checkpoints, and with checkpoints each statistics checkpoint falls into the \code{rec=}
+phase of its step.
+
+\codeanchor{\raggedright \srcfile{benchmarks/single\_node/statistics\_cost.py} and its rows in
+\srcfile{benchmarks/single\_node/statistics\_cost.md}; the phase timing is the verbose branch of
+\fn{run\_single\_realization} (\srcfile{tracking.py}).}
 
 \section{Sharding a release}\label{sec:perf-shard}
 
