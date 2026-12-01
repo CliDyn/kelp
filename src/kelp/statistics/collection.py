@@ -601,3 +601,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          particle_offset=particle_offset, planned_steps=planned_steps,
                          start_step_i=start_step_i, realization_id=realization_id,
                          temporal_interp=temporal_interp, restart=restart)
+
+
+# The concrete item types register themselves on import; a configured run reaches them through this module.
+from . import items as _items  # noqa: E402,F401
