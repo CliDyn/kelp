@@ -283,8 +283,17 @@ def test_geographic_view_under_rotation(tmp_path):
                                    err_msg=f"lat1 of step {g}")
     # a direct update: the view is the per-particle conversion of the two
     # states, the states are not touched
-    prev = _state([4.0, 5.0, 6.0], [4.5, 5.0, 5.5])
+    # positions where the two conversions round differently in both states,
+    # so the bitwise check below tells geographic_positions from
+    # unrotate_lonlat at each of the two call sites
+    prev = _state([4.01, 5.01, 6.01], [4.48, 4.98, 5.48])
     nxt = prev.replace(lon=prev.lon + 0.01, lat=prev.lat - 0.02)
+    from kelp.core.rotation import unrotate_lonlat
+    for tag, st in (("prev", prev), ("state", nxt)):
+        a_lon, a_lat = unrotate_lonlat(st.lon, st.lat, R)
+        b_lon, b_lat = geographic_positions(st.lon, st.lat, R)
+        assert not (np.array_equal(a_lon, b_lon) and np.array_equal(a_lat, b_lat)), \
+            f"{tag}: the case must separate the two conversions"
     keep = {k: np.array(getattr(s, k), copy=True)
             for s, k in ((prev, "lon"), (prev, "lat"))}
     keep.update({"nlon": nxt.lon.copy(), "nlat": nxt.lat.copy()})
