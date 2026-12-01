@@ -19,7 +19,7 @@ import abc
 from dataclasses import dataclass, fields
 from types import MappingProxyType
 from typing import (TYPE_CHECKING, Any, ClassVar, Dict, List, Mapping, Optional, Sequence,
-                    Tuple, Type)
+                    Tuple, Type, Union)
 
 import numpy as np
 
@@ -354,7 +354,7 @@ class Statistic(abc.ABC):
         self.inputs = inputs
         self.name = spec.name
 
-    def sample_spec(self) -> Optional[Tuple[int, Optional[float]]]:
+    def sample_spec(self) -> Optional[Tuple[int, Optional[Union[float, str]]]]:
         """``(every_steps, origin)`` of an item that samples every N steps, else None.
 
         ``origin`` is seconds on the clock axis, ``None`` (0.0 on the clock

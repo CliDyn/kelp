@@ -60,11 +60,12 @@ def _records(case, init, numerics, n_steps, **kw):
     return rec
 
 
-def _drive(stats, case, state, numerics, *, name, t_g0, n_steps, direction=1):
+def _drive(stats, case, state, numerics, *, name, t_g0, n_steps, direction=1, epoch=None):
     """``begin`` and ``n_steps`` updates of a resting state; the steps whose
-    update changed the item's total (count + outside)."""
+    update changed the item's total (count + outside).  ``epoch``: the
+    ``(units, calendar)`` of the time axis (None: an axis without calendar)."""
     stats.begin(mesh=case.mesh, state=state, mode=case.mode, numerics=numerics, t_g0=t_g0,
-                on_axis=True, epoch=None, dt=float(numerics.dt), direction=direction,
+                on_axis=True, epoch=epoch, dt=float(numerics.dt), direction=direction,
                 start_step_i=0, n_steps=n_steps, particle_offset=0, realization_id=0)
     counted, before = [], 0
     for g in range(n_steps):
@@ -281,6 +282,33 @@ def test_every_steps(direction, t_g0, phase, tmp_path):
     assert attrs["measure"] == "particle-samples"
 
 
+@pytest.mark.parametrize("direction, t_g0, phase, steps",
+                         [(1, 0.0, 2, [0, 3, 6, 9]), (-1, 13 * 3600.0, 0, [2, 5, 8])])
+def test_every_steps_origin(direction, t_g0, phase, steps, tmp_path):
+    """An ISO ``every_steps_origin`` places the sampling grid on the calendar
+    axis: the origin 01:00 is one step after the first record, so forward from
+    00:00 k = -1 (phase 2) and backward from 13:00 k = 12 (phase 0); the
+    default origin would give phase 0 and phase 1."""
+    from kelp.readers import time_axis_epoch
+
+    case = synth.case_2d(n_time=14, calendar="proleptic_gregorian")
+    numerics = _euler()
+    section = {"items": [{"name": "c", "type": "counts", "by": [], "every_steps": 3,
+                          "every_steps_origin": "2001-01-31T01:00"}]}
+    stats = _stats(case, tmp_path, section, n_particles=2, planned_steps=10, numerics=numerics)
+    assert stats.item("c").sample_spec() == (3, "2001-01-31T01:00:00")
+    epoch = time_axis_epoch(case.ds)
+    assert epoch == ("seconds since 2001-01-31 00:00:00", "proleptic_gregorian")
+    counted = _drive(stats, case, _state([4.0, 5.0], [5.0, 5.0]), numerics, name="c",
+                     t_g0=t_g0, n_steps=10, direction=direction, epoch=epoch)
+    assert counted == [g for g in range(10) if sclock.sampled(g, 3, phase, direction)]
+    assert counted == steps
+    assert int(_dense(stats, "c")["count"]) == 2 * len(steps)
+    attrs = stats.item("c").attrs()
+    assert attrs["sample_phase"] == phase
+    assert stats.plan.phases["c"] == phase                  # the phase preflight checked
+
+
 def test_plain_counts_run_off_the_hour(tmp_path):
     case = synth.case_2d(n_time=12)
     numerics = _euler()
@@ -488,6 +516,32 @@ def test_failures_reason_dim_only_when_tracked(tmp_path):
             assert snap["count"].data.tolist() == [0, 1, 0]
             assert "reason" not in co
         assert stats.plan.shapes["f"]["count"] == (snap["count"].dims, snap["count"].data.shape)
+
+
+def test_coord_dims_name_every_coordinate(tmp_path, monkeypatch):
+    """``coord_dims``: the cohort table columns belong to ``cohort``, every
+    other coordinate to the dim the module lists for it; a coordinate it does
+    not list is refused (KeyError), never labelled ``cohort``."""
+    case = synth.case_2d(n_time=12)
+    numerics = _euler()
+    section = {"cohorts": {"by": ["release_time"]},
+               "items": [{"name": "c", "type": "counts", "by": ["cohort"]},
+                         {"name": "f", "type": "failures", "by": ["cohort"]}]}
+    stats = _stats(case, tmp_path, section, n_particles=2, planned_steps=3, numerics=numerics)
+    _drive(stats, case, _state([4.0, 5.0], [5.0, 5.0]), numerics, name="c", t_g0=0.0,
+           n_steps=3)
+    cohort = {"release_step": "cohort", "release_time": "cohort"}
+    assert stats.item("c").coord_dims() == cohort
+    assert stats.item("f").coord_dims() == dict(cohort, transition="transition")
+    for name in ("c", "f"):
+        item = stats.item(name)
+        dims = item.coord_dims()
+        assert all(dims[k] in item.commit()["count"].dims for k in item.coords())
+    f = stats.item("f")
+    extra = f._extra_coords()
+    monkeypatch.setattr(f, "_extra_coords", lambda: dict(extra, unlisted=np.zeros(3)))
+    with pytest.raises(KeyError, match="unlisted"):
+        f.coord_dims()
 
 
 # ---------------------------------------------------------------------------

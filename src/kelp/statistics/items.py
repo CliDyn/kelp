@@ -30,7 +30,7 @@ keys, taken at the crossing (see :class:`Crossings`).
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -77,6 +77,15 @@ def _n_cohorts(table: Optional[Dict[str, np.ndarray]], name: str) -> int:
         raise ValueError(f"statistics item {name!r}: by: cohort needs statistics.cohorts "
                          "(no cohort table)")
     return int(np.asarray(next(iter(table.values()))).shape[0])
+
+
+def _coord_dims(names: Iterable[str], cohort_table: Optional[Dict[str, np.ndarray]],
+                by: Sequence[str], dim_of: Mapping[str, str]) -> Dict[str, str]:
+    """The dim of each coordinate name: ``cohort`` for a cohort table column
+    (with ``cohort`` in ``by``), else ``dim_of[name]``; a name ``dim_of`` does
+    not list raises ``KeyError``."""
+    cohort_cols = set(cohort_table or ()) if "cohort" in by else set()
+    return {name: "cohort" if name in cohort_cols else dim_of[name] for name in names}
 
 
 def _strides(shape: Sequence[int]) -> List[int]:
@@ -263,8 +272,8 @@ class _Binned(Statistic):
 
     def coord_dims(self) -> Dict[str, str]:
         """The dim of each coordinate of :meth:`coords` (cohort table columns:
-        ``cohort``)."""
-        return {name: _COORD_DIM.get(name, "cohort") for name in self.coords()}
+        ``cohort``; a coordinate without a listed dim raises ``KeyError``)."""
+        return _coord_dims(self.coords(), self._ctx.cohort_table, self.spec.by, _COORD_DIM)
 
 
 @register_item("counts")
@@ -289,8 +298,9 @@ class Counts(_Binned):
         self._phase = 0
         self._last_counted_g: Optional[int] = None
 
-    def sample_spec(self) -> Optional[Tuple[int, Optional[float]]]:
-        """``(every_steps, every_steps_origin)``; preflight checks the grid for N > 1 only."""
+    def sample_spec(self) -> Optional[Tuple[int, Optional[Union[float, str]]]]:
+        """``(every_steps, every_steps_origin)``; the origin is ``None`` or the
+        configured ISO date; preflight checks the grid for N > 1 only."""
         return (self._every, self._origin)
 
     def _origin_seconds(self, ctx: RunContext) -> float:
@@ -372,13 +382,18 @@ class Failures(_Binned):
 
     def update(self, view: StepView) -> None:
         s0, s1 = view.status0, view.status1
-        t = np.full(s0.shape, -1, dtype=np.int64)
+        changed = np.flatnonzero(s0 != s1)         # only these can make a transition
+        if changed.size == 0:
+            return
+        a, b = s0[changed], s1[changed]
+        t = np.full(changed.size, -1, dtype=np.int64)
         for k, (_name, before, after) in enumerate(TRANSITIONS):
-            t[(s0 == before) & (s1 == after)] = k
-        sel = np.flatnonzero(t >= 0)
+            t[(a == before) & (b == after)] = k
+        hit = t >= 0
+        sel = changed[hit]
         if sel.size == 0:
             return
-        extra = [("transition", t[sel])]
+        extra = [("transition", t[hit])]
         if self._ctx.track_reason:
             r = view.reason1[sel].astype(np.int64)
             extra.append(("reason", np.where((r >= 0) & (r < REASON_CODES.size), r, -1)))
@@ -601,8 +616,9 @@ class _EventItem(Statistic):
 
     def coord_dims(self) -> Dict[str, str]:
         """The dim of each coordinate of :meth:`coords` (cohort table columns:
-        ``cohort``)."""
-        return {name: _EVENT_COORD_DIM.get(name, "cohort") for name in self.coords()}
+        ``cohort``; a coordinate without a listed dim raises ``KeyError``)."""
+        return _coord_dims(self.coords(), self._ctx.cohort_table, self.spec.by,
+                           _EVENT_COORD_DIM)
 
 
 @register_item("crossings")
