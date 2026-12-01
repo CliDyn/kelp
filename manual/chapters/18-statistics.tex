@@ -829,14 +829,14 @@ geographic frame the phase cost about 3--6~ns per particle-step for \code{failur
 \code{horizon\_crossings}, 11--22~ns for a section line of \num{4004} pieces and 27--32~ns for a \code{counts}
 map; five such items together added 8.9\,\% to the steady step at 128 threads and 10.4\,\% at 16 threads, and
 \SI{0.2}{GB} to the peak memory. In a rotated frame every statistics step first converts the positions before
-and after the step to geographic coordinates, which cost about \SI{0.3}{\micro s} per particle-step whatever was
-counted (+58 to +70\,\% at 128 threads in that measurement). The phase does not shrink with the thread count, so
-its share of the step grows with it.
+and after the step to geographic coordinates, which added about 5~ns per particle-step at 128 threads and 12~ns at
+16 threads; there the five items together cost 76--98~ns per particle-step and added 11--19\,\% to the steady
+step. The phase shrinks little with the thread count, so its share of the step grows with it.
 
 The binning with NumPy and the serial accumulation (\fn{scatter\_add}) run on one thread; the HEALPix pixel
 lookup (\fn{ang2pix\_nest}), the crossing search of lines and horizons (\fn{\_count\_pass}, \fn{\_fill\_pass},
-\fn{\_horizon\_hits}) and the conversion of rotated-frame positions (\fn{geographic\_positions}) are compiled
-parallel loops.
+\fn{\_horizon\_hits}) and, in a rotated frame, the conversion to geographic positions
+(\fn{geographic\_positions}) are compiled parallel loops.
 
 \section{Verification}\label{sec:stats-tests}
 

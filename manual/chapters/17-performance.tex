@@ -28,7 +28,7 @@ with the number of live particles; dead and not-yet-released particles cost noth
 \emph{record} term writes a trajectory record every \conf{output\_freq} steps. The phases inside the
 kernel are not separable in the fused kernels (\cref{ch:fused}); the verbose split is the finest
 the engine reports. A run with in-run statistics adds a fifth term, the statistics hook after each step,
-whose cost grows with the number of particles and does not shrink with the thread count
+whose cost grows with the number of particles and shrinks little with the thread count
 (\cref{sec:perf-stats}).
 
 Two consequences follow. A step that reads no snapshot and writes no record measures the kernel
@@ -390,8 +390,9 @@ gives the geographic frame.
 \centering\footnotesize\setlength{\tabcolsep}{3.5pt}
 \caption{Cost of the in-run statistics: the \code{stat=} phase per particle-step in nanoseconds, in the
 geographic and in the rotated frame at 128 and 16 threads, and the slowdown of the total steady step that all
-five items together cause; \num{1548988} particles, two AMD EPYC 7763 processors. Repeated runs without
-statistics differed by about $\pm3$\,\%.}
+five items together cause; \num{1548988} particles, two AMD EPYC 7763 processors; the rotated frame measured
+after its conversion to geographic positions became a parallel loop. Repeated runs without statistics differed by
+about $\pm3$ to $\pm4$\,\%.}
 \label{tab:perf-stats}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X rrrr@{}}
 \toprule
@@ -399,25 +400,26 @@ statistics differed by about $\pm3$\,\%.}
 \cmidrule(lr){2-3}\cmidrule(l){4-5}
 item & 128 thr. & 16 thr. & 128 thr. & 16 thr. \\
 \midrule
-\code{counts} by cell, depth, window (HEALPix nside 128, six layers, days) & 28.7 & 32.4 & 321.3 & 318.8 \\
-\code{counts} by label, cohort, age (seven boxes; release time and depth; daily ages to 365 days) & 27.3 & 31.9 & 325.3 & 324.4 \\
-\code{failures} by cell, window & 3.0 & 6.3 & 301.4 & 301.1 \\
-\code{crossings} of one \SI{20000}{km} line of \num{4004} pieces by line, direction, window, per particle and log & 10.8 & 22.0 & 308.6 & 319.6 \\
-\code{horizon\_crossings} at \SI{100}{m} in an area, by label, direction, window & 6.2 & 7.4 & 306.9 & 304.0 \\
+\code{counts} by cell, depth, window (HEALPix nside 128, six layers, days) & 28.7 & 32.4 & 34.1 & 39.7 \\
+\code{counts} by label, cohort, age (seven boxes; release time and depth; daily ages to 365 days) & 27.3 & 31.9 & 42.7 & 51.3 \\
+\code{failures} by cell, window & 3.0 & 6.3 & 7.5 & 18.5 \\
+\code{crossings} of one \SI{20000}{km} line of \num{4004} pieces by line, direction, window, per particle and log & 10.8 & 22.0 & 17.7 & 37.4 \\
+\code{horizon\_crossings} at \SI{100}{m} in an area, by label, direction, window & 6.2 & 7.4 & 10.7 & 19.3 \\
 \midrule
-all five together & 64.1 & 78.0 & 372.6 & 383.4 \\
-slowdown of the total steady step, all five & +8.9\,\% & +10.4\,\% & +70.4\,\% & +38.2\,\% \\
+all five together & 64.1 & 78.0 & 76.2 & 97.5 \\
+slowdown of the total steady step, all five & +8.9\,\% & +10.4\,\% & +19.1\,\% & +11.4\,\% \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 Three readings follow. In the geographic frame the five items together add 8.9\,\% to the total steady step at 128
 threads and 10.4\,\% at 16 threads; a single cheap item lies within the noise of the total, and its \code{stat=}
-column is the measurement. In a rotated frame the phase costs 300--380~ns per particle-step whatever is counted,
-because almost all of it is the conversion of the positions before and after each step from the rotated frame to
-geographic coordinates; a rotated run with statistics therefore costs about \SI{0.3}{\micro s} more per
-particle-step than the same run in the geographic frame. And the phase does not shrink with the thread count, so
-its share of the step grows with the threads. Two items of this workload measure the per-step test rather than
+column is the measurement. In a rotated frame the five items together add 19.1\,\% at 128 threads and 11.4\,\% at
+16 threads; the conversion of the positions before and after each step from the rotated frame to geographic
+coordinates, done once per step for all items together, adds about 5~ns per particle-step at 128 threads and
+12~ns at 16 threads (before it became a parallel loop it cost about \SI{0.3}{\micro s} on one thread). And the
+binning and the accumulation run on one thread, so the phase shrinks little with the thread count (by about a
+fifth from 16 to 128 threads, while the step shrinks 5.7-fold) and its share of the step grows with the threads. Two items of this workload measure the per-step test rather than
 the cost per event: few particles change status, and the vertical velocity depends on depth only, so all the
 particles at \SI{100}{m} cross the horizon in the first step and none later. All five items together raised the
 peak resident memory by \SI{0.2}{GB} (2.3 against \SI{2.1}{GB} in the geographic frame at 128 threads). The

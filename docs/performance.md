@@ -110,17 +110,20 @@ single-node benchmark (`benchmarks/single_node/statistics_cost.md`, 2026-12-01):
 
 | item | stat= per particle-step, geographic frame | stat= per particle-step, rotated frame |
 |---|---|---|
-| `counts` map (HEALPix nside 128 × depth × day) | 29–32 ns | 320 ns |
-| `counts` by label, cohort, age | 27–32 ns | 320–325 ns |
-| `failures` | 3–6 ns | 300 ns |
-| `crossings`, one 20,000-km line of 4,004 pieces, per particle and log | 11–22 ns | 310–320 ns |
-| `horizon_crossings` with an area | 6–7 ns | 305 ns |
-| the five together | 64–78 ns (+9 % at 128 threads, +10 % at 16) | 373–383 ns (+70 % at 128 threads, +38 % at 16) |
+| `counts` map (HEALPix nside 128 × depth × day) | 29–32 ns | 34–40 ns |
+| `counts` by label, cohort, age | 27–32 ns | 43–51 ns |
+| `failures` | 3–6 ns | 8–19 ns |
+| `crossings`, one 20,000-km line of 4,004 pieces, per particle and log | 11–22 ns | 18–37 ns |
+| `horizon_crossings` with an area | 6–7 ns | 11–19 ns |
+| the five together | 64–78 ns (+9 % at 128 threads, +10 % at 16) | 76–98 ns (+19 % at 128 threads, +11 % at 16) |
 
-In a rotated frame nearly all of it is the conversion of the positions to
-geographic coordinates before and after each step, done once per step for all
-items together. The phase does not shrink with threads, so its share grows with
-the thread count.
+In a rotated frame the conversion of the positions to geographic coordinates
+before and after each step, done once per step for all items together, adds about
+5 ns per particle-step at 128 threads and 12 ns at 16 threads; before it became a
+parallel kernel it cost about 300 ns on one thread. The binning and the
+accumulation run on one thread, so the phase shrinks little with threads (by
+about a fifth from 16 to 128) and its share of the step grows with the thread
+count.
 
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,

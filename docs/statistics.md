@@ -638,9 +638,10 @@ statistics phase costs about 3–6 ns per particle-step for `failures`, 6–7 ns
 `horizon_crossings`, 11–22 ns for a section line of 4,000 pieces and 27–32 ns for
 a `counts` map; five such items together added 9–10 % to the step at 16 and 128
 threads. In a rotated frame (`mesh.rotation`) every statistics step first
-converts the positions to geographic coordinates, which costs about 0.3 µs per
-particle-step whatever is counted (+60 to +70 % at 128 threads in that
-measurement). Most of the statistics phase (the binning and the accumulation)
+converts the positions to geographic coordinates, which adds about 5 ns per
+particle-step at 128 threads and 12 ns at 16 threads; there the five items
+together cost 76–98 ns per particle-step and added 11–19 % to the step. Most of
+the statistics phase (the binning and the accumulation)
 runs on one thread; the HEALPix pixel lookup, the crossing search and the
 conversion of rotated-frame positions are parallel loops. Its share of the step
 therefore grows with the thread count. The verbose step line gains a
