@@ -805,9 +805,11 @@ class _ZarrBackend:
         self._sample_attrs = dict(sample_var_attrs or {})
         self._sampled_names = []  # sampled-field arrays created so far
         # Trajectory-axis blocks (TODO 5.4): single block up to
-        # TRAJ_CHUNK_MAX (historical layout), fixed-size blocks above.
-        self._traj_chunk = (self._np if self._np <= self.TRAJ_CHUNK_MAX
-                            else self.TRAJ_CHUNK_MAX)
+        # TRAJ_CHUNK_MAX (historical layout), fixed-size blocks above.  A
+        # store of zero trajectories (a thinned shard that selects no
+        # particle) still needs a chunk edge >= 1.
+        self._traj_chunk = max(1, self._np if self._np <= self.TRAJ_CHUNK_MAX
+                               else self.TRAJ_CHUNK_MAX)
         # Adaptive obs-chunk: keep each (traj_chunk x obs_chunk) f8 chunk
         # near TARGET_CHUNK_BYTES (4 MB), clamped to [1, OBS_CHUNK_MAX].
         # Derived from the BLOCK size, not the full particle count — for

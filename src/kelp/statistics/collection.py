@@ -254,6 +254,41 @@ def _not_this_run(path: str, restart_value: Any, own_value: Any) -> ValueError:
 
 
 # ---------------------------------------------------------------------------
+# The trajectory selection
+# ---------------------------------------------------------------------------
+
+def select_trajectories(trajectories: TrajectorySelection, particle_offset: int,
+                        n_particles: int) -> Optional[np.ndarray]:
+    """The particles whose trajectories a run writes, as local indices.
+
+    Parameters
+    ----------
+    trajectories : TrajectorySelection
+        ``statistics.trajectories``.
+    particle_offset : int
+        The global index of the call's first particle.
+    n_particles : int
+        The call's particles.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        ``None`` for ``all``; for ``every_nth: N`` the local indices ``i``
+        with ``(particle_offset + i) % N == 0`` (int64, ascending), so the
+        selection of a shard is the selection of the whole run; an empty
+        array for ``none``.
+    """
+    kind = trajectories.kind
+    if kind == "all":
+        return None
+    if kind == "none":
+        return np.empty(0, dtype=np.int64)
+    n = int(trajectories.n)
+    first = (-int(particle_offset)) % n
+    return np.arange(first, int(n_particles), n, dtype=np.int64)
+
+
+# ---------------------------------------------------------------------------
 # The set
 # ---------------------------------------------------------------------------
 
@@ -337,10 +372,6 @@ class StatisticsSet:
     # -- preflight ---------------------------------------------------------
 
     def _check_call(self, state, particle_offset: int, realization_id: int) -> None:
-        if self.trajectories.kind != "all":
-            raise NotImplementedError(
-                f"statistics.trajectories: {self.trajectories.kind} is not available yet; "
-                "valid: all")
         if state.n_particles != self.n_particles:
             raise ValueError(f"statistics: the call has {state.n_particles} particles, the "
                              f"statistics set was built for {self.n_particles}")
@@ -599,8 +630,6 @@ class StatisticsSet:
             A refused call (the message names the key), among them a call
             whose inputs, working set and plan together exceed
             ``statistics.max_memory_gb`` (the message lists the parts).
-        NotImplementedError
-            ``trajectories`` other than ``all`` (not available yet).
         """
         self.plan = None
         self._call_t_g0 = None
@@ -1024,14 +1053,7 @@ class StatisticsSet:
             selection of a shard is the selection of the whole run; an empty
             array for ``none``.
         """
-        kind = self.trajectories.kind
-        if kind == "all":
-            return None
-        if kind == "none":
-            return np.empty(0, dtype=np.int64)
-        n = int(self.trajectories.n)
-        first = (-int(particle_offset)) % n
-        return np.arange(first, int(n_particles), n, dtype=np.int64)
+        return select_trajectories(self.trajectories, particle_offset, n_particles)
 
     def n_trajectories(self, particle_offset: int, n_particles: int) -> Optional[int]:
         """The number of trajectories the run writes: ``n_particles`` for
