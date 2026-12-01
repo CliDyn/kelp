@@ -285,8 +285,9 @@ statistics:
 - `lonlat` `[start, stop, step]` are cell edges; a file of cell centres goes in as
   `lonlat: {file: path}` (centres −85.000 … 1.000 at 0.025° = edges
   `[-85.0125, 1.0125, 0.025]`).
-- `depth` in a `by`, `horizon_crossings` and a line `depth_range` need a 3-D run;
-  crossings items are refused with `numerics.periodic_lon/lat`.
+- `depth` in a `by`, `horizon_crossings`, a line `depth_range` and `release_depth` in
+  `cohorts.by` need a 3-D run; `crossings` and `horizon_crossings` items are refused with
+  `numerics.periodic_lon/lat`.
 - The store goes to `<trajectory stem>_stats.zarr` (set `statistics.output_path`,
   ending in `.zarr`, when the run writes no trajectories); with `checkpoint_freq > 0`
   the restart `<store>_restart.nc` lies beside it.

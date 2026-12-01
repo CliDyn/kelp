@@ -1310,6 +1310,15 @@ def info_lines(config, ds) -> List[str]:
     item with a label axis from a label file, or cohorts by
     ``release_label``, gets ``bins: known at run start``.  No label value is
     read, and nothing of the tracking loop is imported.
+
+    Raises
+    ------
+    ValueError
+        What the configuration and the dataset's time axis decide alone, as
+        ``kelp run`` refuses it (``collection._config_refusals``): ``depth``
+        in ``by``, a horizon item or ``release_depth`` in a 2-D run, a
+        crossings or horizon item with a periodic window, a calendar window
+        on a time axis without calendar epoch.
     """
     from types import SimpleNamespace
 
@@ -1317,7 +1326,10 @@ def info_lines(config, ds) -> List[str]:
 
     from .clock import AgeBins
 
+    from .collection import _config_refusals
+
     stats: StatisticsConfig = config.statistics
+    _config_refusals(stats, config.mode, config.numerics, ds)
     meta = _inputs_meta(stats)
     try:
         store = resolve_destination(stats, config.data.output_path or None, 0,
@@ -1355,8 +1367,8 @@ def info_lines(config, ds) -> List[str]:
                 unknown = "bins: known at run start (the label values are not read by kelp info)"
         if "cohort" in it.by and stats.cohorts is not None and "release_label" in stats.cohorts.by:
             unknown = "bins: known at run start (the label values are not read by kelp info)"
-        if unknown is None and "window" in it.by and n_steps is None:
-            unknown = "bins: known at run start (needs time.n_steps)"
+        if unknown is None and "window" in it.by and (n_steps is None or not dt):
+            unknown = "bins: known at run start (needs time.n_steps and numerics.dt)"
         if unknown is None and "cohort" in it.by and cohorts is None:
             unknown = "bins: known at run start (needs the release cohorts)"
         if unknown is not None:

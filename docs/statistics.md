@@ -146,10 +146,14 @@ A counts item counts at every step end by default (`every_steps: 1`), wherever
 the run starts. `every_steps: N` counts only the step ends on the grid
 `every_steps_origin + k·N·dt`: the item then measures particle-samples, not
 particle-steps (the item attribute `measure` says which). Without
-`every_steps_origin` the grid starts at time 0 of the run's axis — the forcing's
-first raw record, not a calendar epoch — so jobs on different datasets set the
-origin. A run whose steps do not lie exactly on that grid is refused when it
-starts, with the nearest grid instant in the message.
+`every_steps_origin` the grid starts at time 0 of the run's clock axis, the epoch
+of its time units: the forcing's first raw record, or its first resolved record when
+`data.time_stamp` / `data.time_window` or a FESOM 1.4 dataset resolved the record
+times (12:00, not 00:00, for daily means stamped at the window start); it is not a
+calendar epoch. Jobs on different datasets, and runs with `data.time_averaging: mean`
+whose `dt` equals the record interval (their first step starts half an interval before
+the first record), set the origin. A run whose steps do not lie exactly on that grid
+is refused when it starts, with the nearest grid instant in the message.
 
 `min_follow_up_days: D` counts only the step ends that leave at least `D` days to
 the planned end of the run (`time.n_steps`), so every counted step has the same
@@ -638,9 +642,11 @@ grows with the thread count. The verbose step line gains a
 items with their number of bins and bytes and the inputs estimated from metadata.
 It reads no label array, so sizes that depend on label values or on the release
 are given as known only at run start ("bins: known at run start", "needs the
-release cohorts", "needs time.n_steps"), others as upper bounds ("at most"); the
-peak memory is printed by the run. An error in the section is printed as
-`error: statistics: …` with exit status 1.
+release cohorts", "needs time.n_steps and numerics.dt"), others as upper bounds
+("at most"); the peak memory is printed by the run. An error in the section, and
+what the config and the dataset's time axis already decide (a 2-D key of §7.5 of the
+configuration reference, a periodic window with crossings, a calendar window without
+calendar epoch), is printed as `error: statistics: …` with exit status 1.
 
 ## §12 Limits of this version
 

@@ -539,7 +539,7 @@ A label item counts once per label layer (dims `layer`, `label`).
 |---|---|
 | `cohorts.by` | The cohort keys, a non-empty list of `release_time`, `release_depth`, `release_label`. Every key defined below must be listed here. |
 | `release_time` | Without a definition: one cohort per release step (cohort column `release_step`). With `{bins_days: d}` and an optional `origin: ISO date`: one cohort per release-time bin of `d` days counted from the origin (default the start of the run's first step; column `release_bin`). |
-| `release_depth` | `{edges_m: [e0, e1, ...]}`: the release depth binned by these edges (−1 outside them). 3-D runs only: a 2-D run has no release depth and is refused when it starts. |
+| `release_depth` | Without a definition: one cohort per distinct release depth. With `{edges_m: [e0, e1, ...]}`: the release depth binned by these edges (−1 outside them). 3-D runs only: a 2-D run has no release depth and is refused when it starts. |
 | `release_label` | `{labels: name, layer: k}`: the label of the release position; `layer` may be left out only when the labels have one layer (box labels: `layer` 0). Required when `release_label` is listed. |
 
 The cohort of each particle is computed once, when it is released, and never
@@ -566,8 +566,12 @@ its key, is refused; `cell` and `label` cannot split one item.
   `alive_and_beached`.
 - `every_steps: N` (counts): count only the step ends on a sampling grid of every N
   steps, `every_steps_origin + k·N·dt`. Without `every_steps_origin` the grid starts at
-  the first raw record of the forcing dataset (time 0 of the run's clock, not a
-  calendar epoch), so jobs on different datasets set the origin. `every_steps: 1`
+  time 0 of the run's clock axis, the epoch of its time units: the forcing's first raw
+  record, or its first resolved record when `data.time_stamp` / `data.time_window` or a
+  FESOM 1.4 dataset resolved the record times (12:00, not 00:00, for daily means stamped
+  at the window start); it is not a calendar epoch. Jobs on different datasets, and runs
+  with `data.time_averaging: mean` whose `dt` equals the record interval (their first
+  step starts half an interval before the first record), set the origin. `every_steps: 1`
   counts every step wherever the run starts; `N > 1` needs a run whose steps lie
   exactly on the sampling grid (refused at start otherwise).
 - `min_follow_up_days` (counts): count only the step ends that leave at least that
@@ -592,7 +596,10 @@ its key, is refused; `cell` and `label` cannot split one item.
 ### 7.5 What is refused when the run starts
 
 Some combinations need the run, not the config alone; they are refused by
-`kelp run` before any output exists (and by `kelp info` where the dataset decides):
+`kelp run` before any output exists. `kelp info` already refuses those the config and
+the dataset's time axis decide alone: the 2-D keys of the first bullet except a line's
+`depth_range`, the periodic window, and a calendar window on a time axis without
+calendar epoch.
 
 - `depth` in a `by`, a `horizon_crossings` item, a line with `depth_range`, or
   `release_depth` in `cohorts.by` in a 2-D run (`mode.Fdrift3D: false`);

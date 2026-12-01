@@ -650,6 +650,35 @@ def test_info_prints_the_summary_without_tracking(tmp_path):
     assert lines[-1] == "    peak memory: printed by the run (needs time.n_steps)"
 
 
+@pytest.mark.parametrize("stats, pat", [
+    (dict(COUNTS, cohorts={"by": ["release_depth"]},
+          items=[{"name": "n", "type": "counts", "by": ["cohort"]}]),
+     "release_depth needs a 3-D run"),
+    (dict(COUNTS, depth_bins={"z": [0.0, 50.0]},
+          items=[{"name": "n", "type": "counts", "by": ["cell", "depth"], "grid": "g",
+                  "depth_bins": "z"}]),
+     "depth needs a 3-D run"),
+], ids=["release_depth_in_2d", "depth_in_2d"])
+def test_info_refuses_what_the_config_decides(tmp_path, stats, pat):
+    """kelp info refuses what the configuration alone decides, as kelp run does
+    (docs/configuration.md §7.5): exit 1 and the reason on stderr, not a summary."""
+    out = _info(_yaml_config(tmp_path, stats))
+    assert "RC 1 IMPORTED []" in out.stdout, (out.stdout, out.stderr)
+    assert "error: statistics:" in out.stderr and pat in out.stderr, out.stderr
+    assert "  Statistics:" not in out.stdout, out.stdout
+
+
+def test_info_window_bins_wait_for_dt(tmp_path):
+    """Without a step length the window bins are left to the run, not reported as 1."""
+    from kelp.statistics.config import info_lines
+    stats = dict(COUNTS, windows={"w": {"every_days": 1.0}},
+                 items=[{"name": "n", "type": "counts", "by": ["window"], "window": "w"}])
+    cfg = synth.case_2d_config(tmp_path, statistics=stats, n_steps=100)
+    cfg = dataclasses.replace(cfg, numerics=dataclasses.replace(cfg.numerics, dt=None))
+    item = [ln for ln in info_lines(cfg, None) if ln.lstrip().startswith("item n ")]
+    assert item and "bins: known at run start" in item[0], item
+
+
 # ---------------------------------------------------------------------------
 # The estimate, the compatibility record, the expected particle range
 # ---------------------------------------------------------------------------
