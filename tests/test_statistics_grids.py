@@ -6,6 +6,7 @@ The pixel table of ``test_ang2pix_nest_table`` was generated once with
 written into the test, so the test itself needs no healpy.
 """
 import hashlib
+import inspect
 import json
 import os
 import shutil
@@ -14,8 +15,10 @@ import numpy as np
 import pytest
 import xarray as xr
 
+from kelp.core.rotation import FESOM2_ANGLES, euler_matrix, unrotate_lonlat
 from kelp.statistics import grids as G
 from kelp.statistics.config import GridSpec, LabelsSpec
+from tests._bitwise import assert_bitwise
 
 
 def _ll(lon, lat, name="g"):
@@ -706,3 +709,105 @@ def test_input_sha256(tmp_path, monkeypatch):
     with open(chunk, "wb") as fh:
         fh.write(raw)
     assert G.input_sha256(str(z2)) != hz
+
+
+# ---------------------------------------------------------------------------
+# Rotated frames: geographic positions, particle by particle
+# ---------------------------------------------------------------------------
+
+#: A second frame without special angles.
+_ANGLES_B = (138.0, 51.0, 25.0)
+#: Degrees.  The kernel and ``unrotate_lonlat`` round differently (the matrix
+#: product, a merged sin/cos call): measured 1.7e-12 at most further than 30 km
+#: from a geographic pole.  1e-9 degrees is 0.1 mm.
+_ROUNDOFF_DEG = 1e-9
+#: Frame points whose geographic image is a pole and whose z component is one
+#: float above 1 before the clip: (angles, lon, lat, latitude of the pole).
+_CLIP_POINTS = [((138.0, 51.0, 25.0), 65.0, 39.00000000000001, 90.0),
+                ((45.0, 143.0, 99.0), -9.0, -53.000000000000014, 90.0),
+                ((-58.0, -82.0, 163.0), 107.0, 7.999999999999998, 90.0),
+                ((-162.0, -103.0, 150.0), -60.0, 13.0, -90.0)]
+
+
+def _frame_lattice():
+    lon, lat = np.meshgrid(np.linspace(-179.0, 179.0, 64), np.linspace(-89.0, 89.0, 64))
+    return lon.ravel().copy(), lat.ravel().copy()
+
+
+def _close_to(got, want):
+    """Degrees: latitudes within the bound, longitudes within it on the ground."""
+    np.testing.assert_allclose(got[1], want[1], rtol=0.0, atol=_ROUNDOFF_DEG)
+    on_ground = np.abs(G.wrap180(got[0] - want[0])) * np.cos(np.deg2rad(want[1]))
+    assert on_ground.max() <= _ROUNDOFF_DEG, on_ground.max()
+
+
+@pytest.mark.parametrize("angles", [FESOM2_ANGLES, _ANGLES_B])
+def test_geographic_positions_against_unrotate_lonlat(angles):
+    R = euler_matrix(*angles)
+    lon, lat = _frame_lattice()
+    # the frame poles, the half turn, zero, a longitude beyond one turn
+    lon = np.concatenate([lon, _arr(-180.0, 0.0, 180.0, 359.5, -180.0, 0.0, 180.0, 0.0, 180.0,
+                                    -180.0, 540.0)])
+    lat = np.concatenate([lat, _arr(90.0, 90.0, 90.0, 90.0, -90.0, -90.0, -90.0, 0.0, 0.0,
+                                    45.0, -45.0)])
+    want = unrotate_lonlat(lon, lat, R)
+    assert np.abs(want[1]).max() < 89.9           # every point further than 11 km from a pole
+    got = G.geographic_positions(lon, lat, R)
+    assert got[0].dtype == got[1].dtype == np.float64
+    assert got[0].shape == got[1].shape == lon.shape
+    assert ((got[0] >= -180.0) & (got[0] < 180.0)).all()
+    _close_to(got, want)
+
+
+def test_geographic_positions_is_per_particle():
+    """A particle gets the same bits alone, in any batch and at any thread count."""
+    numba = pytest.importorskip("numba")
+    R = euler_matrix(*FESOM2_ANGLES)
+    lon, lat = _frame_lattice()
+    whole = G.geographic_positions(lon, lat, R)
+    one = [G.geographic_positions(lon[i:i + 1], lat[i:i + 1], R) for i in range(lon.size)]
+    assert_bitwise(np.concatenate([o[0] for o in one]), whole[0], "lon, one by one")
+    assert_bitwise(np.concatenate([o[1] for o in one]), whole[1], "lat, one by one")
+    cut = lon.size // 2 + 1
+    first = G.geographic_positions(lon[:cut], lat[:cut], R)
+    second = G.geographic_positions(lon[cut:], lat[cut:], R)
+    assert_bitwise(np.concatenate([first[0], second[0]]), whole[0], "lon, two shards")
+    assert_bitwise(np.concatenate([first[1], second[1]]), whole[1], "lat, two shards")
+    before = numba.get_num_threads()
+    try:
+        for threads in (1, min(8, numba.config.NUMBA_NUM_THREADS)):
+            numba.set_num_threads(threads)
+            got = G.geographic_positions(lon, lat, R)
+            assert_bitwise(got[0], whole[0], f"lon, {threads} threads")
+            assert_bitwise(got[1], whole[1], f"lat, {threads} threads")
+    finally:
+        numba.set_num_threads(before)
+    _close_to(_py(G._unrotate_kernel)(lon, lat, R), whole)       # the Python path
+
+
+def test_geographic_positions_at_a_pole_and_non_finite():
+    for angles, lo, la, pole in _CLIP_POINTS:
+        R = euler_matrix(*angles)
+        for fn in (G.geographic_positions, _py(G._unrotate_kernel)):
+            with np.errstate(invalid="ignore"):
+                lon, lat = fn(_arr(lo), _arr(la), R)
+            assert np.isfinite(lon[0]) and abs(lat[0] - pole) <= 1e-5, (angles, lon[0], lat[0])
+    R = euler_matrix(*FESOM2_ANGLES)
+    lon, lat = _arr(np.nan, 10.0, 20.0, np.inf), _arr(10.0, np.nan, 30.0, 5.0)
+    with np.errstate(invalid="ignore"):
+        got = G.geographic_positions(lon, lat, R)
+        want = unrotate_lonlat(lon, lat, R)
+    for a, b in zip(got, want):
+        assert np.isnan(a).tolist() == np.isnan(b).tolist() == [True, True, False, True]
+    empty = G.geographic_positions(np.empty(0), np.empty(0), R)
+    assert empty[0].shape == empty[1].shape == (0,) and empty[0].dtype == np.float64
+
+
+def test_geographic_positions_kernel_is_declared_parallel():
+    """The declaration, not a timing: the particle loop is a ``prange`` of a
+    ``parallel=True`` kernel (skipped where the kernel runs as Python)."""
+    k = G._unrotate_kernel
+    if not hasattr(k, "py_func"):
+        pytest.skip("the kernel runs as Python here")
+    assert k.targetoptions.get("parallel") is True
+    assert "in prange(" in inspect.getsource(k.py_func)

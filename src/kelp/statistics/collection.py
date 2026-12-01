@@ -34,7 +34,8 @@ from .base import (ITEM_TYPES, Accumulator, DenseArray, ResolvedInputs, RunConte
 from .clock import AgeBins, StatsClock
 from .config import (StatisticsConfig, TrajectorySelection, format_bytes, memory_estimate,
                      resolve_destination)
-from .grids import DepthBins, build_grid, input_sha256, label_layer, load_labels
+from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
+                    load_labels)
 from .lines import build_line_set, load_lines
 from .store import EVENT_FLUSH_ROWS, STORE_FORMAT, EventStream, StatisticsStore
 
@@ -126,8 +127,9 @@ def _release_positions(state, mesh, numerics) -> Tuple[np.ndarray, np.ndarray, n
 
     The state's ``release_lon/lat/z`` when set; else its positions after the
     run's own initial periodic fold (``tracking._apply_periodic_wrap`` with
-    ``include_dormant=True``).  Rotated meshes: un-rotated with
-    ``core.rotation.unrotate_lonlat``.
+    ``include_dormant=True``).  Rotated meshes: converted to geographic
+    positions with :func:`~kelp.statistics.grids.geographic_positions`
+    (particle by particle, so a shard sees the positions of the whole run).
     """
     if state.release_lon is not None:
         lon, lat = state.release_lon, state.release_lat
@@ -140,8 +142,8 @@ def _release_positions(state, mesh, numerics) -> Tuple[np.ndarray, np.ndarray, n
         lon, lat, z = folded.lon, folded.lat, folded.z
     angles = getattr(mesh, "rotation_angles", None)
     if angles is not None:
-        from ..core.rotation import euler_matrix, unrotate_lonlat
-        lon, lat = unrotate_lonlat(lon, lat, euler_matrix(*angles))
+        from ..core.rotation import euler_matrix
+        lon, lat = geographic_positions(lon, lat, euler_matrix(*angles))
     return np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64), \
         np.asarray(z, dtype=np.float64)
 
@@ -866,14 +868,15 @@ class StatisticsSet:
         ``prev_state`` is the state before the step (after its release
         activation), ``state`` the state after the step, the periodic fold
         and the beaching hook.  Rotated meshes: both positions are converted
-        to geographic with ``core.rotation.unrotate_lonlat``.  Nothing is
-        written into either state.  With a store, the event rows of the
-        step are taken from the items and appended to their streams.
+        to geographic with :func:`~kelp.statistics.grids.geographic_positions`
+        (all threads; equal to the trajectory file's positions to rounding,
+        not bit for bit).  Nothing is written into either state.  With a
+        store, the event rows of the step are taken from the items and
+        appended to their streams.
         """
         if self._R is not None:
-            from ..core.rotation import unrotate_lonlat
-            lon0, lat0 = unrotate_lonlat(prev_state.lon, prev_state.lat, self._R)
-            lon1, lat1 = unrotate_lonlat(state.lon, state.lat, self._R)
+            lon0, lat0 = geographic_positions(prev_state.lon, prev_state.lat, self._R)
+            lon1, lat1 = geographic_positions(state.lon, state.lat, self._R)
         else:
             lon0, lat0, lon1, lat1 = prev_state.lon, prev_state.lat, state.lon, state.lat
         view = StepView(g, self.ctx, prev_state, state, lon0, lat0, lon1, lat1)

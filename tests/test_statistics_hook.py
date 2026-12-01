@@ -258,6 +258,8 @@ def test_hook_runs_every_step(tmp_path):
 
 
 def test_geographic_view_under_rotation(tmp_path):
+    from kelp.core.rotation import euler_matrix
+    from kelp.statistics.grids import geographic_positions
     from kelp.tracking import _geo_view_for_record
     case = synth.case_2d(n_time=8)
     m = case.mesh
@@ -272,10 +274,15 @@ def test_geographic_view_under_rotation(tmp_path):
     rec = synth.run(case, init, numerics, n_steps=6, stats=stats)["record"].to_arrays()
     calls = stats.item("probe").calls
     assert len(calls) == 6
+    R = euler_matrix(*m.rotation_angles)
     for g, c in enumerate(calls):
-        assert_bitwise(c["lon1"], rec["lon"][g], f"lon1 of step {g}")
-        assert_bitwise(c["lat1"], rec["lat"][g], f"lat1 of step {g}")
-    # a direct update: the view is the record view, the state is not touched
+        # the record holds the writer's conversion: equal to rounding, not in bits
+        np.testing.assert_allclose(c["lon1"], rec["lon"][g], rtol=0.0, atol=1e-9,
+                                   err_msg=f"lon1 of step {g}")
+        np.testing.assert_allclose(c["lat1"], rec["lat"][g], rtol=0.0, atol=1e-9,
+                                   err_msg=f"lat1 of step {g}")
+    # a direct update: the view is the per-particle conversion of the two
+    # states, the states are not touched
     prev = _state([4.0, 5.0, 6.0], [4.5, 5.0, 5.5])
     nxt = prev.replace(lon=prev.lon + 0.01, lat=prev.lat - 0.02)
     keep = {k: np.array(getattr(s, k), copy=True)
@@ -283,16 +290,46 @@ def test_geographic_view_under_rotation(tmp_path):
     keep.update({"nlon": nxt.lon.copy(), "nlat": nxt.lat.copy()})
     stats.update(prev, nxt, 6)
     last = stats.item("probe").calls[-1]
-    geo = _geo_view_for_record(nxt, case.mesh)
-    assert_bitwise(last["lon1"], geo.lon, "lon1")
-    assert_bitwise(last["lat1"], geo.lat, "lat1")
-    geo0 = _geo_view_for_record(prev, case.mesh)
-    assert_bitwise(last["lon0"], geo0.lon, "lon0")
+    for tag, st in (("0", prev), ("1", nxt)):
+        lon_k, lat_k = geographic_positions(st.lon, st.lat, R)
+        assert_bitwise(last["lon" + tag], lon_k, "lon" + tag)
+        assert_bitwise(last["lat" + tag], lat_k, "lat" + tag)
+        geo = _geo_view_for_record(st, case.mesh)
+        np.testing.assert_allclose(last["lon" + tag], geo.lon, rtol=0.0, atol=1e-9)
+        np.testing.assert_allclose(last["lat" + tag], geo.lat, rtol=0.0, atol=1e-9)
     assert_bitwise(prev.lon, keep["lon"], "prev.lon")
     assert_bitwise(prev.lat, keep["lat"], "prev.lat")
     assert_bitwise(nxt.lon, keep["nlon"], "state.lon")
     assert_bitwise(nxt.lat, keep["nlat"], "state.lat")
     assert not np.array_equal(last["lon1"], nxt.lon)       # geographic, not the frame
+
+
+def test_rotated_release_positions_do_not_depend_on_the_batch():
+    """A shard of one particle sees the release position the whole run sees
+    (the cohort key ``release_label`` is read at it)."""
+    from types import SimpleNamespace
+
+    from kelp.core.rotation import FESOM2_ANGLES, euler_matrix
+    from kelp.statistics.collection import _release_positions
+    from kelp.statistics.grids import geographic_positions
+    lon, lat = np.meshgrid(np.linspace(-179.0, 179.0, 64), np.linspace(-89.0, 89.0, 64))
+    lon, lat = lon.ravel().copy(), lat.ravel().copy()
+    mesh = SimpleNamespace(rotation_angles=FESOM2_ANGLES)
+
+    def released(a, b):
+        return _state(a, b, release_lon=a.copy(), release_lat=b.copy())
+
+    whole = _release_positions(released(lon, lat), mesh, None)
+    want = geographic_positions(lon, lat, euler_matrix(*FESOM2_ANGLES))
+    assert_bitwise(whole[0], want[0], "release lon")
+    assert_bitwise(whole[1], want[1], "release lat")
+    for i in range(0, lon.size, 37):
+        alone = _release_positions(released(lon[i:i + 1], lat[i:i + 1]), mesh, None)
+        assert_bitwise(alone[0], whole[0][i:i + 1], f"release lon of particle {i} alone")
+        assert_bitwise(alone[1], whole[1][i:i + 1], f"release lat of particle {i} alone")
+    rest = _release_positions(released(lon[1:], lat[1:]), mesh, None)
+    assert_bitwise(rest[0], whole[0][1:], "release lon of the shard [1:]")
+    assert_bitwise(rest[1], whole[1][1:], "release lat of the shard [1:]")
 
 
 # ---------------------------------------------------------------------------

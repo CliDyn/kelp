@@ -30,6 +30,16 @@ shape that contains the centre wins).  A polygon is planar in its raw
 longitudes, the centre tested at ``lon`` and ``lon +- 360``; an edge longer
 than 180 degrees of longitude (other than exactly 360) is refused.
 
+**Rotated frames.**  :func:`geographic_positions` turns rotated-frame positions
+into geographic ones for the statistics, particle by particle on all threads:
+the arithmetic of ``core.rotation.unrotate_lonlat`` with the matrix product
+written out as plain sums.  A particle's result does not depend on the other
+particles of the call or on the thread count.  It equals ``unrotate_lonlat``
+to rounding, not bit for bit (NumPy's matrix product and a merged sin/cos
+call round differently): below 1e-11 degrees further than 10 km from a
+geographic pole, growing towards the pole as the latitude from ``arcsin``
+does in both.
+
 **Input hashes** identify every input file in the output.
 """
 from __future__ import annotations
@@ -58,9 +68,9 @@ except ImportError:  # pragma: no cover
     prange = range
 
 __all__ = [
-    "wrap180", "ang2pix_nest", "pix2ang_nest", "LonLatGrid", "HealpixGrid", "build_grid",
-    "DepthBins", "Labels", "labels_shape", "load_labels", "label_layer", "boxes_label",
-    "input_sha256",
+    "wrap180", "geographic_positions", "ang2pix_nest", "pix2ang_nest", "LonLatGrid",
+    "HealpixGrid", "build_grid", "DepthBins", "Labels", "labels_shape", "load_labels",
+    "label_layer", "boxes_label", "input_sha256",
 ]
 
 #: Relative tolerance of every regularity and coordinate comparison.
@@ -106,6 +116,73 @@ def wrap180(x: Union[float, np.ndarray]) -> Union[float, np.ndarray]:
     """
     r = np.fmod(x, 360.0)
     return r - 360.0 * (r > 180.0) + 360.0 * (r <= -180.0)
+
+
+# ---------------------------------------------------------------------------
+# Rotated frame -> geographic positions
+# ---------------------------------------------------------------------------
+
+@njit(parallel=True, cache=True)
+def _unrotate_kernel(lon: np.ndarray, lat: np.ndarray,
+                     R: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """``core.rotation.unrotate_lonlat`` for float64 arrays, one particle at a time.
+
+    The same operations in the same order; the product ``xyz @ R`` as the
+    plain sums ``x * R[0, j] + y * R[1, j] + z * R[2, j]``.
+    """
+    n = lon.shape[0]
+    out_lon = np.empty(n, dtype=np.float64)
+    out_lat = np.empty(n, dtype=np.float64)
+    r00, r01, r02 = R[0, 0], R[0, 1], R[0, 2]
+    r10, r11, r12 = R[1, 0], R[1, 1], R[1, 2]
+    r20, r21, r22 = R[2, 0], R[2, 1], R[2, 2]
+    for i in prange(n):
+        lo = np.deg2rad(lon[i])
+        la = np.deg2rad(lat[i])
+        cl = np.cos(la)
+        x = cl * np.cos(lo)
+        y = cl * np.sin(lo)
+        z = np.sin(la)
+        gx = x * r00 + y * r10 + z * r20
+        gy = x * r01 + y * r11 + z * r21
+        gz = x * r02 + y * r12 + z * r22
+        if gz > 1.0:                          # the clip of unrotate_lonlat
+            gz = 1.0
+        elif gz < -1.0:
+            gz = -1.0
+        lo_g = np.rad2deg(np.arctan2(gy, gx))
+        out_lat[i] = np.rad2deg(np.arcsin(gz))
+        out_lon[i] = ((lo_g + 180.0) % 360.0) - 180.0        # wrap to [-180, 180)
+    return out_lon, out_lat
+
+
+def geographic_positions(lon: np.ndarray, lat: np.ndarray,
+                         R: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Rotated-frame positions -> geographic positions, for the statistics.
+
+    Parameters
+    ----------
+    lon, lat : array_like, shape (P,)
+        Rotated-frame longitude and latitude in degrees.
+    R : np.ndarray
+        Shape (3, 3) Euler rotation matrix (``core.rotation.euler_matrix``).
+
+    Returns
+    -------
+    lon_geo, lat_geo : ndarray of float64, shape (P,)
+        New arrays; the longitude wrapped to ``[-180, 180)``.
+
+    Notes
+    -----
+    Each particle is converted on its own (all threads), so its result does
+    not depend on the other particles of the call or on the thread count.
+    Equal to ``core.rotation.unrotate_lonlat`` to rounding, not bit for bit
+    (see the module docstring).  The trajectory writer keeps
+    ``unrotate_lonlat``.
+    """
+    return _unrotate_kernel(np.ascontiguousarray(lon, dtype=np.float64),
+                            np.ascontiguousarray(lat, dtype=np.float64),
+                            np.ascontiguousarray(R, dtype=np.float64))
 
 
 # ---------------------------------------------------------------------------
