@@ -1,0 +1,938 @@
+"""Exact merges of statistics stores.
+
+Three kinds; each checks its inputs before anything is written and refuses
+with a message that names the input and the field:
+
+- ``shards``: the stores of the particle shards of one run.  Equal
+  configuration (every section of the compatibility record), ``job``,
+  ``realization``, clock and covered steps; disjoint particle ranges whose
+  union is the expected full range (the stores' ``expected_particles``, a
+  particle count, or the shard manifest ``shards_meta.npz``).
+- ``legs``: consecutive legs of one particle set, ordered by their first
+  step.  Every input but the last is read through its complete generation
+  that ends at the step before the next input's first step (a killed store
+  and the store resumed from it are legs); a later original store must have
+  been resumed from exactly that generation.
+- ``jobs``: independent runs of one experiment (equal configuration except
+  their time window and job key) on a common step grid: whole-second
+  ``t_g0`` and ``dt``, every job a whole number of steps after the first job
+  in run order (the reference).  Every step ``g`` of a job becomes ``g +
+  rebase`` on the reference's grid; rows and tables carry the job key, and
+  each table row the last covered step of its own job.
+
+Before any arithmetic the merged result must fit the headroom scope, per
+axis: the merged particles and the covered step span on the common grid
+must not exceed the smallest ``headroom_scope`` of the inputs.
+
+The output is a store of the same format with one generation, so the kinds
+compose: ``legs`` (per shard and per job), then ``shards`` (per job), then
+``jobs``.  Dense arrays are added on the union of their coordinate values
+(cohorts by their cohort-table row, windows by key); event rows are written
+in canonical order; the end-of-store tables follow each item's
+``table_rule``.  A merged store's record keeps a list of coverages per item
+(one per leg, or per job with its ``rebase``).  Its root attributes add
+``merged_kind``, ``merged_from``, ``particle_ranges``,
+``n_particles_total``, ``legs``, ``covered_span`` and ``jobs``; in a jobs
+merge the ``covered_steps`` of each ``jobs`` entry are on that job's own
+step grid, and the store has no single ``job``, ``particle_offset`` or
+``particle_range``.
+
+The command line is ``utils/concat_statistics.py``.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from . import items as _items  # noqa: F401  (registers the item types)
+from . import store as _store
+from .base import ITEM_TYPES, DenseArray, StateArray, Statistic
+from .clock import StatsClock
+
+__all__ = ["KINDS", "JOB_TIME_KEYS", "concat_statistics"]
+
+#: The merge kinds.
+KINDS = ("shards", "legs", "jobs")
+#: The ``time`` keys of the ``run`` section that may differ between jobs.
+JOB_TIME_KEYS = ("start_time_idx", "start_date", "n_steps", "end_time_idx", "duration_days",
+                 "n_pulses", "pulse_interval")
+#: The sections of the compatibility record.
+_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance")
+#: The clock attributes of a store.
+_CLOCK_KEYS = ("t_g0_hex", "dt", "direction", "time_units", "time_calendar")
+#: The key columns of a cohort table, in their order.
+_COHORT_KEYS = ("release_step", "release_bin", "release_depth", "release_label")
+#: Root attributes a merge writes itself (an input's own are not carried over).
+_MERGE_ATTRS = ("merged_kind", "merged_from", "particle_ranges", "n_particles_total", "legs",
+                "covered_span", "jobs")
+#: What the inputs of each kind are, for messages.
+_WHAT = {"shards": "the shards of one run", "legs": "the legs of one particle set",
+         "jobs": "the jobs of one experiment"}
+_MISSING = object()
+
+
+# ---------------------------------------------------------------------------
+# Inputs
+# ---------------------------------------------------------------------------
+
+class _Input:
+    """One input store: its root attributes, its complete generations and
+    the generation the merge reads (:meth:`use`)."""
+
+    def __init__(self, path: str, kind: str) -> None:
+        import zarr
+
+        self.path = str(path)
+        self.kind = kind
+        if not os.path.isdir(self.path):
+            raise _refusal(kind, f"the input {self.path} is not a statistics store (no such "
+                                 "directory)")
+        try:
+            attrs = dict(zarr.open_group(self.path, mode="r").attrs)
+        except Exception as exc:  # not a Zarr group
+            raise _refusal(kind, f"the input {self.path} is not a statistics store "
+                                 f"({type(exc).__name__}: {exc})") from None
+        fmt = attrs.get("kelp_statistics_format")
+        if fmt is None:
+            raise _refusal(kind, f"the input {self.path} is not a statistics store (no "
+                                 "kelp_statistics_format attribute)")
+        if fmt != _store.STORE_FORMAT:
+            raise _refusal(kind, f"the input {self.path} has kelp_statistics_format {fmt!r}; "
+                                 f"this version reads {_store.STORE_FORMAT}")
+        if attrs.get("merged_kind") == "jobs":
+            raise _refusal(kind, f"the input {self.path} is a jobs-merged store; a jobs merge "
+                                 "is the last step (legs, then shards, then jobs); valid: merge "
+                                 "the stores it was made from")
+        self.attrs = attrs
+        self.gens = _store.complete_generations(self.path)
+        if not self.gens:
+            raise _refusal(kind, f"the input {self.path} has no complete generation")
+        self.gen: Optional[int] = None
+        self.record: Optional[dict] = None
+
+    def use(self, n: int) -> None:
+        self.gen = int(n)
+        self.record = _store.read_record(self.path, self.gen)
+
+    def end_of(self, n: int) -> int:
+        return int(_store.read_record(self.path, n)["covered_steps"][1])
+
+    @property
+    def uuid(self) -> Optional[str]:
+        return self.attrs.get("store_uuid")
+
+    @property
+    def covered(self) -> Tuple[int, int]:
+        g0, g1 = self.record["covered_steps"]
+        return int(g0), int(g1)
+
+    @property
+    def first_step(self) -> int:
+        return int(self.attrs["leg_first_step"])
+
+    @property
+    def particle_range(self) -> Tuple[int, int]:
+        a, b = self.attrs["particle_range"]
+        return int(a), int(b)
+
+    @property
+    def n_particles(self) -> int:
+        return int(self.attrs["n_particles"])
+
+    @property
+    def job(self) -> int:
+        return int(self.attrs["job"])
+
+    @property
+    def original(self) -> bool:
+        """A store written by a run (not by a merge)."""
+        return self.attrs.get("merged_kind") is None
+
+
+class _Part:
+    """An input in the output order, with its ``rebase`` (jobs) and job key."""
+
+    def __init__(self, inp: _Input, rebase: int = 0, job: Optional[int] = None) -> None:
+        self.inp = inp
+        self.rebase = int(rebase)
+        self.job = job
+
+
+class _Plan:
+    def __init__(self, kind: str, parts: List[_Part], ref: _Part,
+                 expected: Optional[List[int]] = None) -> None:
+        self.kind = kind
+        self.parts = parts
+        self.ref = ref
+        self.expected = expected
+        firsts = [p.inp.covered[0] + p.rebase for p in parts]
+        lasts = [p.inp.covered[1] + p.rebase for p in parts]
+        self.span = (min(firsts), max(lasts))
+
+
+def _refusal(kind: str, text: str) -> ValueError:
+    return ValueError(f"statistics merge (--kind {kind}): {text}")
+
+
+def _canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _short(value: Any) -> str:
+    text = "(missing)" if value is _MISSING else repr(value)
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
+def _difference(a: Any, b: Any, path: str) -> Tuple[str, Any, Any]:
+    """The dotted path of the first difference of two JSON values (keys in
+    sorted order, list entries by index when both lists have one length)."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            sub = f"{path}.{k}"
+            if k not in a or k not in b:
+                return sub, a.get(k, _MISSING), b.get(k, _MISSING)
+            if _canonical_json(a[k]) != _canonical_json(b[k]):
+                return _difference(a[k], b[k], sub)
+    if isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        for i, (x, y) in enumerate(zip(a, b)):
+            if _canonical_json(x) != _canonical_json(y):
+                return _difference(x, y, f"{path}[{i}]")
+    return path, a, b
+
+
+def _compat(inp: _Input, kind: str) -> Dict[str, Any]:
+    """The compatibility record of an input as JSON values per section; a
+    jobs merge leaves out the ``run.time`` keys of its time window."""
+    compat = inp.attrs.get("compat")
+    if not isinstance(compat, dict):
+        raise _refusal(kind, f"the input {inp.path} has no compatibility record (root "
+                             "attribute compat)")
+    out = {}
+    for sec in _COMPAT_SECTIONS:
+        entry = compat.get(sec)
+        text = entry.get("text") if isinstance(entry, dict) else None
+        value = None if text is None else json.loads(text)
+        if kind == "jobs" and sec == "run" and isinstance(value, dict) \
+                and isinstance(value.get("time"), dict):
+            value = dict(value, time={k: v for k, v in value["time"].items()
+                                      if k not in JOB_TIME_KEYS})
+        out[sec] = value
+    return out
+
+
+def _check_equal(ins: Sequence[_Input], ref: _Input, kind: str, keys: Sequence[str]) -> None:
+    """Every section of the compatibility record and the root attributes
+    ``keys`` equal in all inputs."""
+    mine = _compat(ref, kind)
+    for inp in ins:
+        if inp is ref:
+            continue
+        theirs = _compat(inp, kind)
+        for sec in _COMPAT_SECTIONS:
+            if _canonical_json(theirs[sec]) != _canonical_json(mine[sec]):
+                path, va, vb = _difference(theirs[sec], mine[sec], sec)
+                raise _refusal(kind, f"{inp.path} and {ref.path} differ in {path} "
+                                     f"({_short(va)} and {_short(vb)}); {_WHAT[kind]} must "
+                                     "agree on it")
+        for key in keys:
+            va, vb = inp.attrs.get(key, _MISSING), ref.attrs.get(key, _MISSING)
+            if (va is _MISSING) != (vb is _MISSING) or (
+                    va is not _MISSING and _canonical_json(va) != _canonical_json(vb)):
+                raise _refusal(kind, f"{inp.path} and {ref.path} differ in {key} "
+                                     f"({_short(va)} and {_short(vb)}); {_WHAT[kind]} must "
+                                     "agree on it")
+
+
+def _range_text(a: int, b: int) -> str:
+    return f"[{int(a)}, {int(b)})"
+
+
+# ---------------------------------------------------------------------------
+# The plans: every check, before anything is written
+# ---------------------------------------------------------------------------
+
+def _plan_shards(ins: List[_Input], expected_particles: Optional[int],
+                 manifest: Optional[str]) -> _Plan:
+    kind = "shards"
+    for inp in ins:
+        inp.use(inp.gens[-1])
+    order = sorted(ins, key=lambda i: i.particle_range)
+    ref = order[0]
+    _check_equal(order, ref, kind, ("job", "realization") + _CLOCK_KEYS)
+    for inp in order[1:]:
+        if inp.covered != ref.covered:
+            raise _refusal(kind, f"{inp.path} covers the steps {list(inp.covered)}, {ref.path} "
+                                 f"the steps {list(ref.covered)}; the shards of a merge must "
+                                 "cover the same steps.  A killed store and the store resumed "
+                                 "from it are legs of one shard: merge the legs of each shard "
+                                 "first (--kind legs), then the shards")
+    for a, b in zip(order, order[1:]):
+        if b.particle_range[0] < a.particle_range[1]:
+            raise _refusal(kind, f"the particle ranges {_range_text(*a.particle_range)} of "
+                                 f"{a.path} and {_range_text(*b.particle_range)} of {b.path} "
+                                 "overlap; valid: shards of disjoint particle ranges")
+    sources: List[Tuple[str, Tuple[int, int]]] = []
+    for inp in order:
+        e = inp.attrs.get("expected_particles")
+        if e is not None:
+            sources.append((f"expected_particles of {inp.path}", (int(e[0]), int(e[1]))))
+    if expected_particles is not None:
+        first = order[0].particle_range[0]
+        sources.append(("--expected-particles", (first, first + int(expected_particles))))
+    if manifest is not None:
+        with np.load(str(manifest)) as m:
+            first, n_total = int(m["first_offset"]), int(m["n_total"])
+        sources.append((f"--manifest {manifest}", (first, first + n_total)))
+    if not sources:
+        raise _refusal(kind, "no expected particle range: the stores carry none; valid: "
+                             "--expected-particles N (expected_particles=N) or --manifest "
+                             "shards_meta.npz")
+    if len({r for _, r in sources}) > 1:
+        listed = "; ".join(f"{name}: {_range_text(*r)}" for name, r in sources)
+        raise _refusal(kind, f"the expected particle ranges disagree ({listed}); valid: the "
+                             "count and manifest of this run")
+    lo, hi = sources[0][1]
+    missing, cur = [], lo
+    for inp in order:
+        a, b = inp.particle_range
+        if a < lo or b > hi:
+            raise _refusal(kind, f"the particles {_range_text(a, b)} of {inp.path} lie outside "
+                                 f"the expected particles {_range_text(lo, hi)}")
+        if a > cur:
+            missing.append((cur, a))
+        cur = max(cur, b)
+    if cur < hi:
+        missing.append((cur, hi))
+    if missing:
+        raise _refusal(kind, f"the shards do not cover the expected particles "
+                             f"{_range_text(lo, hi)}: missing "
+                             f"{', '.join(_range_text(a, b) for a, b in missing)}; valid: "
+                             "every shard of the run")
+    parts = [_Part(inp) for inp in order]
+    return _Plan(kind, parts, parts[0], expected=[lo, hi])
+
+
+def _refuse_same_start(order: List[_Input], step: int) -> None:
+    kind = "legs"
+    group = [i for i in order if i.first_step == step]
+    named = {(i.attrs.get("resumed_from") or {}).get("store_uuid")
+             for i in order if i.first_step > step and i.original}
+    keep = [i for i in group if i.uuid in named]
+    drop = [i for i in group if i.uuid not in named]
+    advice = (f"drop {', '.join(i.path for i in drop)}" if len(keep) == 1
+              else "drop all but one of them")
+    raise _refusal(kind, f"the inputs {', '.join(i.path for i in group)} all start at step "
+                         f"{step}, so all but one of them are superseded (a leg run again "
+                         f"from the same restart); {advice}")
+
+
+def _plan_legs(ins: List[_Input]) -> _Plan:
+    kind = "legs"
+    _check_equal(ins, ins[0], kind, ("job", "realization", "particle_range") + _CLOCK_KEYS)
+    order = sorted(ins, key=lambda i: i.first_step)
+    for a, b in zip(order, order[1:]):
+        if a.first_step == b.first_step:
+            _refuse_same_start(order, a.first_step)
+    for a, b in zip(order, order[1:]):
+        need = b.first_step - 1
+        ends = {n: a.end_of(n) for n in a.gens}
+        hit = [n for n, e in ends.items() if e == need]
+        if hit:
+            a.use(max(hit))
+            continue
+        listed = sorted(set(ends.values()))
+        if max(listed) < need:
+            raise _refusal(kind, f"{a.path} covers the steps through {max(listed)} and "
+                                 f"{b.path} starts at step {b.first_step}: the steps "
+                                 f"{max(listed) + 1} to {need} are in no input (a gap); valid: "
+                                 "every leg of the chain")
+        if min(listed) > need:
+            raise _refusal(kind, f"every complete generation of {a.path} ends after step "
+                                 f"{need} (they end at {listed}), and {b.path} starts at step "
+                                 f"{b.first_step}: the legs overlap; valid: the legs of one "
+                                 "chain, each resumed from the one before")
+        raise _refusal(kind, f"no complete generation of {a.path} ends at step {need}, the "
+                             f"step before {b.path} starts (they end at {listed}); valid: the "
+                             "legs of one chain, each resumed from the one before")
+    order[-1].use(order[-1].gens[-1])
+    for a, b in zip(order, order[1:]):
+        if not (a.original and b.original):
+            continue
+        rf = b.attrs.get("resumed_from")
+        rf = rf if isinstance(rf, dict) else {}
+        if rf.get("store_uuid") != a.uuid or rf.get("generation") != a.gen:
+            raise _refusal(kind, f"{b.path} was resumed from store {rf.get('store_uuid')} "
+                                 f"generation {rf.get('generation')}, not from {a.path} "
+                                 f"(store_uuid {a.uuid}, generation {a.gen}, which ends at step "
+                                 f"{a.covered[1]}); valid: the legs of one chain")
+    parts = [_Part(inp) for inp in order]
+    return _Plan(kind, parts, parts[0])
+
+
+def _coverages(record: dict, item: str) -> List[dict]:
+    cov = record["coverage"][item]
+    return [dict(c) for c in (cov if isinstance(cov, list) else [cov])]
+
+
+def _item_attrs(inp: _Input) -> Dict[str, dict]:
+    import zarr
+
+    grp = zarr.open_group(inp.path, mode="r")[_store._gen_name(inp.gen)]
+    if "dense" not in grp:
+        return {}
+    return {item: dict(g.attrs) for item, g in grp["dense"].groups()}
+
+
+def _plan_jobs(ins: List[_Input]) -> _Plan:
+    kind = "jobs"
+    for inp in ins:
+        inp.use(inp.gens[-1])
+    _check_equal(ins, ins[0], kind,
+                 ("realization", "dt", "direction", "time_units", "time_calendar"))
+    seen: Dict[int, _Input] = {}
+    for inp in ins:
+        if inp.job in seen:
+            raise _refusal(kind, f"{seen[inp.job].path} and {inp.path} have the same job key "
+                                 f"{inp.job}; the jobs of a merge need distinct statistics.job "
+                                 "keys (the stores of one job are merged first: --kind legs, "
+                                 "then --kind shards)")
+        seen[inp.job] = inp
+    for inp in ins:
+        if not inp.attrs.get("time_units") or not inp.attrs.get("time_calendar"):
+            raise _refusal(kind, f"{inp.path} has no calendar time axis; a jobs merge places "
+                                 "the jobs on one time axis and needs a calendar epoch "
+                                 "('seconds since' units and a calendar) in every job")
+    clocks = {id(inp): StatsClock.from_attrs(inp.attrs) for inp in ins}
+    for inp in ins:
+        c = clocks[id(inp)]
+        if not c.integer_valued:
+            raise _refusal(kind, f"{inp.path}: t_g0 = {c.t_g0!r} s and dt = {c.dt!r} s must "
+                                 "both be whole seconds; a jobs merge computes the common step "
+                                 "grid exactly in integers")
+    direction = clocks[id(ins[0])].direction
+    ref = min(ins, key=lambda i: (direction * int(clocks[id(i)].t_g0), i.job))
+    t_ref = int(clocks[id(ref)].t_g0)
+    step = int(clocks[id(ref)].dt) * direction
+    rebase: Dict[int, int] = {}
+    for inp in ins:
+        delta = int(clocks[id(inp)].t_g0) - t_ref
+        q, r = divmod(delta, step)
+        if r != 0 or q < 0:
+            raise _refusal(kind, f"{inp.path}: t_g0 = {clocks[id(inp)].t_g0!r} s lies {delta} s "
+                                 f"from the reference job's t_g0 = {float(t_ref)!r} s "
+                                 f"({ref.path}), which is not a whole, non-negative number of "
+                                 f"steps of dt = {clocks[id(ref)].dt!r} s in the run direction; "
+                                 "valid: jobs on one step grid")
+        rebase[id(inp)] = q
+    order = sorted(ins, key=lambda i: i.job)
+    in_run_order = sorted(ins, key=lambda i: (rebase[id(i)], i.job))
+    for item in ref.record["coverage"]:
+        ref_cov = _coverages(ref.record, item)[0]
+        n = int(ref_cov.get("every_steps", 1))
+        if n > 1:
+            for inp in in_run_order:
+                pj = int(_coverages(inp.record, item)[0]["phase"])
+                want = (int(ref_cov["phase"]) + direction * rebase[id(inp)]) % n
+                if pj != want:
+                    raise _refusal(kind, f"item {item!r}: {inp.path} samples every {n} steps "
+                                         f"with phase {pj}; the reference job's phase "
+                                         f"{int(ref_cov['phase'])} moved by its rebase "
+                                         f"{rebase[id(inp)]} gives {want}: the sampling grids "
+                                         "differ; valid: one every_steps_origin")
+        cuts = []
+        for inp in in_run_order:
+            lc = _coverages(inp.record, item)[0].get("last_counted_g")
+            cuts.append(None if lc is None else int(lc) + rebase[id(inp)])
+        if any(c is not None for c in cuts) and len(set(cuts)) > 1:
+            listed = ", ".join(f"job {inp.job} ({inp.path}): {c}"
+                               for inp, c in zip(in_run_order, cuts))
+            raise _refusal(kind, f"item {item!r}: the follow-up cutoffs on the common step grid "
+                                 f"(last_counted_g + rebase) differ: {listed}; jobs with "
+                                 "different planned ends would count steps the combined run "
+                                 "excludes; valid: jobs whose planned ends coincide on the "
+                                 "common grid")
+    attrs_ref = _item_attrs(ref)
+    for inp in in_run_order:
+        attrs = _item_attrs(inp)
+        for item, a in attrs_ref.items():
+            wd, wdj = a.get("window_definition"), attrs.get(item, {}).get("window_definition")
+            if not wd or wd.get("kind") != "fixed":
+                continue
+            if wdj is None or float(wdj["origin"]).hex() != float(wd["origin"]).hex():
+                raise _refusal(kind, f"item {item!r}: the fixed windows {wd['name']!r} of "
+                                     f"{inp.path} start from origin "
+                                     f"{None if wdj is None else wdj['origin']!r} s, those of "
+                                     f"the reference job from {wd['origin']!r} s; jobs need "
+                                     f"equal window origins (statistics.windows.{wd['name']}."
+                                     "origin)")
+    cohorts = (_compat(ref, kind)["statistics"] or {}).get("cohorts") or {}
+    rt = cohorts.get("release_time")
+    if "release_time" in (cohorts.get("by") or []) and isinstance(rt, dict) \
+            and rt.get("bins_days") is not None and rt.get("origin") is None:
+        for inp in ins:
+            if int(clocks[id(inp)].t_g0) != t_ref:
+                raise _refusal(kind, f"{inp.path}: statistics.cohorts.release_time has bins "
+                                     "without an origin, which start at each job's own t_g0; "
+                                     "jobs with different t_g0 need equal bin origins; valid: "
+                                     "statistics.cohorts.release_time.origin")
+    parts = [_Part(inp, rebase[id(inp)], inp.job) for inp in order]
+    return _Plan(kind, parts, next(p for p in parts if p.inp is ref))
+
+
+def _check_headroom(plan: _Plan) -> None:
+    kind = plan.kind
+    scope_p = min(int(p.inp.attrs["headroom_scope"][0]) for p in plan.parts)
+    scope_s = min(int(p.inp.attrs["headroom_scope"][1]) for p in plan.parts)
+    if kind == "legs":
+        particles = plan.ref.inp.n_particles
+    else:
+        particles = sum(p.inp.n_particles for p in plan.parts)
+    steps = plan.span[1] - plan.span[0] + 1
+    advice = ("valid: declare the merged scope, statistics.headroom: {particles: P, steps: S}, "
+              "in every run of the merge")
+    if particles > scope_p:
+        raise _refusal(kind, f"headroom: particles: the merged store holds {particles} "
+                             f"particles, more than the {scope_p} particles of the headroom "
+                             f"scope (the smallest of the inputs); {advice}")
+    if steps > scope_s:
+        raise _refusal(kind, f"headroom: steps: the merged store covers {steps} steps on the "
+                             f"common grid, more than the {scope_s} steps of the headroom scope "
+                             f"(the smallest of the inputs); {advice}")
+
+
+# ---------------------------------------------------------------------------
+# The arithmetic
+# ---------------------------------------------------------------------------
+
+def _generation_meta(inp: _Input) -> Dict[str, Any]:
+    """The coordinates, dense dims and shapes, item attributes and cohort
+    table of the generation an input is read through (no dense data)."""
+    import zarr
+
+    grp = zarr.open_group(inp.path, mode="r")[_store._gen_name(inp.gen)]
+    out: Dict[str, Any] = {"items": {}, "cohort": {}}
+    if "dense" in grp:
+        for item, g in grp["dense"].groups():
+            coords, arrays = {}, {}
+            for name, arr in g.arrays():
+                dims = _store._dim_names(arr)
+                if arr.attrs.get("kelp_role") == "coordinate":
+                    coords[name] = (_store._read_array(arr), dims)
+                else:
+                    arrays[name] = (dims, tuple(arr.shape))
+            out["items"][item] = {"attrs": dict(g.attrs), "coords": coords, "arrays": arrays}
+    if "tables" in grp and "_set" in grp["tables"]:
+        for name, arr in grp["tables"]["_set"].arrays():
+            if _store._dim_names(arr) == ("cohort",):
+                out["cohort"][name] = _store._read_array(arr)
+    return out
+
+
+def _cohort_union(plan: _Plan, metas: List[Dict[str, Any]], clock: StatsClock):
+    """The merged cohort table (the sorted union of the inputs' rows; in a
+    jobs merge ``release_step + rebase``) and, per input, the map from its
+    cohort index to the merged one."""
+    ref_tab = metas[plan.parts.index(plan.ref)]["cohort"]
+    if not ref_tab:
+        return None, [None] * len(plan.parts)
+    keys = [k for k in _COHORT_KEYS if k in ref_tab]
+    unknown = sorted(set(ref_tab) - set(keys) - {"release_time"})
+    if unknown:
+        raise _refusal(plan.kind, f"the cohort table of {plan.ref.inp.path} has the columns "
+                                  f"{unknown}, which this version does not merge")
+    rows_per: List[List[tuple]] = []
+    for p, meta in zip(plan.parts, metas):
+        cols = []
+        for k in keys:
+            c = np.asarray(meta["cohort"][k])
+            if k == "release_step" and p.rebase:
+                c = c + np.int64(p.rebase)
+            cols.append(c.tolist())
+        rows_per.append(list(zip(*cols)) if cols else [])
+    union = sorted(set().union(*rows_per))
+    at = {r: i for i, r in enumerate(union)}
+    maps = [np.array([at[r] for r in rows], dtype=np.int64) for rows in rows_per]
+    table: Dict[str, np.ndarray] = {}
+    for j, k in enumerate(keys):
+        table[k] = np.array([r[j] for r in union], dtype=np.asarray(ref_tab[k]).dtype)
+    if "release_step" in table:
+        table["release_time"] = clock.t_g0 + (table["release_step"] * clock.direction) * clock.dt
+    return table, maps
+
+
+def _dense_layout(plan: _Plan, metas: List[Dict[str, Any]], cohort_table, cohort_maps):
+    """Per item: the merged coordinates, their dims, the merged shape of
+    every dense array and, per input, the index of each of its entries on
+    the merged axes (``None``: the same axis)."""
+    kind = plan.kind
+    ref_meta = metas[plan.parts.index(plan.ref)]
+    layout: Dict[str, Dict[str, Any]] = {}
+    for item, rm in ref_meta["items"].items():
+        coords: Dict[str, np.ndarray] = {}
+        cdims: Dict[str, str] = {}
+        dim_size: Dict[str, int] = {}
+        index: List[Dict[str, Optional[np.ndarray]]] = [dict() for _ in plan.parts]
+        by_dim: Dict[str, List[str]] = {}
+        for name, (_a, dims) in rm["coords"].items():
+            by_dim.setdefault(dims[0], []).append(name)
+            cdims[name] = dims[0]
+        all_dims = set(by_dim)
+        for _name, (dims, _shape) in rm["arrays"].items():
+            all_dims |= set(dims)
+        for dim in sorted(all_dims):
+            if dim == "cohort" and cohort_table is not None:
+                for name in by_dim.get(dim, []):
+                    coords[name] = cohort_table[name]
+                dim_size[dim] = len(next(iter(cohort_table.values())))
+                for k, m in enumerate(cohort_maps):
+                    index[k][dim] = m
+            elif dim == "window" and "window" in by_dim.get(dim, []):
+                keys_per = [np.asarray(m["items"][item]["coords"]["window"][0], dtype=np.int64)
+                            for m in metas]
+                union = np.unique(np.concatenate(keys_per))
+                dim_size[dim] = int(union.size)
+                for k, kp in enumerate(keys_per):
+                    index[k][dim] = np.searchsorted(union, kp)
+                for name in by_dim[dim]:
+                    if name == "window":
+                        coords[name] = union
+                        continue
+                    ref_vals = np.asarray(rm["coords"][name][0])
+                    vals = np.zeros(union.size, dtype=ref_vals.dtype)
+                    filled = np.zeros(union.size, dtype=bool)
+                    for k, m in enumerate(metas):
+                        v = np.asarray(m["items"][item]["coords"][name][0])
+                        idx = index[k][dim]
+                        seen = filled[idx]
+                        if not np.array_equal(vals[idx][seen], v[seen]):
+                            raise _refusal(kind, f"item {item!r}: the window coordinate {name} "
+                                                 f"of {plan.parts[k].inp.path} differs from "
+                                                 "another input's for the same window key")
+                        vals[idx], filled[idx] = v, True
+                    coords[name] = vals
+            else:
+                sizes = set()
+                for k, m in enumerate(metas):
+                    im = m["items"][item]
+                    for name in by_dim.get(dim, []):
+                        a, b = np.asarray(im["coords"][name][0]), np.asarray(rm["coords"][name][0])
+                        if a.dtype != b.dtype or not np.array_equal(a, b):
+                            raise _refusal(kind, f"item {item!r}: the coordinate {name} of "
+                                                 f"{plan.parts[k].inp.path} differs from "
+                                                 f"{plan.ref.inp.path}'s")
+                    for _n, (dims, shape) in im["arrays"].items():
+                        if dim in dims:
+                            sizes.add(shape[dims.index(dim)])
+                    for name in by_dim.get(dim, []):
+                        sizes.add(np.asarray(im["coords"][name][0]).shape[0])
+                    index[k][dim] = None
+                if len(sizes) > 1:
+                    raise _refusal(kind, f"item {item!r}: the dim {dim} has the sizes "
+                                         f"{sorted(sizes)} in the inputs")
+                dim_size[dim] = sizes.pop()
+                for name in by_dim.get(dim, []):
+                    coords[name] = rm["coords"][name][0]
+        shapes = {name: (dims, tuple(dim_size[d] for d in dims))
+                  for name, (dims, _shape) in rm["arrays"].items()}
+        layout[item] = {"coords": coords, "coord_dims": cdims, "shapes": shapes,
+                        "index": index, "attrs": rm["attrs"]}
+    return layout
+
+
+def _item_types(inp: _Input) -> Dict[str, str]:
+    cfg = json.loads(inp.attrs["statistics_config"])
+    return {str(it["name"]): str(it["type"]) for it in cfg.get("items", [])}
+
+
+def _table_rule(group: str, types: Dict[str, str], kind: str) -> str:
+    if group == "_set":
+        return Statistic.table_rule[kind]
+    cls = ITEM_TYPES.get(types.get(group, ""))
+    if cls is None:
+        raise ValueError(f"statistics merge: the table group {group!r} belongs to no known "
+                         "item type")
+    return cls.table_rule[kind]
+
+
+def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_maps,
+                  types: Dict[str, str]) -> Dict[str, Dict[str, StateArray]]:
+    kind = plan.kind
+    base = len(plan.parts) - 1 if kind == "legs" else plan.parts.index(plan.ref)
+    out: Dict[str, Dict[str, StateArray]] = {}
+    for group, ref_arrays in tables[base].items():
+        rule = _table_rule(group, types, kind)
+        if rule == "last":
+            srcs = [len(plan.parts) - 1]
+        elif rule == "concat":
+            srcs = list(range(len(plan.parts)))
+        else:
+            raise ValueError(f"statistics merge: table rule {rule!r} of {group!r}; valid: "
+                             "concat, last")
+        cls = None if group == "_set" else ITEM_TYPES.get(types.get(group, ""))
+        step_cols = set(getattr(cls, "step_columns", ()))
+        arrays: Dict[str, StateArray] = {}
+        rows_per: Optional[List[int]] = None
+        for name, (_a, dims) in ref_arrays.items():
+            dims = tuple(dims)
+            if "particle" in dims:
+                ax = dims.index("particle")
+                pieces, sizes = [], []
+                for k in srcs:
+                    p = plan.parts[k]
+                    t = tables[k][group]
+                    a = np.asarray(t[name][0])
+                    if group == "_set" and name == "cohort" and cohort_maps[k] is not None:
+                        mapped = np.full(a.shape, -1, dtype=a.dtype)
+                        has = a >= 0
+                        mapped[has] = cohort_maps[k][a[has]]
+                        a = mapped
+                    if kind == "jobs" and name in step_cols and p.rebase:
+                        count = t.get("count")
+                        has = (np.asarray(count[0]) > 0) if count is not None \
+                            else np.ones(a.shape, dtype=bool)
+                        a = np.where(has, a + np.asarray(p.rebase, dtype=a.dtype), a)
+                    pieces.append(a)
+                    sizes.append(a.shape[ax])
+                arrays[name] = StateArray(np.concatenate(pieces, axis=ax), dims)
+                rows_per = sizes
+            elif group == "_set" and dims == ("cohort",) and cohort_table is not None:
+                arrays[name] = StateArray(cohort_table[name], dims)
+            else:
+                arrays[name] = StateArray(np.asarray(tables[srcs[-1]][group][name][0]), dims)
+        if kind == "jobs" and rows_per is not None:
+            ps = [plan.parts[k] for k in srcs]
+            arrays["job"] = StateArray(np.concatenate(
+                [np.full(n, p.job, dtype=np.int64) for p, n in zip(ps, rows_per)]), ("particle",))
+            arrays["last_covered_step"] = StateArray(np.concatenate(
+                [np.full(n, p.inp.covered[1] + p.rebase, dtype=np.int64)
+                 for p, n in zip(ps, rows_per)]), ("particle",))
+        out[group] = arrays
+    return out
+
+
+def _part_dirs(p: _Part, item: str, kind: str) -> List[Tuple[str, int, str]]:
+    entries = p.inp.record.get("rows", {}).get(item)
+    if entries is None:
+        raise _refusal(kind, f"generation {p.inp.gen} of {p.inp.path} has no rows of item "
+                               f"{item!r}")
+    base = os.path.join(p.inp.path, "rows", item)
+    return [(os.path.join(base, str(e[0])), int(e[1]),
+             f"statistics store {p.inp.path}: part {item}/{e[0]}") for e in entries]
+
+
+def _write_rows(plan: _Plan, out_store) -> None:
+    """The event rows of every item, in canonical order (jobs: job by job,
+    in ascending key, ``g`` on the common grid, one job per part)."""
+    for item, info in plan.ref.inp.record.get("streams", {}).items():
+        columns = [(c, np.dtype(dt)) for c, dt in info["columns"]]
+        subkey = info["subkey"]
+        for p in plan.parts:
+            other = p.inp.record.get("streams", {}).get(item)
+            if other != info:
+                raise _refusal(plan.kind, f"the rows of item {item!r} of {p.inp.path} have the "
+                                          f"layout {other}, those of {plan.ref.inp.path} {info}")
+        stream = out_store.stream(item, dict(columns), subkey)
+        groups = ([[p] for p in plan.parts] if plan.kind == "jobs" else [plan.parts])
+        for group in groups:
+            if plan.kind == "jobs":
+                stream.set_job(group[0].job)
+            dirs = [d for p in group for d in _part_dirs(p, item, plan.kind)]
+            rebase = group[0].rebase if plan.kind == "jobs" else 0
+            for block in _store.merge_sorted_parts(dirs, columns, subkey,
+                                                   chunk_rows=_store.EVENT_FLUSH_ROWS):
+                if rebase:
+                    block["g"] = block["g"] + np.int64(rebase)
+                stream.append(block)
+
+
+def _root_attrs(plan: _Plan) -> Dict[str, Any]:
+    kind, ref, parts = plan.kind, plan.ref.inp, plan.parts
+    attrs = {k: v for k, v in ref.attrs.items()
+             if k not in ("store_uuid", "kelp_statistics_format") and k not in _MERGE_ATTRS}
+    scope = [min(int(p.inp.attrs["headroom_scope"][0]) for p in parts),
+             min(int(p.inp.attrs["headroom_scope"][1]) for p in parts)]
+
+    def ranges(inp: _Input) -> List[List[int]]:
+        r = inp.attrs.get("particle_ranges")
+        return [list(x) for x in r] if r is not None else [list(inp.particle_range)]
+
+    def legs(p: _Part) -> List[List[int]]:
+        own = p.inp.attrs.get("legs") if not p.inp.original else None
+        own = [list(x) for x in own] if own is not None else [list(p.inp.covered)]
+        return [[int(a) + p.rebase, int(b) + p.rebase] for a, b in own]
+
+    total = (ref.n_particles if kind == "legs"
+             else sum(p.inp.n_particles for p in parts))
+    if kind == "shards":
+        attrs.pop("resumed_from", None)
+        lo, hi = parts[0].inp.particle_range[0], parts[-1].inp.particle_range[1]
+        attrs.update(particle_offset=lo, n_particles=total, particle_range=[lo, hi],
+                     expected_particles=list(plan.expected))
+        particle_ranges = [r for p in parts for r in ranges(p.inp)]
+        leg_list = legs(plan.ref)
+    elif kind == "legs":
+        particle_ranges = ranges(ref)
+        leg_list = [x for p in parts for x in legs(p)]
+    else:
+        for key in ("resumed_from", "job", "particle_offset", "particle_range",
+                    "expected_particles"):
+            attrs.pop(key, None)
+        attrs.update(n_particles=total,
+                     planned_steps=max(int(p.inp.attrs["planned_steps"]) + p.rebase
+                                       for p in parts))
+        particle_ranges = [r for p in parts for r in ranges(p.inp)]
+        leg_list = [x for p in parts for x in legs(p)]
+    attrs.update(leg_first_step=int(plan.span[0]), headroom_scope=scope)
+    if kind == "jobs":
+        job_list = [{"job": p.job, "t_g0_hex": p.inp.attrs["t_g0_hex"], "rebase": p.rebase,
+                     "particle_ranges": ranges(p.inp), "covered_steps": list(p.inp.covered)}
+                    for p in parts]
+    else:
+        job_list = [{"job": ref.job, "t_g0_hex": ref.attrs["t_g0_hex"], "rebase": 0,
+                     "particle_ranges": particle_ranges, "covered_steps": list(plan.span)}]
+    attrs.update(merged_kind=kind, merged_from=[p.inp.uuid for p in parts],
+                 particle_ranges=particle_ranges, n_particles_total=total, legs=leg_list,
+                 covered_span=[int(plan.span[0]), int(plan.span[1])], jobs=job_list)
+    return attrs
+
+
+def _coverage(plan: _Plan) -> Dict[str, List[dict]]:
+    out: Dict[str, List[dict]] = {}
+    for item in plan.ref.inp.record["coverage"]:
+        if plan.kind == "shards":
+            out[item] = _coverages(plan.ref.inp.record, item)
+            continue
+        covs = []
+        for p in plan.parts:
+            for c in _coverages(p.inp.record, item):
+                c["rebase"] = int(c.get("rebase", 0)) + p.rebase
+                covs.append(c)
+        out[item] = covs
+    return out
+
+
+def _write(plan: _Plan, out: pathlib.Path) -> None:
+    clock = StatsClock.from_attrs(plan.ref.inp.attrs)
+    metas = [_generation_meta(p.inp) for p in plan.parts]
+    cohort_table, cohort_maps = _cohort_union(plan, metas, clock)
+    layout = _dense_layout(plan, metas, cohort_table, cohort_maps)
+    del metas
+    dense = {item: {name: np.zeros(shape, dtype=np.int64)
+                    for name, (_dims, shape) in lay["shapes"].items()}
+             for item, lay in layout.items()}
+    need_tables = (set(range(len(plan.parts))) if plan.kind != "legs"
+                   else {len(plan.parts) - 1})
+    tables: Dict[int, dict] = {}
+    for k, p in enumerate(plan.parts):
+        gen = _store.read_generation(p.inp.path, p.inp.gen, verify=True)
+        for item, arrays in gen["dense"].items():
+            lay = layout[item]
+            for name, (a, dims) in arrays.items():
+                target = dense[item][name]
+                if a.ndim == 0:
+                    target += a
+                    continue
+                ix = [lay["index"][k][d] if lay["index"][k].get(d) is not None
+                      else np.arange(a.shape[ax]) for ax, d in enumerate(dims)]
+                target[np.ix_(*ix)] += a
+        if k in need_tables:
+            tables[k] = gen["tables"]
+        del gen
+    merged_tables = _merge_tables(plan, tables, cohort_table, cohort_maps,
+                                  _item_types(plan.ref.inp))
+    del tables
+    st = _store.StatisticsStore.create(str(out), _root_attrs(plan))
+    _write_rows(plan, st)
+    st.commit_generation(
+        1, covered=plan.span,
+        dense={item: {name: DenseArray(arr, layout[item]["shapes"][name][0])
+                      for name, arr in arrays.items()} for item, arrays in dense.items()},
+        coords={item: lay["coords"] for item, lay in layout.items()},
+        item_attrs={item: lay["attrs"] for item, lay in layout.items()},
+        tables=merged_tables, coverage=_coverage(plan),
+        coord_dims={item: lay["coord_dims"] for item, lay in layout.items()})
+
+
+# ---------------------------------------------------------------------------
+# Entry
+# ---------------------------------------------------------------------------
+
+def _check_output(out: pathlib.Path, inputs: Sequence[str], kind: str, force: bool) -> None:
+    out_real = os.path.realpath(str(out))
+    for p in inputs:
+        real = os.path.realpath(p)
+        if out_real == real or out_real.startswith(real + os.sep) \
+                or real.startswith(out_real + os.sep):
+            raise _refusal(kind, f"the output {out} is the input {p}, lies inside it or holds "
+                                 "it; valid: an output path apart from every input")
+    if os.path.lexists(str(out)):
+        empty = os.path.isdir(str(out)) and not os.listdir(str(out))
+        if not empty and not force:
+            raise _refusal(kind, f"the output {out} exists; valid: another path, or --force "
+                                 "(force=True) to replace it")
+
+
+def concat_statistics(inputs: Sequence[str], out: str, *, kind: str,
+                      expected_particles: Optional[int] = None, manifest: Optional[str] = None,
+                      force: bool = False) -> pathlib.Path:
+    """Merge statistics stores into one store of the same format.
+
+    Parameters
+    ----------
+    inputs : sequence of str
+        The input stores, in any order.
+    out : str
+        The output store.  An existing non-empty path is replaced only with
+        ``force``; it may not be, lie inside or hold an input.
+    kind : str
+        ``"shards"`` (the particle shards of one run), ``"legs"`` (the
+        consecutive legs of one particle set) or ``"jobs"`` (independent
+        runs on a common step grid).
+    expected_particles : int, optional
+        ``shards``: the number of particles of the full run, counted from
+        the first particle of the inputs.
+    manifest : str, optional
+        ``shards``: the ``shards_meta.npz`` of ``utils/split_seeds.py``.
+    force : bool
+        Replace an existing output.
+
+    Returns
+    -------
+    pathlib.Path
+        The output store.
+
+    Raises
+    ------
+    ValueError
+        Inputs that do not fit together (the message names the input and
+        the field); nothing is written then.
+    """
+    if kind not in KINDS:
+        raise ValueError(f"statistics merge: kind {kind!r}; valid: {', '.join(KINDS)}")
+    paths = [str(p) for p in inputs]
+    if not paths:
+        raise _refusal(kind, "no input store")
+    out_p = pathlib.Path(out)
+    _check_output(out_p, paths, kind, force)
+    if kind != "shards" and (expected_particles is not None or manifest is not None):
+        raise _refusal(kind, "--expected-particles and --manifest belong to --kind shards")
+    ins = [_Input(p, kind) for p in paths]
+    seen: Dict[str, str] = {}
+    for inp in ins:
+        if inp.uuid in seen:
+            raise _refusal(kind, f"the input {inp.path} is given twice (the store_uuid of "
+                                 f"{seen[inp.uuid]}); drop one")
+        seen[inp.uuid] = inp.path
+    if kind == "shards":
+        plan = _plan_shards(ins, expected_particles, manifest)
+    elif kind == "legs":
+        plan = _plan_legs(ins)
+    else:
+        plan = _plan_jobs(ins)
+    _check_headroom(plan)
+    _write(plan, out_p)
+    return out_p

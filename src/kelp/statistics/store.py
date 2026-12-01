@@ -48,7 +48,7 @@ from .base import DenseArray, StateArray
 
 __all__ = ["EVENT_FLUSH_ROWS", "CANONICAL_KEY", "STORE_FORMAT", "EventStream",
            "StatisticsStore", "complete_generations", "read_record", "read_generation",
-           "iter_canonical_rows"]
+           "iter_canonical_rows", "merge_sorted_parts"]
 
 #: Rows a stream buffers before it writes them as one part (the most rows of a part).
 EVENT_FLUSH_ROWS = 1_000_000
@@ -239,8 +239,10 @@ class EventStream:
 
     Attributes
     ----------
-    parts : list of (str, int, int, int)
-        ``(part name, rows, g_min, g_max)`` of every part written so far.
+    parts : list of tuple
+        ``(part name, rows, g_min, g_max)`` of every part written so far;
+        a fifth element, the job key, for the parts written after
+        :meth:`set_job` (a jobs merge).
     """
 
     def __init__(self, store: "StatisticsStore", item: str, columns: Dict[str, np.dtype],
@@ -257,7 +259,8 @@ class EventStream:
         if "job" in self.columns:
             raise ValueError(f"statistics store: the rows of item {self.item!r} may not have "
                              "a 'job' column; the job of a part is in the record")
-        self.parts: List[Tuple[str, int, int, int]] = []
+        self.parts: List[Tuple[Any, ...]] = []
+        self.job: Optional[int] = None
         self._buf: List[Dict[str, np.ndarray]] = []
         self._n = 0
         self._seq = 0
@@ -306,6 +309,13 @@ class EventStream:
         """Write the buffered rows as one part (nothing when the buffer is empty)."""
         self._flush(None)
 
+    def set_job(self, job: Optional[int]) -> None:
+        """Write the buffered rows, then tag every later part with ``job`` (a
+        jobs merge: each part holds the rows of one job, whose key is the
+        fifth element of the part's record entry)."""
+        self._flush(None)
+        self.job = None if job is None else int(job)
+
     def _flush(self, on_first_array: Optional[Callable[[], None]]) -> None:
         if self._n == 0:
             return
@@ -326,7 +336,8 @@ class EventStream:
             if i == 0 and on_first_array is not None:
                 on_first_array()
         g = cols["g"]
-        self.parts.append((name, n, int(g.min()), int(g.max())))
+        entry: Tuple[Any, ...] = (name, n, int(g.min()), int(g.max()))
+        self.parts.append(entry if self.job is None else entry + (self.job,))
 
 
 # ---------------------------------------------------------------------------
@@ -521,7 +532,7 @@ class StatisticsStore:
         rows = {}
         streams = {}
         for item, s in self._streams.items():
-            rows[item] = [[name, int(nr), int(g0), int(g1)] for name, nr, g0, g1 in s.parts]
+            rows[item] = [[str(p[0])] + [int(x) for x in p[1:]] for p in s.parts]
             streams[item] = {"subkey": s.subkey,
                              "columns": [[c, dt.str] for c, dt in s.columns.items()]}
         record = {
@@ -710,8 +721,6 @@ def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
     dict
         Column name -> array; consecutive blocks continue the canonical order.
     """
-    import zarr
-
     n = _resolve_generation(path, n)
     record = read_record(path, n)
     entries = record.get("rows", {}).get(item)
@@ -731,38 +740,72 @@ def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
                          f"{item!r} mix entries with and without a job key")
     base = os.path.join(path, "rows", item)
     for job in sorted(jobs, key=lambda j: -1 if j is None else j):
-        parts = [(name, nrows) for name, nrows in jobs[job] if nrows > 0]
-        if not parts:
-            continue
-        handles = [zarr.open_group(os.path.join(base, name), mode="r") for name, _ in parts]
-        pcols = [np.asarray(h["particle"][...]) for h in handles]
-        for (name, nrows), pc in zip(parts, pcols):
-            if pc.size != nrows:
-                raise ValueError(f"statistics store {path}: part {item}/{name} holds "
-                                 f"{pc.size} rows, its record entry says {nrows}")
-        allp = np.concatenate(pcols)
-        vals, counts = np.unique(allp, return_counts=True)
-        del allp
-        before = np.cumsum(counts) - counts            # rows of the particles below each value
-        bucket = before // chunk_rows
-        head = np.ones(vals.size, dtype=bool)
-        head[1:] = bucket[1:] != bucket[:-1]
-        bounds = vals[head]
-        offsets = [np.append(np.searchsorted(pc, bounds, side="left"), pc.size)
-                   for pc in pcols]
-        del pcols, vals, counts, before, bucket
-        for r in range(bounds.size):
-            blocks: Dict[str, List[np.ndarray]] = {c: [] for c, _ in columns}
-            for h, off in zip(handles, offsets):
-                a, b = int(off[r]), int(off[r + 1])
-                if b <= a:
-                    continue
-                for c, dt in columns:
-                    blocks[c].append(np.asarray(h[c][a:b]).astype(dt, copy=False))
-            out = {c: (np.concatenate(v) if v else np.zeros(0, dtype=dt))
-                   for (c, dt), v in zip(columns, blocks.values())}
-            order = np.lexsort((out["ordinal"], out["g"], out[subkey], out["particle"]))
-            out = {c: a[order] for c, a in out.items()}
+        parts = [(os.path.join(base, name), nrows, f"statistics store {path}: part {item}/{name}")
+                 for name, nrows in jobs[job]]
+        for out in merge_sorted_parts(parts, columns, subkey, chunk_rows=chunk_rows):
             if job is not None:
-                out = {"job": np.full(order.size, job, dtype=np.int64), **out}
+                out = {"job": np.full(out["particle"].size, job, dtype=np.int64), **out}
             yield out
+
+
+def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
+                       columns: Sequence[Tuple[str, np.dtype]], subkey: str, *,
+                       chunk_rows: int = EVENT_FLUSH_ROWS) -> Iterator[Dict[str, np.ndarray]]:
+    """Row parts, each sorted by ``(particle, subkey, g, ordinal)``, merged
+    in that order, one particle range at a time.
+
+    For every part the ``particle`` column is read once; a common ascending
+    list of particle boundaries is chosen so that a range holds about
+    ``chunk_rows`` rows in all parts together, and ``np.searchsorted`` gives
+    each part's row offsets at the boundaries.  Then, range by range, the
+    slice of every part is read, concatenated and sorted (``np.lexsort``).
+    The parts may come from several stores (a merge of stores).
+
+    Parameters
+    ----------
+    parts : sequence of (str, int, str)
+        ``(part directory, rows, name in messages)``; parts without rows are
+        skipped.
+    columns : sequence of (str, numpy.dtype)
+        The row columns in their order.
+    subkey : str
+    chunk_rows : int
+
+    Yields
+    ------
+    dict
+        Column name -> array; consecutive blocks continue the canonical order.
+    """
+    import zarr
+
+    chunk_rows = max(1, int(chunk_rows))
+    parts = [(d, int(nrows), label) for d, nrows, label in parts if int(nrows) > 0]
+    if not parts:
+        return
+    handles = [zarr.open_group(d, mode="r") for d, _, _ in parts]
+    pcols = [np.asarray(h["particle"][...]) for h in handles]
+    for (_d, nrows, label), pc in zip(parts, pcols):
+        if pc.size != nrows:
+            raise ValueError(f"{label} holds {pc.size} rows, its record entry says {nrows}")
+    allp = np.concatenate(pcols)
+    vals, counts = np.unique(allp, return_counts=True)
+    del allp
+    before = np.cumsum(counts) - counts            # rows of the particles below each value
+    bucket = before // chunk_rows
+    head = np.ones(vals.size, dtype=bool)
+    head[1:] = bucket[1:] != bucket[:-1]
+    bounds = vals[head]
+    offsets = [np.append(np.searchsorted(pc, bounds, side="left"), pc.size) for pc in pcols]
+    del pcols, vals, counts, before, bucket
+    for r in range(bounds.size):
+        blocks: Dict[str, List[np.ndarray]] = {c: [] for c, _ in columns}
+        for h, off in zip(handles, offsets):
+            a, b = int(off[r]), int(off[r + 1])
+            if b <= a:
+                continue
+            for c, dt in columns:
+                blocks[c].append(np.asarray(h[c][a:b]).astype(dt, copy=False))
+        out = {c: (np.concatenate(v) if v else np.zeros(0, dtype=dt))
+               for (c, dt), v in zip(columns, blocks.values())}
+        order = np.lexsort((out["ordinal"], out["g"], out[subkey], out["particle"]))
+        yield {c: a[order] for c, a in out.items()}

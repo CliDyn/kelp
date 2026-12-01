@@ -15,6 +15,7 @@ arguments (`--help`).
 | `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. |
 | `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. |
 | `concat_trajectories.py` | arguments | Merge shard Zarr outputs in shard order; equals the unsharded run bit for bit. Reads output format 2 and format 1; refuses mixed formats (see below). |
+| `concat_statistics.py` | arguments | Merge in-run statistics stores: the shards of one run, the legs of one particle set (a killed store and its resumed store included) or independent jobs on a common step grid; the result equals the store of the one run it stands for (see below). |
 | `fetch_nemo_test_data.py` | arguments | Download the public ORCA05 / eORCA025 / ORCA2 sources and write the crops of the data-gated NEMO tests (`KELP_TEST_NEMO_DATA`), idempotent, `--verify`. |
 
 ---
@@ -223,6 +224,50 @@ trajectory output formats (`docs/io_and_time.md` §5):
   `time` — the merge compares the time values, and equal numbers on different
   epochs are not the same instants. Every other run-defining attribute must
   agree as well.
+
+---
+
+## `concat_statistics.py` — merging statistics stores
+
+```bash
+python utils/concat_statistics.py --kind shards merged_stats.zarr s0_stats.zarr s1_stats.zarr ...
+python utils/concat_statistics.py --kind legs   job_stats.zarr segments/stats_*.zarr
+python utils/concat_statistics.py --kind jobs   all_stats.zarr jobA_stats.zarr jobB_stats.zarr
+```
+
+Merges the statistics stores of `statistics:` runs into one store of the same
+format, with one generation. Inputs may be given in any order; every check runs
+before anything is written, and a refusal names the input and the field.
+
+- **`--kind shards`** — the stores of the particle shards of one run. They must
+  agree in configuration, `statistics.job`, realization, clock and covered
+  steps; their particle ranges must be disjoint and together equal the full
+  range: the stores' own expected range, `--expected-particles N` (counted from
+  the first particle of the inputs) or `--manifest shards_meta.npz` (from
+  `split_seeds.py`); every source given must agree. Dense arrays are added,
+  tables concatenated in particle order, rows merged in canonical order; the
+  result equals the unsharded run's store bit for bit (rotated meshes are the
+  exception: their shard trajectories already differ at round-off).
+- **`--kind legs`** — the consecutive legs of one particle set, sorted by their
+  first step. Every leg but the last is read through its complete generation
+  that ends at the step before the next leg starts, so a killed store and the
+  store resumed from its checkpoint merge without a duplicate or a gap. A gap,
+  an overlap, an input given twice and a superseded leg (two inputs that start
+  at the same step) are refused, the last two with the path to drop.
+- **`--kind jobs`** — independent runs of one experiment (equal configuration
+  except the time window and `statistics.job`; distinct job keys; a calendar
+  time axis; whole-second `t_g0` and `dt`). Each job's steps move onto the step
+  grid of the first job in run order (`rebase`); rows and tables get a `job`
+  column, and every table row the `last_covered_step` of its own job, where a
+  particle of a job that ended earlier is censored.
+- **Order:** the kinds compose — `legs` per shard and per job, then `shards` per
+  job, then `jobs`.
+- **Headroom:** the merged particles and the covered step span must fit the
+  smallest `statistics.headroom` scope of the inputs, per axis (a run's default
+  scope is its own size, so a merge that grows needs the merged scope declared
+  in every run).
+- An existing non-empty output is replaced only with `--force`; the output may
+  not be one of the inputs.
 
 ---
 
