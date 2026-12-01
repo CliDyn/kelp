@@ -557,6 +557,7 @@ the listed order), and the options of its type:
 | `failures` | `cell`, `label`, `depth`, `window`, `cohort`, `age` | `grid`, `labels`, `depth_bins`, `window`, `age_bins` |
 | `crossings` | `line`, `line_segment`, `direction`, `depth`, `window`, `cohort`, `age` | `lines` (required), `depth_bins`, `window`, `age_bins`; `max_piece_km` (`5.0`), `per_particle` (`false`), `log` (`false`) |
 | `horizon_crossings` | `label`, `direction`, `window`, `cohort`, `age` | `depth` (required, metres positive down), `area` (none), `window`, `age_bins` |
+| `snapshots` | `cell`, `label`, `depth`, `window`, `cohort` | `grid`, `labels`, `depth_bins`, `window`; `ages_days` (required), `status` (`alive`; or `alive_and_beached`) |
 
 The references go with their `by` key: `cell` ↔ `grid`, `label` ↔ `labels`, `depth` ↔
 `depth_bins`, `window` ↔ `window`, `age` ↔ `age_bins`; `cohort` needs the
@@ -565,6 +566,10 @@ its key, is refused; `cell` and `label` cannot split one item.
 
 - `status` (counts): which particles are counted at a step end — `alive`, or
   `alive_and_beached`.
+- `ages_days` (snapshots): 1 to 256 ages in days, strictly increasing, each a whole
+  number of steps (`ages_days · 86400 / dt`, to 1e-9 relative); refused at run start
+  otherwise, with the nearest whole-step ages, and when two ages resolve to the same
+  step.
 - `every_steps: N` (counts): count only the step ends on a sampling grid of every N
   steps, `every_steps_origin + k·N·dt`. Without `every_steps_origin` the grid starts at
   time 0 of the run's clock axis, the epoch of its time units: the forcing's first raw

@@ -139,6 +139,7 @@ def test_spec_example_parses(tmp_path):
         "crossings": ("line", "line_segment", "direction", "depth", "window", "cohort",
                       "age", "group"),
         "horizon_crossings": ("label", "direction", "window", "cohort", "age", "group"),
+        "snapshots": ("cell", "label", "depth", "window", "cohort", "group"),
     }
 
 
@@ -526,3 +527,79 @@ def test_age_bins_off_a_whole_ratio_refused(tmp_path, every, max_days):
     _refused(raw, tmp_path, "statistics.age_bins.a.max_days", "whole multiple")
     with pytest.raises(ValueError, match="whole multiple"):
         AgeBins(float(every), float(max_days))
+
+
+# ---------------------------------------------------------------------------
+# snapshots: where the particles are at given ages
+# ---------------------------------------------------------------------------
+
+def _snapshots(**change):
+    """``_minimal`` with release-time cohorts and one snapshots item; a value of
+    None in ``change`` removes that key of the item."""
+    raw = _minimal()
+    raw["cohorts"] = {"by": ["release_time"]}
+    item = {"name": "s", "type": "snapshots", "by": ["cell", "cohort"], "grid": "g",
+            "ages_days": [0.5, 1, 2.5]}
+    for key, value in change.items():
+        if value is None:
+            item.pop(key, None)
+        else:
+            item[key] = value
+    raw["items"] = [item]
+    return raw
+
+
+def test_snapshots_item_parses(tmp_path):
+    (it,) = parse_statistics(_snapshots(), tmp_path).items
+    assert (it.type, it.by, it.grid, it.age_bins) == ("snapshots", ("cell", "cohort"), "g", None)
+    assert it.options == {"status": "alive", "ages_days": (0.5, 1.0, 2.5)}
+    assert [type(a) for a in it.options["ages_days"]] == [float, float, float]
+    # the labels form and the other status; the canonical text carries both options
+    st = parse_statistics(_snapshots(by=["label", "cohort"], grid=None, labels="l",
+                                     status="alive_and_beached"), tmp_path)
+    (it,) = st.items
+    assert (it.by, it.grid, it.labels) == (("label", "cohort"), None, "l")
+    assert it.options == {"status": "alive_and_beached", "ages_days": (0.5, 1.0, 2.5)}
+    assert json.loads(st.text)["items"][0]["options"] == {
+        "status": "alive_and_beached", "ages_days": [0.5, 1.0, 2.5]}
+
+
+@pytest.mark.parametrize("change, pat", [
+    ({"ages_days": None},            r"items\[0\]\.ages_days: missing"),          # key removed
+    ({"ages_days": []},              r"ages_days: got 0 ages; valid"),
+    ({"ages_days": list(range(1, 258))}, r"ages_days: got 257 ages; valid"),
+    ({"ages_days": [1, 1]},          r"ages_days: ages not strictly increasing: \[1, 1\]; valid"),
+    ({"ages_days": [2, 1]},          r"ages_days: ages not strictly increasing: \[2, 1\]; valid"),
+    ({"ages_days": [0, 1]},          r"ages_days: ages_days\[0\] = 0 is not > 0; valid"),
+    ({"ages_days": [float("nan")]},  r"ages_days: ages_days\[0\] = nan is not a finite number; valid"),
+    ({"ages_days": "1"},             r"ages_days"),
+    ({"by": ["cell", "age"]},        r"unknown by key 'age' for a snapshots item"),
+    ({"age_bins": "a"},              r"items\[0\]\.age_bins: unknown key"),
+    ({"every_steps": 2},             r"items\[0\]\.every_steps: unknown key"),
+    ({"min_follow_up_days": 1},      r"items\[0\]\.min_follow_up_days: unknown key"),
+    ({"status": "dead"},             r"items\[0\]\.status"),
+    ({"labels": "l"},                r"grid or labels, not both"),
+])
+def test_snapshots_refusals(tmp_path, change, pat):
+    with pytest.raises(ValueError, match=pat) as exc:
+        parse_statistics(_snapshots(**change), tmp_path)
+    msg = str(exc.value)
+    assert msg.startswith("statistics.items[0]") and "valid:" in msg, msg
+
+
+def test_snapshot_steps():
+    from kelp.statistics.config import snapshot_steps
+
+    assert snapshot_steps([0.125, 0.25, 0.5, 1.0, 1.125], 3600.0, "p") == (3, 6, 12, 24, 27)
+    assert snapshot_steps([0.125, 0.25, 0.5, 1.0, 1.125], 1800.0, "p") == (6, 12, 24, 48, 54)
+    assert snapshot_steps([0.1, 0.3], 8640.0, "p") == (1, 3)              # decimal ages, 1e-9 relative
+    with pytest.raises(ValueError, match=r"p\.ages_days\[0\].*7\.2 steps.*0\.2916666666666667, "
+                                         r"0\.3333333333333333"):
+        snapshot_steps([0.3], 3600.0, "p")
+    with pytest.raises(ValueError, match=r"ages_days\[1\].*both resolve to step 24"):
+        snapshot_steps([1.0, 1.0000000000001], 3600.0, "p")              # spec review A, F3
+    with pytest.raises(ValueError, match=r"ages_days\[0\]") as exc:
+        snapshot_steps([1e-9], 3600.0, "p")                              # below one step
+    # the hint names the smallest valid age, never 0.0 days (plan review A, N1)
+    assert ">= 1 step (0.041666666666666664 days)" in str(exc.value)
+    assert "0.0 days" not in str(exc.value)

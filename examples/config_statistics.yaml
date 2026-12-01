@@ -18,6 +18,8 @@
 #   section      - crossings of one section line, per direction and depth
 #                  layer, with a first/last crossing summary per particle
 #   thermocline  - crossings of the 200 m horizon, per direction and month
+#   where_after  - particles per HEALPix cell and release cohort at three
+#                  ages (30, 90 and 270 days after the release)
 #
 # Reference: docs/statistics.md (what is counted, the store, merging,
 # reading) and docs/configuration.md section 7 (every key).
@@ -113,3 +115,8 @@ statistics:
       by: [direction, window]
       window: month
       depth: 200.0
+    - name: where_after       # where the particles are 30, 90 and 270 days after their release
+      type: snapshots
+      by: [cell, cohort]
+      grid: hp64
+      ages_days: [30.0, 90.0, 270.0]   # whole steps of dt = 86400 s

@@ -31,11 +31,14 @@ BY_KEYS: Dict[str, Tuple[str, ...]] = {
     "failures":          ("cell", "label", "depth", "window", "cohort", "age", "group"),
     "crossings":         ("line", "line_segment", "direction", "depth", "window", "cohort", "age", "group"),
     "horizon_crossings": ("label", "direction", "window", "cohort", "age", "group"),
+    "snapshots":         ("cell", "label", "depth", "window", "cohort", "group"),
 }
 
 ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
 COHORT_KEYS: Tuple[str, ...] = ("release_time", "release_depth", "release_label")
 COUNT_STATUSES: Tuple[str, ...] = ("alive", "alive_and_beached")
+#: The largest number of ages of one ``snapshots`` item (``ages_days``).
+SNAPSHOT_MAX_AGES = 256
 WINDOW_EVERY: Tuple[str, ...] = ("1D", "1M")
 
 _TOP_KEYS = ("output_path", "max_memory_gb", "job", "trajectories", "grids", "labels",
@@ -54,6 +57,8 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
     "crossings": _COMMON_ITEM_KEYS + ("depth_bins", "window", "age_bins", "lines",
                                       "max_piece_km", "per_particle", "log"),
     "horizon_crossings": _COMMON_ITEM_KEYS + ("window", "age_bins", "depth", "area"),
+    "snapshots": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "status",
+                                      "ages_days"),
 }
 
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
@@ -689,6 +694,90 @@ def _parse_inline_lines(v: Any, path: str) -> Tuple[Dict[str, Any], ...]:
     return tuple(out)
 
 
+def _count_status(raw: Mapping[str, Any], p: str) -> str:
+    """``status`` of a ``counts`` or ``snapshots`` item (default ``alive``)."""
+    status = raw.get("status", "alive")
+    if not isinstance(status, str) or status not in COUNT_STATUSES:
+        _fail(f"{p}.status", f"got {status!r}", ", ".join(COUNT_STATUSES))
+    return status
+
+
+def _ages_days(raw: Mapping[str, Any], p: str) -> Tuple[float, ...]:
+    """``ages_days`` of a ``snapshots`` item (required): 1 to
+    :data:`SNAPSHOT_MAX_AGES` finite numbers > 0, strictly increasing, as floats.
+    Whether each age is a whole number of steps needs ``dt``
+    (:func:`snapshot_steps`, at run start)."""
+    ap = f"{p}.ages_days"
+    valid = (f"a list of 1 to {SNAPSHOT_MAX_AGES} finite numbers > 0 (days after the "
+             "release), strictly increasing")
+    if "ages_days" not in raw:
+        _fail(ap, "missing", valid)
+    ages = _seq(raw["ages_days"], ap, valid)
+    if not 1 <= len(ages) <= SNAPSHOT_MAX_AGES:
+        _fail(ap, f"got {len(ages)} ages", valid)
+    for k, a in enumerate(ages):
+        if not _is_number(a):
+            _fail(ap, f"ages_days[{k}] = {a!r} is not a finite number", valid)
+        if float(a) <= 0.0:
+            _fail(ap, f"ages_days[{k}] = {a!r} is not > 0", valid)
+    out = tuple(float(a) for a in ages)
+    if any(b <= a for a, b in zip(out, out[1:])):
+        _fail(ap, f"ages not strictly increasing: {list(ages)!r}", valid)
+    return out
+
+
+def snapshot_steps(ages_days: Sequence[float], dt: float, path: str) -> Tuple[int, ...]:
+    """The steps ``n_k`` at whose end a ``snapshots`` item counts age ``k``.
+
+    ``n_k = ages_days[k] * 86400 / dt`` must be a whole number of steps
+    ``>= 1`` by the rule of the age bins (:func:`whole_ratio`, to
+    :data:`WHOLE_RATIO_RTOL` relative), and the steps strictly increasing.
+
+    Parameters
+    ----------
+    ages_days : sequence of float
+        The item's ages in days (parsed: finite, > 0, strictly increasing).
+    dt : float
+        The run's time step in seconds.
+    path : str
+        The dotted path of the item, for the messages (``statistics.items[2]``).
+
+    Returns
+    -------
+    tuple of int
+        ``(n_0, n_1, ...)`` with ``1 <= n_0 < n_1 < ...``.
+
+    Raises
+    ------
+    ValueError
+        ``{path}.ages_days[k]``: an age that is not a whole number of steps
+        ``>= 1`` (the message gives the ratio, ``dt`` and the nearest
+        whole-step ages below and above in days; below one step, the smallest
+        valid age), or two ages that resolve to the same step.
+    """
+    dt = float(dt)
+    out: List[int] = []
+    for k, age in enumerate(ages_days):
+        a = float(age)
+        ap = f"{path}.ages_days[{k}]"
+        n = whole_ratio(a * 86400.0, dt)
+        if n is None or n < 1:
+            ratio = a * 86400.0 / dt
+            problem = (f"{a!r} days is {ratio:.12g} steps of dt = {dt!r} s, not a whole number "
+                       f"of steps >= 1 (to {WHOLE_RATIO_RTOL:g} relative)")
+            below = math.floor(ratio)
+            if below < 1:
+                _fail(ap, problem, f"an age >= 1 step ({dt / 86400.0!r} days)")
+            _fail(ap, problem, f"a whole number of steps; the nearest are "
+                  f"{below * dt / 86400.0!r}, {(below + 1) * dt / 86400.0!r} days")
+        if out and n <= out[-1]:
+            _fail(ap, f"{a!r} days and ages_days[{k - 1}] = {float(ages_days[k - 1])!r} days "
+                  f"both resolve to step {n} (dt = {dt!r} s)",
+                  "ages that are at least one step apart")
+        out.append(int(n))
+    return tuple(out)
+
+
 def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
                 cohorts: Optional[CohortSpec], config_dir: Path) -> ItemSpec:
     p = f"statistics.items[{i}]"
@@ -722,7 +811,7 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     pairs = [("depth", "depth_bins", "depth bins", "statistics.depth_bins"),
              ("window", "window", "window", "statistics.windows"),
              ("age", "age_bins", "age bins", "statistics.age_bins")]
-    if typ in ("counts", "failures"):
+    if typ in ("counts", "failures", "snapshots"):
         if "grid" in raw and "labels" in raw:
             _fail(p, "an item takes grid or labels, not both",
                   "grid (with by: cell), labels (with by: label)")
@@ -747,11 +836,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
 
     options: Dict[str, Any]
     if typ == "counts":
-        status = raw.get("status", "alive")
-        if not isinstance(status, str) or status not in COUNT_STATUSES:
-            _fail(f"{p}.status", f"got {status!r}", ", ".join(COUNT_STATUSES))
         options = {
-            "status": status,
+            "status": _count_status(raw, p),
             "every_steps": _int(raw.get("every_steps", 1), f"{p}.every_steps", 1),
             "every_steps_origin": (_iso(raw["every_steps_origin"], f"{p}.every_steps_origin")
                                    if "every_steps_origin" in raw else None),
@@ -761,6 +847,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         }
     elif typ == "failures":
         options = {}
+    elif typ == "snapshots":
+        options = {"status": _count_status(raw, p), "ages_days": _ages_days(raw, p)}
     elif typ == "crossings":
         lp = f"{p}.lines"
         lvalid = "{file: path.geojson}, {inline: [{name, coords, depth_range, segment_ids}]}"
@@ -1424,6 +1512,7 @@ __all__ = [
     "BY_KEYS",
     "ITEM_TYPES",
     "COHORT_KEYS",
+    "SNAPSHOT_MAX_AGES",
     "GridSpec",
     "LabelsSpec",
     "WindowSpec",
@@ -1437,6 +1526,7 @@ __all__ = [
     "StatisticsConfig",
     "Destinations",
     "parse_statistics",
+    "snapshot_steps",
     "resolve_destination",
     "check_destinations",
     "memory_estimate",
