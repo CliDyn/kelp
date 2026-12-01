@@ -480,7 +480,8 @@ definition that does not exist, an item option given without the `by` key it
 belongs to (and a `by` key without its option) are all refused at load, by
 `kelp run` and `kelp info` alike, with a message that starts with the dotted path of
 the key (`statistics.items[2].grid: ...`) and ends with `valid: ...`. Definitions
-that no item uses are allowed. Without the section the run is unchanged: nothing of
+that no item uses are allowed, with one exception: a calendar window (`every:`),
+used or not, is refused on a time axis without a calendar epoch (§7.5). Without the section the run is unchanged: nothing of
 the statistics is imported, read or written.
 
 ### 7.1 Top-level keys

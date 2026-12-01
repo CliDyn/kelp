@@ -634,8 +634,10 @@ a `counts` map; five such items together added 9–10 % to the step at 16 and 12
 threads. In a rotated frame (`mesh.rotation`) every statistics step first
 converts the positions to geographic coordinates, which costs about 0.3 µs per
 particle-step whatever is counted (+60 to +70 % at 128 threads in that
-measurement). The statistics phase runs on one thread, so its share of the step
-grows with the thread count. The verbose step line gains a
+measurement). Most of the statistics phase (the binning, the accumulation and the frame
+conversion) runs on one thread; only the HEALPix pixel lookup and the crossing
+search are parallel loops. Its share of the step therefore grows with the
+thread count. The verbose step line gains a
 ` stat=…ms` field with the time of the statistics in that step.
 
 **`kelp info`.** With a `statistics:` section `kelp info config.yaml` prints the
