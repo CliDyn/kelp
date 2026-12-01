@@ -22,6 +22,10 @@ bin) adds 1 to ``outside`` instead, per layer for a label item, so nothing is
 dropped.  Each step builds one flat int64 bin index per contribution with
 NumPy and adds them serially (:func:`~kelp.statistics.base.scatter_add`), so
 the result does not depend on the thread count.
+
+``crossings`` (section lines) and ``horizon_crossings`` (a depth horizon)
+count events instead: each crossing of a step adds 1 to the bin of its own
+keys, taken at the crossing (see :class:`Crossings`).
 """
 from __future__ import annotations
 
@@ -32,12 +36,14 @@ import numpy as np
 
 from ..core.particles import FailureReason, ParticleStatus
 from . import clock as _clock
-from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, Statistic, StepView,
-                   register_item, scatter_add)
+from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
+                   StepView, register_item, scatter_add)
 from .clock import Windows
 from .config import ItemSpec
+from .grids import boxes_label, label_layer
+from .lines import find_crossings, find_horizon_crossings
 
-__all__ = ["Counts", "Failures", "TRANSITIONS", "REASON_CODES"]
+__all__ = ["Counts", "Failures", "TRANSITIONS", "REASON_CODES", "Crossings", "HorizonCrossings"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
@@ -388,3 +394,495 @@ class Failures(_Binned):
         """``measure = "transitions"``."""
         self._require()
         return {"measure": "transitions"}
+
+
+# ===========================================================================
+# Crossing items: ``crossings`` (section lines) and ``horizon_crossings``
+# ===========================================================================
+
+#: ``direction`` of a section-line crossing (item attribute ``direction_convention``).
+LINES_DIRECTION_CONVENTION = (
+    "0: from the - side to the + side (the + side is on the left of the line's vertex "
+    "order); 1: the reverse; in physical time, also in a backward run")
+#: ``direction`` of a horizon crossing.
+HORIZON_DIRECTION_CONVENTION = (
+    "0: downward (z increasing through the horizon); 1: upward; in physical time, also in "
+    "a backward run")
+#: Which crossing of a particle is its first and its last (attribute ``first_last_order``).
+FIRST_LAST_ORDER = "the run's order of steps"
+
+#: The dim of each coordinate of a crossing item (cohort table columns: ``cohort``).
+_EVENT_COORD_DIM = dict(_COORD_DIM, line="line", line_segment="line_segment",
+                        direction="direction")
+
+#: The per-particle summary of a ``crossings`` item with ``per_particle: true``, dims
+#: ``(particle, line)``: ``(name, dtype, value of a missing entry)``.  An entry is
+#: missing exactly when its ``count`` is 0; ``g`` has no sentinel value.
+SUMMARY_COLUMNS: Tuple[Tuple[str, type, float], ...] = (
+    ("count", np.int64, 0),
+    ("first_g", np.int64, 0), ("first_frac", np.float64, np.nan),
+    ("first_direction", np.int8, 0), ("first_segment", np.int32, 0),
+    ("last_g", np.int64, 0), ("last_frac", np.float64, np.nan),
+    ("last_direction", np.int8, 0), ("last_segment", np.int32, 0),
+)
+
+#: The event rows of a ``crossings`` item with ``log: true``.
+ROW_COLUMNS: Tuple[Tuple[str, type], ...] = (
+    ("particle", np.int64), ("line", np.int32), ("segment", np.int32), ("piece", np.int32),
+    ("g", np.int64), ("frac", np.float64), ("ordinal", np.int32), ("direction", np.int8),
+    ("lon", np.float64), ("lat", np.float64), ("z", np.float64),
+)
+
+__all__ += ["LINES_DIRECTION_CONVENTION", "HORIZON_DIRECTION_CONVENTION", "FIRST_LAST_ORDER",
+            "SUMMARY_COLUMNS", "ROW_COLUMNS"]
+
+
+def _crossing_eligible(view: StepView) -> np.ndarray:
+    """bool ``(P,)``: pre-step status ALIVE, post-hook status ALIVE or BEACHED, and moved.
+
+    A particle released in the step is ALIVE in the pre-step state, at its
+    release position.  ``moved`` is the cheap last filter: an unmoved
+    particle cannot change a side.
+    """
+    s1 = view.status1
+    ok = (view.status0 == _ALIVE) & ((s1 == _ALIVE) | (s1 == _BEACHED))
+    if ok.any():
+        ok &= view.moved
+    return ok
+
+
+def _physical_direction(step_direction: np.ndarray, run_direction: int) -> np.ndarray:
+    """int8: the direction in physical time (the step direction flipped in a backward run)."""
+    d = np.asarray(step_direction, dtype=np.int8)
+    return d.copy() if run_direction > 0 else (1 - d).astype(np.int8)
+
+
+def _rank_within_particle(particle: np.ndarray) -> np.ndarray:
+    """int32 rank of each entry among the entries of its particle (``particle`` grouped)."""
+    n = particle.size
+    idx = np.arange(n, dtype=np.int64)
+    head = np.ones(n, dtype=bool)
+    head[1:] = particle[1:] != particle[:-1]
+    return (idx - np.maximum.accumulate(np.where(head, idx, 0))).astype(np.int32)
+
+
+class _EventItem(Statistic):
+    """Dense int64 counts of crossing events, binned by the ``by`` keys at the event.
+
+    ``window`` is the window of the event time ``clock.time(g, frac)``,
+    ``age`` the age bin of ``age_seconds(g, frac, r, dt)``, ``cohort`` the
+    particle's cohort; the subclasses give their own keys.  An event with any
+    key ``-1`` (or outside the item's area) adds 1 to ``outside``.
+    """
+
+    window_rule = "event"
+
+    def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
+        super().__init__(spec, inputs)
+        self._ctx: Optional[RunContext] = None
+        self._count: Optional[np.ndarray] = None
+        self._outside: Optional[np.ndarray] = None
+        self._stride: Dict[str, int] = {}
+        self._dims: Dict[str, Tuple[str, ...]] = {}
+
+    def _own_key_size(self, key: str) -> int:
+        """Length of a ``by`` dim that only this item type has."""
+        raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not available "
+                         f"for a {self.type} item")
+
+    def _multiplicity(self) -> int:
+        """Events one particle can make in one step."""
+        return 1
+
+    def shapes(self, *, windows: Mapping[str, Windows],
+               cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
+               track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
+        """``count``: one dim per ``by`` key, in the listed order; ``outside``: ``()``."""
+        sp, inp = self.spec, self.inputs
+        dims: List[str] = []
+        shape: List[int] = []
+        for key in sp.by:
+            if key == "direction":
+                n = 2
+            elif key == "depth":
+                n = inp.depth_bins[sp.depth_bins].n
+            elif key == "window":
+                n = windows[sp.window].keys.size
+            elif key == "cohort":
+                n = _n_cohorts(cohort_table, self.name)
+            elif key == "age":
+                n = inp.age_bins[sp.age_bins].n
+            else:
+                n = self._own_key_size(key)
+            dims.append(key)
+            shape.append(int(n))
+        return {"count": (tuple(dims), tuple(shape)), "outside": ((), ())}
+
+    def accumulators(self) -> List[Accumulator]:
+        """``count`` and ``outside``, each with the item's events per particle and step."""
+        m = self._multiplicity()
+        return [Accumulator("count", m, 1), Accumulator("outside", m, 1)]
+
+    def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
+        """Allocate the dense arrays of this leg."""
+        sh = self.shapes(windows=ctx.windows, cohort_table=ctx.cohort_table,
+                         three_d=ctx.three_d, track_reason=ctx.track_reason)
+        self._ctx = ctx
+        self._dims = {name: dims for name, (dims, _shape) in sh.items()}
+        cdims, cshape = sh["count"]
+        self._count = np.zeros(cshape, dtype=np.int64)
+        self._outside = np.zeros((), dtype=np.int64)
+        self._stride = dict(zip(cdims, _strides(cshape)))
+
+    def _require(self) -> RunContext:
+        if self._ctx is None:
+            raise RuntimeError(f"statistics item {self.name!r}: start() was not called")
+        return self._ctx
+
+    def _bin(self, g: int, particle: np.ndarray, frac: np.ndarray,
+             keys: Mapping[str, np.ndarray], bad: Optional[np.ndarray] = None) -> None:
+        """Add 1 per event to its bin, or to ``outside`` when a key is -1 or ``bad``.
+
+        ``keys`` holds the int index of every event on the item's own dims;
+        ``window``, ``cohort`` and ``age`` are computed here.
+        """
+        ctx, sp, inp, st = self._ctx, self.spec, self.inputs, self._stride
+        n = int(particle.size)
+        flat = np.zeros(n, dtype=np.int64)
+        bad = np.zeros(n, dtype=bool) if bad is None else np.array(bad, dtype=bool)
+        for key in sp.by:
+            if key == "window":
+                idx = ctx.windows[sp.window].index(ctx.clock.time(g, frac))
+            elif key == "cohort":
+                idx = ctx.cohort[particle]
+            elif key == "age":
+                idx = inp.age_bins[sp.age_bins].index(
+                    _clock.age_seconds(g, frac, ctx.release_step[particle], ctx.clock.dt))
+            else:
+                idx = keys[key]
+            idx = np.asarray(idx).astype(np.int64, copy=False)
+            flat += idx * st[key]
+            bad |= idx < 0
+        scatter_add(self._count, np.where(bad, -1, flat).astype(np.int64, copy=False))
+        scatter_add(self._outside, np.where(bad, 0, -1).astype(np.int64))
+
+    def commit(self) -> Dict[str, DenseArray]:
+        """Copies of ``count`` and ``outside`` (this leg)."""
+        self._require()
+        return {"count": DenseArray(self._count.copy(), self._dims["count"]),
+                "outside": DenseArray(self._outside.copy(), self._dims["outside"])}
+
+    def _own_coords(self) -> Dict[str, np.ndarray]:
+        return {}
+
+    def coords(self) -> Dict[str, np.ndarray]:
+        """The coordinates of the dense dims (see :meth:`coord_dims`)."""
+        ctx = self._require()
+        sp, inp = self.spec, self.inputs
+        out: Dict[str, np.ndarray] = self._own_coords()
+        for key in sp.by:
+            if key == "direction":
+                out["direction"] = np.array([0, 1], dtype=np.int8)
+            elif key == "depth":
+                e = inp.depth_bins[sp.depth_bins].edges
+                out["depth_lo"], out["depth_hi"] = e[:-1].copy(), e[1:].copy()
+            elif key == "window":
+                w = ctx.windows[sp.window]
+                out["window"] = w.keys.copy()
+                out["window_start"] = w.start.copy()
+                out["window_end"] = w.end.copy()
+            elif key == "cohort":
+                for col, v in ctx.cohort_table.items():
+                    out[col] = np.asarray(v).copy()
+            elif key == "age":
+                e = inp.age_bins[sp.age_bins].edges_days
+                out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
+        return out
+
+    def coord_dims(self) -> Dict[str, str]:
+        """The dim of each coordinate of :meth:`coords` (cohort table columns:
+        ``cohort``)."""
+        return {name: _EVENT_COORD_DIM.get(name, "cohort") for name in self.coords()}
+
+
+@register_item("crossings")
+class Crossings(_EventItem):
+    """Crossings of section lines.
+
+    In every step, each eligible particle (pre-step status ALIVE, post-hook
+    status ALIVE or BEACHED, moved) is tested against the item's line pieces
+    (:func:`~kelp.statistics.lines.find_crossings`, from the pre-step to the
+    post-hook geographic position).  A crossing whose interpolated depth lies
+    outside its line's ``[depth_lo, depth_hi)`` is not a crossing of that
+    line.  Each crossing adds 1 to the bin of its keys: ``line`` and
+    ``line_segment`` of its piece, ``direction`` in physical time (the step
+    direction flipped in a backward run), ``depth`` of the interpolated
+    depth, ``window`` of its time ``clock.time(g, frac)``, the particle's
+    ``cohort`` and the ``age`` bin at ``(g, frac)``.
+
+    ``per_particle: true`` keeps, per particle and line, the count and the
+    first and last crossing (step, fraction, direction, segment) in the run's
+    order of steps; an entry is missing exactly when its count is 0.
+    ``log: true`` keeps one row per crossing.  Both take every crossing within
+    the line's depth range, whatever its bins.  The ``ordinal`` of a row is
+    its rank among the particle's crossings of the item in the step (by
+    ``frac``, then piece).
+    """
+
+    step_columns = ("first_g", "last_g", "g")
+
+    def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
+        super().__init__(spec, inputs)
+        self._ls = inputs.line_sets[spec.name]
+        self._per_particle = bool(spec.options.get("per_particle", False))
+        self._log = bool(spec.options.get("log", False))
+        self._table: Optional[Dict[str, np.ndarray]] = None
+        self._rows: List[Dict[str, np.ndarray]] = []
+
+    def _own_key_size(self, key: str) -> int:
+        if key == "line":
+            return self._ls.n_lines
+        if key == "line_segment":
+            return self._ls.n_segments
+        return super()._own_key_size(key)
+
+    def _multiplicity(self) -> int:
+        """The number of pieces of the item's lines (a bound known at start)."""
+        return int(self._ls.n_pieces)
+
+    def state_bytes(self, n_particles: int) -> int:
+        """``50 * P * n_lines`` bytes of summary with ``per_particle``, else 0."""
+        return 50 * int(n_particles) * int(self._ls.n_lines) if self._per_particle else 0
+
+    def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
+        """Allocate the leg's arrays; the per-particle summary starts empty, or
+        from ``state_in`` (the item's restart state: one ``(P, n_lines)`` array
+        per summary column, copied)."""
+        super().start(ctx, state_in)
+        self._rows = []
+        self._table = None
+        if not self._per_particle:
+            return
+        shape = (int(ctx.n_particles), int(self._ls.n_lines))
+        table: Dict[str, np.ndarray] = {}
+        for col, dtype, fill in SUMMARY_COLUMNS:
+            if state_in is None:
+                table[col] = np.full(shape, fill, dtype=dtype)
+                continue
+            if col not in state_in:
+                raise ValueError(f"statistics item {self.name!r}: the restart state has no "
+                                 f"{col!r}; valid: the columns "
+                                 f"{', '.join(c for c, _, _ in SUMMARY_COLUMNS)}")
+            a = np.asarray(state_in[col])
+            if a.shape != shape:
+                raise ValueError(f"statistics item {self.name!r}: the restart state's {col!r} "
+                                 f"has the shape {a.shape}; valid: {shape} (particles, lines)")
+            table[col] = np.array(a, dtype=dtype, order="C")
+        self._table = table
+
+    def update(self, view: StepView) -> None:
+        ctx = self._ctx
+        ok = _crossing_eligible(view)
+        if not ok.any():
+            return
+        ls = self._ls
+        ev = find_crossings(ls, view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1,
+                            ok)
+        if ev.particle.size == 0:
+            return
+        line = ls.piece_line[ev.piece]
+        keep = (ev.z >= ls.depth_lo[line]) & (ev.z < ls.depth_hi[line])
+        particle, piece, frac, z = ev.particle, ev.piece, ev.frac, ev.z
+        sdir, lon, lat, ordinal = ev.step_direction, ev.lon, ev.lat, ev.ordinal
+        if not keep.all():
+            particle, piece, frac, z = particle[keep], piece[keep], frac[keep], z[keep]
+            sdir, lon, lat, line = sdir[keep], lon[keep], lat[keep], line[keep]
+            ordinal = _rank_within_particle(particle)
+            if particle.size == 0:
+                return
+        segment = ls.piece_segment[piece]
+        direction = _physical_direction(sdir, ctx.clock.direction)
+        sp = self.spec
+        keys: Dict[str, np.ndarray] = {}
+        for key in sp.by:
+            if key == "line":
+                keys[key] = line
+            elif key == "line_segment":
+                keys[key] = segment
+            elif key == "direction":
+                keys[key] = direction
+            elif key == "depth":
+                keys[key] = self.inputs.depth_bins[sp.depth_bins].index(z)
+        g = view.g
+        self._bin(g, particle, frac, keys)
+        if self._per_particle:
+            self._summarise(g, particle, line, frac, direction, segment)
+        if self._log:
+            n = int(particle.size)
+            self._rows.append({
+                "particle": particle.astype(np.int64) + np.int64(ctx.particle_offset),
+                "line": line.astype(np.int32), "segment": segment.astype(np.int32),
+                "piece": piece.astype(np.int32), "g": np.full(n, g, dtype=np.int64),
+                "frac": frac.astype(np.float64), "ordinal": ordinal.astype(np.int32),
+                "direction": direction, "lon": lon.astype(np.float64),
+                "lat": lat.astype(np.float64), "z": z.astype(np.float64)})
+
+    def _summarise(self, g: int, particle: np.ndarray, line: np.ndarray, frac: np.ndarray,
+                   direction: np.ndarray, segment: np.ndarray) -> None:
+        """Apply the step's events, in (particle, ordinal) order, to the summary:
+        ``first_*`` where ``count`` was 0, ``last_*`` and ``count`` always."""
+        t = self._table
+        key = particle.astype(np.int64) * np.int64(self._ls.n_lines) + line.astype(np.int64)
+        order = np.argsort(key, kind="stable")            # keeps the event order per entry
+        k = key[order]
+        n = k.size
+        head = np.ones(n, dtype=bool)
+        head[1:] = k[1:] != k[:-1]
+        starts = np.flatnonzero(head)
+        ends = np.append(starts[1:], n) - 1
+        entry = k[starts]
+        first_ev, last_ev = order[starts], order[ends]
+        count = t["count"].reshape(-1)
+        fresh = count[entry] == 0
+        fe, fk = first_ev[fresh], entry[fresh]
+        t["first_g"].reshape(-1)[fk] = g
+        t["first_frac"].reshape(-1)[fk] = frac[fe]
+        t["first_direction"].reshape(-1)[fk] = direction[fe]
+        t["first_segment"].reshape(-1)[fk] = segment[fe]
+        t["last_g"].reshape(-1)[entry] = g
+        t["last_frac"].reshape(-1)[entry] = frac[last_ev]
+        t["last_direction"].reshape(-1)[entry] = direction[last_ev]
+        t["last_segment"].reshape(-1)[entry] = segment[last_ev]
+        count[entry] += (ends - starts + 1)
+
+    def _own_coords(self) -> Dict[str, np.ndarray]:
+        out: Dict[str, np.ndarray] = {}
+        if "line" in self.spec.by or self._per_particle:    # the summary's dim too
+            out["line"] = np.array(self._ls.names, dtype=str)
+        if "line_segment" in self.spec.by:
+            out["line_segment"] = np.arange(self._ls.n_segments, dtype=np.int32)
+        return out
+
+    def attrs(self) -> Dict[str, object]:
+        """``direction_convention`` and ``first_last_order``."""
+        self._require()
+        return {"direction_convention": LINES_DIRECTION_CONVENTION,
+                "first_last_order": FIRST_LAST_ORDER}
+
+    def state_out(self) -> Dict[str, StateArray]:
+        """The per-particle summary (copies, dims ``(particle, line)``); empty
+        without ``per_particle``."""
+        self._require()
+        if self._table is None:
+            return {}
+        return {col: StateArray(self._table[col].copy(), ("particle", "line"))
+                for col, _, _ in SUMMARY_COLUMNS}
+
+    def write_open_state(self) -> Dict[str, StateArray]:
+        """The end-of-store table: the per-particle summary at the last covered step."""
+        return self.state_out()
+
+    def stream_columns(self) -> Optional[Dict[str, np.dtype]]:
+        """The row columns with ``log``, else None."""
+        if not self._log:
+            return None
+        return {col: np.dtype(dtype) for col, dtype in ROW_COLUMNS}
+
+    def take_rows(self) -> Optional[Dict[str, np.ndarray]]:
+        """The rows since the last call, by step, then particle, then ordinal
+        (empty columns when there are none); None without ``log``."""
+        cols = self.stream_columns()
+        if cols is None:
+            return None
+        rows, self._rows = self._rows, []
+        if not rows:
+            return {col: np.zeros(0, dtype=dt) for col, dt in cols.items()}
+        return {col: np.concatenate([r[col] for r in rows]).astype(dt, copy=False)
+                for col, dt in cols.items()}
+
+
+@register_item("horizon_crossings")
+class HorizonCrossings(_EventItem):
+    """Crossings of the depth horizon ``depth`` (3-D runs).
+
+    Eligible particles as for :class:`Crossings`; a crossing when the sides
+    of the pre-step and the post-hook depth differ (``side(z) = +1`` for ``z
+    >= depth``), at ``frac = (depth - z0) / (z1 - z0)``
+    (:func:`~kelp.statistics.lines.find_horizon_crossings`).  A configured
+    ``area`` always restricts the item: its label is taken at the crossing
+    point (``Labels.at(grid.cell_of(lon, lat))[layer]``, or the first box that
+    holds it), a crossing outside the area adds 1 to ``outside``, and with
+    ``label`` in ``by`` the label is also a bin key.  Without ``area`` every
+    crossing counts.  ``direction`` 0 is downward in physical time.
+    """
+
+    def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
+        super().__init__(spec, inputs)
+        self._depth = float(spec.options["depth"])
+        self._area = spec.options.get("area")
+        self._boxes: Optional[List[Tuple[float, float, float, float]]] = None
+        self._labels = None
+        self._layer: Optional[int] = None
+        self._names: Optional[List[str]] = None
+        self._n_labels = 0
+        if self._area is not None and self._area.get("boxes") is not None:
+            self._boxes = [tuple(box) for _name, box in self._area["boxes"]]
+            self._names = [name for name, _box in self._area["boxes"]]
+            self._n_labels = len(self._boxes)
+        elif self._area is not None:
+            self._labels = inputs.labels[self._area["labels"]]
+            self._names = self._labels.names
+            self._n_labels = int(self._labels.n_labels)
+
+    def _own_key_size(self, key: str) -> int:
+        if key == "label" and self._area is not None:
+            return self._n_labels
+        return super()._own_key_size(key)
+
+    def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
+        """Allocate the leg's arrays (the item keeps no per-particle state)."""
+        super().start(ctx, state_in)
+        if self._labels is not None:
+            self._layer = label_layer(self._labels.n_layers, self._area.get("layer"),
+                                      f"statistics item {self.name!r}: area.layer")
+
+    def _area_label(self, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+        """int64 area label of each point (-1: outside the area)."""
+        if self._boxes is not None:
+            lab = boxes_label(lon, lat, self._boxes)
+        else:
+            cell = self.inputs.grids[self._labels.grid].cell_of(lon, lat)
+            lab = self._labels.at(cell)[self._layer]
+        return np.asarray(lab).astype(np.int64)
+
+    def update(self, view: StepView) -> None:
+        ctx = self._ctx
+        ok = _crossing_eligible(view)
+        if not ok.any():
+            return
+        ev = find_horizon_crossings(self._depth, view.lon0, view.lat0, view.z0, view.lon1,
+                                    view.lat1, view.z1, ok)
+        if ev.particle.size == 0:
+            return
+        keys: Dict[str, np.ndarray] = {
+            "direction": _physical_direction(ev.step_direction, ctx.clock.direction)}
+        bad = None
+        if self._area is not None:
+            lab = self._area_label(ev.lon, ev.lat)
+            bad = lab < 0
+            keys["label"] = lab
+        self._bin(view.g, ev.particle, ev.frac, keys, bad)
+
+    def _own_coords(self) -> Dict[str, np.ndarray]:
+        out: Dict[str, np.ndarray] = {}
+        if "label" in self.spec.by:
+            out["label"] = np.arange(self._n_labels, dtype=np.int32)
+            if self._names is not None:
+                out["label_name"] = np.array(self._names, dtype=str)
+        return out
+
+    def attrs(self) -> Dict[str, object]:
+        """``direction_convention`` and ``first_last_order``."""
+        self._require()
+        return {"direction_convention": HORIZON_DIRECTION_CONVENTION,
+                "first_last_order": FIRST_LAST_ORDER}
