@@ -1457,16 +1457,29 @@ def _put_restart_statistics(ds, payload: dict, n_particles: int) -> None:
     ``<item>`` the file dim ``restart_stats_dim__<item>__<d>``.  Boolean
     arrays are stored as ``i1``.  The global attribute ``restart_statistics``
     holds the JSON of ``payload["meta"]`` with ``"arrays": {item: {name:
-    {"dims": [logical dims], "dtype": numpy dtype string}}}``.
+    {"dims": [logical dims], "dtype": numpy dtype string}}}``.  An array
+    given as a plain numpy array (the form :func:`load_restart` returns)
+    takes its logical dims from ``payload["meta"]["arrays"]``, so a loaded
+    statistics state is written again unchanged.
     """
     import json
     spec: Dict[str, Dict[str, dict]] = {}
+    described = (payload.get("meta") or {}).get("arrays") or {}
     for item, arrays in (payload.get("arrays") or {}).items():
         spec[str(item)] = {}
         for name, arr in arrays.items():
-            data = np.asarray(arr.data)
-            dims = tuple(str(d) for d in arr.dims)
             where = f"write_restart_file: statistics array {item}.{name}"
+            if hasattr(arr, "dims"):
+                data = np.asarray(arr.data)
+                dims = tuple(str(d) for d in arr.dims)
+            else:                     # loaded: the dims are in meta["arrays"]
+                info = (described.get(item) or {}).get(name)
+                if info is None:
+                    raise ValueError(f"{where} is a plain array and meta['arrays'] gives "
+                                     "no dims for it; valid: a StateArray, or the "
+                                     "statistics of load_restart(path) as returned")
+                data = np.asarray(arr)
+                dims = tuple(str(d) for d in info["dims"])
             if data.ndim != len(dims):
                 raise ValueError(f"{where} has {data.ndim} dims, {len(dims)} dim names "
                                  f"({dims})")
@@ -1549,9 +1562,10 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
     ``restart_release_lon/lat/z`` (read from the state like ``elem``).
 
     ``statistics`` (the payload ``StatisticsSet.commit`` returns: ``{"meta":
-    {...}, "arrays": {item: {name: StateArray}}}``) adds the in-run
-    statistics state: one variable ``restart_stats__<item>__<name>`` per
-    array (a leading logical dim ``particle`` is the ``trajectory`` dim, any
+    {...}, "arrays": {item: {name: StateArray}}}``, or the ``statistics``
+    of :func:`load_restart` as returned) adds the in-run statistics state:
+    one variable ``restart_stats__<item>__<name>`` per array (a leading
+    logical dim ``particle`` is the ``trajectory`` dim, any
     other logical dim ``<d>`` the dim ``restart_stats_dim__<item>__<d>``) and
     the attribute ``restart_statistics`` (the JSON of ``meta`` with the
     logical dims and dtype of every array under ``"arrays"``).  With it the

@@ -8,6 +8,8 @@
   defaults are left as they are: the golden files depend on them);
 * :func:`case_2d_config` — the 2-D case on disk, as an ``AppConfig`` for
   ``run_tracking``;
+* :func:`case_2d_yaml` — the same case written as a YAML configuration (for
+  the leg driver of the campaign templates);
 * :func:`run` — one ``run_single_realization`` call (temporal
   interpolation), with an optional statistics set and trajectory file;
 * :func:`stats_for` — a statistics set for a case.
@@ -159,7 +161,8 @@ def _seed_rows(n: int) -> str:
 
 
 def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps: int = 8,
-                   statistics: Optional[dict] = None, **overrides: Any):
+                   statistics: Optional[dict] = None, n_time: Optional[int] = None,
+                   **overrides: Any):
     """The 2-D case on disk, as an ``AppConfig`` for ``run_tracking``.
 
     A FESOM2 mesh diagnostic (``tests/_fesom2_synth.write_meshdiag``, UGRID,
@@ -180,6 +183,9 @@ def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps:
         A ``statistics:`` section; ``None`` builds the ``AppConfig`` without
         the ``statistics`` keyword (so the helper also runs on a source
         without it).
+    n_time : int, optional
+        Number of hourly records of the data file (default: ``n_steps + 2``
+        plus the records the later realizations start after).
     **overrides
         Fields of ``mode``, ``numerics``, ``mesh``, ``data`` or ``time`` by
         name (e.g. ``num_runs=2, run_interval=2``); a name must belong to
@@ -199,7 +205,9 @@ def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps:
                                geometry=(gx.ravel(), gy.ravel(), tri + 1))
     num_runs = int(overrides.get("num_runs", 1))
     run_interval = int(overrides.get("run_interval", 0))
-    n_time = int(n_steps) + 2 + max(num_runs - 1, 0) * run_interval
+    if n_time is None:
+        n_time = int(n_steps) + 2 + max(num_runs - 1, 0) * run_interval
+    n_time = int(n_time)
     ne, nn = tri.shape[0], nx * nx
     data = xr.Dataset(
         {"u": (("time", "elem"), np.full((n_time, ne), 0.3)),
@@ -235,6 +243,70 @@ def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps:
         from kelp.statistics.config import parse_statistics
         sections["statistics"] = parse_statistics(statistics, tmp)
     return AppConfig(**sections)
+
+
+def _yaml_value(value: Any) -> Any:
+    """A configuration value as plain YAML data."""
+    if dataclasses.is_dataclass(value):
+        return _yaml_value(dataclasses.asdict(value))
+    if isinstance(value, dict):
+        return {k: _yaml_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_yaml_value(v) for v in value]
+    return value
+
+
+def case_2d_yaml(tmp_path, *, name: str = "config.yaml", statistics: Optional[dict] = None,
+                 **kw: Any) -> Path:
+    """:func:`case_2d_config` written as a YAML file the leg driver can load.
+
+    The files of :func:`case_2d_config` are written to ``tmp_path``; the YAML
+    file holds every field of the five run sections that differs from its
+    default, with ``time.start_date`` set to the first record (:data:`T0`,
+    in place of ``start_time_idx``), an explicit ``numerics.dt``, forward
+    tracking (``mode.time_dir: 1.0``), ``time.on_exhausted: stop`` and the
+    ``statistics`` section as given (its paths relative to ``tmp_path``).
+
+    Parameters
+    ----------
+    tmp_path : path-like
+        Directory of the files and of the YAML file.
+    name : str
+        File name of the YAML file.
+    statistics : dict, optional
+        A raw ``statistics:`` section (parsed once by
+        :func:`case_2d_config`, so a wrong section fails here).
+    **kw
+        Keywords of :func:`case_2d_config` (``n_steps``, ``n_particles``,
+        ``n_time``, section fields by name, ...).
+
+    Returns
+    -------
+    pathlib.Path
+        The YAML file.
+    """
+    import yaml
+
+    tmp = Path(tmp_path)
+    cfg = case_2d_config(tmp, statistics=statistics, **kw)
+    doc: Dict[str, Dict[str, Any]] = {}
+    for section in ("mode", "numerics", "mesh", "data", "time"):
+        obj = getattr(cfg, section)
+        default = type(obj)()
+        doc[section] = {f.name: _yaml_value(getattr(obj, f.name))
+                        for f in dataclasses.fields(obj)
+                        if getattr(obj, f.name) != getattr(default, f.name)}
+    doc["time"].pop("start_time_idx", None)
+    doc["time"]["start_date"] = T0
+    doc["time"]["on_exhausted"] = "stop"
+    doc["mode"]["time_dir"] = 1.0
+    doc["numerics"]["dt"] = float(cfg.numerics.dt)
+    if statistics is not None:
+        doc["statistics"] = _yaml_value(statistics)
+    path = tmp / name
+    with open(path, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(doc, fh, sort_keys=False)
+    return path
 
 
 def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, stats=None,

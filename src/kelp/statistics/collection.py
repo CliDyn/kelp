@@ -1004,6 +1004,58 @@ class StatisticsSet:
             self.store.retire_generation(n)
         self._to_retire = None
 
+    # -- trajectory selection (pure functions of statistics.trajectories) ---
+
+    def selection(self, particle_offset: int, n_particles: int) -> Optional[np.ndarray]:
+        """The particles whose trajectories the run writes, as local indices.
+
+        Parameters
+        ----------
+        particle_offset : int
+            The global index of the call's first particle.
+        n_particles : int
+            The call's particles.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            ``None`` for ``all``; for ``every_nth: N`` the local indices ``i``
+            with ``(particle_offset + i) % N == 0`` (int64, ascending), so the
+            selection of a shard is the selection of the whole run; an empty
+            array for ``none``.
+        """
+        kind = self.trajectories.kind
+        if kind == "all":
+            return None
+        if kind == "none":
+            return np.empty(0, dtype=np.int64)
+        n = int(self.trajectories.n)
+        first = (-int(particle_offset)) % n
+        return np.arange(first, int(n_particles), n, dtype=np.int64)
+
+    def n_trajectories(self, particle_offset: int, n_particles: int) -> Optional[int]:
+        """The number of trajectories the run writes: ``n_particles`` for
+        ``all``, the size of :meth:`selection` for ``every_nth``, ``None``
+        for ``none`` (no trajectory file)."""
+        kind = self.trajectories.kind
+        if kind == "all":
+            return int(n_particles)
+        if kind == "none":
+            return None
+        return int(self.selection(particle_offset, n_particles).size)
+
+    def trajectory_attrs(self, particle_offset: int, n_particles: int) -> Dict[str, object]:
+        """The attributes a thinned trajectory file carries: ``{}`` for
+        ``all`` and ``none``; for ``every_nth: N``
+        ``{"statistics_trajectories": "every_nth:<N>", "n_particles_run":
+        n_particles}`` (``particle_offset`` is not used: the selection's ids
+        are global)."""
+        del particle_offset
+        if self.trajectories.kind != "every_nth":
+            return {}
+        return {"statistics_trajectories": f"every_nth:{int(self.trajectories.n)}",
+                "n_particles_run": int(n_particles)}
+
 
 # ---------------------------------------------------------------------------
 # The compatibility record and the expected particle range

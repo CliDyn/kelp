@@ -75,6 +75,7 @@ from kelp.core.mesh import set_grid_hash_cell, set_exact_nearest, apply_grid_has
 from kelp.readers import get_reader, extract_time_info, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
 from kelp.tracking import run_single_realization, _shift_to_midpoints, _validate_restart_frame, _validate_restart_uv_vertical, _shared_fields_tag, _resolve_particle_offset, _resolve_start_date
 from kelp.writers import TrajectoryWriter, load_restart, write_restart_file
+from kelp.statistics import build_statistics_set
 cfg = load_config(sys.argv[1]); SEG, RDIR, EVERY, BUDGET = sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5]); T0 = time.time()
 os.makedirs(SEG, exist_ok=True); os.makedirs(RDIR, exist_ok=True)   # a missing restart dir fails AFTER the first chunk, and the next leg re-runs it
 reader = get_reader(cfg.mesh.type)
@@ -123,6 +124,7 @@ else:                                        # FRESH START: the three calls run_
     state, gstep, wet = _maybe_rotate_seeds(state, mesh), 0, None
     if cfg.mode.track_failure_reason:                  # run_tracking allocates it; without it no failure_reason is written
         state = state.replace(failure_reason=np.zeros(state.n_particles, dtype=np.int8))
+st_restart = r["statistics"] if files else None   # the statistics state the next chunk resumes from
 angles = mesh.rotation_angles
 while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall − 20 min: stop on the budget, never let SLURM kill a chunk
     chunk = min(EVERY, cfg.time.n_steps - gstep); seg = os.path.join(SEG, f"part_{gstep:08d}.zarr")
@@ -135,23 +137,39 @@ while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall 
             **({"beaching_enabled": 1, "beaching_criteria": ",".join(b.criteria), "beaching_resuspension": b.resuspension,
                 "beaching_seed": int(b.seed if b.seed is not None else d.seed)} if b.enabled else {}),
             **({"rotation_angles": list(angles)} if angles else {})}   # run_tracking's provenance; run_single_realization adds the rest
-    w = TrajectoryWriter(seg, state.n_particles, metadata=meta); w.open()
+    stats = rpath = None
+    if cfg.statistics is not None:   # one statistics store per chunk; legs merge with utils/concat_statistics.py --kind legs
+        stats = build_statistics_set(cfg, mesh, ds, n_particles=state.n_particles, particle_offset=poff,
+                                     planned_steps=cfg.time.n_steps, start_step_i=gstep,
+                                     output_path=os.path.join(SEG, f"stats_{gstep:08d}.zarr"), restart=st_restart)
+        stats.preflight(state=state, mesh=mesh, mode=cfg.mode, numerics=cfg.numerics, ds=ds, sim_time_start=sim_t,
+                        start_time_idx=fidx, file_times=ft, n_time_total=n_time_total,
+                        on_exhausted=cfg.time.on_exhausted, temporal_interp=cfg.numerics.temporal_interp,
+                        dt=dt, direction=1, start_step_i=gstep, n_steps=chunk, particle_offset=poff,
+                        realization_id=0)                       # every refusal before the segment exists
+        rpath = os.path.join(SEG, f"part_{gstep:08d}.restart.nc")   # the statistics-bearing checkpoint: always a standalone restart
+        if os.path.exists(rpath): os.remove(rpath)                  # a sidecar of an earlier attempt of this chunk is not this attempt's result
+        meta.update(stats.trajectory_attrs(poff, state.n_particles))   # thinned segments say so (concat_trajectories reads it)
+    n_out = state.n_particles if stats is None else stats.n_trajectories(poff, state.n_particles)   # None = trajectories: none
+    w = None
+    if n_out is not None: w = TrajectoryWriter(seg, n_out, metadata=meta); w.open()
     try:
         run_single_realization(mesh, ds, reader, state, cfg.mode, cfg.numerics, start_time_idx=fidx, n_steps=chunk,
                                n_time_total=n_time_total, on_exhausted=cfg.time.on_exhausted, verbose=True, writer=w,
                                shared_cache=shared, checkpoint_freq=chunk, temporal_interp=cfg.numerics.temporal_interp,
                                file_times=ft, file_dt=file_dt, sim_time_start=sim_t, start_step_i=gstep, start_wet_streak=wet,
                                sample_vars=read_sv, sample_interp=cfg.numerics.sample_interp, output_sample_vars=user_sv,
-                               particle_offset=poff)
+                               particle_offset=poff, stats=stats, restart_path=rpath)
     finally:
-        w.close()
-    try: rr = load_restart(seg)
-    except ValueError: print("FORCING EXHAUSTED before step", gstep, flush=True); break   # no step ran: n_steps exceeds the forcing
+        if w is not None: w.close()
+    try: rr = load_restart(rpath or seg)
+    except (ValueError, FileNotFoundError): print("FORCING EXHAUSTED before step", gstep, flush=True); break   # no step ran: no checkpoint (with statistics: no sidecar)
     state, wet = rr["state"], rr["wet_streak"]
     rfile = os.path.join(RDIR, f"restart_step{rr['step_i']:08d}.nc")           # numbered, never overwritten
-    write_restart_file(rfile + ".tmp", state, rr["step_i"], rr["file_idx"], wet_streak=wet,
-                       rotation_angles=angles, release_step=state.release_step, particle_offset=poff,
-                       uv_vertical=cfg.mode.uv_vertical); os.replace(rfile + ".tmp", rfile)
+    write_restart_file(rfile + ".tmp", state, rr["step_i"], rr["file_idx"], wet_streak=wet, rotation_angles=angles,
+                       release_step=state.release_step, particle_offset=poff, uv_vertical=cfg.mode.uv_vertical,
+                       statistics=rr["statistics"]); os.replace(rfile + ".tmp", rfile)
+    st_restart = rr["statistics"]
     exhausted = rr["step_i"] + 1 < gstep + chunk                                   # the forcing ended inside this chunk
     gstep = rr["step_i"] + 1
     if exhausted: print("FORCING EXHAUSTED at step", gstep, flush=True); break
@@ -182,7 +200,20 @@ driver does NOT: part of the writer metadata (`diffusion_*`, `beaching_*`, sampl
 units; the driver writes the rest, and `run_single_realization` stamps `particle_offset`,
 `random_draws`, `kelp_version` and the time treatment itself) and the startup fail-fasts (`use_eta` without ssh, a missing sample variable) — run one
 `kelp info` / short CLI smoke on the same config first, and add the metadata if the
-analysis reads it.
+analysis reads it. With a `statistics:` section every chunk writes its checkpoint as a
+standalone restart beside the segment (`part_<step>.restart.nc`), and `load_restart` of the
+segment itself returns no statistics. The statistics store of a chunk (`stats_<step>.zarr`) is
+named by its first global step, so a chunk that is run again after a kill replaces its store;
+the state of the statistics rides in the numbered restart. The legs are merged with
+`python utils/concat_statistics.py --kind legs` (legs first, then shards, then jobs). The
+driver keeps its scope (forward, `stop`), and its resume point stays the newest numbered
+restart, as for the trajectories: a chunk that is run again recreates its store from the same
+state, so the result is exact. Picking up a newer sidecar of a killed chunk is an
+optimisation the template does not make (that library path, a resume from the chunk's own
+standalone restart, is tested with `run_legs(resume="checkpoint")` in
+`tests/_stats_chain.py`). Every statistics refusal of a resumed chunk comes from
+`stats.preflight`, before the segment exists; the RK step-grid check of
+`run_single_realization` is the existing one and stays where it is.
 
 **Resume equals continuous — the check is this script in the run folder**, run once on a compute
 node before the chain is submitted (a PLAN line saying "compare bit for bit" is not the check):
