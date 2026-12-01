@@ -256,25 +256,56 @@ def test_depth_bin_at_the_interpolated_depth(tmp_path):
 def test_line_depth_range(tmp_path):
     case = _steady_3d(n_time=8, w=0.0)
     numerics = _numerics_3d()
-    # both particles pass both lines in step 2, the deep one first; each line is crossed
-    # only by the particle within its depth range
-    shallow = _meridian("shallow", 4.912, 4.5, 5.5, depth_range=[0.0, 50.0])
+    # the first three particles pass both lines in step 2, the deep one first; each line
+    # is crossed only by the particles within its depth range [lo, hi): the third, at
+    # exactly 50 m, by ``deep`` only; the fourth, one step behind at 5 m, meets both
+    # lines in step 3, outside both ranges, so that step keeps no crossing at all
+    shallow = _meridian("shallow", 4.912, 4.5, 5.5, depth_range=[10.0, 50.0])
     deep = _meridian("deep", 4.911, 4.5, 5.5, depth_range=[50.0, 100.0])
-    init = _state([4.9, 4.9], [5.0, 5.2], [20.0, 60.0])
+    init = _state([4.9, 4.9, 4.9, 4.9 - _delta(4.8, dt=1800.0)], [5.0, 5.2, 5.4, 4.8],
+                  [20.0, 60.0, 50.0, 5.0])
     section = {"items": [_crossings("sec", ["line"], [shallow, deep], per_particle=True,
                                     log=True)]}
-    stats = _stats(case, tmp_path, section, n_particles=2, planned_steps=6, numerics=numerics)
+    stats = _stats(case, tmp_path, section, n_particles=4, planned_steps=6, numerics=numerics)
     rec = synth.run(case, init, numerics, n_steps=6, stats=stats)["record"].to_arrays()
-    assert np.all(rec["lon"][1] < 4.911) and np.all(rec["lon"][2] > 4.912)
-    np.testing.assert_array_equal(rec["z"][-1], [20.0, 60.0])   # each at its own depth
+    assert np.all(rec["lon"][1, :3] < 4.911) and np.all(rec["lon"][2, :3] > 4.912)
+    assert rec["lon"][2, 3] < 4.911 and rec["lon"][3, 3] > 4.912
+    np.testing.assert_array_equal(rec["z"][-1], [20.0, 60.0, 50.0, 5.0])  # each at its depth
+    ls = stats.inputs.line_sets["sec"]
+    ev = L.find_crossings(ls, *(s[3] for s in _steps(init, rec)), np.ones(4, dtype=bool))
+    assert ev.particle.tolist() == [3, 3]          # step 3: two crossings, both dropped
     d = _dense(stats, "sec")
-    assert d["count"].tolist() == [1, 1] and int(d["outside"]) == 0
-    assert _table(stats, "sec")["count"].tolist() == [[1, 0], [0, 1]]
+    assert d["count"].tolist() == [1, 2] and int(d["outside"]) == 0
+    assert _table(stats, "sec")["count"].tolist() == [[1, 0], [0, 1], [0, 1], [0, 0]]
     rows = stats.item("sec").take_rows()
-    assert rows["particle"].tolist() == [0, 1] and rows["line"].tolist() == [0, 1]
-    assert rows["g"].tolist() == [2, 2]
+    assert rows["particle"].tolist() == [0, 1, 2] and rows["line"].tolist() == [0, 1, 1]
+    assert rows["g"].tolist() == [2, 2, 2]
     # the ordinal ranks the particle's crossings of the item: the dropped one does not count
-    assert rows["ordinal"].tolist() == [0, 0]
+    assert rows["ordinal"].tolist() == [0, 0, 0]
+
+
+def test_out_of_bin_crossing_kept_by_per_particle_and_log(tmp_path):
+    # the crossing's age lies past the last age bin: it adds 1 to ``outside`` and none
+    # to ``count``, and the per-particle summary and the log still take it
+    case = synth.case_2d(n_time=4)
+    numerics = _euler()
+    section = {"age_bins": {"a": {"every_days": 0.25, "max_days": 0.5}},
+               "items": [_crossings("sec", ["line", "age"], [_meridian("m", 5.0)],
+                                    age_bins="a", per_particle=True, log=True)]}
+    stats = _stats(case, tmp_path, section, n_particles=2, planned_steps=24, numerics=numerics)
+    prev = _state([4.99, 4.0], [5.0, 5.0])
+    post = prev.replace(lon=np.array([5.01, 4.01]))
+    _begin(stats, case, prev, numerics, 24)
+    stats.update(prev, post, 20)                     # age 20.5 h, the bins end at 12 h
+    d = _dense(stats, "sec")
+    assert d["count"].shape == (1, 2)
+    assert int(d["outside"]) == 1 and int(d["count"].sum()) == 0
+    t = _table(stats, "sec")
+    assert t["count"][:, 0].tolist() == [1, 0]
+    assert (t["first_g"][0, 0], t["last_g"][0, 0], t["first_direction"][0, 0]) == (20, 20, 1)
+    rows = stats.item("sec").take_rows()
+    assert rows["particle"].tolist() == [0] and rows["g"].tolist() == [20]
+    assert rows["line"].tolist() == [0] and rows["direction"].tolist() == [1]
 
 
 def test_line_segment_axis(tmp_path):

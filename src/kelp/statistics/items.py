@@ -711,11 +711,11 @@ class Crossings(_EventItem):
         particle, piece, frac, z = ev.particle, ev.piece, ev.frac, ev.z
         sdir, lon, lat, ordinal = ev.step_direction, ev.lon, ev.lat, ev.ordinal
         if not keep.all():
+            if not keep.any():
+                return
             particle, piece, frac, z = particle[keep], piece[keep], frac[keep], z[keep]
             sdir, lon, lat, line = sdir[keep], lon[keep], lat[keep], line[keep]
             ordinal = _rank_within_particle(particle)
-            if particle.size == 0:
-                return
         segment = ls.piece_segment[piece]
         direction = _physical_direction(sdir, ctx.clock.direction)
         sp = self.spec
