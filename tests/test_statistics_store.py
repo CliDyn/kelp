@@ -157,7 +157,7 @@ def test_layout_and_root_attrs(tmp_path):
     assert attrs["leg_first_step"] == 0 and attrs["planned_steps"] == 6
     assert attrs["headroom_scope"] == [3, 6]
     assert attrs["kelp_version"] == kelp.__version__
-    for later in ("expected_particles", "compat", "resumed_from"):
+    for later in ("resumed_from",):
         assert later not in attrs
     assert complete_generations(path) == [1]
     assert sorted(os.listdir(path)) == ["gen_000001", "rows", "zarr.json"]

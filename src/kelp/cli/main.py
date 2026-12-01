@@ -161,6 +161,17 @@ def _cmd_info(args: argparse.Namespace) -> int:
             record_times = _describe_record_times(ds, config.data)
             if record_times is not None:
                 print(f"    record times {record_times}")
+        if config.statistics is not None:
+            # the section's items and the inputs' estimate from metadata (no
+            # label value read, nothing of the tracking loop imported)
+            from ..statistics.config import info_lines
+            try:
+                lines = info_lines(config, ds)
+            except Exception as exc:
+                print(f"error: statistics: {exc}", file=sys.stderr)
+                return 1
+            for line in lines:
+                print(line)
     finally:
         ds.close()
     return 0

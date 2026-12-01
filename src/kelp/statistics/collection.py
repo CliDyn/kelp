@@ -27,12 +27,13 @@ from . import clock as _clock
 from .base import (ITEM_TYPES, Accumulator, DenseArray, ResolvedInputs, RunContext, RunPlan,
                    StateArray, Statistic, StepView, check_headroom)
 from .clock import AgeBins, StatsClock
-from .config import StatisticsConfig, TrajectorySelection, resolve_destination
+from .config import (StatisticsConfig, TrajectorySelection, format_bytes, memory_estimate,
+                     resolve_destination)
 from .grids import DepthBins, build_grid, input_sha256, label_layer, load_labels
 from .lines import build_line_set, load_lines
-from .store import STORE_FORMAT, EventStream, StatisticsStore
+from .store import EVENT_FLUSH_ROWS, STORE_FORMAT, EventStream, StatisticsStore
 
-__all__ = ["resolve_inputs", "StatisticsSet", "build_statistics_set"]
+__all__ = ["resolve_inputs", "StatisticsSet", "build_statistics_set", "compat_record"]
 
 #: Rough size of a plan's scalars and containers, added to its arrays.
 _PLAN_OVERHEAD_BYTES = 1024
@@ -240,7 +241,8 @@ class StatisticsSet:
                  items: Dict[str, Statistic], *, store_path: Optional[str], n_particles: int,
                  particle_offset: int, planned_steps: int, start_step_i: int,
                  realization_id: int, temporal_interp: Optional[bool],
-                 restart: Optional[dict]) -> None:
+                 restart: Optional[dict], compat: Optional[dict] = None,
+                 expected_particles: Optional[Tuple[int, int]] = None) -> None:
         self.cfg = cfg
         self.inputs = inputs
         self.store_path = store_path
@@ -260,6 +262,22 @@ class StatisticsSet:
         self._streams: Dict[str, EventStream] = {}
         self.generation = 0
         self._to_retire: Optional[int] = None
+        self.compat = compat
+        self.expected_particles = (None if expected_particles is None
+                                   else (int(expected_particles[0]), int(expected_particles[1])))
+        #: The memory estimate of the call (``config.memory_estimate``), set by preflight.
+        self.memory: Optional[List[Tuple[str, int]]] = None
+        self._memory_kw: Optional[Dict[str, Any]] = None
+
+    def _scope(self) -> Dict[str, int]:
+        """The headroom scope: ``statistics.headroom``, else the expected full
+        particle range when known (else this run's particles) and the planned
+        steps of the whole run."""
+        if self.cfg.headroom:
+            return dict(self.cfg.headroom)
+        ep = self.expected_particles
+        particles = (ep[1] - ep[0]) if ep is not None else self.n_particles
+        return {"particles": int(particles), "steps": self.planned_steps}
 
     def item(self, name: str) -> Statistic:
         """The item called ``name``."""
@@ -387,12 +405,19 @@ class StatisticsSet:
                                     track_reason=track_reason)
                   for name, item in self._items.items()}
         p = self.n_particles
-        dense = sum(math.prod(int(x) for x in shape) * 8        # Python ints: no wrap
-                    for item_shapes in shapes.values() for _dims, shape in item_shapes.values())
-        nbytes_working = (dense + sum(item.state_bytes(p) for item in self._items.values())
-                          + 8 * p + (4 * p if cfg.cohorts is not None else 0)
-                          + (48 * p if getattr(mesh, "rotation_angles", None) is not None
-                             else 0))
+        row_bytes = {}
+        for name, item in self._items.items():
+            cols = item.stream_columns()
+            if cols is not None:
+                row_bytes[name] = sum(np.dtype(dt).itemsize for dt in cols.values())
+        self._memory_kw = dict(
+            n_particles=p, shapes=shapes, inputs_bytes=int(inputs.nbytes),
+            state_bytes={name: int(item.state_bytes(p)) for name, item in self._items.items()},
+            row_bytes=row_bytes, rotated=getattr(mesh, "rotation_angles", None) is not None,
+            flush_rows=EVENT_FLUSH_ROWS)
+        self.memory = memory_estimate(cfg, n_generations=1, **self._memory_kw)
+        mem = dict(self.memory)
+        nbytes_working = mem["total"] - mem["inputs"]           # Python ints: no wrap
         nbytes_plan = (_PLAN_OVERHEAD_BYTES
                        + sum(w.keys.nbytes + w.start.nbytes + w.end.nbytes
                              for w in windows.values())
@@ -400,7 +425,7 @@ class StatisticsSet:
         # 6. headroom
         accs: List[Tuple[str, Accumulator]] = [(name, acc) for name, item in self._items.items()
                                                for acc in item.accumulators()]
-        scope = cfg.headroom or {"particles": self.n_particles, "steps": self.planned_steps}
+        scope = self._scope()
         check_headroom(accs, run_particles=self.n_particles, run_steps=self.planned_steps,
                        scope_particles=scope["particles"], scope_steps=scope["steps"])
         return RunPlan(clock=clock, start_step=start_step_i, n_steps=n_steps,
@@ -426,7 +451,9 @@ class StatisticsSet:
         Raises
         ------
         ValueError
-            A refused call (the message names the key).
+            A refused call (the message names the key), among them a call
+            whose inputs, working set and plan together exceed
+            ``statistics.max_memory_gb`` (the message lists the parts).
         NotImplementedError
             ``trajectories`` other than ``all``; a resume from a statistics
             restart (both not available yet).
@@ -441,9 +468,69 @@ class StatisticsSet:
         clock = StatsClock(t_g0=t_g0, dt=float(dt), direction=int(direction),
                            units=None if epoch is None else epoch[0],
                            calendar=None if epoch is None else epoch[1])
-        self.plan = self._make_plan(clock=clock, state=state, mesh=mesh, mode=mode,
-                                    numerics=numerics, start_step_i=start_step_i,
-                                    n_steps=n_steps)
+        plan = self._make_plan(clock=clock, state=state, mesh=mesh, mode=mode,
+                               numerics=numerics, start_step_i=start_step_i, n_steps=n_steps)
+        # the memory cap, stage 2: the call's working set once the inputs are decoded
+        need = int(self.inputs.nbytes) + plan.nbytes_working + plan.nbytes_plan
+        cap = float(self.cfg.max_memory_gb) * 2 ** 30
+        if need > cap:
+            lines = "; ".join(f"{k} {v} B" for k, v in self.memory
+                              if k not in ("total", "write volume"))
+            raise ValueError(
+                f"statistics.max_memory_gb: the statistics of this run need {need} B "
+                f"({format_bytes(need)}: the inputs, the working set and the plan), above the "
+                f"cap of {self.cfg.max_memory_gb:g} GiB ({int(cap)} B); the parts: {lines}; "
+                "valid: a larger statistics.max_memory_gb, or fewer bins")
+        self.plan = plan
+
+    # -- summary -----------------------------------------------------------
+
+    def summary_lines(self, *, peak: Optional[int] = None,
+                      checkpoint_freq: int = 0) -> List[str]:
+        """The printed summary of the statistics of a run (after :meth:`preflight`).
+
+        The first line starts with ``"  Statistics:"`` and names the item
+        count, the store path, the trajectory selection, the peak estimate
+        (``peak``: the run's peak across realizations; default this call's
+        inputs + working set + plan) and the cap; then one line per item
+        (name, type, ``by``, number of bins, bytes), one line for the shared
+        parts (the inputs, counted once for every realization, and the
+        working parts of the call) and one ``write volume`` line (the dense
+        snapshot times the generations: one per checkpoint of the call and
+        the final one).
+        """
+        plan = self.plan
+        if plan is None or self._memory_kw is None:
+            raise RuntimeError("statistics: summary_lines() before preflight()")
+        n = int(plan.n_steps)
+        cf = int(checkpoint_freq or 0)
+        n_gen = (n // cf + (1 if n % cf else 0)) if cf > 0 and n > 0 else 1
+        mem = dict(memory_estimate(self.cfg, n_generations=n_gen, **self._memory_kw))
+        if peak is None:
+            peak = int(self.inputs.nbytes) + plan.nbytes_working + plan.nbytes_plan
+        cap = float(self.cfg.max_memory_gb) * 2 ** 30
+        k = len(self._items)
+        out = [f"  Statistics:        {k} item{'s' if k != 1 else ''}, store "
+               f"{self.store_path if self.store_path is not None else '(none)'}, "
+               f"trajectories={self.trajectories.kind}, peak {format_bytes(peak)} "
+               f"({int(peak)} B), cap {self.cfg.max_memory_gb:g} GiB ({int(cap)} B)"]
+        for name, item in self._items.items():
+            shapes = plan.shapes[name]
+            nbytes = sum(mem[f"{name}.{arr}"] for arr in shapes)
+            bins = math.prod(int(x) for x in shapes["count"][1]) if "count" in shapes else \
+                sum(math.prod(int(x) for x in s) for _d, s in shapes.values())
+            out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
+                       f"{bins} bins, {format_bytes(nbytes)}")
+        out.append(
+            f"    shared: inputs {format_bytes(mem['inputs'])} ({mem['inputs']} B, once for "
+            f"every realization), scratch {format_bytes(mem['scratch'])}, prev_state "
+            f"{format_bytes(mem['prev_state'])}, event buffers "
+            f"{format_bytes(mem['event buffers'])}, particle state "
+            f"{format_bytes(mem['particle state'])}, checkpoint copies "
+            f"{format_bytes(mem['checkpoint copies'])}")
+        out.append(f"    write volume: {format_bytes(mem['write volume'])} "
+                   f"({n_gen} generation{'s' if n_gen != 1 else ''})")
+        return out
 
     # -- begin -------------------------------------------------------------
 
@@ -533,7 +620,7 @@ class StatisticsSet:
         from .. import __version__
 
         ctx, cfg = self.ctx, self.cfg
-        scope = cfg.headroom or {"particles": self.n_particles, "steps": self.planned_steps}
+        scope = self._scope()
         attrs: Dict[str, Any] = {
             "statistics_config": cfg.text,
             "input_provenance": json.dumps(dict(self.inputs.provenance), sort_keys=True,
@@ -551,6 +638,10 @@ class StatisticsSet:
             "headroom_scope": [int(scope["particles"]), int(scope["steps"])],
             "kelp_version": __version__,
         })
+        if self.expected_particles is not None:
+            attrs["expected_particles"] = list(self.expected_particles)
+        if self.compat is not None:
+            attrs["compat"] = self.compat
         return attrs
 
     # -- update ------------------------------------------------------------
@@ -632,6 +723,7 @@ class StatisticsSet:
         dict
             ``{"meta": {...}}``: ``format``, ``store_uuid`` (None without a
             store), ``generation``, ``step`` (the last covered global step),
+            ``compat`` (the compatibility record, or None),
             ``job``, ``realization``, ``particle_range``, ``planned_steps``
             and ``clock`` (``dt``, ``direction``, ``units``, ``calendar``,
             ``t_g0_hex``).
@@ -687,6 +779,7 @@ class StatisticsSet:
             "store_uuid": None if self.store is None else self.store.uuid,
             "generation": n,
             "step": g_end,
+            "compat": self.compat,
             "job": int(self.cfg.job),
             "realization": self.realization_id,
             "particle_range": [self.particle_offset, self.particle_offset + self.n_particles],
@@ -717,6 +810,161 @@ class StatisticsSet:
         if n is not None and self.store is not None:
             self.store.retire_generation(n)
         self._to_retire = None
+
+
+# ---------------------------------------------------------------------------
+# The compatibility record and the expected particle range
+# ---------------------------------------------------------------------------
+
+#: Keys of the run sections a store's compatibility record leaves out: the
+#: destinations, the seed file and its place in the release, and the output
+#: and I/O settings that change no trajectory.
+_COMPAT_SKIP = {
+    "data": ("output_path", "inicloud", "particle_offset"),
+    "numerics": ("output_freq", "output_flush_every", "checkpoint_freq", "prefetch_size",
+                 "shared_fields_dir", "shared_fields_generation"),
+}
+#: The run sections of the record, in this order.
+_COMPAT_RUN = ("mode", "numerics", "mesh", "data", "time")
+#: The dataset paths whose files the record fingerprints (those that are set).
+_COMPAT_DATA_PATHS = ("ncinput", "ncinput_u", "ncinput_v", "ncinput_w", "ncinput_eta",
+                      "ncinput_scalars")
+
+
+def _canonical_json(obj: Any) -> str:
+    """Canonical JSON text: mapping keys sorted, lists in their order."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _section(obj: Any) -> Dict[str, str]:
+    text = _canonical_json(obj)
+    return {"text": text, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+
+
+def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[str],
+                  time_averaging: Optional[str], inputs: ResolvedInputs) -> Dict[str, dict]:
+    """The compatibility record of a statistics store.
+
+    Five sections, each kept as its canonical JSON text (mapping keys
+    sorted, every list in its order) with the SHA-256 of that text:
+
+    - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time`` of the
+      configuration (``dataclasses.asdict``) without ``data.output_path``,
+      ``data.inicloud``, ``data.particle_offset``, ``numerics.output_freq``,
+      ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
+      ``shared_fields_dir`` and ``shared_fields_generation``;
+    - ``resolved``: what the run resolved — ``dt``, ``integrator``,
+      ``temporal_interp``, the diffusion composition, the time averaging,
+      ``uv_interp``, ``w_interp``, ``sample_interp``,
+      ``temporal_reconstruction``, the rotation angles, the grid-hash cell,
+      ``exact_nearest``, ``track_failure_reason`` and the kelp version;
+    - ``data_stat``: ``(name, size, mtime)`` of the mesh path and of every
+      set ``data.ncinput*`` path (``tracking._path_fingerprint``);
+    - ``statistics``: ``StatisticsConfig.compat_dict()``;
+    - ``provenance``: the SHA-256 of every statistics input.
+
+    Parameters
+    ----------
+    config : AppConfig
+    mesh : Mesh
+        The run's mesh (its rotation angles and grid-hash cell).
+    temporal_interp : bool
+    composition : str or None
+        The resolved diffusion composition (None without diffusion).
+    time_averaging : str or None
+        The resolved time averaging of the run.
+    inputs : ResolvedInputs
+
+    Returns
+    -------
+    dict
+        ``{section: {"text": str, "sha256": str}}``.
+    """
+    from .. import __version__
+    from ..tracking import _path_fingerprint
+
+    run: Dict[str, Any] = {}
+    for name in _COMPAT_RUN:
+        d = dataclasses.asdict(getattr(config, name))
+        for key in _COMPAT_SKIP.get(name, ()):
+            d.pop(key, None)
+        run[name] = d
+    num, mode_cfg, mesh_cfg = config.numerics, config.mode, config.mesh
+    angles = getattr(mesh, "rotation_angles", None)
+    cell = getattr(mesh, "_gh_cell_size", None)
+    resolved = {
+        "dt": None if num.dt is None else float(num.dt),
+        "integrator": num.integrator,
+        "temporal_interp": bool(temporal_interp),
+        "diffusion_composition": composition,
+        "time_averaging": None if time_averaging is None else str(time_averaging),
+        "uv_interp": num.uv_interp,
+        "w_interp": getattr(num, "w_interp", None),
+        "sample_interp": getattr(num, "sample_interp", None),
+        "temporal_reconstruction": getattr(num, "temporal_reconstruction", None),
+        "rotation_angles": None if angles is None else [float(a) for a in angles],
+        "grid_hash_cell": None if cell is None else float(cell),
+        "exact_nearest": bool(getattr(mesh_cfg, "exact_nearest", False)),
+        "track_failure_reason": bool(getattr(mode_cfg, "track_failure_reason", False)),
+        "kelp_version": __version__,
+    }
+    data_stat = {"mesh.meshpath": _path_fingerprint(getattr(mesh_cfg, "meshpath", "") or "")}
+    for key in _COMPAT_DATA_PATHS:
+        value = getattr(config.data, key, "")
+        if value:
+            data_stat[f"data.{key}"] = _path_fingerprint(value)
+    provenance = {name: v.get("sha256") for name, v in inputs.provenance.items()}
+    return {"run": _section(run), "resolved": _section(resolved),
+            "data_stat": _section(data_stat),
+            "statistics": _section(config.statistics.compat_dict()),
+            "provenance": _section(provenance)}
+
+
+def _resolved_time_averaging(config) -> str:
+    """The run's time averaging as ``run_tracking`` resolves it: a reader's or
+    the stamp options' resolution, else ``data.time_averaging``, else the
+    default ``run_tracking`` assumes for the mesh type."""
+    from ..readers import _record_time_mode
+
+    resolved = _record_time_mode(config)
+    if resolved is not None:
+        return str(resolved)
+    if config.data.time_averaging is not None:
+        return str(config.data.time_averaging)
+    mesh_type = str(config.mesh.type).lower()
+    return "mean" if ("fesom2" in mesh_type or "healpix" in mesh_type) else "instant"
+
+
+def _expected_particles(config, particle_offset: int,
+                        n_particles: int) -> Optional[Tuple[int, int]]:
+    """The full particle range the run belongs to.
+
+    ``(0, P)`` for a run without a shard header in its seed file, without
+    ``data.particle_offset`` and with offset 0; for a shard, ``(first,
+    first + n_total)`` from ``shards_meta.npz`` beside the seed file when its
+    ``offsets`` and ``counts`` hold this shard's ``(particle_offset, P)``;
+    otherwise None.
+    """
+    import os
+
+    from ..core.release import read_particle_offset
+
+    seeds = getattr(config.data, "inicloud", "") or ""
+    header = read_particle_offset(seeds) if seeds and os.path.isfile(seeds) else None
+    if header is None and config.data.particle_offset is None and int(particle_offset) == 0:
+        return (0, int(n_particles))
+    if not seeds:
+        return None
+    manifest = os.path.join(os.path.dirname(os.path.abspath(seeds)), "shards_meta.npz")
+    if not os.path.isfile(manifest):
+        return None
+    with np.load(manifest) as m:
+        offsets = np.asarray(m["offsets"], dtype=np.int64)
+        counts = np.asarray(m["counts"], dtype=np.int64)
+        first, n_total = int(m["first_offset"]), int(m["n_total"])
+    if not np.any((offsets == int(particle_offset)) & (counts == int(n_particles))):
+        return None
+    return (first, first + n_total)
 
 
 # ---------------------------------------------------------------------------
@@ -783,6 +1031,11 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     inputs : ResolvedInputs, optional
         Shared inputs of the run (default: :func:`resolve_inputs`).
 
+    The set carries the store's compatibility record (:func:`compat_record`,
+    with the resolved diffusion composition and time averaging of the run)
+    and the expected full particle range (``shards_meta.npz`` beside a
+    shard's seed file), which is also the default headroom scope.
+
     Raises
     ------
     ValueError
@@ -819,10 +1072,19 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     store_path = output_path
     if store_path is None and (stats.output_path or trajectory_path):
         store_path = resolve_destination(stats, trajectory_path, realization_id, num_runs)
+    tinterp = bool(numerics.temporal_interp if temporal_interp is None else temporal_interp)
+    composition = None
+    if numerics.diffusion.enabled:
+        from ..tracking import _resolve_composition
+        composition = _resolve_composition(numerics.diffusion, numerics.integrator)
+    compat = compat_record(config, mesh, temporal_interp=tinterp, composition=composition,
+                           time_averaging=_resolved_time_averaging(config), inputs=inputs)
     return StatisticsSet(stats, inputs, items, store_path=store_path, n_particles=n_particles,
                          particle_offset=particle_offset, planned_steps=planned_steps,
                          start_step_i=start_step_i, realization_id=realization_id,
-                         temporal_interp=temporal_interp, restart=restart)
+                         temporal_interp=temporal_interp, restart=restart, compat=compat,
+                         expected_particles=_expected_particles(config, particle_offset,
+                                                                n_particles))
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

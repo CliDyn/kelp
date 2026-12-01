@@ -3324,6 +3324,139 @@ def _resolve_particle_offset(config) -> int:
     return offset
 
 
+def _realization_starts(
+    start_idx: int,
+    sim_time_start: Optional[float],
+    *,
+    num_runs: int,
+    run_interval: int,
+    file_times,
+    n_time_total: int,
+    on_exhausted: str,
+    dt: float,
+    cyc,
+) -> List[Tuple[int, Optional[float]]]:
+    """The ``(start_idx, sim_time_start)`` of every realization of a run.
+
+    Realization ``ire`` starts after ``ire`` applications of the shift
+    between realizations, operation for operation: ``start_idx +=
+    run_interval``, then (when ``sim_time_start`` is set, with a time axis)
+    ``sim_time_start +=`` the difference of the ``_index_to_sim_time``
+    values of the new and the previous index.  ``run_tracking`` gives the
+    same list to the statistics preflight and to the realization loop, so
+    both see bit-identical starts.
+    """
+    starts: List[Tuple[int, Optional[float]]] = []
+    for ire in range(int(num_runs)):
+        if ire > 0:
+            prev_idx = start_idx
+            start_idx += run_interval
+            if (
+                sim_time_start is not None
+                and file_times is not None
+                and n_time_total > 0
+            ):
+                sim_time_start += (
+                    _index_to_sim_time(start_idx, file_times, n_time_total,
+                                       on_exhausted, dt=dt, cycle=cyc)
+                    - _index_to_sim_time(prev_idx, file_times, n_time_total,
+                                         on_exhausted, dt=dt, cycle=cyc)
+                )
+        starts.append((start_idx, sim_time_start))
+    return starts
+
+
+def _realization_output_path(output_path: Optional[str], ire: int,
+                             num_runs: int) -> Optional[str]:
+    """The trajectory file of realization ``ire``: ``output_path``, with
+    ``_r<ire>`` added to its stem when the run has more than one
+    realization (``None`` without an output path)."""
+    if output_path is None:
+        return None
+    if num_runs > 1:
+        from pathlib import Path
+        p = Path(output_path)
+        return str(p.with_stem(f"{p.stem}_r{ire}"))
+    return output_path
+
+
+def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, init_state,
+                          particle_offset, n_steps, starts, file_times, n_time_total,
+                          on_exhausted, temporal_interp, dt):
+    """The statistics sets of every realization of a configured run.
+
+    Before the first writer of any realization exists: the destinations of
+    every realization checked together (the trajectory path as the loop
+    forms it, ``_r<N>`` included), the decoded inputs estimated from their
+    metadata against ``statistics.max_memory_gb`` (stage 1), the inputs
+    decoded once for all realizations, then for every realization its set,
+    built and preflighted with that realization's own start (a refusal names
+    the realization), and the peak across realizations — the inputs once,
+    the largest working set, the plans of every realization — against the
+    cap.  Prints the summary of the first set.
+
+    Returns
+    -------
+    (list of StatisticsSet, list of Destinations)
+    """
+    from .statistics import collection as _stats_collection
+    from .statistics import config as _stats_config
+
+    stats = config.statistics
+    num_runs = int(config.time.num_runs)
+    paths = [_realization_output_path(output_path, ire, num_runs) for ire in range(num_runs)]
+    dests = _stats_config.check_destinations(
+        stats, paths, checkpointing=bool(checkpoint_freq) and checkpoint_freq > 0)
+    cap = float(stats.max_memory_gb) * 2 ** 30
+    stage1 = _stats_config.inputs_estimate(stats)
+    need = sum(v for _, v in stage1)
+    if need > cap:
+        raise ValueError(
+            f"statistics.max_memory_gb: the decoded statistics inputs need {need} B "
+            f"({_stats_config.format_bytes(need)}, from their metadata: "
+            f"{'; '.join(f'{k} {v} B' for k, v in stage1)}), above the cap of "
+            f"{stats.max_memory_gb:g} GiB ({int(cap)} B); valid: a larger "
+            "statistics.max_memory_gb, or smaller inputs")
+    inputs = _stats_collection.resolve_inputs(stats)
+    direction = 1 if config.mode.time_dir >= 0 else -1
+    sets = []
+    for ire in range(num_runs):
+        try:
+            s = _stats_collection.build_statistics_set(
+                config, mesh, ds, n_particles=init_state.n_particles,
+                particle_offset=particle_offset, planned_steps=n_steps,
+                output_path=dests[ire].store, trajectory_path=dests[ire].trajectory,
+                realization_id=ire, num_runs=num_runs, temporal_interp=temporal_interp,
+                inputs=inputs)
+            s.preflight(
+                state=init_state, mesh=mesh, mode=config.mode, numerics=config.numerics,
+                ds=ds, sim_time_start=starts[ire][1], start_time_idx=starts[ire][0],
+                file_times=file_times, n_time_total=n_time_total, on_exhausted=on_exhausted,
+                temporal_interp=temporal_interp, dt=dt, direction=direction,
+                start_step_i=0, n_steps=n_steps, particle_offset=particle_offset,
+                realization_id=ire)
+        except ValueError as exc:
+            if num_runs > 1:
+                raise ValueError(f"realization {ire} of time.num_runs = {num_runs}: "
+                                 f"{exc}") from exc
+            raise
+        sets.append(s)
+    working = max(s.plan.nbytes_working for s in sets)
+    plans = sum(s.plan.nbytes_plan for s in sets)
+    peak = int(inputs.nbytes) + working + plans
+    if peak > cap:
+        raise ValueError(
+            f"statistics.max_memory_gb: the statistics of the run need {peak} B at their "
+            f"peak ({_stats_config.format_bytes(peak)}: the inputs {inputs.nbytes} B, once, + "
+            f"the largest working set of one realization {working} B + the plans of the "
+            f"{num_runs} realization(s) {plans} B), above the cap of "
+            f"{stats.max_memory_gb:g} GiB ({int(cap)} B); valid: a larger "
+            "statistics.max_memory_gb, or fewer bins")
+    for line in sets[0].summary_lines(peak=peak, checkpoint_freq=checkpoint_freq or 0):
+        print(line)
+    return sets, dests
+
+
 def run_tracking(
     config: AppConfig,
     verbose: bool = False,
@@ -4044,9 +4177,29 @@ def run_tracking(
               f"depth_min={beach_cfg.depth_min}, use_eta={beach_cfg.use_eta}, "
               f"resuspension={beach_cfg.resuspension}")
 
+    # The start of every realization, once (the shift between realizations
+    # applied operation for operation); the statistics preflight and the
+    # loop read the same list.
+    starts = _realization_starts(
+        start_idx, sim_time_start, num_runs=config.time.num_runs,
+        run_interval=config.time.run_interval, file_times=file_times,
+        n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+
+    # -- In-run statistics (the statistics: section): the set of every
+    # realization built and preflighted before the first writer of any
+    # realization exists, so a refusal leaves no output.
+    stat_sets = None
+    if config.statistics is not None:
+        stat_sets, _stat_dests = _build_run_statistics(
+            config, mesh, ds, output_path=output_path, checkpoint_freq=checkpoint_freq,
+            init_state=init_state, particle_offset=particle_offset, n_steps=n_steps,
+            starts=starts, file_times=file_times, n_time_total=n_time_total,
+            on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt)
+
     records = []
 
     for ire in range(config.time.num_runs):
+        start_idx, sim_time_start = starts[ire]
         if verbose:
             print(f"Realization {ire + 1}/{config.time.num_runs}")
 
@@ -4054,12 +4207,8 @@ def run_tracking(
         writer = None
         if output_path is not None:
             from .writers import TrajectoryWriter
-            if config.time.num_runs > 1:
-                from pathlib import Path
-                p = Path(output_path)
-                out_file = str(p.with_stem(f"{p.stem}_r{ire}"))
-            else:
-                out_file = output_path
+            out_file = _realization_output_path(output_path, ire,
+                                                config.time.num_runs)
             meta = {
                 "integrator": config.numerics.integrator,
                 "dt": config.numerics.dt,
@@ -4228,6 +4377,7 @@ def run_tracking(
                 sample_interp=sample_interp,
                 output_sample_vars=user_sample_vars,
                 particle_offset=particle_offset,
+                stats=(stat_sets[ire] if stat_sets is not None else None),
             )
         finally:
             if writer is not None:
@@ -4236,25 +4386,8 @@ def run_tracking(
                 shared_cache.close()
 
         records.append(rec)
-
-        # Shift start for next realization (n_steps stays fixed).  When
-        # start_date is used with temporal_interp, also shift sim_time_start
-        # so later realizations don't replay the first one.  For cycling
-        # runs the shift must account for wrap (start_idx can exceed
-        # n_time_total); for clamped runs we clip to the valid range.
-        prev_idx = start_idx
-        start_idx += config.time.run_interval
-        if (
-            sim_time_start is not None
-            and file_times is not None
-            and n_time_total > 0
-        ):
-            sim_time_start += (
-                _index_to_sim_time(start_idx, file_times, n_time_total,
-                                   on_exhausted, dt=dt, cycle=cyc)
-                - _index_to_sim_time(prev_idx, file_times, n_time_total,
-                                     on_exhausted, dt=dt, cycle=cyc)
-            )
+        if stat_sets is not None:
+            stat_sets[ire] = None       # a finished set is released before the next one runs
 
     ds.close()
     return records

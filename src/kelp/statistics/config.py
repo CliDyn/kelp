@@ -1000,6 +1000,377 @@ def check_destinations(stats: StatisticsConfig, trajectory_paths: Sequence[Optio
     return out
 
 
+# ---------------------------------------------------------------------------
+# Memory estimate (staged) and the ``kelp info`` lines
+# ---------------------------------------------------------------------------
+
+#: Bytes of one particle's pre-step state the loop keeps for the statistics
+#: (``prev_state``: lon, lat, z, status ...), listed for honesty.
+_PREV_STATE_BYTES = 32
+#: Bytes per particle of the rotation scratch (two geographic positions).
+_ROTATION_SCRATCH_BYTES = 48
+#: Bytes per piece of a line set (coordinates, ids, flags, hash entries).
+_PIECE_BYTES = 60
+#: Default rows of an event stream before it writes a part (the store's flush size).
+_FLUSH_ROWS = 1_000_000
+
+
+def _prod(shape: Sequence[int]) -> int:
+    out = 1
+    for x in shape:                 # Python integers: no wrap
+        out *= int(x)
+    return out
+
+
+def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
+                    shapes: Mapping[str, Mapping[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]],
+                    n_generations: int, inputs_bytes: int,
+                    state_bytes: Optional[Mapping[str, int]] = None,
+                    row_bytes: Optional[Mapping[str, int]] = None, rotated: bool = False,
+                    flush_rows: int = _FLUSH_ROWS) -> List[Tuple[str, int]]:
+    """The memory of one realization's statistics, part by part.
+
+    Parameters
+    ----------
+    stats : StatisticsConfig
+    n_particles : int
+        The realization's particles ``P``.
+    shapes : mapping
+        Item name -> dense array name -> ``(dims, shape)`` (``Statistic.shapes``).
+    n_generations : int
+        Generations the store will write (checkpoints plus the final one).
+    inputs_bytes : int
+        The decoded inputs, shared by every realization.
+    state_bytes : mapping, optional
+        Item name -> its per-particle state (``Statistic.state_bytes(P)``).
+    row_bytes : mapping, optional
+        Item name -> bytes of one event row (items that log rows only).
+    rotated : bool
+        Rotated mesh: the geographic conversion of both positions per step.
+    flush_rows : int
+        Rows an event stream buffers before it writes a part.
+
+    Returns
+    -------
+    list of (str, int)
+        In this order: ``inputs``; ``<item>.<array>`` for every dense array
+        (``product(shape) * 8``); ``scratch`` (``P * 48`` when rotated, plus
+        ``P * (8 + 4 * k)`` per item, ``k`` its number of ``by`` keys times
+        its label layers); ``prev_state`` (``P * 32``, already held by the
+        loop); ``event buffers`` (``flush_rows`` rows per stream);
+        ``particle state`` (the items' state, the release steps ``8 * P``
+        and, with cohorts, ``4 * P``); ``checkpoint copies`` (one copy of the
+        particle state and one of the dense snapshot).  Then ``total``, the
+        sum of every entry before it, and ``write volume`` = the dense
+        snapshot times ``n_generations`` (bytes written, not memory).
+    """
+    p = int(n_particles)
+    state_bytes = dict(state_bytes or {})
+    row_bytes = dict(row_bytes or {})
+    parts: List[Tuple[str, int]] = [("inputs", int(inputs_bytes))]
+    snapshot = 0
+    by_name = {it.name: it for it in stats.items}
+    scratch = _ROTATION_SCRATCH_BYTES * p if rotated else 0
+    for name, arrays in shapes.items():
+        layers = 1
+        for arr, (dims, shape) in arrays.items():
+            b = _prod(shape) * 8
+            snapshot += b
+            parts.append((f"{name}.{arr}", b))
+            if "layer" in dims:
+                layers = max(layers, int(shape[list(dims).index("layer")]))
+        it = by_name.get(name)
+        k = (len(it.by) if it is not None else 1) * layers
+        scratch += p * (8 + 4 * k)
+    parts.append(("scratch", scratch))
+    parts.append(("prev_state", _PREV_STATE_BYTES * p))
+    parts.append(("event buffers", int(flush_rows) * sum(int(v) for v in row_bytes.values())))
+    pstate = (sum(int(v) for v in state_bytes.values()) + 8 * p
+              + (4 * p if stats.cohorts is not None else 0))
+    parts.append(("particle state", pstate))
+    parts.append(("checkpoint copies", pstate + snapshot))
+    parts.append(("total", sum(v for _, v in parts)))
+    parts.append(("write volume", snapshot * max(int(n_generations), 0)))
+    return parts
+
+
+def format_bytes(n: int) -> str:
+    """``n`` bytes in B, KiB, MiB or GiB (one decimal place above 1 KiB)."""
+    n = int(n)
+    for unit, size in (("GiB", 2 ** 30), ("MiB", 2 ** 20), ("KiB", 2 ** 10)):
+        if n >= size:
+            return f"{n / size:.1f} {unit}"
+    return f"{n} B"
+
+
+def _wrap180(x: float) -> float:
+    """The arithmetic of ``grids.wrap180`` on one float."""
+    r = math.fmod(x, 360.0)
+    return r - 360.0 * (r > 180.0) + 360.0 * (r <= -180.0)
+
+
+def _line_counts(spec: Mapping[str, Any], max_piece_km: float) -> Tuple[int, int, int]:
+    """``(n_lines, n_segments, n_pieces)`` of a crossings item's lines, without
+    building the line set (the densifying rule of ``lines.build_line_set``)."""
+    from .lines import KM_PER_DEG, load_lines
+
+    n_pieces = n_segments = 0
+    polylines = load_lines(dict(spec))
+    for line in polylines:
+        coords = line["coords"]
+        nv = len(coords)
+        ids = line.get("segment_ids")
+        n_segments = max(n_segments, (int(max(ids)) if ids is not None else nv - 2) + 1)
+        for e in range(nv - 1):
+            xa, ya = float(coords[e][0]), float(coords[e][1])
+            xb, yb = float(coords[e + 1][0]), float(coords[e + 1][1])
+            dl = _wrap180(xb - xa)
+            dy = yb - ya
+            length = KM_PER_DEG * math.sqrt((dl * math.cos(math.radians(0.5 * (ya + yb)))) ** 2
+                                            + dy * dy)
+            n_pieces += int(math.ceil(length / float(max_piece_km)))
+    return len(polylines), n_segments, n_pieces
+
+
+def _healpix_box_cells(nside: int, box: Sequence[float]) -> int:
+    """About how many NEST pixels have their centre in ``box`` (equal-area pixels:
+    the box's share of the sphere)."""
+    lon0, lon1, lat0, lat1 = (float(v) for v in box)
+    width = ((lon1 - lon0) % 360.0) or 360.0
+    frac = (width / 360.0) * (math.sin(math.radians(lat1)) - math.sin(math.radians(lat0))) / 2.0
+    return max(1, int(math.ceil(12 * nside * nside * frac)))
+
+
+@dataclass
+class _InputsMeta:
+    """What the inputs' metadata say, before any of them is decoded."""
+    cells: Dict[str, Tuple[int, bool]] = field(default_factory=dict)    # grid -> (n, exact)
+    layers: Dict[str, int] = field(default_factory=dict)                # labels -> layers
+    n_labels: Dict[str, Optional[int]] = field(default_factory=dict)    # None: in the file
+    names: Dict[str, Optional[List[str]]] = field(default_factory=dict)
+    lines: Dict[str, Tuple[int, int, int]] = field(default_factory=dict)
+    parts: List[Tuple[str, int]] = field(default_factory=list)
+
+
+def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
+    """Stage 1 of the memory estimate: the decoded inputs from metadata only.
+
+    A grid's cells from its definition (a lon-lat file: the lengths of its
+    coordinates; a HEALPix box: the box's share of the pixels, plus the
+    pixel lookup ``12 * nside**2 * 4``); labels ``layers * cells * 4`` (the
+    layers of a label file from its metadata; boxes and polygons: one); line
+    pieces ``60 * n_pieces`` after densifying.  No label value is read.
+    """
+    meta = _InputsMeta()
+    for name, g in stats.grids.items():
+        nbytes = 0
+        if g.kind == "healpix":
+            npix = 12 * int(g.nside) ** 2
+            if g.box is None:
+                meta.cells[name] = (npix, True)
+            else:
+                n = _healpix_box_cells(int(g.nside), g.box)
+                meta.cells[name] = (n, False)
+                nbytes = 4 * npix + 8 * n
+        else:
+            if g.file is not None:
+                import xarray as xr
+                with xr.open_dataset(g.file, decode_times=False, mask_and_scale=False) as ds:
+                    nlon, nlat = int(ds["lon"].size), int(ds["lat"].size)
+            else:
+                nlon = int(round((g.lon[1] - g.lon[0]) / g.lon[2]))
+                nlat = int(round((g.lat[1] - g.lat[0]) / g.lat[2]))
+            meta.cells[name] = (nlon * nlat, True)
+            nbytes = 8 * (nlon + nlat + 2)
+        meta.parts.append((f"grids.{name}", nbytes))
+    for name, s in stats.labels.items():
+        layers, n_labels, names = 1, None, None
+        if s.file is not None:
+            import xarray as xr
+            with xr.open_dataset(s.file, decode_times=False, mask_and_scale=False) as ds:
+                if s.var in ds.variables and "layer" in ds[s.var].dims:
+                    layers = int(ds[s.var].sizes["layer"])
+        elif s.boxes is not None:
+            names = [n for n, _ in s.boxes]
+            n_labels = len(names)
+        else:
+            with open(s.polygons) as fh:
+                feats = json.load(fh).get("features") or []
+            names = [str((f.get("properties") or {}).get("name")) for f in feats]
+            n_labels = len(names)
+        meta.layers[name], meta.n_labels[name], meta.names[name] = layers, n_labels, names
+        cells = meta.cells[s.grid][0]
+        meta.parts.append((f"labels.{name}", 4 * layers * cells))
+    for it in stats.items:
+        if it.type != "crossings":
+            continue
+        counts = _line_counts(it.options["lines"], float(it.options["max_piece_km"]))
+        meta.lines[it.name] = counts
+        meta.parts.append((f"lines.{it.name}", _PIECE_BYTES * counts[2]))
+    return meta
+
+
+def inputs_estimate(stats: StatisticsConfig) -> List[Tuple[str, int]]:
+    """Stage 1 of the memory estimate: ``(input, bytes)`` of every decoded input,
+    from metadata only (see :func:`_inputs_meta`); no label value is read."""
+    return list(_inputs_meta(stats).parts)
+
+
+def _info_steps(config, ds) -> Tuple[Optional[int], Optional[float]]:
+    """``(n_steps, dt)`` of a configured run as far as the configuration and the
+    time axis tell them (``None`` when unknown)."""
+    dt = config.numerics.dt
+    if dt is None and ds is not None:          # the run's auto-detection, roughly
+        try:
+            import numpy as np
+
+            from ..readers import extract_time_info
+            times, file_dt = extract_time_info(ds)
+            if file_dt is None and times is not None and len(times) > 1:
+                file_dt = float(np.median(np.diff(times)))
+            dt = file_dt
+        except Exception:          # the summary only: never fail info on it
+            dt = None
+    t = config.time
+    if t.n_steps is not None:
+        return int(t.n_steps), dt
+    if t.duration_days is not None and dt:
+        return int(t.duration_days * 86400.0 / dt), dt
+    if t.end_time_idx is not None and t.start_date is None:
+        return int(t.end_time_idx - t.start_time_idx), dt
+    return None, dt
+
+
+def _info_cohorts(config, stats: StatisticsConfig, dt: float) -> Tuple[int, bool]:
+    """``(number of cohorts, exact)`` from the seed file (an upper bound when
+    release bins have an ISO origin: one cohort per release step then)."""
+    from ..core.release import build_release_state, read_seeds_with_release
+    from .clock import StatsClock, cohort_table
+
+    lon, lat, z, sec = read_seeds_with_release(config.data.inicloud)
+    st = build_release_state(lon, lat, z, sec, n_pulses=config.time.n_pulses,
+                             pulse_interval=config.time.pulse_interval, dt=dt, start_step_i=0)
+    spec, exact = stats.cohorts, True
+    if spec.release_time is not None and spec.release_time.origin is not None:
+        spec = CohortSpec(spec.by, None, spec.release_depth, spec.release_label)
+        exact = False
+    direction = 1 if config.mode.time_dir >= 0 else -1
+    clock = StatsClock(t_g0=0.0, dt=float(dt), direction=direction, units=None, calendar=None)
+    release_step = (st.release_step if st.release_step is not None
+                    else [0] * st.n_particles)
+    _index, table = cohort_table(release_step, st.z, None, spec, clock)
+    n = len(next(iter(table.values()))) if table else 0
+    return n, exact
+
+
+def info_lines(config, ds) -> List[str]:
+    """The ``kelp info`` summary of the ``statistics:`` section.
+
+    The item lines and the stage-1 estimate (the decoded inputs, from
+    metadata) always; the bins and accumulator bytes of an item only when
+    every axis length is known without decoded data: steps from
+    ``time.n_steps`` (or ``duration_days`` with ``numerics.dt``), release
+    cohorts from the seed file, labels from ``boxes`` or ``polygons``.  An
+    item with a label axis from a label file, or cohorts by
+    ``release_label``, gets ``bins: known at run start``.  No label value is
+    read, and nothing of the tracking loop is imported.
+    """
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from .clock import AgeBins
+
+    stats: StatisticsConfig = config.statistics
+    meta = _inputs_meta(stats)
+    try:
+        store = resolve_destination(stats, config.data.output_path or None, 0,
+                                    max(int(config.time.num_runs), 1))
+    except ValueError:
+        store = "(none: set statistics.output_path or data.output_path)"
+    cap = float(stats.max_memory_gb) * 2 ** 30
+    inputs = sum(v for _, v in meta.parts)
+    n = len(stats.items)
+    out = [f"  Statistics:        {n} item{'s' if n != 1 else ''}, store {store}, "
+           f"trajectories={stats.trajectories.kind}, cap {stats.max_memory_gb:g} GiB "
+           f"({int(cap)} B)"]
+    detail = ", ".join(f"{k} {format_bytes(v)}" for k, v in meta.parts)
+    out.append(f"    inputs (from metadata): {format_bytes(inputs)} ({inputs} B)"
+               + (f": {detail}" if detail else ""))
+    n_steps, dt = _info_steps(config, ds)
+    cohorts: Optional[Tuple[int, bool]] = None
+    if stats.cohorts is not None and "release_label" not in stats.cohorts.by and dt:
+        try:
+            cohorts = _info_cohorts(config, stats, float(dt))
+        except Exception:          # the summary only: never fail info on it
+            cohorts = None
+
+    from . import items as _items  # noqa: F401  (registers the item types)
+    from .base import ITEM_TYPES
+
+    for it in stats.items:
+        head = f"    item {it.name} ({it.type}, by [{', '.join(it.by)}]): "
+        unknown = None
+        exact = True
+        if "label" in it.by:
+            lname = it.labels if it.type != "horizon_crossings" else (
+                (it.options.get("area") or {}).get("labels"))
+            if lname is not None and meta.n_labels.get(lname) is None:
+                unknown = "bins: known at run start (the label values are not read by kelp info)"
+        if "cohort" in it.by and stats.cohorts is not None and "release_label" in stats.cohorts.by:
+            unknown = "bins: known at run start (the label values are not read by kelp info)"
+        if unknown is None and "window" in it.by and n_steps is None:
+            unknown = "bins: known at run start (needs time.n_steps)"
+        if unknown is None and "cohort" in it.by and cohorts is None:
+            unknown = "bins: known at run start (needs the release cohorts)"
+        if unknown is not None:
+            out.append(head + unknown)
+            continue
+        grids = {g: SimpleNamespace(n_cells=c) for g, (c, _e) in meta.cells.items()}
+        labels = {name: SimpleNamespace(n_layers=meta.layers[name],
+                                        n_labels=meta.n_labels[name] or 1,
+                                        names=meta.names[name], grid=stats.labels[name].grid)
+                  for name in stats.labels}
+        depth_bins = {d: SimpleNamespace(n=len(e) - 1) for d, e in stats.depth_bins.items()}
+        age_bins = {a: AgeBins.from_spec(s) for a, s in stats.age_bins.items()}
+        lines = {i: SimpleNamespace(n_lines=c[0], n_segments=c[1], n_pieces=c[2])
+                 for i, c in meta.lines.items()}
+        windows = {}
+        if it.window is not None:
+            w = stats.windows[it.window]
+            width = (86400.0 if w.every == "1D" else 28 * 86400.0 if w.every == "1M"
+                     else float(w.every_days) * 86400.0)
+            windows[it.window] = SimpleNamespace(
+                keys=np.empty(int(math.ceil(n_steps * float(dt or 0.0) / width)) + 1))
+            exact = False
+        table = None
+        if "cohort" in it.by:
+            table = {"cohort": np.empty(cohorts[0])}
+            exact = exact and cohorts[1]
+        if "cell" in it.by and it.grid is not None:
+            exact = exact and meta.cells[it.grid][1]
+        stub = SimpleNamespace(grids=grids, labels=labels, depth_bins=depth_bins,
+                               age_bins=age_bins, line_sets=lines, window_specs=stats.windows)
+        item = ITEM_TYPES[it.type](it, stub)
+        shapes = item.shapes(windows=windows, cohort_table=table,
+                             three_d=bool(getattr(config.mode, "Fdrift3D", False)),
+                             track_reason=bool(getattr(config.mode, "track_failure_reason",
+                                                       False)))
+        bins = _prod(shapes["count"][1])
+        nbytes = sum(_prod(s) * 8 for _d, s in shapes.values())
+        mark = "" if exact else "at most "
+        if "cell" in it.by and it.grid is not None and not meta.cells[it.grid][1]:
+            mark = "about "
+        exact_b = f" ({nbytes} B)" if nbytes >= 2 ** 10 else ""
+        out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}")
+    if n_steps is None:
+        out.append("    peak memory: printed by the run (needs time.n_steps)")
+    else:
+        out.append("    peak memory: printed by the run (with the per-particle state and the "
+                   "buffers of every realization)")
+    return out
+
+
 __all__ = [
     "STATISTICS_FORMAT",
     "BY_KEYS",
@@ -1020,4 +1391,8 @@ __all__ = [
     "parse_statistics",
     "resolve_destination",
     "check_destinations",
+    "memory_estimate",
+    "inputs_estimate",
+    "format_bytes",
+    "info_lines",
 ]

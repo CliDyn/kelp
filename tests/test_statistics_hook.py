@@ -686,14 +686,26 @@ class _ShapeOnly(Statistic):
 def test_dense_bytes_do_not_wrap(tmp_path):
     case = synth.case_2d(n_time=10)
     numerics = _euler()
+    dense = 8 * math.prod(_ShapeOnly.SHAPE)
+    init = _state([4.0, 4.5, 5.0, 5.5], [5.0, 5.0, 5.0, 5.0])
+    # under the default cap: refused with the exact (unwrapped) byte count
     cfg = dataclasses.replace(_probe_config(tmp_path), items=(
         ItemSpec(name="huge", type="test_shape_only"),))
     stats = synth.stats_for(cfg, case, tmp_path, n_particles=4, planned_steps=6,
                             numerics=numerics)
-    init = _state([4.0, 4.5, 5.0, 5.5], [5.0, 5.0, 5.0, 5.0])
+    with pytest.raises(ValueError, match=f"huge.count {dense} B"):
+        stats.preflight(**_preflight_kw(case, init, numerics, n_steps=6))
+    # under a cap above it: the plan holds the exact sum
+    cfg = dataclasses.replace(_probe_config(tmp_path, max_memory_gb=1e12), items=(
+        ItemSpec(name="huge", type="test_shape_only"),))
+    stats = synth.stats_for(cfg, case, tmp_path, n_particles=4, planned_steps=6,
+                            numerics=numerics)
     stats.preflight(**_preflight_kw(case, init, numerics, n_steps=6))
-    dense = 8 * math.prod(_ShapeOnly.SHAPE)
-    assert stats.plan.nbytes_working == dense + 8 * 4       # + the release steps
+    state = 8 * 4                                            # the release steps
+    assert stats.plan.nbytes_working == (dense + 8 * 4       # dense + scratch (no keys)
+                                         + 32 * 4            # prev_state
+                                         + state             # per-particle state
+                                         + state + dense)    # the checkpoint copies
     assert stats.plan.shapes["huge"]["count"][1] == _ShapeOnly.SHAPE
 
 
