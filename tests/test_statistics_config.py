@@ -273,12 +273,13 @@ def test_destination_rules(tmp_path):
         resolve_destination(st, None, 0, 1)
     assert str(exc.value).startswith("statistics.output_path")
 
+    d = tmp_path / "d"                      # a relative output_path resolves against the config folder
     raw["output_path"] = "d/s.zarr"
     st = parse_statistics(raw, tmp_path)
-    assert resolve_destination(st, None, 0, 1) == "d/s.zarr"
-    assert resolve_destination(st, "d/traj.nc", 0, 1) == "d/s.zarr"
-    assert resolve_destination(st, "d/traj_r1.nc", 1, 2) == "d/s_r1.zarr"
-    assert resolve_destination(st, "d/traj_r0.nc", 0, 2) == "d/s_r0.zarr"
+    assert resolve_destination(st, None, 0, 1) == str(d / "s.zarr")
+    assert resolve_destination(st, "d/traj.nc", 0, 1) == str(d / "s.zarr")
+    assert resolve_destination(st, "d/traj_r1.nc", 1, 2) == str(d / "s_r1.zarr")
+    assert resolve_destination(st, "d/traj_r0.nc", 0, 2) == str(d / "s_r0.zarr")
 
     raw["output_path"] = "s.nc"
     _refused(raw, tmp_path, "statistics.output_path", ".zarr")
