@@ -9,7 +9,11 @@ anything is written and keeps a light :class:`~kelp.statistics.base.RunPlan`;
 starts the items and creates the statistics store; ``update`` (once per
 executed step) hands every item one :class:`~kelp.statistics.base.StepView`
 and moves the item's event rows to the store; ``commit`` writes a generation
-of the store and ``retire_previous`` removes the generation before it.
+of the store and returns the restart payload (the set's and the items'
+per-particle state for the standalone restart), and ``retire_previous``
+removes the generation before it.  A resumed call (``start_step_i > 0``) takes
+its clock origin, its cohorts and every item's state from the restart's
+statistics state; ``preflight`` checks that the restart belongs to the run.
 
 Nothing here is imported by a run without a ``statistics:`` section.
 """
@@ -141,6 +145,13 @@ def _release_positions(state, mesh, numerics) -> Tuple[np.ndarray, np.ndarray, n
         np.asarray(z, dtype=np.float64)
 
 
+def _release_steps(state) -> np.ndarray:
+    """int64 ``max(r, 0)`` of every particle's release step (0 without release steps)."""
+    if state.release_step is None:
+        return np.zeros(state.n_particles, dtype=np.int64)
+    return np.maximum(np.asarray(state.release_step, dtype=np.int64), 0)
+
+
 def _particle_keys(state, mesh, cfg: StatisticsConfig, inputs: ResolvedInputs,
                    clock: StatsClock, *, numerics=None
                    ) -> Tuple[np.ndarray, Optional[np.ndarray], Optional[Dict[str, np.ndarray]]]:
@@ -154,11 +165,7 @@ def _particle_keys(state, mesh, cfg: StatisticsConfig, inputs: ResolvedInputs,
     ``statistics.cohorts`` both are None.  ``numerics`` gives the periodic
     windows of the initial fold.
     """
-    n = state.n_particles
-    if state.release_step is None:
-        release_step = np.zeros(n, dtype=np.int64)
-    else:
-        release_step = np.maximum(np.asarray(state.release_step, dtype=np.int64), 0)
+    release_step = _release_steps(state)
     spec = cfg.cohorts
     if spec is None:
         return release_step, None, None
@@ -210,6 +217,42 @@ def _tables_equal(a: Optional[Dict[str, np.ndarray]], b: Optional[Dict[str, np.n
                and np.array_equal(a[k], b[k]) for k in a)
 
 
+#: The sections of the compatibility record, in the order a resume compares them.
+_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance")
+#: Prefix of the cohort table columns among the set's restart arrays.
+_COHORT_TABLE = "cohort_table__"
+#: Largest difference (seconds) between a resumed call's own clock origin and
+#: the one stored in its restart.
+_ORIGIN_TOLERANCE_S = 1e-6
+_MISSING = object()
+
+
+def _short(value: Any) -> str:
+    text = "(missing)" if value is _MISSING else repr(value)
+    return text if len(text) <= 200 else text[:197] + "..."
+
+
+def _first_difference(a: Any, b: Any, path: str) -> Tuple[str, Any, Any]:
+    """The dotted path of the first differing key of two JSON values (keys
+    in sorted order; a list is compared as a whole) and both values there."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            sub = f"{path}.{k}"
+            if k not in a or k not in b:
+                return sub, a.get(k, _MISSING), b.get(k, _MISSING)
+            if _canonical_json(a[k]) != _canonical_json(b[k]):
+                return _first_difference(a[k], b[k], sub)
+    return path, a, b
+
+
+def _not_this_run(path: str, restart_value: Any, own_value: Any) -> ValueError:
+    return ValueError(
+        f"statistics: the restart does not belong to this run: {path} differs (restart: "
+        f"{_short(restart_value)}, this run: {_short(own_value)}); valid: resume with the "
+        "configuration, the inputs, the job, the realization, the particles and the planned "
+        "steps of the interrupted run")
+
+
 # ---------------------------------------------------------------------------
 # The set
 # ---------------------------------------------------------------------------
@@ -229,7 +272,8 @@ class StatisticsSet:
     ctx : RunContext or None
         Set by :meth:`begin`: the working set of the running call.
     restart : dict or None
-        The statistics restart state of a resumed run, as given.
+        The statistics state of the restart a resumed call starts from
+        (``load_restart(...)["statistics"]``), as given.
     store : StatisticsStore or None
         Created by :meth:`begin` at :attr:`store_path` (None without a path:
         nothing is written, and the items keep their event rows).
@@ -262,6 +306,9 @@ class StatisticsSet:
         self._streams: Dict[str, EventStream] = {}
         self.generation = 0
         self._to_retire: Optional[int] = None
+        #: The clock origin the step loop computes for the call (set by
+        #: preflight; a resumed call's statistics clock is the restart's).
+        self._call_t_g0: Optional[float] = None
         self.compat = compat
         self.expected_particles = (None if expected_particles is None
                                    else (int(expected_particles[0]), int(expected_particles[1])))
@@ -350,19 +397,98 @@ class StatisticsSet:
             direction=direction, start_step_i=start_step_i)
         return float(t_g0), (time_axis_epoch(ds) if on_axis else None)
 
+    @staticmethod
+    def _refuse_resume_without_state(start_step_i: int) -> None:
+        raise ValueError(
+            f"statistics: the call resumes at global step {int(start_step_i)} but the restart "
+            "was written without statistics (no statistics restart state was given); the "
+            "counts of the steps before it would be lost; valid: resume from the standalone "
+            "statistics restart of the interrupted run (load_restart(path)['statistics']), "
+            "or start at step 0")
+
+    def _resume_clock(self, call: StatsClock, start_step_i: int) -> StatsClock:
+        """The checks of a resumed call against its restart; the statistics clock.
+
+        In this order: the restart has statistics; every section of the
+        compatibility record (``run``, ``resolved``, ``data_stat``,
+        ``statistics``, ``provenance``), then ``job``, ``realization``,
+        ``particle_range`` and ``planned_steps`` equal this set's; the call
+        starts at the step after the restart's; the clock's ``dt``,
+        ``direction``, ``units`` and ``calendar`` equal the call's, and the
+        call's own origin ``call.t_g0`` lies within 1e-6 s of the stored one.
+        Returns the call's clock with the stored origin.
+        """
+        S = int(start_step_i)
+        R = self.restart
+        if R is None:
+            self._refuse_resume_without_state(S)
+        meta = R.get("meta") or {}
+        theirs, mine = meta.get("compat") or {}, self.compat or {}
+        for sec in _COMPAT_SECTIONS:
+            a = (theirs.get(sec) or {}).get("text")
+            b = (mine.get(sec) or {}).get("text")
+            if a != b:
+                path, va, vb = _first_difference(None if a is None else json.loads(a),
+                                                 None if b is None else json.loads(b), sec)
+                raise _not_this_run(path, va, vb)
+        beside = (("job", int(self.cfg.job)), ("realization", self.realization_id),
+                  ("particle_range", [self.particle_offset,
+                                      self.particle_offset + self.n_particles]),
+                  ("planned_steps", self.planned_steps))
+        for key, own in beside:
+            if meta.get(key, _MISSING) != own:
+                raise _not_this_run(key, meta.get(key, _MISSING), own)
+        step = meta.get("step")
+        if step is None or S != int(step) + 1:
+            raise ValueError(
+                f"statistics: the call starts at global step {S}, but the restart's statistics "
+                f"(generation {meta.get('generation')}) cover the steps through {step}; the next "
+                f"step is {None if step is None else int(step) + 1}; valid: start_step_i = "
+                "load_restart(path)['step_i'] + 1")
+        c = meta.get("clock") or {}
+        for key, own in (("dt", call.dt), ("direction", call.direction),
+                         ("units", call.units), ("calendar", call.calendar)):
+            if c.get(key, _MISSING) != own:
+                raise ValueError(
+                    f"statistics: the restart's clock {key} {_short(c.get(key, _MISSING))} "
+                    f"differs from this call's {_short(own)}; valid: resume with the time "
+                    "step, the direction and the forcing time axis of the interrupted run")
+        stored = float.fromhex(c["t_g0_hex"])
+        if not abs(stored - call.t_g0) <= _ORIGIN_TOLERANCE_S:
+            raise ValueError(
+                f"statistics: this call's record clock origin t_g0 = {call.t_g0!r} s "
+                f"({float.hex(call.t_g0)}) is {abs(stored - call.t_g0)!r} s from the stored "
+                f"origin of the restart, {stored!r} s ({c['t_g0_hex']}); the restart belongs to "
+                "a run with another start; valid: resume with the start of the interrupted run "
+                "(sim_time_start = its first time + start_step_i * dt * direction, or its "
+                "start record)")
+        return StatsClock(t_g0=stored, dt=call.dt, direction=call.direction,
+                          units=call.units, calendar=call.calendar)
+
+    def _restart_cohorts(self) -> Tuple[Optional[np.ndarray], Optional[Dict[str, np.ndarray]]]:
+        """``(cohort, cohort table)`` of the particles from the restart (both
+        None without ``statistics.cohorts``)."""
+        if self.cfg.cohorts is None:
+            return None, None
+        own = ((self.restart or {}).get("arrays") or {}).get("_set") or {}
+        if "cohort" not in own:
+            raise ValueError(
+                "statistics: the restart holds no cohort of its particles (_set.cohort) but "
+                "statistics.cohorts is set; valid: the statistics restart of the interrupted run")
+        cohort = np.asarray(own["cohort"])
+        if cohort.shape != (self.n_particles,):
+            raise ValueError(f"statistics: the restart's cohorts have the shape {cohort.shape}; "
+                             f"valid: ({self.n_particles},) (the call's particles)")
+        table = {k[len(_COHORT_TABLE):]: np.array(v, copy=True) for k, v in own.items()
+                 if k.startswith(_COHORT_TABLE)}
+        return cohort, table
+
     def _make_plan(self, *, clock: StatsClock, state, mesh, mode, numerics, start_step_i: int,
                    n_steps: int) -> RunPlan:
         """Steps 2-6 of :meth:`preflight` on a resolved clock."""
         start_step_i, n_steps = int(start_step_i), int(n_steps)
         if start_step_i > 0 and self.restart is None:
-            raise ValueError(
-                f"statistics: the call resumes at global step {start_step_i} but no "
-                "statistics restart state was given (restart); the counts of the steps "
-                "before it would be lost; valid: resume with the statistics restart file "
-                "of the interrupted run, or start at step 0")
-        if self.restart is not None:
-            raise NotImplementedError("statistics: resuming from a statistics restart is "
-                                      "not available yet")
+            self._refuse_resume_without_state(start_step_i)
         cfg, inputs = self.cfg, self.inputs
         three_d = bool(getattr(mode, "Fdrift3D", False))
         track_reason = getattr(state, "failure_reason", None) is not None
@@ -394,10 +520,14 @@ class StatisticsSet:
             if area and area.get("labels") is not None:
                 label_layer(inputs.labels[area["labels"]].n_layers, area.get("layer"),
                             f"statistics.items[{i}].area.layer")
-        # 4. the cohort table
-        release_step, cohort, table = _particle_keys(state, mesh, cfg, inputs, clock,
-                                                     numerics=numerics)
-        del release_step, cohort                        # the plan keeps the table only
+        # 4. the cohort table (a resumed call: the restart's)
+        if self.restart is not None:
+            _cohort, table = self._restart_cohorts()
+            del _cohort
+        else:
+            release_step, cohort, table = _particle_keys(state, mesh, cfg, inputs, clock,
+                                                         numerics=numerics)
+            del release_step, cohort                    # the plan keeps the table only
         if table is not None:                           # columns that own their data
             table = {k: (v if v.base is None else v.copy()) for k, v in table.items()}
         # 5. shapes and bytes
@@ -441,12 +571,27 @@ class StatisticsSet:
         """Make every statistics check of a call before anything is written.
 
         In this order: the clock (the origin and epoch the step loop will use
-        for the call), the leg's windows (calendar windows need a calendar
-        axis), the sampling phase of every item that samples every N > 1
-        steps, the cohort table (from the state before the run), the item
+        for the call), for a resumed call (``start_step_i > 0`` or a
+        restart given) the checks against the restart (see below), the leg's
+        windows (calendar windows need a calendar axis), the sampling phase
+        of every item that samples every N > 1 steps, the cohort table (from
+        the state before the run; a resumed call: the restart's), the item
         shapes and byte counts, and the int64 headroom.  The result is kept
         in :attr:`plan`; no array of particle length is retained.  The checks
         of the run that are not statistics checks stay in the run.
+
+        A resumed call is refused when the restart has no statistics state,
+        when a section of the compatibility record (``run``, ``resolved``,
+        ``data_stat``, ``statistics``, ``provenance``) or ``job``,
+        ``realization``, ``particle_range`` or ``planned_steps`` differs from
+        this set's (the message names the first differing key by its dotted
+        path, with both values), when ``start_step_i`` is not the step after
+        the restart's, when the clock's ``dt``, ``direction``, ``units`` or
+        ``calendar`` differ, and when the call's own clock origin lies more
+        than 1e-6 s from the stored one.  The statistics clock of a resumed
+        call is the stored one (``t_g0_hex``), not the call's recomputed
+        origin; the arguments of the leg itself (``start_time_idx``,
+        ``sim_time_start``, ``n_steps``) may differ from the first leg's.
 
         Raises
         ------
@@ -455,10 +600,10 @@ class StatisticsSet:
             whose inputs, working set and plan together exceed
             ``statistics.max_memory_gb`` (the message lists the parts).
         NotImplementedError
-            ``trajectories`` other than ``all``; a resume from a statistics
-            restart (both not available yet).
+            ``trajectories`` other than ``all`` (not available yet).
         """
         self.plan = None
+        self._call_t_g0 = None
         self._check_call(state, particle_offset, realization_id)
         t_g0, epoch = self._call_origin(
             ds=ds, sim_time_start=sim_time_start, start_time_idx=start_time_idx,
@@ -468,6 +613,8 @@ class StatisticsSet:
         clock = StatsClock(t_g0=t_g0, dt=float(dt), direction=int(direction),
                            units=None if epoch is None else epoch[0],
                            calendar=None if epoch is None else epoch[1])
+        if int(start_step_i) > 0 or self.restart is not None:
+            clock = self._resume_clock(clock, int(start_step_i))
         plan = self._make_plan(clock=clock, state=state, mesh=mesh, mode=mode,
                                numerics=numerics, start_step_i=start_step_i, n_steps=n_steps)
         # the memory cap, stage 2: the call's working set once the inputs are decoded
@@ -481,6 +628,7 @@ class StatisticsSet:
                 f"({format_bytes(need)}: the inputs, the working set and the plan), above the "
                 f"cap of {self.cfg.max_memory_gb:g} GiB ({int(cap)} B); the parts: {lines}; "
                 "valid: a larger statistics.max_memory_gb, or fewer bins")
+        self._call_t_g0 = float(t_g0)
         self.plan = plan
 
     # -- summary -----------------------------------------------------------
@@ -541,17 +689,29 @@ class StatisticsSet:
 
         Called by ``run_single_realization`` once its record clock origin is
         known.  Without a :meth:`preflight` for this set the plan is made
-        here first, from the loop's own origin and epoch.  Then it asserts
-        that the loop's origin is bit-identical to the plan's and that the
-        cohort table of the state equals the plan's (``RuntimeError``
-        otherwise: preflight was made for another call), builds the
-        :class:`~kelp.statistics.base.RunContext`, calls every item's
-        ``start`` and creates the store at :attr:`store_path` (an existing
-        tree there is replaced; no store without a path), with one row
-        stream per item that logs rows.  It makes no refusal of its own.
+        here first, from the loop's own origin and epoch (a resumed call
+        needs its preflight: ``RuntimeError``).  Then it asserts that the
+        loop's origin is bit-identical to the one preflight computed for the
+        call and that the cohort table of the state equals the plan's
+        (``RuntimeError`` otherwise: preflight was made for another call),
+        builds the :class:`~kelp.statistics.base.RunContext`, calls every
+        item's ``start`` and creates the store at :attr:`store_path` (an
+        existing tree there is replaced; no store without a path), with one
+        row stream per item that logs rows.  It makes no refusal of its own.
+
+        A resumed call runs on the restart's clock (the plan's), takes the
+        per-particle cohorts and the cohort table from the restart and hands
+        every item its restart state (``start(ctx, state_in)``); its store
+        records ``resumed_from = {"store_uuid", "generation", "step"}`` of
+        the restart.
         """
         t_g0 = float(t_g0)
         if self.plan is None:
+            if self.restart is not None:
+                raise RuntimeError(
+                    "statistics: a call resumed from a statistics restart needs preflight "
+                    "(which checks the restart) before begin")
+            self._call_t_g0 = t_g0
             self._check_call(state, particle_offset, realization_id)
             ep = epoch if on_axis else None
             clock = StatsClock(t_g0=t_g0, dt=float(dt), direction=int(direction),
@@ -562,11 +722,12 @@ class StatisticsSet:
                                         n_steps=n_steps)
         plan = self.plan
         clock = plan.clock
-        if float.hex(t_g0) != float.hex(clock.t_g0):           # bit for bit (-0.0 too)
+        call_t_g0 = clock.t_g0 if self._call_t_g0 is None else self._call_t_g0
+        if float.hex(t_g0) != float.hex(call_t_g0):            # bit for bit (-0.0 too)
             raise RuntimeError(
                 f"statistics: the step loop's record clock origin t_g0 = {float.hex(t_g0)} "
                 f"differs from the one preflight computed for this call, "
-                f"{float.hex(clock.t_g0)}; preflight was made for another call")
+                f"{float.hex(call_t_g0)}; preflight was made for another call")
         plan_epoch = (clock.units, clock.calendar) if clock.has_calendar else None
         call_epoch = tuple(epoch) if (on_axis and epoch is not None) else None
         mismatch = [what for what, a, b in (
@@ -582,12 +743,20 @@ class StatisticsSet:
         if mismatch:
             raise RuntimeError(f"statistics: the call differs from the one preflight was made "
                                f"for in {', '.join(mismatch)}")
-        release_step, cohort, table = _particle_keys(state, mesh, self.cfg, self.inputs, clock,
-                                                     numerics=numerics)
-        if not _tables_equal(table, plan.cohort_table):
-            raise RuntimeError(
-                "statistics: the cohort table of the call's particles differs from the cohort "
-                "table preflight computed for it; preflight was made for another state")
+        resumed = self.restart is not None
+        if resumed:                                     # cohorts carried by the restart
+            release_step = _release_steps(state)
+            cohort, _table = self._restart_cohorts()
+            if cohort is not None:
+                cohort = np.array(cohort, dtype=np.int32, copy=True)
+        else:
+            release_step, cohort, table = _particle_keys(state, mesh, self.cfg, self.inputs,
+                                                         clock, numerics=numerics)
+            if not _tables_equal(table, plan.cohort_table):
+                raise RuntimeError(
+                    "statistics: the cohort table of the call's particles differs from the "
+                    "cohort table preflight computed for it; preflight was made for another "
+                    "state")
         angles = getattr(mesh, "rotation_angles", None)
         if angles is not None:
             from ..core.rotation import euler_matrix
@@ -600,8 +769,9 @@ class StatisticsSet:
             three_d=plan.three_d, track_reason=plan.track_reason, release_step=release_step,
             cohort=cohort, cohort_table=plan.cohort_table, windows=plan.windows,
             inputs=self.inputs)
-        for item in self._items.values():
-            item.start(self.ctx, None)
+        restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
+        for name, item in self._items.items():
+            item.start(self.ctx, restart_arrays.get(name) if resumed else None)
         self.generation = 0
         self._to_retire = None
         self._streams = {}
@@ -642,6 +812,11 @@ class StatisticsSet:
             attrs["expected_particles"] = list(self.expected_particles)
         if self.compat is not None:
             attrs["compat"] = self.compat
+        if self.restart is not None:
+            meta = self.restart.get("meta") or {}
+            attrs["resumed_from"] = {"store_uuid": meta.get("store_uuid"),
+                                     "generation": meta.get("generation"),
+                                     "step": meta.get("step")}
         return attrs
 
     # -- update ------------------------------------------------------------
@@ -721,12 +896,18 @@ class StatisticsSet:
         Returns
         -------
         dict
-            ``{"meta": {...}}``: ``format``, ``store_uuid`` (None without a
-            store), ``generation``, ``step`` (the last covered global step),
-            ``compat`` (the compatibility record, or None),
-            ``job``, ``realization``, ``particle_range``, ``planned_steps``
-            and ``clock`` (``dt``, ``direction``, ``units``, ``calendar``,
-            ``t_g0_hex``).
+            The restart payload ``{"meta": {...}, "arrays": {...}}``.
+            ``meta``: ``format``, ``store_uuid`` (None without a store),
+            ``generation``, ``step`` (the last covered global step),
+            ``compat`` (the compatibility record, or None), ``job``,
+            ``realization``, ``particle_range``, ``planned_steps`` and
+            ``clock`` (``dt``, ``direction``, ``units``, ``calendar``,
+            ``t_g0_hex``).  ``arrays``: item name -> array name ->
+            :class:`~kelp.statistics.base.StateArray` (copies): under
+            ``_set`` with cohorts the per-particle ``cohort`` (int32, dims
+            ``("particle",)``) and the cohort table columns
+            ``cohort_table__<column>`` (dims ``("cohort",)``); under each
+            item with checkpoint state its ``state_out()``.
         """
         ctx = self.ctx
         if ctx is None:
@@ -770,6 +951,18 @@ class StatisticsSet:
             self.store.commit_generation(n, covered=(g_first, g_end), dense=dense,
                                          coords=coords, item_attrs=item_attrs, tables=tables,
                                          coverage=coverage, coord_dims=coord_dims)
+            del dense, tables                   # one copy of the state at a time
+        arrays: Dict[str, Dict[str, StateArray]] = {}
+        if ctx.cohort is not None:
+            own = {"cohort": StateArray(np.asarray(ctx.cohort, dtype=np.int32).copy(),
+                                        ("particle",))}
+            for col, v in (ctx.cohort_table or {}).items():
+                own[f"{_COHORT_TABLE}{col}"] = StateArray(np.asarray(v).copy(), ("cohort",))
+            arrays["_set"] = own
+        for name, item in self._items.items():
+            out = item.state_out()
+            if out:
+                arrays[name] = dict(out)
         if self.generation > 0:
             self._to_retire = self.generation
         self.generation = n
@@ -787,7 +980,7 @@ class StatisticsSet:
             "clock": {"dt": clock.dt, "direction": clock.direction, "units": clock.units,
                       "calendar": clock.calendar, "t_g0_hex": float.hex(clock.t_g0)},
         }
-        return {"meta": meta}
+        return {"meta": meta, "arrays": arrays}
 
     def _set_table(self) -> Dict[str, StateArray]:
         """``tables/_set``: ``particle`` (int64 global indices) and, with
@@ -1027,7 +1220,9 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     realization_id, num_runs : int
     temporal_interp : bool, optional
     restart : dict, optional
-        Kept as given; every check of a resume is made by ``preflight``.
+        The statistics state of the restart a resumed call starts from
+        (``load_restart(path)["statistics"]``); kept as given, every check
+        of a resume is made by ``preflight``.
     inputs : ResolvedInputs, optional
         Shared inputs of the run (default: :func:`resolve_inputs`).
 

@@ -1431,10 +1431,102 @@ def _detect_format(path: str) -> str:
     return "netcdf4"
 
 
+#: The in-run statistics state of a standalone restart: one variable per
+#: array, its non-particle dims namespaced by item, the JSON description in
+#: one global attribute.
+_STATS_VAR = "restart_stats__{item}__{name}"
+_STATS_DIM = "restart_stats_dim__{item}__{dim}"
+_STATS_ATTR = "restart_statistics"
+
+
+def _json_default(obj):
+    """numpy scalars and arrays as plain values for ``json.dumps``."""
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    raise TypeError(f"{type(obj).__name__} is not JSON serialisable")
+
+
+def _put_restart_statistics(ds, payload: dict, n_particles: int) -> None:
+    """Write a statistics restart payload into an open standalone restart.
+
+    One variable ``restart_stats__<item>__<name>`` per array of
+    ``payload["arrays"]``: a leading logical dim ``particle`` is the file's
+    ``trajectory`` dim, every other logical dim ``<d>`` of an array of
+    ``<item>`` the file dim ``restart_stats_dim__<item>__<d>``.  Boolean
+    arrays are stored as ``i1``.  The global attribute ``restart_statistics``
+    holds the JSON of ``payload["meta"]`` with ``"arrays": {item: {name:
+    {"dims": [logical dims], "dtype": numpy dtype string}}}``.
+    """
+    import json
+    spec: Dict[str, Dict[str, dict]] = {}
+    for item, arrays in (payload.get("arrays") or {}).items():
+        spec[str(item)] = {}
+        for name, arr in arrays.items():
+            data = np.asarray(arr.data)
+            dims = tuple(str(d) for d in arr.dims)
+            where = f"write_restart_file: statistics array {item}.{name}"
+            if data.ndim != len(dims):
+                raise ValueError(f"{where} has {data.ndim} dims, {len(dims)} dim names "
+                                 f"({dims})")
+            if data.dtype.kind not in "biuf":
+                raise ValueError(f"{where} has the dtype {data.dtype}; valid: boolean, "
+                                 "integer or floating point")
+            if "particle" in dims[1:]:
+                raise ValueError(f"{where}: the dim 'particle' must be the leading dim "
+                                 f"({dims})")
+            file_dims = []
+            for k, d in enumerate(dims):
+                if k == 0 and d == "particle":
+                    if data.shape[0] != n_particles:
+                        raise ValueError(f"{where} holds {data.shape[0]} particles, the "
+                                         f"restart {n_particles}")
+                    file_dims.append("trajectory")
+                    continue
+                fd = _STATS_DIM.format(item=item, dim=d)
+                if fd in ds.dimensions:
+                    if len(ds.dimensions[fd]) != data.shape[k]:
+                        raise ValueError(f"{where}: dim {d!r} has length {data.shape[k]}, "
+                                         f"another array of item {item!r} gives it "
+                                         f"{len(ds.dimensions[fd])}")
+                else:
+                    ds.createDimension(fd, data.shape[k])
+                file_dims.append(fd)
+            stored = data.astype("i1") if data.dtype.kind == "b" else data
+            var = ds.createVariable(_STATS_VAR.format(item=item, name=name), stored.dtype,
+                                    tuple(file_dims), fill_value=False)
+            if data.ndim == 0:
+                var.assignValue(stored)
+            elif data.size:
+                var[...] = stored
+            spec[str(item)][str(name)] = {"dims": list(dims), "dtype": data.dtype.str}
+    meta = dict(payload["meta"])
+    meta["arrays"] = spec
+    ds.setncattr(_STATS_ATTR, json.dumps(meta, allow_nan=False, default=_json_default))
+
+
+def _load_restart_statistics(ds) -> Optional[dict]:
+    """The statistics state of an open standalone restart, or None without one."""
+    import json
+    if _STATS_ATTR not in ds.ncattrs():
+        return None
+    meta = json.loads(ds.getncattr(_STATS_ATTR))
+    arrays: Dict[str, Dict[str, np.ndarray]] = {}
+    for item, names in (meta.get("arrays") or {}).items():
+        arrays[item] = {}
+        for name, info in names.items():
+            var = ds.variables[_STATS_VAR.format(item=item, name=name)]
+            var.set_auto_maskandscale(False)
+            arrays[item][name] = np.array(var[...]).astype(np.dtype(info["dtype"]),
+                                                           copy=False)
+    return {"meta": meta, "arrays": arrays}
+
+
 def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
                        wet_streak=None, rotation_angles=None,
                        release_step=None, particle_offset=None,
-                       uv_vertical=None) -> None:
+                       uv_vertical=None, statistics: Optional[dict] = None) -> None:
     """Write a STANDALONE restart checkpoint (NetCDF) — readable by
     :func:`load_restart`.
 
@@ -1455,6 +1547,17 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
     ``"layer"`` store nothing (a file without it means ``"layer"``).
     ``state.release_lon/lat/z``, when set, are stored as
     ``restart_release_lon/lat/z`` (read from the state like ``elem``).
+
+    ``statistics`` (the payload ``StatisticsSet.commit`` returns: ``{"meta":
+    {...}, "arrays": {item: {name: StateArray}}}``) adds the in-run
+    statistics state: one variable ``restart_stats__<item>__<name>`` per
+    array (a leading logical dim ``particle`` is the ``trajectory`` dim, any
+    other logical dim ``<d>`` the dim ``restart_stats_dim__<item>__<d>``) and
+    the attribute ``restart_statistics`` (the JSON of ``meta`` with the
+    logical dims and dtype of every array under ``"arrays"``).  With it the
+    statistics store's ``_fault("restart")`` kill point is called once, after
+    everything is written and before the rename.  Without it the file holds
+    exactly what it held before the statistics existed.
 
     Raises
     ------
@@ -1520,7 +1623,12 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
             ds.setncattr("restart_uv_vertical", str(uv_vertical))
         ds.setncattr("restart_optional", " ".join(
             _restart_optional_present(state, rs, wet_streak)))
+        if statistics is not None:
+            _put_restart_statistics(ds, statistics, P)
         ds.variables["restart_valid"][0] = 1
+        if statistics is not None:
+            from .statistics import store as _stats_store
+            _stats_store._fault("restart")
         ok = True
     finally:
         try:
@@ -1566,7 +1674,13 @@ def load_restart(path: str) -> dict:
         with: the standalone file's ``restart_uv_vertical`` or the trajectory
         file's ``uv_vertical`` attribute; ``None`` when neither is stored,
         which means ``"layer"``; validate on resume with
-        :func:`kelp.tracking._validate_restart_uv_vertical`).
+        :func:`kelp.tracking._validate_restart_uv_vertical`),
+        ``statistics`` (the in-run statistics state of a standalone restart
+        written with ``write_restart_file(..., statistics=...)``:
+        ``{"meta": dict, "arrays": {item: {name: numpy.ndarray}}}``, the
+        logical dims and dtype of every array in ``meta["arrays"]``; ``None``
+        for a file without it, and always for a trajectory file's embedded
+        block).
         The carried containing element (``restart_elem``, edge-walk
         tracking) is attached to ``state.elem`` when stored, and the release
         positions (``restart_release_lon/lat/z``, mesh frame) to
@@ -1589,6 +1703,7 @@ def load_restart(path: str) -> dict:
     elem = None
     particle_offset = None
     uv_vertical = None
+    statistics = None
     release = {}
     if fmt == "zarr":
         import zarr
@@ -1697,6 +1812,7 @@ def load_restart(path: str) -> dict:
                 if key in ds.ncattrs():
                     uv_vertical = str(ds.getncattr(key))
                     break
+            statistics = _load_restart_statistics(ds)
 
     state = ParticleState(
         lon=lon, lat=lat, z=z,
@@ -1711,7 +1827,7 @@ def load_restart(path: str) -> dict:
     return {"state": state, "step_i": step_i, "file_idx": file_idx,
             "wet_streak": wet_streak, "rotation_angles": rotation_angles,
             "release_step": release_step, "particle_offset": particle_offset,
-            "uv_vertical": uv_vertical}
+            "uv_vertical": uv_vertical, "statistics": statistics}
 
 
 def load_trajectories(path: str) -> dict:

@@ -1835,6 +1835,7 @@ def run_single_realization(
     start_wet_streak: Optional[np.ndarray] = None,
     particle_offset: int = 0,
     stats=None,
+    restart_path: Optional[str] = None,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
 
@@ -1936,8 +1937,22 @@ def run_single_realization(
         every executed step (after the beaching hook and the time advance);
         after a loop that ended normally ``stats.commit(last executed step)``
         writes the final generation of the statistics store, then
-        ``stats.retire_previous()``.  The trajectories are not changed.
-        ``None`` (default): no statistics.
+        ``stats.retire_previous()``.  With ``checkpoint_freq > 0`` every
+        checkpoint step (``(global step + 1) % checkpoint_freq == 0``, with
+        or without a writer) and the last executed step are statistics
+        checkpoints: ``stats.commit(g)``, then the standalone restart
+        ``write_restart_file(restart_path, ..., statistics=payload)`` (a
+        temporary file renamed into place), then ``stats.retire_previous()``;
+        a last step that was a checkpoint step already makes no new
+        generation.  The trajectories are not changed, and the writer's own
+        checkpoints never hold statistics.  ``None`` (default): no
+        statistics.
+    restart_path : str or None
+        The standalone restart file of the statistics checkpoints (NetCDF;
+        the file the next leg resumes from, ``load_restart(path)`` with its
+        ``"statistics"`` state).  Required with ``stats`` and
+        ``checkpoint_freq > 0``, refused without ``stats`` (``ValueError``
+        before anything is read or written).
     start_wet_streak : np.ndarray or None
         Initial beaching consecutive-wet-step counter (int32 ``(P,)``).
         Used by ``load_restart`` to resume the resuspension state bit-for-bit.
@@ -1966,6 +1981,18 @@ def run_single_realization(
     # None (a restart written without an offset) means an unsharded run
     particle_offset = check_particle_offset(
         0 if particle_offset is None else particle_offset)
+    # the standalone statistics restart: refused or required before the
+    # statistics store exists and before any step
+    if restart_path is not None and stats is None:
+        raise ValueError(
+            "restart_path is the standalone restart of the statistics checkpoints and "
+            "needs stats; valid: restart_path=None without stats (the writer's checkpoints "
+            "hold the trajectory restart)")
+    if stats is not None and checkpoint_freq > 0 and restart_path is None:
+        raise ValueError(
+            f"checkpoint_freq = {checkpoint_freq} with stats needs restart_path, the standalone "
+            "restart file the statistics checkpoints are written to; valid: a restart_path "
+            "(run_tracking uses <store without .zarr>_restart.nc), or checkpoint_freq = 0")
     # -- resolve n_steps (backward compat) --
     if n_steps is None:
         if end_time_idx is not None:
@@ -2401,6 +2428,8 @@ def run_single_realization(
     # stays None if the loop breaks before any step runs (see end of loop).
     last_global_step_i = None
     last_file_idx = start_time_idx
+    # the last step a statistics checkpoint paired with a generation
+    stats_paired_step = None
 
     for step_i in range(n_steps):
         _t_step_start = _time.perf_counter() if verbose else 0
@@ -2819,6 +2848,17 @@ def run_single_realization(
                 wet_streak=wet_streak if beach_enabled else None,
                 rotation_angles=getattr(mesh, "rotation_angles", None),
                 release_step=state.release_step)
+        # In-run statistics checkpoint (with or without a writer): generation
+        # N complete, then the standalone restart naming N, then N-1 retired
+        if (stats is not None and checkpoint_freq > 0
+                and (global_step_i + 1) % checkpoint_freq == 0):
+            _statistics_checkpoint(
+                stats, restart_path, state, global_step_i,
+                file_idx if use_tinterp else ckpt_file_idx,
+                wet_streak=wet_streak if beach_enabled else None,
+                rotation_angles=getattr(mesh, "rotation_angles", None),
+                particle_offset=particle_offset, uv_vertical=uv_vertical_option)
+            stats_paired_step = global_step_i
 
         if verbose:
             _t_now = _time.perf_counter()
@@ -2896,12 +2936,38 @@ def run_single_realization(
     # In-run statistics: the final generation of the store, after a loop that
     # ended normally — also without checkpoints and when no step ran (an
     # exception leaves the loop without one: a killed run has no final
-    # generation).
+    # generation).  With checkpoints the last executed step is published with
+    # its restart, unless its checkpoint did so already; no step: an empty
+    # generation and no restart.
     if stats is not None:
-        stats.commit(last_global_step_i)
-        stats.retire_previous()
+        if checkpoint_freq > 0 and last_global_step_i is not None:
+            if stats_paired_step != last_global_step_i:
+                _statistics_checkpoint(
+                    stats, restart_path, state, last_global_step_i, last_file_idx,
+                    wet_streak=wet_streak if beach_enabled else None,
+                    rotation_angles=getattr(mesh, "rotation_angles", None),
+                    particle_offset=particle_offset, uv_vertical=uv_vertical_option)
+        else:
+            stats.commit(last_global_step_i)
+            stats.retire_previous()
 
     return record
+
+
+def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_streak,
+                           rotation_angles, particle_offset, uv_vertical):
+    """One statistics checkpoint: ``stats.commit(step_i)`` (generation N
+    complete), the standalone restart naming N at ``restart_path`` (temporary
+    file + ``os.replace``), then ``stats.retire_previous()`` (N-1 removed only
+    now).  ``file_idx`` is the index the writer's checkpoint at the same site
+    stores."""
+    from .writers import write_restart_file
+    payload = stats.commit(step_i)
+    write_restart_file(restart_path, state, step_i, file_idx, wet_streak=wet_streak,
+                       rotation_angles=rotation_angles, release_step=state.release_step,
+                       particle_offset=particle_offset, uv_vertical=uv_vertical,
+                       statistics=payload)
+    stats.retire_previous()
 
 
 def _index_to_sim_time(
@@ -4188,9 +4254,9 @@ def run_tracking(
     # -- In-run statistics (the statistics: section): the set of every
     # realization built and preflighted before the first writer of any
     # realization exists, so a refusal leaves no output.
-    stat_sets = None
+    stat_sets = stat_dests = None
     if config.statistics is not None:
-        stat_sets, _stat_dests = _build_run_statistics(
+        stat_sets, stat_dests = _build_run_statistics(
             config, mesh, ds, output_path=output_path, checkpoint_freq=checkpoint_freq,
             init_state=init_state, particle_offset=particle_offset, n_steps=n_steps,
             starts=starts, file_times=file_times, n_time_total=n_time_total,
@@ -4378,6 +4444,7 @@ def run_tracking(
                 output_sample_vars=user_sample_vars,
                 particle_offset=particle_offset,
                 stats=(stat_sets[ire] if stat_sets is not None else None),
+                restart_path=(stat_dests[ire].restart if stat_dests is not None else None),
             )
         finally:
             if writer is not None:

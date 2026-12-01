@@ -240,15 +240,15 @@ def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps:
 def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, stats=None,
         path=None, start_step_i: int = 0, checkpoint_freq: int = 0, restart_path=None,
         particle_offset: int = 0, sim_time_start: Optional[float] = None, wet_streak=None,
-        preflight: bool = True, verbose: bool = False) -> dict:
+        preflight: bool = True, verbose: bool = False, realization_id: int = 0) -> dict:
     """One ``run_single_realization`` call with ``temporal_interp=True``.
 
     The run starts at record 0 (forward) or at the last record (backward),
     or at ``sim_time_start``.  With ``stats`` and ``preflight`` it first
     calls ``stats.preflight`` with the same arguments.  With ``path`` the
     records go to a trajectory file (NetCDF or Zarr by its suffix).
-    ``restart_path`` is refused (``NotImplementedError``): the engine does not
-    take that keyword yet.
+    ``restart_path`` (the standalone statistics restart of the checkpoints) is
+    passed on only when given, ``realization_id`` to the preflight and the run.
 
     Returns
     -------
@@ -257,10 +257,6 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
     """
     from kelp.tracking import run_single_realization
 
-    if restart_path is not None:
-        raise NotImplementedError(
-            "synth.run: restart_path is not accepted yet: run_single_realization has no "
-            "restart_path keyword; run without it")
     mode = dataclasses.replace(case.mode, time_dir=float(direction))
     n_time = int(case.ds.sizes["time"])
     start_time_idx = 0 if direction > 0 else n_time - 1
@@ -269,7 +265,9 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
         verbose=verbose, checkpoint_freq=checkpoint_freq, temporal_interp=True,
         file_times=case.file_times, file_dt=case.file_dt, sim_time_start=sim_time_start,
         start_step_i=start_step_i, start_wet_streak=wet_streak,
-        particle_offset=particle_offset)
+        particle_offset=particle_offset, realization_id=realization_id)
+    if restart_path is not None:
+        kw["restart_path"] = restart_path
     if stats is not None:
         kw["stats"] = stats
         if preflight:
@@ -279,7 +277,7 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
                 file_times=case.file_times, n_time_total=n_time, on_exhausted="stop",
                 temporal_interp=True, dt=float(numerics.dt), direction=int(direction),
                 start_step_i=start_step_i, n_steps=n_steps,
-                particle_offset=particle_offset, realization_id=0)
+                particle_offset=particle_offset, realization_id=realization_id)
     writer = None
     if path is not None:
         from kelp.writers import TrajectoryWriter

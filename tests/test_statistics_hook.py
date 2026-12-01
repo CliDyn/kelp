@@ -195,7 +195,7 @@ def test_trajectories_untouched_with_statistics(kind, ext, tmp_path):
                        numerics=numerics)
     with_stats = tmp_path / f"stats{ext}"
     synth.run(case, init, numerics, n_steps=n_steps, path=with_stats, checkpoint_freq=3,
-              stats=stats)
+              stats=stats, restart_path=str(tmp_path / f"stats_restart{ext}.nc"))
     assert len(stats.item("probe").calls) == n_steps
     a, b = gen.read_file(str(with_stats)), gen.read_file(str(plain))
     assert sorted(a["vars"]) == sorted(b["vars"])
@@ -766,9 +766,10 @@ def test_headroom_each_factor_counts():
                    scope_particles=2 ** 62, scope_steps=1)
 
 
-def test_synth_refuses_restart_path(tmp_path):
+def test_synth_passes_restart_path(tmp_path):
+    # the helper hands restart_path to the engine, which refuses it without statistics
     case = synth.case_2d(n_time=8)
-    with pytest.raises(NotImplementedError, match="restart_path"):
+    with pytest.raises(ValueError, match="restart_path"):
         synth.run(case, _state([4.0], [5.0]), _euler(), n_steps=2, checkpoint_freq=1,
                   path=tmp_path / "t.nc", restart_path=str(tmp_path / "r.nc"))
 
