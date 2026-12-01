@@ -97,10 +97,13 @@ def _head(a: np.ndarray, n: int = 3) -> str:
 def wrap180(x: Union[float, np.ndarray]) -> Union[float, np.ndarray]:
     """Longitude difference wrapped into ``(-180, 180]``.
 
-    ``x - 360 * ceil((x - 180) / 360)``; scalars or arrays, callable from
-    compiled kernels.
+    The signed remainder ``fmod(x, 360)`` (exact), then one whole turn added
+    or taken away by direct comparison with ``-180`` and ``+180`` (exact as
+    well), so every finite input lands in ``(-180, 180]``, its neighbours of
+    ``+-180`` included; scalars or arrays, callable from compiled kernels.
     """
-    return x - 360.0 * np.ceil((x - 180.0) / 360.0)
+    r = np.fmod(x, 360.0)
+    return r - 360.0 * (r > 180.0) + 360.0 * (r <= -180.0)
 
 
 # ---------------------------------------------------------------------------

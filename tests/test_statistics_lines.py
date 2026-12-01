@@ -102,6 +102,10 @@ def test_crossing_in_neighbouring_hash_cell():
 
 
 def test_antimeridian_crossing():
+    # Red when every longitude difference is left unwrapped (M4d, dlon included).
+    # The chart-only form (u0, ud, ub unwrapped, dlon wrapped) leaves this test
+    # green -- the lift puts the end back by a whole turn -- and is caught by
+    # test_crossing_lon_convention.
     ls = _set(_line("a", [(180.0, -1.0), (180.0, 1.0)]))
     ev = _cross(ls, [(179.75, 0.0, -179.75, 0.0)])
     assert ev.piece.tolist() == [0] and ev.frac.tolist() == [0.5]
@@ -180,6 +184,9 @@ def test_touch_from_plus_counts_none():
 
 
 def test_collinear_motion_counts_none():
+    # Both ends have d = 0, the same side under d >= 0 and under d > 0, so the
+    # side mutant M4f leaves this green; it is red under a sign-product rule
+    # (d0 * d1 > 0 -> no crossing, M4k), which counts motion along the line.
     ls = _set(MERID)
     assert _cross(ls, [(5.0, 4.5, 5.0, 5.5)]).particle.size == 0
     assert _cross(ls, [(5.0, 3.5, 5.0, 6.5)]).particle.size == 0
@@ -209,7 +216,7 @@ def test_densify():
                                  segment_ids=[7, 3, 9])], max_piece_km=5.0)
     assert ls.n_pieces == 22                                 # 100.008 km -> 21 pieces, 4.4 km -> 1
     assert ls.piece_segment.tolist() == [7] * 21 + [3]
-    assert ls.n_segments == 8
+    assert ls.n_segments == 10                               # the largest declared id + 1
     assert ls.piece_line.tolist() == [0] * 22
     assert ls.piece_owns_end.tolist() == [False] * 21 + [True]
     assert ls.lat_a[0] == 4.0 and ls.lat_b[20] == 4.9 and ls.lat_a[21] == 4.9 and ls.lat_b[21] == 4.94
@@ -225,6 +232,90 @@ def test_densify():
     assert ls.n_pieces == math.ceil(2 * 111.12 / 5.0)
     assert np.all(wrap180(ls.lon_b - ls.lon_a) > 0)
     assert ls.lon_a[0] == 179.0 and ls.lon_b[-1] == -179.0
+
+
+def test_exact_arrival_at_open_end_counts():
+    """A step that ends exactly on the open end vertex is decided with the end
+    point itself (s == 1), not with the point interpolated at frac 1 (which
+    rounds to s = 1 + 2 ulp and dropped the event)."""
+    ls = _set(_line("e", [(0.0, 0.0), (0.0, 0.01)]))      # west is the + side
+    arrive = _cross(ls, [(0.01, -0.04, 0.0, 0.01)])          # from the - side onto the end
+    assert arrive.piece.tolist() == [0] and arrive.frac.tolist() == [1.0]
+    assert arrive.lon.tolist() == [0.0] and arrive.lat.tolist() == [0.01]
+    assert arrive.step_direction.tolist() == [0]
+    leave = _cross(ls, [(0.0, 0.01, 0.01, -0.04)])           # and back to the - side
+    assert leave.piece.tolist() == [0] and leave.frac.tolist() == [0.0]
+    assert leave.step_direction.tolist() == [1]
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "known weak spot of the fixed rule: an interior shared vertex met at an inexact "
+    "frac (3/11) is decided with the interpolated point in each piece's own chart; "
+    "here s = 1.0 on the first piece (not owned) and s = -5.6e-17 on the second, so "
+    "no piece owns the hit (0 events instead of 1)"))
+def test_shared_vertex_at_an_inexact_frac_known_tie():
+    ls = _set(_line("v", [(0.0, 0.0), (0.0, 1.0 / 32), (0.0, 1.0 / 16)]))
+    ev = _cross(ls, [(3.0 / 1024, 17.0 / 1024, -8.0 / 1024, 72.0 / 1024)])   # meets (0, 1/32) at 3/11
+    assert ev.piece.tolist() == [1]
+
+
+def test_polar_step_just_short_of_a_half_turn():
+    """A step from 0 to -180 + 1 ulp near the pole goes west through -90: its
+    displacement keeps its sign (the old wrap gave +180 + 1 ulp, east through +90)."""
+    ls = _set(_line("w", [(-90.0, 89.99), (-90.0, 89.9995)]),
+              _line("e", [(90.0, 89.99), (90.0, 89.9995)]))
+    west = np.nextafter(-180.0, 0.0)
+    assert west == -179.99999999999997
+    ev = _cross(ls, [(0.0, 89.999, west, 89.999), (0.0, 89.999, -west, 89.999)])
+    assert ev.particle.tolist() == [0, 1]
+    assert ls.piece_line[ev.piece].tolist() == [0, 1]       # w, then e
+    assert abs(ev.lon[0] + 90.0) < 1e-9 and abs(ev.lon[1] - 90.0) < 1e-9
+
+
+def test_repeated_terminal_vertex_keeps_the_open_end():
+    plain = _set(_line("t", [(0.0, 0.0), (0.0, 0.03125)]))
+    repeated = _set(_line("t", [(0.0, 0.0), (0.0, 0.03125), (0.0, 0.03125)]))
+    assert repeated.n_pieces == 1 and repeated.piece_owns_end.tolist() == [True]
+    step = [(-0.0078125, 0.03125, 0.0078125, 0.03125)]      # through the end vertex
+    for ls in (plain, repeated):
+        ev = _cross(ls, step)
+        assert ev.piece.tolist() == [0] and ev.frac.tolist() == [0.5]
+    # a repeated interior vertex: no piece, the other edges keep their indices
+    inner = _set(_line("i", [(0.0, 0.0), (0.0, 0.5), (0.0, 0.5), (0.0, 1.0)]))
+    assert inner.n_pieces == 2 and inner.piece_segment.tolist() == [0, 2]
+    assert inner.piece_owns_end.tolist() == [False, True] and inner.n_segments == 3
+    with pytest.raises(ValueError, match="line 'z' has no edge of nonzero length"):
+        _set(_line("z", [(1.0, 1.0), (1.0, 1.0)]))
+
+
+def test_event_at_an_endpoint_is_the_endpoint():
+    """At frac 0 and 1 the event carries the step's start or end itself, so a
+    half-open box that starts there labels it (interpolating at frac 1 gave
+    -0.02 + 0.03 = 0.009999999999999998, outside the box)."""
+    from kelp.statistics.grids import boxes_label
+    box = [(0.01, 1.0, -1.0, 1.0)]
+    one = np.ones(1, dtype=bool)
+    h = L.find_horizon_crossings(1000.0, np.array([-0.02]), np.array([0.0]), np.array([900.0]),
+                                 np.array([0.01]), np.array([0.0]), np.array([1000.0]), one)
+    assert h.frac.tolist() == [1.0] and h.lon.tolist() == [0.01] and h.z.tolist() == [1000.0]
+    assert boxes_label(h.lon, h.lat, box).tolist() == [0]
+    ls = _set(_line("s", [(0.01, 1.0), (0.01, -1.0)]))       # southward: west is the - side
+    ev = _cross(ls, [(-0.02, 0.0, 0.01, 0.0)], z0=[0.1], z1=[0.7])
+    assert ev.frac.tolist() == [1.0] and ev.lon.tolist() == [0.01] and ev.z.tolist() == [0.7]
+    assert boxes_label(ev.lon, ev.lat, box).tolist() == [0]
+    ev = _cross(ls, [(0.01, 0.0, -0.02, 0.0)], z0=[0.7], z1=[0.1])
+    assert ev.frac.tolist() == [0.0] and ev.lon.tolist() == [0.01] and ev.z.tolist() == [0.7]
+    # the end in another longitude branch is normalised after the copy
+    ev = _cross(ls, [(359.98, 0.0, 360.01, 0.0)])
+    assert ev.frac.tolist() == [1.0] and ev.lon[0] == L._norm_lon(360.01)
+
+
+def test_segment_axis_covers_declared_ids():
+    ls = _set(_line("s", [(5.0, 4.0), (5.0, 6.0)], segment_ids=[2, 9]))
+    assert ls.piece_segment.tolist() == [2] and ls.n_segments == 10
+    ls = _set(_line("a", [(5.0, 4.0), (5.0, 6.0)], segment_ids=[2, 9]),
+              _line("b", [(6.0, 4.0), (6.0, 5.0), (6.0, 6.0)]))
+    assert ls.n_segments == 10
 
 
 def test_depth_interpolated_at_frac():

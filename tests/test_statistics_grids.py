@@ -291,6 +291,31 @@ def test_kernels_python_fallback_agrees():
     assert G.wrap180(190.0) == -170.0
 
 
+def test_wrap180_neighbours_of_the_half_turn():
+    """Every finite input lands in (-180, 180]: both float neighbours of -180 and
+    +180 and the exact half-turn, in the compiled and the Python path, scalar and
+    array; -180 + 1 ulp keeps its sign (the old ceil formula gave +180 + 1 ulp)."""
+    below_m, above_m = np.nextafter(-180.0, -np.inf), np.nextafter(-180.0, 0.0)
+    below_p, above_p = np.nextafter(180.0, 0.0), np.nextafter(180.0, np.inf)
+    x = np.array([below_m, -180.0, above_m, below_p, 180.0, above_p,
+                  -540.0, 540.0, -900.0, 359.75, -0.0])
+    want = [below_m + 360.0, 180.0, above_m, below_p, 180.0, above_p - 360.0,
+            180.0, 180.0, 180.0, -0.25, 0.0]
+    assert above_m == -179.99999999999997 and above_p - 360.0 == -179.99999999999997
+    for fn in (G.wrap180, _py(G.wrap180)):
+        w = fn(x)
+        assert w.tolist() == want
+        assert [float(fn(float(v))) for v in x] == want
+        assert np.all((w > -180.0) & (w <= 180.0))
+    rng = np.random.default_rng(7)
+    y = np.concatenate([rng.uniform(-1e4, 1e4, 20000),
+                        180.0 * rng.integers(-40, 41, 2000) + rng.normal(0.0, 1e-12, 2000)])
+    w = G.wrap180(y)
+    assert np.all((w > -180.0) & (w <= 180.0))
+    assert np.array_equal(w, _py(G.wrap180)(y))
+    assert np.all(np.abs(np.fmod(y - w, 360.0)) < 1e-9)
+
+
 def test_healpix_box_keeps_centres():
     nside = 16
     g = G.build_grid(GridSpec("hp", "healpix", nside=nside, box=(-85.0, 1.0, -70.0, -30.0)))

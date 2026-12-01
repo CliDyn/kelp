@@ -7,8 +7,9 @@ features (``properties.name``, optional ``properties.depth_range`` and
 ``properties.segment_ids``) or inline from the config.  At start every original
 edge is cut into ``n = ceil(length_km / max_piece_km)`` equal pieces, linear in
 ``(wrap180(dlon), dlat)``, with ``length_km = 111.12 * sqrt((dlon *
-cos(lat_mid))**2 + dlat**2)``.  A polyline whose first and last vertices are
-equal is closed; the last piece of an open polyline owns its end vertex.
+cos(lat_mid))**2 + dlat**2)``, so a zero-length edge (a repeated vertex) gives no
+piece.  A polyline whose first and last vertices are equal is closed; the last
+piece of an open polyline owns its end vertex.
 
 **The crossing rule.**  For a piece from A to B and a step from P0 to P1, in
 degrees, in the chart of the step lifted continuously from its start::
@@ -26,8 +27,8 @@ step crosses the piece when the two sides differ and the meeting point lies on
 the piece::
 
     frac = d0 / (d0 - d1)
-    uq = u0 + frac * (u1 - u0);  vq = v0 + frac * (v1 - v0)
-    s  = uq / ub if |ub| >= |vb| else vq / vb
+    uq = u0 + frac * (u1 - u0);  vq = v0 + frac * (v1 - v0)    # (u0, v0) at frac 0,
+    s  = uq / ub if |ub| >= |vb| else vq / vb                 # (u1, v1) at frac 1
     owned = 0 <= s < 1, or s == 1 on the last piece of an open polyline
 
 ``m`` is 0 for every step that does not pass the branch 180 degrees away from
@@ -43,13 +44,14 @@ chart distorts distances along a line while the sides stay consistent.
 
 **Event values** come from the same lifted chart: ``lon = lon0 + frac * dlon``
 normalised to ``[-180, 180)``, ``lat = lat0 + frac * (lat1 - lat0)``, ``z = z0
-+ frac * (z1 - z0)``; ``step_direction`` is 0 from the ``-`` to the ``+`` side
++ frac * (z1 - z0)``; at ``frac`` 0 and 1 the step's start or end itself (its
+longitude normalised); ``step_direction`` is 0 from the ``-`` to the ``+`` side
 in step order and 1 the reverse.  The events of one particle in one step are
 ordered by ``frac``, then by piece index; ``ordinal`` is that rank.
 
 **The hash** is a regular lon-lat cell grid (cells of ``360 / ceil(360 / c)``
-by ``180 / ceil(180 / c)`` degrees for the cell size ``c``).  Every piece is
-registered in every cell its bounding box overlaps; a step visits every cell
+by ``180 / ceil(180 / c)`` degrees for the cell size ``c``, at most 90).  Every
+piece is registered in every cell its bounding box overlaps; a step visits every cell
 that the bounding box of its lifted segment overlaps (longitudes modulo 360),
 and a piece met in several cells is tested once.
 
@@ -66,6 +68,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
+from numpy.typing import ArrayLike
 
 from .grids import wrap180
 
@@ -232,7 +235,9 @@ class LineSet:
         Line names, in the given order (index = line id).
     n_lines, n_pieces : int
     n_segments : int
-        Largest segment id + 1 over all lines.
+        Largest declared segment id + 1 over all lines (a line without
+        ``segment_ids`` declares the indices of its original edges); a piece
+        takes the id of the vertex that starts its edge.
     lon_a, lat_a, lon_b, lat_b : ndarray of float64, shape (n_pieces,)
         Piece start A and end B; consecutive pieces of a line share the vertex
         bit for bit.
@@ -309,10 +314,15 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
         As :func:`load_lines` returns them.
     max_piece_km : float
         Longest piece; every original edge is cut into ``ceil(length_km /
-        max_piece_km)`` equal pieces.
+        max_piece_km)`` equal pieces, so a zero-length edge (a repeated
+        vertex) gives none, and the open end of a line belongs to its last
+        emitted piece.
     hash_cell_deg : float, optional
         Hash cell size in degrees, in ``(0, 90]``; default ``max(0.05, 2 *
-        max_piece_km / 111.12)`` (at most 90).
+        max_piece_km / 111.12)``, capped at 90 degrees (the cap changes the
+        default only for ``max_piece_km`` above about 5000 km; it keeps a
+        step's range of cells from wrapping onto itself).  The cell size
+        changes no event, only the cost.
 
     Returns
     -------
@@ -322,7 +332,8 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
     ------
     ValueError
         No polyline; a line with fewer than two vertices, non-finite
-        coordinates or a latitude outside [-90, 90]; a duplicate name;
+        coordinates, a latitude outside [-90, 90] or no edge of nonzero
+        length; a duplicate name;
         ``segment_ids`` of another length or with a negative id; a depth range
         with ``lo >= hi``; a non-positive ``max_piece_km``; a hash cell outside
         ``(0, 90]``.
@@ -349,6 +360,7 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
     p_line: List[int] = []
     p_seg: List[int] = []
     p_owns: List[bool] = []
+    n_segments = 0
     for li, line in enumerate(polylines):
         name = line.get("name")
         if not isinstance(name, str) or not name:
@@ -384,8 +396,11 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
                                  f"with lo < hi")
             depth_lo.append(lo)
             depth_hi.append(hi)
+        # the segment axis covers every declared id (every original edge without ids)
+        n_segments = max(n_segments, (int(ids.max()) if ids is not None else nv - 2) + 1)
         lon, lat = coords[:, 0], coords[:, 1]
         closed = bool(wrap180(lon[-1] - lon[0]) == 0.0 and lat[-1] == lat[0])
+        first_piece = len(lon_a)
         for e in range(nv - 1):
             xa, ya, xb, yb = float(lon[e]), float(lat[e]), float(lon[e + 1]), float(lat[e + 1])
             dl = float(wrap180(xb - xa))
@@ -393,7 +408,7 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
             lat_mid = 0.5 * (ya + yb)
             length = KM_PER_DEG * math.sqrt((dl * math.cos(math.radians(lat_mid))) ** 2
                                             + dy * dy)
-            n = max(1, int(math.ceil(length / mpk)))
+            n = int(math.ceil(length / mpk))       # 0 for a zero-length edge: no piece
             vx = [xa] + [xa + dl * (k / n) for k in range(1, n)] + [xb]
             vy = [ya] + [ya + dy * (k / n) for k in range(1, n)] + [yb]
             seg = int(ids[e]) if ids is not None else e
@@ -404,7 +419,12 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
                 lat_b.append(vy[k + 1])
                 p_line.append(li)
                 p_seg.append(seg)
-                p_owns.append((not closed) and e == nv - 2 and k == n - 1)
+                p_owns.append(False)
+        if len(lon_a) == first_piece:
+            raise ValueError(f"{where} has no edge of nonzero length; valid: at least two "
+                             f"distinct vertices")
+        if not closed:
+            p_owns[-1] = True                      # the last emitted piece owns the open end
     la = np.asarray(lon_a, dtype=np.float64)
     pa = np.asarray(lat_a, dtype=np.float64)
     lb = np.asarray(lon_b, dtype=np.float64)
@@ -412,7 +432,7 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
     seg_arr = np.asarray(p_seg, dtype=np.int32)
     return LineSet(
         names=tuple(names), n_lines=len(names), n_pieces=int(la.size),
-        n_segments=int(seg_arr.max()) + 1,
+        n_segments=n_segments,
         lon_a=_readonly(la), lat_a=_readonly(pa), lon_b=_readonly(lb), lat_b=_readonly(pb),
         piece_line=_readonly(np.asarray(p_line, dtype=np.int32)),
         piece_segment=_readonly(seg_arr),
@@ -507,10 +527,16 @@ def _image_crossing(u0, v0, u1, v1, ub, vb, owns_end):
     if plus0 == plus1:
         return False, 0.0, 0
     frac = d0 / (d0 - d1)
-    if frac == 0.0:
-        frac = 0.0                                   # no negative zero
-    uq = u0 + frac * (u1 - u0)
-    vq = v0 + frac * (v1 - v0)
+    if frac == 0.0:                                  # the step's start itself
+        frac = 0.0                                   # (no negative zero)
+        uq = u0
+        vq = v0
+    elif frac == 1.0:                                # the step's end itself
+        uq = u1
+        vq = v1
+    else:
+        uq = u0 + frac * (u1 - u0)
+        vq = v0 + frac * (v1 - v0)
     if abs(ub) >= abs(vb):
         s = uq / ub
     else:
@@ -524,7 +550,7 @@ def _image_crossing(u0, v0, u1, v1, ub, vb, owns_end):
 
 @njit(cache=True)
 def _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
-          keys, starts, cpieces, pi0, pilen, pj0, pj1, n_lon, n_lat, c_lon, c_lat,
+          keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
           j_occ_lo, j_occ_hi, write, base, o_piece, o_frac, o_dir, o_img, o_lon, o_lat, o_z):
     """Events of particle ``i``: their number, written from ``base`` on when
     ``write`` (unsorted)."""
@@ -609,9 +635,18 @@ def _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
                                 o_frac[pos] = frac
                                 o_dir[pos] = dirn
                                 o_img[pos] = k
-                                o_lon[pos] = _norm_lon(x0 + frac * dlon)
-                                o_lat[pos] = y0 + frac * (y1 - y0)
-                                o_z[pos] = z0[i] + frac * (z1[i] - z0[i])
+                                if frac == 0.0:              # the endpoints themselves
+                                    o_lon[pos] = _norm_lon(x0)
+                                    o_lat[pos] = y0
+                                    o_z[pos] = z0[i]
+                                elif frac == 1.0:
+                                    o_lon[pos] = _norm_lon(x1)
+                                    o_lat[pos] = y1
+                                    o_z[pos] = z1[i]
+                                else:
+                                    o_lon[pos] = _norm_lon(x0 + frac * dlon)
+                                    o_lat[pos] = y0 + frac * (y1 - y0)
+                                    o_z[pos] = z0[i] + frac * (z1[i] - z0[i])
                             cnt += 1
                 kp += 1
     return cnt
@@ -658,7 +693,7 @@ def _sort_slice(base, n, o_piece, o_frac, o_dir, o_img, o_lon, o_lat, o_z):
 
 @njit(parallel=True, cache=True)
 def _count_pass(lon0, lat0, z0, lon1, lat1, z1, eligible, lon_a, lat_a, lon_b, lat_b, owns,
-                keys, starts, cpieces, pi0, pilen, pj0, pj1, n_lon, n_lat, c_lon, c_lat,
+                keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
                 j_occ_lo, j_occ_hi, counts):
     n = lon0.shape[0]
     e_i32 = np.empty(0, dtype=np.int32)
@@ -667,7 +702,7 @@ def _count_pass(lon0, lat0, z0, lon1, lat1, z1, eligible, lon_a, lat_a, lon_b, l
     for i in prange(n):
         if eligible[i]:
             counts[i] = _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b,
-                              owns, keys, starts, cpieces, pi0, pilen, pj0, pj1, n_lon, n_lat,
+                              owns, keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat,
                               c_lon, c_lat, j_occ_lo, j_occ_hi, False, 0, e_i32, e_f64, e_i8,
                               e_i8, e_f64, e_f64, e_f64)
         else:
@@ -676,7 +711,7 @@ def _count_pass(lon0, lat0, z0, lon1, lat1, z1, eligible, lon_a, lat_a, lon_b, l
 
 @njit(parallel=True, cache=True)
 def _fill_pass(lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
-               keys, starts, cpieces, pi0, pilen, pj0, pj1, n_lon, n_lat, c_lon, c_lat,
+               keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
                j_occ_lo, j_occ_hi, offsets, o_particle, o_piece, o_frac, o_dir, o_img,
                o_lon, o_lat, o_z, o_ord):
     n = lon0.shape[0]
@@ -686,7 +721,7 @@ def _fill_pass(lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
         if c == 0:
             continue
         _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
-              keys, starts, cpieces, pi0, pilen, pj0, pj1, n_lon, n_lat, c_lon, c_lat,
+              keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
               j_occ_lo, j_occ_hi, True, base, o_piece, o_frac, o_dir, o_img, o_lon, o_lat, o_z)
         _sort_slice(base, c, o_piece, o_frac, o_dir, o_img, o_lon, o_lat, o_z)
         for r in range(c):
@@ -713,9 +748,18 @@ def _horizon_fill(depth, idx, lon0, lat0, z0, lon1, lat1, z1, o_frac, o_dir, o_l
             frac = 0.0                               # no negative zero
         o_frac[r] = frac
         o_dir[r] = 0 if a < depth else 1
-        o_lon[r] = _norm_lon(lon0[i] + frac * wrap180(lon1[i] - lon0[i]))
-        o_lat[r] = lat0[i] + frac * (lat1[i] - lat0[i])
-        o_z[r] = a + frac * (b - a)
+        if frac == 0.0:                              # the endpoints themselves
+            o_lon[r] = _norm_lon(lon0[i])
+            o_lat[r] = lat0[i]
+            o_z[r] = a
+        elif frac == 1.0:
+            o_lon[r] = _norm_lon(lon1[i])
+            o_lat[r] = lat1[i]
+            o_z[r] = b
+        else:
+            o_lon[r] = _norm_lon(lon0[i] + frac * wrap180(lon1[i] - lon0[i]))
+            o_lat[r] = lat0[i] + frac * (lat1[i] - lat0[i])
+            o_z[r] = a + frac * (b - a)
 
 
 # ---------------------------------------------------------------------------
@@ -732,28 +776,40 @@ def _inputs(lon0, lat0, z0, lon1, lat1, z1, eligible):
     return arrs, ok
 
 
-def find_crossings(ls: LineSet, lon0, lat0, z0, lon1, lat1, z1, eligible) -> Events:
+def find_crossings(ls: LineSet, lon0: ArrayLike, lat0: ArrayLike, z0: ArrayLike,
+                   lon1: ArrayLike, lat1: ArrayLike, z1: ArrayLike,
+                   eligible: ArrayLike) -> Events:
     """Crossings of the line set's pieces by the particle steps P0 -> P1.
 
     Parameters
     ----------
     ls : LineSet
-    lon0, lat0, z0, lon1, lat1, z1 : array_like of float, shape (P,)
-        Step start and end (geographic degrees, any longitude branch; depth).
+        The pieces and their hash.
+    lon0, lat0, z0 : array_like of float, shape (P,)
+        Step start: geographic degrees (any longitude branch) and depth.
+    lon1, lat1, z1 : array_like of float, shape (P,)
+        Step end, likewise.
     eligible : array_like of bool, shape (P,)
-        Particles whose steps are tested.
+        Particles whose steps are tested; the others give no event.
 
     Returns
     -------
     Events
         Ordered by particle, then ``ordinal`` (``frac``, then piece index).
-        The result does not depend on the thread count.
+        An event at ``frac`` 0 or 1 carries the step's start or end itself
+        (longitude normalised); an interior one the point at ``frac`` of the
+        lifted chart.  The result does not depend on the thread count.
+
+    Raises
+    ------
+    ValueError
+        The arrays are not 1-D of one length.
     """
     (x0, y0, zz0, x1, y1, zz1), ok = _inputs(lon0, lat0, z0, lon1, lat1, z1, eligible)
     n = x0.shape[0]
     h = ls._hash
     geo = (ls.lon_a, ls.lat_a, ls.lon_b, ls.lat_b, ls.piece_owns_end, h.keys, h.starts,
-           h.pieces, h.piece_i0, h.piece_ilen, h.piece_j0, h.piece_j1, h.n_lon, h.n_lat,
+           h.pieces, h.piece_i0, h.piece_ilen, h.piece_j0, h.n_lon, h.n_lat,
            h.c_lon, h.c_lat, h.j_lo, h.j_hi)
     counts = np.zeros(n, dtype=np.int64)
     _count_pass(x0, y0, zz0, x1, y1, zz1, ok, *geo, counts)
@@ -775,13 +831,39 @@ def find_crossings(ls: LineSet, lon0, lat0, z0, lon1, lat1, z1, eligible) -> Eve
     return out
 
 
-def find_horizon_crossings(depth: float, lon0, lat0, z0, lon1, lat1, z1, eligible) -> Events:
+def find_horizon_crossings(depth: float, lon0: ArrayLike, lat0: ArrayLike, z0: ArrayLike,
+                           lon1: ArrayLike, lat1: ArrayLike, z1: ArrayLike,
+                           eligible: ArrayLike) -> Events:
     """Crossings of the depth horizon ``depth`` by the particle steps.
 
     ``side(z) = +1 if z >= depth else -1``; a crossing when the sides of ``z0``
-    and ``z1`` differ, at ``frac = (depth - z0) / (z1 - z0)``.  At most one
-    event per particle; ``piece`` and ``ordinal`` are 0; ``step_direction`` is
-    0 from above the horizon (``z < depth``) to at-or-below it, 1 the reverse.
+    and ``z1`` differ, at ``frac = (depth - z0) / (z1 - z0)``.
+
+    Parameters
+    ----------
+    depth : float
+        The horizon, metres positive down.
+    lon0, lat0, z0 : array_like of float, shape (P,)
+        Step start: geographic degrees (any longitude branch) and depth.
+    lon1, lat1, z1 : array_like of float, shape (P,)
+        Step end, likewise.
+    eligible : array_like of bool, shape (P,)
+        Particles whose steps are tested; the others give no event.
+
+    Returns
+    -------
+    Events
+        At most one event per particle, ordered by particle; ``piece`` and
+        ``ordinal`` are 0; ``step_direction`` is 0 from above the horizon
+        (``z < depth``) to at-or-below it, 1 the reverse.  An event at
+        ``frac`` 0 or 1 carries the step's start or end itself (longitude
+        normalised); an interior one the point at ``frac`` of the lifted
+        chart.
+
+    Raises
+    ------
+    ValueError
+        The arrays are not 1-D of one length.
     """
     (x0, y0, zz0, x1, y1, zz1), ok = _inputs(lon0, lat0, z0, lon1, lat1, z1, eligible)
     hit = np.empty(x0.shape[0], dtype=np.bool_)
