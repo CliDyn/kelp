@@ -13,7 +13,9 @@ steps and fractions, positions and coordinates bit for bit.
   ``v = 0``), a shallow strip at 5.5 E that falls dry twice, particles that
   leave the mesh at the east and west edges, lines in two latitude bands on
   both sides of the crossing particles (the forward run meets the eastern
-  ones, the backward run the western ones);
+  ones, the backward run the western ones), and a pin: a particle released
+  at the step whose later end in time is the midnight 2001-02-01T00:00 that
+  crosses a line ``PIN_S`` seconds before that midnight;
 * 3-D: ``case_3d`` with the beaching settings of
   ``tests/_gen_golden_3d.py::_beaching_resuspension_rk2``, the flow replaced
   by ``u = 0.2`` m/s east, ``v = 0`` and a vertical velocity uniform in space
@@ -68,6 +70,7 @@ class Scenario:
     w: Optional[np.ndarray]       # w per record (positive up), 3-D only
     horizon: Optional[float]
     sectors: Optional[dict]       # the horizon area boxes
+    pins: List[int] = dataclasses.field(default_factory=list)   # crossers placed PIN_S before midnight
 
     @property
     def dt(self) -> float:
@@ -185,6 +188,29 @@ HORIZON = 40.0
 SECTORS_3D = {"south": [4.5, 5.5, 4.5, 5.0], "mid": [4.5, 5.5, 5.0, 5.15]}
 #: 3-D w per record: amplitude (m/s) and period (records).
 W_AMP, W_PERIOD = 2e-3, 12.0
+#: The 2-D pin: its crossing lies PIN_S seconds before the midnight
+#: 2001-02-01T00:00, in the first day's window.  A uniform time offset forward
+#: by more than PIN_S moves it into the second day (an offset back moves the
+#: step that ends at midnight into the first); step ends and the other events
+#: lie at least FRAC_MARGIN * dt from every midnight and see neither.
+PIN_S = 0.5
+
+
+def _pin_seed(direction: int) -> Tuple[float, float, int]:
+    """``(lon, lat, release step)`` of the 2-D pin, released at the step that
+    ends at the midnight (global step 23 forward, 6 backward).  Forward it
+    crosses ``late_e`` in that step, ``PIN_S`` seconds before its end;
+    backward it crosses ``late_w`` in the next step (global step 7, which
+    starts at the midnight), ``PIN_S`` seconds after that start; both events
+    lie ``PIN_S`` seconds before the midnight in time, more than a minute of
+    age after the release."""
+    x_late = {ln["name"]: ln["coords"][0][0] for ln in _lines_2d()}
+    lat = 3.62
+    step_deg = 0.3 * 3600.0 / (math.cos(math.radians(lat)) * M_PER_DEG)
+    f = PIN_S / 3600.0
+    if direction > 0:
+        return x_late["late_e"] - (1.0 - f) * step_deg, lat, 23
+    return x_late["late_w"] + (1.0 + f) * step_deg, lat, 6
 
 
 def _scenario_2d(tmp: Path, direction: int) -> Scenario:
@@ -203,7 +229,9 @@ def _scenario_2d(tmp: Path, direction: int) -> Scenario:
              (5.40, 4.70, 0), (5.45, 5.00, 2), (5.35, 5.30, 0),          # on the strip
              (6.94, 4.20, 0), (6.90, 5.80, 2),                           # leave the mesh east
              (3.06, 4.20, 0), (3.10, 5.80, 2),                           # leave the mesh west
-             (4.60, 4.50, 5)]
+             (4.60, 4.50, 5),
+             _pin_seed(direction)]                                       # the pin
+    pin = len(seeds) - 1
     lon, lat, rel = (np.array(c, dtype=np.float64) for c in zip(*seeds))
     rel = rel.astype(np.int32)
     status = np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32)
@@ -215,7 +243,7 @@ def _scenario_2d(tmp: Path, direction: int) -> Scenario:
                               beaching=beach, output_freq=1)
     exiters = [9, 10] if direction > 0 else [11, 12]
     return Scenario(False, direction, case, init, numerics, 30, _section(tmp, False), 0.3,
-                    list(range(6)), exiters, None, None, None)
+                    list(range(6)) + [pin], exiters, None, None, None, pins=[pin])
 
 
 def _w_records(n: int) -> np.ndarray:
@@ -401,7 +429,10 @@ def analytic_crossings(sc: Scenario) -> List[dict]:
                     f = (xc - lon[j]) / (lon[j + 1] - lon[j])
                     if not 0.0 < f < 1.0:
                         continue
-                    assert FRAC_MARGIN < f < 1.0 - FRAC_MARGIN, (p, r + j, line["name"], f)
+                    # the pin lies PIN_S seconds from a step end on purpose (still
+                    # ~1e-6 degrees, far above the roundoff of the tracker)
+                    margin = 0.5 * PIN_S / sc.dt if p in sc.pins else FRAC_MARGIN
+                    assert margin < f < 1.0 - margin, (p, r + j, line["name"], f)
                     zc = z[j] + f * (z[j + 1] - z[j])
                     assert min(abs(zc - lo), abs(zc - hi)) > DEPTH_MARGIN_M, (p, line["name"], zc)
                     if not lo <= zc < hi:
@@ -549,6 +580,33 @@ def test_oracle_preconditions(scenario_runs, three_d, direction):
                    for c in analytic_crossings(dataclasses.replace(
                        sc, section=_without_depth_ranges(sc.section))))
 
+    # line crossings per daily window, from the analytic event times; the 2-D pin
+    # lies PIN_S seconds before the midnight, in the first day (in the run and in
+    # the oracle: a uniform time offset forward by more than PIN_S moves it)
+    attrs = gen["root_attrs"]
+    t_g0, dt, d = float.fromhex(attrs["t_g0_hex"]), float(attrs["dt"]), int(attrs["direction"])
+
+    def before_midnight(g, frac) -> float:
+        return 86400.0 - ((t_g0 + (int(g) * d) * dt) + (float(frac) * dt) * d)
+
+    assert sum(c["particle"] in sc.pins for c in want) == len(sc.pins) == (0 if three_d else 1)
+    for c in want:
+        gap = before_midnight(c["g"], c["frac"])
+        if c["particle"] in sc.pins:
+            assert 0.0 < gap <= PIN_S + 1e-6, (c, gap)
+        else:
+            assert abs(gap) > 0.5 * FRAC_MARGIN * dt, (c, gap)
+    want_win = Counter(int(before_midnight(c["g"], c["frac"]) <= 0.0) for c in want)
+    for label, src in sources.items():
+        count, dims = _dense(src, "sections")
+        assert _sum_to(count, dims, ("window",)).tolist() == [want_win[0], want_win[1]], label
+        rows = src["rows"]["sections"]
+        for p in sc.pins:
+            k = np.flatnonzero(rows["particle"] == p)
+            assert k.size == 1, (label, p)
+            gap = before_midnight(rows["g"][k[0]], rows["frac"][k[0]])
+            assert 0.0 < gap <= PIN_S + 1e-6, (label, p, gap)
+
     # failures: the three transitions, two reason codes; the exits from the analytic flow
     exits = analytic_exits(sc)
     for label, src in sources.items():
@@ -575,8 +633,6 @@ def test_oracle_preconditions(scenario_runs, three_d, direction):
         assert int(_dense(src, "presence", "outside")[0]) == want_out, label
 
     # counts in both daily windows, the step that ends at midnight in the second
-    attrs = gen["root_attrs"]
-    t_g0, dt, d = float.fromhex(attrs["t_g0_hex"]), float(attrs["dt"]), int(attrs["direction"])
     g_mid = int(round(abs(86400.0 - t_g0) / dt)) - 1
     assert t_g0 + (g_mid + 1) * dt * d == 86400.0          # step g_mid ends at 2001-02-01T00:00
     second = [g for g in range(sc.n_steps) if t_g0 + (g + 1) * dt * d >= 86400.0]

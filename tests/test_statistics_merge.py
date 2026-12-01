@@ -618,6 +618,11 @@ def test_resume_after_each_kill_point_equals_the_uncut_run(point, tmp_path, ref1
     used = [n for n in complete_generations(str(killed))
             if read_record(str(killed), n)["covered_steps"][1] == S - 1]
     assert used
+    if point in ("rows", "snapshot"):
+        # killed while a generation was written, before its record: it is not
+        # complete, so a reader of the killed store sees the generation the
+        # resume continued from, never one with rows or arrays missing
+        assert complete_generations(str(killed))[-1] == used[-1]
     before = _gen(killed, used[-1])
     assert before["dense"]["n"]["count"][0].sum() > 0          # counts before the kill
     assert sum(e[1] for e in before["record"]["rows"]["x"]) > 0  # a logged crossing too

@@ -191,9 +191,13 @@ def test_layout_and_root_attrs(tmp_path):
 
 def test_commit_order(tmp_path, monkeypatch):
     seen = []
-    monkeypatch.setattr(store_mod, "_fault", seen.append)
+    path = str(Path(tmp_path) / "s.zarr")
+    monkeypatch.setattr(store_mod, "_fault",
+                        lambda point: seen.append((point, complete_generations(path))))
     _layout_run(tmp_path)
-    assert seen == ["rows", "snapshot", "tables", "record"]
+    # the kill points in this order, and the record (the commit marker) written
+    # last: generation 1 is complete only at the last kill point
+    assert seen == [("rows", []), ("snapshot", []), ("tables", []), ("record", [1])]
 
 
 def test_record_is_written_last(tmp_path, monkeypatch):
