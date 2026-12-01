@@ -882,7 +882,17 @@ def test_jobs_refusals(tmp_path):
                          "window": "w"}])
     refused("origin", {}, {"t_g0": 3600.0}, section=fixed)
     refused("realization", {}, {"t_g0": 3600.0, "realization": 1, "num_runs": 2})
+    # cohort time bins without an origin start at each job's own t_g0: refused when the t_g0 differ
+    binned = dict(HAND, cohorts={"by": ["release_time"], "release_time": {"bins_days": 1.0}})
+    msg = refused("release_time", {}, {"t_g0": 3600.0}, section=binned)
+    assert "statistics.cohorts.release_time.origin" in msg
     assert not out.exists()
+    anchored = dict(HAND, cohorts={"by": ["release_time"],
+                                   "release_time": {"bins_days": 1.0, "origin": "2001-01-01T00:00"}})
+    a = _hand_store(tmp_path, "a.zarr", dict(anchored, job=0))
+    b = _hand_store(tmp_path, "b.zarr", dict(anchored, job=1), t_g0=3600.0)
+    _merge([a, b], out, "jobs")                  # an explicit origin: accepted
+    assert out.exists()
 
 
 def test_kinds_compose(tmp_path):
