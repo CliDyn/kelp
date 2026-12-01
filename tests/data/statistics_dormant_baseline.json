@@ -1,0 +1,2106 @@
+{
+ "cases": {
+  "nc_1": {
+   "files": {
+    "out.nc": {
+     "attrs": {
+      "Conventions": "CF-1.8",
+      "dt": 3600.0,
+      "exact_nearest": 1,
+      "featureType": "trajectory",
+      "grid_hash_cell": 0.8888888888888888,
+      "grid_hash_cell_rule": "occupancy",
+      "history": "Created by kelp TrajectoryWriter",
+      "integrator": "rk2",
+      "kelp_output_format": 2,
+      "mesh_type": "fesom2",
+      "mode_3d": 0,
+      "n_steps": 8,
+      "particle_offset": 0,
+      "random_draws": 0,
+      "restart_optional": "restart_release_lon restart_release_lat restart_release_z",
+      "start_time_idx": 0,
+      "temporal_interp": 1,
+      "temporal_reconstruction": "linear",
+      "time_averaging": "instant",
+      "time_dir": 1.0
+     },
+     "var_attrs": {
+      "lat": {
+       "_FillValue": NaN,
+       "long_name": "latitude",
+       "standard_name": "latitude",
+       "units": "degrees_north"
+      },
+      "lon": {
+       "_FillValue": NaN,
+       "long_name": "longitude",
+       "standard_name": "longitude",
+       "units": "degrees_east"
+      },
+      "release_lat": {
+       "_FillValue": NaN,
+       "long_name": "release latitude",
+       "units": "degrees_north"
+      },
+      "release_lon": {
+       "_FillValue": NaN,
+       "long_name": "release longitude",
+       "units": "degrees_east"
+      },
+      "release_time": {
+       "_FillValue": NaN,
+       "calendar": "proleptic_gregorian",
+       "long_name": "instant the particle starts moving",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "release_z": {
+       "_FillValue": NaN,
+       "long_name": "release depth, positive down",
+       "units": "m"
+      },
+      "restart_file_idx": {},
+      "restart_lat": {},
+      "restart_lon": {},
+      "restart_nearest_node": {},
+      "restart_release_lat": {},
+      "restart_release_lon": {},
+      "restart_release_z": {},
+      "restart_status": {},
+      "restart_step_i": {},
+      "restart_valid": {},
+      "restart_z": {},
+      "status": {
+       "coordinates": "lat lon z",
+       "flag_meanings": "alive beached outside not_released",
+       "flag_values": [
+        1,
+        2,
+        3,
+        4
+       ],
+       "long_name": "particle status"
+      },
+      "time": {
+       "axis": "T",
+       "calendar": "proleptic_gregorian",
+       "long_name": "time at the end of the recorded step",
+       "standard_name": "time",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "trajectory": {
+       "cf_role": "trajectory_id",
+       "long_name": "particle ID"
+      },
+      "vel_u": {
+       "_FillValue": NaN,
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "eastward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "vel_v": {
+       "_FillValue": NaN,
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "northward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "z": {
+       "_FillValue": NaN,
+       "long_name": "depth below the surface",
+       "positive": "down",
+       "standard_name": "depth",
+       "units": "m"
+      }
+     },
+     "vars": {
+      "lat": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "ad3c7a745d140ab12b5b23b1c45d958d03921d594f21b9c1c11eb5c330f6909d",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "lon": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "1c9d55820b3474821607cbfba6bf6050c74eaf00e68c14128fbadb4531b3a959",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "release_time": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_file_idx": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": []
+      },
+      "restart_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "b786ac8458d5f76b7657895778538d68e3cfeca714d38520f60e38b270d7909a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_nearest_node": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "49f3ec1c5cd66f39c72e244e9d0f49bf55335f327c2696598f5d37483db14a3b",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_status": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "9638834d1f629557d9b80fa7eeb64409e238c0ef2e3149a55a39c3796f66e19a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_step_i": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": []
+      },
+      "restart_valid": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "67abdd721024f0ff4e0b3f4c2fc13bc5bad42d0b7851d456d88d203d15aaa450",
+       "shape": []
+      },
+      "restart_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "status": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "int32",
+       "sha256": "70c4404b556709021e66d0be0af8d6f21c5f0dd12a2354ffe7cd2f10879a5d11",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "time": {
+       "dims": [
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "05e52b78efd804b7ea341a6af12ca3d49c5e89fabf8be5d457b7a1605e995bf1",
+       "shape": [
+        8
+       ]
+      },
+      "trajectory": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "cd9a54ed1f18bf97db08914e280ea7349e11ca2c4885a4d8052552ceba84208d",
+       "shape": [
+        6
+       ]
+      },
+      "vel_u": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "c7b2ab0f8415e47524ed3ec0298127847a57c02c18df4b774c73ff6c4d495630",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "vel_v": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "z": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      }
+     }
+    }
+   },
+   "stdout": "Loading mesh (fesom2) from <TMP>/fesom.mesh.diag.nc\n  Reading mesh from fesom.mesh.diag.nc ...\n    81 nodes  (#s)\n    128 elements  (#s)\n    node_to_elems precomputed (max_conn=6)  (#s)\n    element areas: from file (elem_area)\n    element bottoms: not declared (no nlevels or zbar_e_bottom in the file, or no levels)\n    Computing element centres ...\n    done  (#s)\n    Building spatial index for 81 nodes ...\n    Spatial index ready  (#s)\n    nearest node: exact anchor guard ON\n    grid hash: cell 0.8889 deg by occupancy/exact (legacy 0.8889): window median 24 / p95 36 nodes (legacy 24 / 36), empty 0.0 %, widening 0.0 % (legacy 0.0 %), scan cost 53 vs 53 nodes/query, far_rows 4, 128 centres \u2014 keep the legacy cell: the cheapest eligible candidate 0.3143 deg predicts only 1.62x (< 2.75x) on the scan cost (32.8 vs 53.1 nodes/query)\nOpening velocity dataset: <TMP>/vel.nc\nLoaded 6 seed location(s) from <TMP>/seeds.dat\n  Time averaging:    instant (no shift)\n  File time step:    3600 s (1.0 h)\n  File time span:    32400 s (9.0 h), 10 steps\n  Tracking dt:       3600 s (1.0 h) (temporal interpolation between file steps)\n  Tracking steps:    8 (forward), start_idx=0\n  Integrator:        rk2\n  Temporal interp:   on\nRealization 1/1\n  step    1/8  2001-01-31T01:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    2/8  2001-01-31T02:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    3/8  2001-01-31T03:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    4/8  2001-01-31T04:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    5/8  2001-01-31T05:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    6/8  2001-01-31T06:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    7/8  2001-01-31T07:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    8/8  2001-01-31T08:00  alive=6/6  #ms  (io=# step=# rec=#)\n\n  Timing: mean=#ms  min=#ms  max=#ms  first#%=#ms  last#%=#ms  total=#s\n  Phases (mean ms): io=#  step=#  beach=#  rec=#\n"
+  },
+  "nc_2": {
+   "files": {
+    "out_r0.nc": {
+     "attrs": {
+      "Conventions": "CF-1.8",
+      "dt": 3600.0,
+      "exact_nearest": 1,
+      "featureType": "trajectory",
+      "grid_hash_cell": 0.8888888888888888,
+      "grid_hash_cell_rule": "occupancy",
+      "history": "Created by kelp TrajectoryWriter",
+      "integrator": "rk2",
+      "kelp_output_format": 2,
+      "mesh_type": "fesom2",
+      "mode_3d": 0,
+      "n_steps": 8,
+      "particle_offset": 0,
+      "random_draws": 0,
+      "restart_optional": "restart_release_lon restart_release_lat restart_release_z",
+      "start_time_idx": 0,
+      "temporal_interp": 1,
+      "temporal_reconstruction": "linear",
+      "time_averaging": "instant",
+      "time_dir": 1.0
+     },
+     "var_attrs": {
+      "lat": {
+       "_FillValue": NaN,
+       "long_name": "latitude",
+       "standard_name": "latitude",
+       "units": "degrees_north"
+      },
+      "lon": {
+       "_FillValue": NaN,
+       "long_name": "longitude",
+       "standard_name": "longitude",
+       "units": "degrees_east"
+      },
+      "release_lat": {
+       "_FillValue": NaN,
+       "long_name": "release latitude",
+       "units": "degrees_north"
+      },
+      "release_lon": {
+       "_FillValue": NaN,
+       "long_name": "release longitude",
+       "units": "degrees_east"
+      },
+      "release_time": {
+       "_FillValue": NaN,
+       "calendar": "proleptic_gregorian",
+       "long_name": "instant the particle starts moving",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "release_z": {
+       "_FillValue": NaN,
+       "long_name": "release depth, positive down",
+       "units": "m"
+      },
+      "restart_file_idx": {},
+      "restart_lat": {},
+      "restart_lon": {},
+      "restart_nearest_node": {},
+      "restart_release_lat": {},
+      "restart_release_lon": {},
+      "restart_release_z": {},
+      "restart_status": {},
+      "restart_step_i": {},
+      "restart_valid": {},
+      "restart_z": {},
+      "status": {
+       "coordinates": "lat lon z",
+       "flag_meanings": "alive beached outside not_released",
+       "flag_values": [
+        1,
+        2,
+        3,
+        4
+       ],
+       "long_name": "particle status"
+      },
+      "time": {
+       "axis": "T",
+       "calendar": "proleptic_gregorian",
+       "long_name": "time at the end of the recorded step",
+       "standard_name": "time",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "trajectory": {
+       "cf_role": "trajectory_id",
+       "long_name": "particle ID"
+      },
+      "vel_u": {
+       "_FillValue": NaN,
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "eastward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "vel_v": {
+       "_FillValue": NaN,
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "northward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "z": {
+       "_FillValue": NaN,
+       "long_name": "depth below the surface",
+       "positive": "down",
+       "standard_name": "depth",
+       "units": "m"
+      }
+     },
+     "vars": {
+      "lat": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "ad3c7a745d140ab12b5b23b1c45d958d03921d594f21b9c1c11eb5c330f6909d",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "lon": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "1c9d55820b3474821607cbfba6bf6050c74eaf00e68c14128fbadb4531b3a959",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "release_time": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_file_idx": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": []
+      },
+      "restart_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "b786ac8458d5f76b7657895778538d68e3cfeca714d38520f60e38b270d7909a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_nearest_node": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "49f3ec1c5cd66f39c72e244e9d0f49bf55335f327c2696598f5d37483db14a3b",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_status": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "9638834d1f629557d9b80fa7eeb64409e238c0ef2e3149a55a39c3796f66e19a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_step_i": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": []
+      },
+      "restart_valid": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "67abdd721024f0ff4e0b3f4c2fc13bc5bad42d0b7851d456d88d203d15aaa450",
+       "shape": []
+      },
+      "restart_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "status": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "int32",
+       "sha256": "70c4404b556709021e66d0be0af8d6f21c5f0dd12a2354ffe7cd2f10879a5d11",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "time": {
+       "dims": [
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "05e52b78efd804b7ea341a6af12ca3d49c5e89fabf8be5d457b7a1605e995bf1",
+       "shape": [
+        8
+       ]
+      },
+      "trajectory": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "cd9a54ed1f18bf97db08914e280ea7349e11ca2c4885a4d8052552ceba84208d",
+       "shape": [
+        6
+       ]
+      },
+      "vel_u": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "c7b2ab0f8415e47524ed3ec0298127847a57c02c18df4b774c73ff6c4d495630",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "vel_v": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "z": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      }
+     }
+    },
+    "out_r1.nc": {
+     "attrs": {
+      "Conventions": "CF-1.8",
+      "dt": 3600.0,
+      "exact_nearest": 1,
+      "featureType": "trajectory",
+      "grid_hash_cell": 0.8888888888888888,
+      "grid_hash_cell_rule": "occupancy",
+      "history": "Created by kelp TrajectoryWriter",
+      "integrator": "rk2",
+      "kelp_output_format": 2,
+      "mesh_type": "fesom2",
+      "mode_3d": 0,
+      "n_steps": 8,
+      "particle_offset": 0,
+      "random_draws": 0,
+      "restart_optional": "restart_release_lon restart_release_lat restart_release_z",
+      "start_time_idx": 2,
+      "temporal_interp": 1,
+      "temporal_reconstruction": "linear",
+      "time_averaging": "instant",
+      "time_dir": 1.0
+     },
+     "var_attrs": {
+      "lat": {
+       "_FillValue": NaN,
+       "long_name": "latitude",
+       "standard_name": "latitude",
+       "units": "degrees_north"
+      },
+      "lon": {
+       "_FillValue": NaN,
+       "long_name": "longitude",
+       "standard_name": "longitude",
+       "units": "degrees_east"
+      },
+      "release_lat": {
+       "_FillValue": NaN,
+       "long_name": "release latitude",
+       "units": "degrees_north"
+      },
+      "release_lon": {
+       "_FillValue": NaN,
+       "long_name": "release longitude",
+       "units": "degrees_east"
+      },
+      "release_time": {
+       "_FillValue": NaN,
+       "calendar": "proleptic_gregorian",
+       "long_name": "instant the particle starts moving",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "release_z": {
+       "_FillValue": NaN,
+       "long_name": "release depth, positive down",
+       "units": "m"
+      },
+      "restart_file_idx": {},
+      "restart_lat": {},
+      "restart_lon": {},
+      "restart_nearest_node": {},
+      "restart_release_lat": {},
+      "restart_release_lon": {},
+      "restart_release_z": {},
+      "restart_status": {},
+      "restart_step_i": {},
+      "restart_valid": {},
+      "restart_z": {},
+      "status": {
+       "coordinates": "lat lon z",
+       "flag_meanings": "alive beached outside not_released",
+       "flag_values": [
+        1,
+        2,
+        3,
+        4
+       ],
+       "long_name": "particle status"
+      },
+      "time": {
+       "axis": "T",
+       "calendar": "proleptic_gregorian",
+       "long_name": "time at the end of the recorded step",
+       "standard_name": "time",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "trajectory": {
+       "cf_role": "trajectory_id",
+       "long_name": "particle ID"
+      },
+      "vel_u": {
+       "_FillValue": NaN,
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "eastward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "vel_v": {
+       "_FillValue": NaN,
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "northward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "z": {
+       "_FillValue": NaN,
+       "long_name": "depth below the surface",
+       "positive": "down",
+       "standard_name": "depth",
+       "units": "m"
+      }
+     },
+     "vars": {
+      "lat": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "ad3c7a745d140ab12b5b23b1c45d958d03921d594f21b9c1c11eb5c330f6909d",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "lon": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "1c9d55820b3474821607cbfba6bf6050c74eaf00e68c14128fbadb4531b3a959",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "release_time": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "a1b703e4f3538ac86a494055a1778df8580a40d58ca9ebdf07d69d758dd42c10",
+       "shape": [
+        6
+       ]
+      },
+      "release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_file_idx": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "9f076b7eb7fdc0311cd3208cdbbebbf8014dd3a05e35191c96947b358a362b40",
+       "shape": []
+      },
+      "restart_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "b786ac8458d5f76b7657895778538d68e3cfeca714d38520f60e38b270d7909a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_nearest_node": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "49f3ec1c5cd66f39c72e244e9d0f49bf55335f327c2696598f5d37483db14a3b",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_status": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "9638834d1f629557d9b80fa7eeb64409e238c0ef2e3149a55a39c3796f66e19a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_step_i": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": []
+      },
+      "restart_valid": {
+       "dims": [],
+       "dtype": "int32",
+       "sha256": "67abdd721024f0ff4e0b3f4c2fc13bc5bad42d0b7851d456d88d203d15aaa450",
+       "shape": []
+      },
+      "restart_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "status": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "int32",
+       "sha256": "70c4404b556709021e66d0be0af8d6f21c5f0dd12a2354ffe7cd2f10879a5d11",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "time": {
+       "dims": [
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "c73b1194024bf296991e81949c06bb6d1db8780729adba230f819e006b099bfc",
+       "shape": [
+        8
+       ]
+      },
+      "trajectory": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "cd9a54ed1f18bf97db08914e280ea7349e11ca2c4885a4d8052552ceba84208d",
+       "shape": [
+        6
+       ]
+      },
+      "vel_u": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "c7b2ab0f8415e47524ed3ec0298127847a57c02c18df4b774c73ff6c4d495630",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "vel_v": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "z": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      }
+     }
+    }
+   },
+   "stdout": "Loading mesh (fesom2) from <TMP>/fesom.mesh.diag.nc\n  Reading mesh from fesom.mesh.diag.nc ...\n    81 nodes  (#s)\n    128 elements  (#s)\n    node_to_elems precomputed (max_conn=6)  (#s)\n    element areas: from file (elem_area)\n    element bottoms: not declared (no nlevels or zbar_e_bottom in the file, or no levels)\n    Computing element centres ...\n    done  (#s)\n    Building spatial index for 81 nodes ...\n    Spatial index ready  (#s)\n    nearest node: exact anchor guard ON\n    grid hash: cell 0.8889 deg by occupancy/exact (legacy 0.8889): window median 24 / p95 36 nodes (legacy 24 / 36), empty 0.0 %, widening 0.0 % (legacy 0.0 %), scan cost 53 vs 53 nodes/query, far_rows 4, 128 centres \u2014 keep the legacy cell: the cheapest eligible candidate 0.3143 deg predicts only 1.62x (< 2.75x) on the scan cost (32.8 vs 53.1 nodes/query)\nOpening velocity dataset: <TMP>/vel.nc\nLoaded 6 seed location(s) from <TMP>/seeds.dat\n  Time averaging:    instant (no shift)\n  File time step:    3600 s (1.0 h)\n  File time span:    39600 s (11.0 h), 12 steps\n  Tracking dt:       3600 s (1.0 h) (temporal interpolation between file steps)\n  Tracking steps:    8 (forward), start_idx=0\n  Integrator:        rk2\n  Temporal interp:   on\nRealization 1/2\n  step    1/8  2001-01-31T01:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    2/8  2001-01-31T02:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    3/8  2001-01-31T03:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    4/8  2001-01-31T04:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    5/8  2001-01-31T05:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    6/8  2001-01-31T06:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    7/8  2001-01-31T07:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    8/8  2001-01-31T08:00  alive=6/6  #ms  (io=# step=# rec=#)\n\n  Timing: mean=#ms  min=#ms  max=#ms  first#%=#ms  last#%=#ms  total=#s\n  Phases (mean ms): io=#  step=#  beach=#  rec=#\nRealization 2/2\n  step    1/8  2001-01-31T03:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    2/8  2001-01-31T04:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    3/8  2001-01-31T05:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    4/8  2001-01-31T06:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    5/8  2001-01-31T07:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    6/8  2001-01-31T08:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    7/8  2001-01-31T09:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    8/8  2001-01-31T10:00  alive=6/6  #ms  (io=# step=# rec=#)\n\n  Timing: mean=#ms  min=#ms  max=#ms  first#%=#ms  last#%=#ms  total=#s\n  Phases (mean ms): io=#  step=#  beach=#  rec=#\n"
+  },
+  "zarr_1": {
+   "files": {
+    "out.zarr": {
+     "attrs": {
+      "Conventions": "CF-1.8",
+      "dt": 3600.0,
+      "exact_nearest": 1,
+      "featureType": "trajectory",
+      "grid_hash_cell": 0.8888888888888888,
+      "grid_hash_cell_rule": "occupancy",
+      "history": "Created by kelp TrajectoryWriter",
+      "integrator": "rk2",
+      "kelp_output_format": 2,
+      "mesh_type": "fesom2",
+      "mode_3d": 0,
+      "n_steps": 8,
+      "particle_offset": 0,
+      "random_draws": 0,
+      "restart_optional": "restart_release_lon restart_release_lat restart_release_z",
+      "start_time_idx": 0,
+      "temporal_interp": 1,
+      "temporal_reconstruction": "linear",
+      "time_averaging": "instant",
+      "time_dir": 1.0
+     },
+     "var_attrs": {
+      "lat": {
+       "long_name": "latitude",
+       "standard_name": "latitude",
+       "units": "degrees_north"
+      },
+      "lon": {
+       "long_name": "longitude",
+       "standard_name": "longitude",
+       "units": "degrees_east"
+      },
+      "release_lat": {
+       "long_name": "release latitude",
+       "units": "degrees_north"
+      },
+      "release_lon": {
+       "long_name": "release longitude",
+       "units": "degrees_east"
+      },
+      "release_time": {
+       "calendar": "proleptic_gregorian",
+       "long_name": "instant the particle starts moving",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "release_z": {
+       "long_name": "release depth, positive down",
+       "units": "m"
+      },
+      "restart_file_idx": {},
+      "restart_lat": {},
+      "restart_lon": {},
+      "restart_nearest_node": {},
+      "restart_release_lat": {},
+      "restart_release_lon": {},
+      "restart_release_z": {},
+      "restart_status": {},
+      "restart_step_i": {},
+      "restart_valid": {},
+      "restart_z": {},
+      "status": {
+       "coordinates": "lat lon z",
+       "flag_meanings": "alive beached outside not_released",
+       "flag_values": [
+        1,
+        2,
+        3,
+        4
+       ],
+       "long_name": "particle status"
+      },
+      "time": {
+       "axis": "T",
+       "calendar": "proleptic_gregorian",
+       "long_name": "time at the end of the recorded step",
+       "standard_name": "time",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "trajectory": {
+       "cf_role": "trajectory_id",
+       "long_name": "particle ID"
+      },
+      "vel_u": {
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "eastward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "vel_v": {
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "northward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "z": {
+       "long_name": "depth below the surface",
+       "positive": "down",
+       "standard_name": "depth",
+       "units": "m"
+      }
+     },
+     "vars": {
+      "lat": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "ad3c7a745d140ab12b5b23b1c45d958d03921d594f21b9c1c11eb5c330f6909d",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "lon": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "1c9d55820b3474821607cbfba6bf6050c74eaf00e68c14128fbadb4531b3a959",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "release_time": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_file_idx": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": [
+        1
+       ]
+      },
+      "restart_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "b786ac8458d5f76b7657895778538d68e3cfeca714d38520f60e38b270d7909a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_nearest_node": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "49f3ec1c5cd66f39c72e244e9d0f49bf55335f327c2696598f5d37483db14a3b",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_status": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "9638834d1f629557d9b80fa7eeb64409e238c0ef2e3149a55a39c3796f66e19a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_step_i": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": [
+        1
+       ]
+      },
+      "restart_valid": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "67abdd721024f0ff4e0b3f4c2fc13bc5bad42d0b7851d456d88d203d15aaa450",
+       "shape": [
+        1
+       ]
+      },
+      "restart_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "status": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "int32",
+       "sha256": "70c4404b556709021e66d0be0af8d6f21c5f0dd12a2354ffe7cd2f10879a5d11",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "time": {
+       "dims": [
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "05e52b78efd804b7ea341a6af12ca3d49c5e89fabf8be5d457b7a1605e995bf1",
+       "shape": [
+        8
+       ]
+      },
+      "trajectory": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "cd9a54ed1f18bf97db08914e280ea7349e11ca2c4885a4d8052552ceba84208d",
+       "shape": [
+        6
+       ]
+      },
+      "vel_u": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "c7b2ab0f8415e47524ed3ec0298127847a57c02c18df4b774c73ff6c4d495630",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "vel_v": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "z": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      }
+     }
+    }
+   },
+   "stdout": "Loading mesh (fesom2) from <TMP>/fesom.mesh.diag.nc\n  Reading mesh from fesom.mesh.diag.nc ...\n    81 nodes  (#s)\n    128 elements  (#s)\n    node_to_elems precomputed (max_conn=6)  (#s)\n    element areas: from file (elem_area)\n    element bottoms: not declared (no nlevels or zbar_e_bottom in the file, or no levels)\n    Computing element centres ...\n    done  (#s)\n    Building spatial index for 81 nodes ...\n    Spatial index ready  (#s)\n    nearest node: exact anchor guard ON\n    grid hash: cell 0.8889 deg by occupancy/exact (legacy 0.8889): window median 24 / p95 36 nodes (legacy 24 / 36), empty 0.0 %, widening 0.0 % (legacy 0.0 %), scan cost 53 vs 53 nodes/query, far_rows 4, 128 centres \u2014 keep the legacy cell: the cheapest eligible candidate 0.3143 deg predicts only 1.62x (< 2.75x) on the scan cost (32.8 vs 53.1 nodes/query)\nOpening velocity dataset: <TMP>/vel.nc\nLoaded 6 seed location(s) from <TMP>/seeds.dat\n  Time averaging:    instant (no shift)\n  File time step:    3600 s (1.0 h)\n  File time span:    32400 s (9.0 h), 10 steps\n  Tracking dt:       3600 s (1.0 h) (temporal interpolation between file steps)\n  Tracking steps:    8 (forward), start_idx=0\n  Integrator:        rk2\n  Temporal interp:   on\nRealization 1/1\n  step    1/8  2001-01-31T01:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    2/8  2001-01-31T02:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    3/8  2001-01-31T03:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    4/8  2001-01-31T04:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    5/8  2001-01-31T05:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    6/8  2001-01-31T06:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    7/8  2001-01-31T07:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    8/8  2001-01-31T08:00  alive=6/6  #ms  (io=# step=# rec=#)\n\n  Timing: mean=#ms  min=#ms  max=#ms  first#%=#ms  last#%=#ms  total=#s\n  Phases (mean ms): io=#  step=#  beach=#  rec=#\n"
+  },
+  "zarr_2": {
+   "files": {
+    "out_r0.zarr": {
+     "attrs": {
+      "Conventions": "CF-1.8",
+      "dt": 3600.0,
+      "exact_nearest": 1,
+      "featureType": "trajectory",
+      "grid_hash_cell": 0.8888888888888888,
+      "grid_hash_cell_rule": "occupancy",
+      "history": "Created by kelp TrajectoryWriter",
+      "integrator": "rk2",
+      "kelp_output_format": 2,
+      "mesh_type": "fesom2",
+      "mode_3d": 0,
+      "n_steps": 8,
+      "particle_offset": 0,
+      "random_draws": 0,
+      "restart_optional": "restart_release_lon restart_release_lat restart_release_z",
+      "start_time_idx": 0,
+      "temporal_interp": 1,
+      "temporal_reconstruction": "linear",
+      "time_averaging": "instant",
+      "time_dir": 1.0
+     },
+     "var_attrs": {
+      "lat": {
+       "long_name": "latitude",
+       "standard_name": "latitude",
+       "units": "degrees_north"
+      },
+      "lon": {
+       "long_name": "longitude",
+       "standard_name": "longitude",
+       "units": "degrees_east"
+      },
+      "release_lat": {
+       "long_name": "release latitude",
+       "units": "degrees_north"
+      },
+      "release_lon": {
+       "long_name": "release longitude",
+       "units": "degrees_east"
+      },
+      "release_time": {
+       "calendar": "proleptic_gregorian",
+       "long_name": "instant the particle starts moving",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "release_z": {
+       "long_name": "release depth, positive down",
+       "units": "m"
+      },
+      "restart_file_idx": {},
+      "restart_lat": {},
+      "restart_lon": {},
+      "restart_nearest_node": {},
+      "restart_release_lat": {},
+      "restart_release_lon": {},
+      "restart_release_z": {},
+      "restart_status": {},
+      "restart_step_i": {},
+      "restart_valid": {},
+      "restart_z": {},
+      "status": {
+       "coordinates": "lat lon z",
+       "flag_meanings": "alive beached outside not_released",
+       "flag_values": [
+        1,
+        2,
+        3,
+        4
+       ],
+       "long_name": "particle status"
+      },
+      "time": {
+       "axis": "T",
+       "calendar": "proleptic_gregorian",
+       "long_name": "time at the end of the recorded step",
+       "standard_name": "time",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "trajectory": {
+       "cf_role": "trajectory_id",
+       "long_name": "particle ID"
+      },
+      "vel_u": {
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "eastward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "vel_v": {
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "northward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "z": {
+       "long_name": "depth below the surface",
+       "positive": "down",
+       "standard_name": "depth",
+       "units": "m"
+      }
+     },
+     "vars": {
+      "lat": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "ad3c7a745d140ab12b5b23b1c45d958d03921d594f21b9c1c11eb5c330f6909d",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "lon": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "1c9d55820b3474821607cbfba6bf6050c74eaf00e68c14128fbadb4531b3a959",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "release_time": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_file_idx": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": [
+        1
+       ]
+      },
+      "restart_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "b786ac8458d5f76b7657895778538d68e3cfeca714d38520f60e38b270d7909a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_nearest_node": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "49f3ec1c5cd66f39c72e244e9d0f49bf55335f327c2696598f5d37483db14a3b",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_status": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "9638834d1f629557d9b80fa7eeb64409e238c0ef2e3149a55a39c3796f66e19a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_step_i": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": [
+        1
+       ]
+      },
+      "restart_valid": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "67abdd721024f0ff4e0b3f4c2fc13bc5bad42d0b7851d456d88d203d15aaa450",
+       "shape": [
+        1
+       ]
+      },
+      "restart_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "status": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "int32",
+       "sha256": "70c4404b556709021e66d0be0af8d6f21c5f0dd12a2354ffe7cd2f10879a5d11",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "time": {
+       "dims": [
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "05e52b78efd804b7ea341a6af12ca3d49c5e89fabf8be5d457b7a1605e995bf1",
+       "shape": [
+        8
+       ]
+      },
+      "trajectory": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "cd9a54ed1f18bf97db08914e280ea7349e11ca2c4885a4d8052552ceba84208d",
+       "shape": [
+        6
+       ]
+      },
+      "vel_u": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "c7b2ab0f8415e47524ed3ec0298127847a57c02c18df4b774c73ff6c4d495630",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "vel_v": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "z": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      }
+     }
+    },
+    "out_r1.zarr": {
+     "attrs": {
+      "Conventions": "CF-1.8",
+      "dt": 3600.0,
+      "exact_nearest": 1,
+      "featureType": "trajectory",
+      "grid_hash_cell": 0.8888888888888888,
+      "grid_hash_cell_rule": "occupancy",
+      "history": "Created by kelp TrajectoryWriter",
+      "integrator": "rk2",
+      "kelp_output_format": 2,
+      "mesh_type": "fesom2",
+      "mode_3d": 0,
+      "n_steps": 8,
+      "particle_offset": 0,
+      "random_draws": 0,
+      "restart_optional": "restart_release_lon restart_release_lat restart_release_z",
+      "start_time_idx": 2,
+      "temporal_interp": 1,
+      "temporal_reconstruction": "linear",
+      "time_averaging": "instant",
+      "time_dir": 1.0
+     },
+     "var_attrs": {
+      "lat": {
+       "long_name": "latitude",
+       "standard_name": "latitude",
+       "units": "degrees_north"
+      },
+      "lon": {
+       "long_name": "longitude",
+       "standard_name": "longitude",
+       "units": "degrees_east"
+      },
+      "release_lat": {
+       "long_name": "release latitude",
+       "units": "degrees_north"
+      },
+      "release_lon": {
+       "long_name": "release longitude",
+       "units": "degrees_east"
+      },
+      "release_time": {
+       "calendar": "proleptic_gregorian",
+       "long_name": "instant the particle starts moving",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "release_z": {
+       "long_name": "release depth, positive down",
+       "units": "m"
+      },
+      "restart_file_idx": {},
+      "restart_lat": {},
+      "restart_lon": {},
+      "restart_nearest_node": {},
+      "restart_release_lat": {},
+      "restart_release_lon": {},
+      "restart_release_z": {},
+      "restart_status": {},
+      "restart_step_i": {},
+      "restart_valid": {},
+      "restart_z": {},
+      "status": {
+       "coordinates": "lat lon z",
+       "flag_meanings": "alive beached outside not_released",
+       "flag_values": [
+        1,
+        2,
+        3,
+        4
+       ],
+       "long_name": "particle status"
+      },
+      "time": {
+       "axis": "T",
+       "calendar": "proleptic_gregorian",
+       "long_name": "time at the end of the recorded step",
+       "standard_name": "time",
+       "units": "seconds since 2001-01-31 00:00:00"
+      },
+      "trajectory": {
+       "cf_role": "trajectory_id",
+       "long_name": "particle ID"
+      },
+      "vel_u": {
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "eastward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "vel_v": {
+       "comment": "flow velocity (the same sign in forward and backward runs) that the integrator evaluated for the step ending at this record, at the step's start position and time (rk45: at its end); NaN unless the particle was ALIVE through the step",
+       "long_name": "northward flow velocity at the particle (geographic)",
+       "units": "m s-1"
+      },
+      "z": {
+       "long_name": "depth below the surface",
+       "positive": "down",
+       "standard_name": "depth",
+       "units": "m"
+      }
+     },
+     "vars": {
+      "lat": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "ad3c7a745d140ab12b5b23b1c45d958d03921d594f21b9c1c11eb5c330f6909d",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "lon": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "1c9d55820b3474821607cbfba6bf6050c74eaf00e68c14128fbadb4531b3a959",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "release_time": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "a1b703e4f3538ac86a494055a1778df8580a40d58ca9ebdf07d69d758dd42c10",
+       "shape": [
+        6
+       ]
+      },
+      "release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_file_idx": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "9f076b7eb7fdc0311cd3208cdbbebbf8014dd3a05e35191c96947b358a362b40",
+       "shape": [
+        1
+       ]
+      },
+      "restart_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "b786ac8458d5f76b7657895778538d68e3cfeca714d38520f60e38b270d7909a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_nearest_node": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "49f3ec1c5cd66f39c72e244e9d0f49bf55335f327c2696598f5d37483db14a3b",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lat": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "9ea1787466d5b030bdc460eb2f91be4f7a872c766b63aee1e4e9183c3b760515",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_lon": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "3907b5fbcdf369edf7b18dacff095b2604aa27bd60636dc2f38dd119a5ac2226",
+       "shape": [
+        6
+       ]
+      },
+      "restart_release_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "restart_status": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "9638834d1f629557d9b80fa7eeb64409e238c0ef2e3149a55a39c3796f66e19a",
+       "shape": [
+        6
+       ]
+      },
+      "restart_step_i": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "e8613f5a5bc9f9feeda32a8e7c80b69dd4878e47b6a91723fb15eb84236b6a2b",
+       "shape": [
+        1
+       ]
+      },
+      "restart_valid": {
+       "dims": [
+        "_scalar"
+       ],
+       "dtype": "int32",
+       "sha256": "67abdd721024f0ff4e0b3f4c2fc13bc5bad42d0b7851d456d88d203d15aaa450",
+       "shape": [
+        1
+       ]
+      },
+      "restart_z": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "float64",
+       "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+       "shape": [
+        6
+       ]
+      },
+      "status": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "int32",
+       "sha256": "70c4404b556709021e66d0be0af8d6f21c5f0dd12a2354ffe7cd2f10879a5d11",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "time": {
+       "dims": [
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "c73b1194024bf296991e81949c06bb6d1db8780729adba230f819e006b099bfc",
+       "shape": [
+        8
+       ]
+      },
+      "trajectory": {
+       "dims": [
+        "trajectory"
+       ],
+       "dtype": "int32",
+       "sha256": "cd9a54ed1f18bf97db08914e280ea7349e11ca2c4885a4d8052552ceba84208d",
+       "shape": [
+        6
+       ]
+      },
+      "vel_u": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "c7b2ab0f8415e47524ed3ec0298127847a57c02c18df4b774c73ff6c4d495630",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "vel_v": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      },
+      "z": {
+       "dims": [
+        "trajectory",
+        "time"
+       ],
+       "dtype": "float64",
+       "sha256": "a1a4f5721c1c4610af7f71078f3a68c330536d679803b0e0507ee8dc10c5dfca",
+       "shape": [
+        6,
+        8
+       ]
+      }
+     }
+    }
+   },
+   "stdout": "Loading mesh (fesom2) from <TMP>/fesom.mesh.diag.nc\n  Reading mesh from fesom.mesh.diag.nc ...\n    81 nodes  (#s)\n    128 elements  (#s)\n    node_to_elems precomputed (max_conn=6)  (#s)\n    element areas: from file (elem_area)\n    element bottoms: not declared (no nlevels or zbar_e_bottom in the file, or no levels)\n    Computing element centres ...\n    done  (#s)\n    Building spatial index for 81 nodes ...\n    Spatial index ready  (#s)\n    nearest node: exact anchor guard ON\n    grid hash: cell 0.8889 deg by occupancy/exact (legacy 0.8889): window median 24 / p95 36 nodes (legacy 24 / 36), empty 0.0 %, widening 0.0 % (legacy 0.0 %), scan cost 53 vs 53 nodes/query, far_rows 4, 128 centres \u2014 keep the legacy cell: the cheapest eligible candidate 0.3143 deg predicts only 1.62x (< 2.75x) on the scan cost (32.8 vs 53.1 nodes/query)\nOpening velocity dataset: <TMP>/vel.nc\nLoaded 6 seed location(s) from <TMP>/seeds.dat\n  Time averaging:    instant (no shift)\n  File time step:    3600 s (1.0 h)\n  File time span:    39600 s (11.0 h), 12 steps\n  Tracking dt:       3600 s (1.0 h) (temporal interpolation between file steps)\n  Tracking steps:    8 (forward), start_idx=0\n  Integrator:        rk2\n  Temporal interp:   on\nRealization 1/2\n  step    1/8  2001-01-31T01:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    2/8  2001-01-31T02:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    3/8  2001-01-31T03:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    4/8  2001-01-31T04:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    5/8  2001-01-31T05:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    6/8  2001-01-31T06:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    7/8  2001-01-31T07:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    8/8  2001-01-31T08:00  alive=6/6  #ms  (io=# step=# rec=#)\n\n  Timing: mean=#ms  min=#ms  max=#ms  first#%=#ms  last#%=#ms  total=#s\n  Phases (mean ms): io=#  step=#  beach=#  rec=#\nRealization 2/2\n  step    1/8  2001-01-31T03:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    2/8  2001-01-31T04:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    3/8  2001-01-31T05:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    4/8  2001-01-31T06:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    5/8  2001-01-31T07:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    6/8  2001-01-31T08:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    7/8  2001-01-31T09:00  alive=6/6  #ms  (io=# step=# rec=#)\n  step    8/8  2001-01-31T10:00  alive=6/6  #ms  (io=# step=# rec=#)\n\n  Timing: mean=#ms  min=#ms  max=#ms  first#%=#ms  last#%=#ms  total=#s\n  Phases (mean ms): io=#  step=#  beach=#  rec=#\n"
+  }
+ },
+ "checkpoint_freq": 2,
+ "env": {
+  "libc": [
+   "glibc",
+   "2.28"
+  ],
+  "llvmlite": "0.47.0",
+  "machine": "x86_64",
+  "numba": "0.65.1",
+  "numba_disable_jit": false,
+  "numpy": "2.4.6",
+  "numpy_avx512f": false,
+  "python": "3.13"
+ },
+ "kelp_version": "1.2.0+g3ee2b1d65"
+}

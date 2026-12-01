@@ -1834,6 +1834,7 @@ def run_single_realization(
     output_sample_vars: Optional[List[str]] = None,
     start_wet_streak: Optional[np.ndarray] = None,
     particle_offset: int = 0,
+    stats=None,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
 
@@ -1927,6 +1928,13 @@ def run_single_realization(
         stochastic beaching and resuspension) is keyed by ``particle_offset
         + i``, so a shard of a release draws exactly the numbers of the
         unsharded run.  Default 0.
+    stats : kelp.statistics.StatisticsSet or None
+        In-run statistics of this call (``build_statistics_set``; call its
+        ``preflight`` with this call's arguments before any writer is
+        opened).  The loop calls ``stats.begin`` once the record clock origin
+        is known and ``stats.update(prev_state, state, global_step)`` after
+        every executed step (after the beaching hook and the time advance);
+        the trajectories are not changed.  ``None`` (default): no statistics.
     start_wet_streak : np.ndarray or None
         Initial beaching consecutive-wet-step counter (int32 ``(P,)``).
         Used by ``load_restart`` to resume the resuspension state bit-for-bit.
@@ -2329,6 +2337,12 @@ def run_single_realization(
         on_exhausted=on_exhausted, dt=dt, direction=direction,
         start_step_i=start_step_i)
     release = _release_arrays(state, mesh, t_g0, dt, direction)
+    if stats is not None:
+        stats.begin(mesh=mesh, state=state, mode=mode, numerics=numerics, t_g0=t_g0,
+                    on_axis=on_axis, epoch=(time_axis_epoch(ds) if on_axis else None),
+                    dt=dt, direction=direction, start_step_i=start_step_i,
+                    n_steps=n_steps, particle_offset=particle_offset,
+                    realization_id=realization_id)
     if writer is not None:
         epoch = time_axis_epoch(ds) if on_axis else None
         cycle_period = None
@@ -2619,6 +2633,7 @@ def run_single_realization(
         # integrator returns a NEW state via .replace, so no copy needed:
         # ``prev_status`` keeps referencing the old array).
         prev_status = state.status
+        prev_state = state                  # the in-run statistics' pre-step state
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -2682,6 +2697,11 @@ def run_single_realization(
                 sim_time = sim_time_end
             else:
                 sim_time += dt * direction
+
+        # In-run statistics: the step from prev_state to the post-hook state
+        if stats is not None:
+            stats.update(prev_state, state, global_step_i)
+            _t_stat_end = _time.perf_counter() if verbose else 0.0
 
         # Output check — on the GLOBAL step count, so a run resumed in
         # chunks (start_step_i > 0) records exactly the steps the
@@ -2806,7 +2826,7 @@ def run_single_realization(
             _ph_io = _t_io_end - _t_step_start
             _ph_step = _t_step_end - _t_io_end
             _ph_beach = _t_beach_end - _t_step_end
-            _ph_rec = _t_now - _t_beach_end
+            _ph_rec = _t_now - (_t_stat_end if stats is not None else _t_beach_end)
             _phase_times.append((_ph_io, _ph_step, _ph_beach, _ph_rec))
             counts = count_by_status(state.status)
             # Build time label: step number + current datetime or file index
@@ -2824,8 +2844,10 @@ def run_single_realization(
             nr_label = (f"  not_released={counts['not_released']}"
                         if "not_released" in counts else "")
             bt = f" beach={_ph_beach*1e3:.1f}" if beach_enabled else ""
+            st = (f" stat={(_t_stat_end - _t_beach_end)*1e3:.1f}"
+                  if stats is not None else "")
             phase_label = (f"  (io={_ph_io*1e3:.1f} step={_ph_step*1e3:.1f}"
-                           f"{bt} rec={_ph_rec*1e3:.1f})")
+                           f"{bt}{st} rec={_ph_rec*1e3:.1f})")
             print(f"  step {step_label}  {time_label}  alive={counts['alive']}/{counts['total']}{beach_label}{nr_label}  {step_dt*1000:.1f}ms{phase_label}")
 
         # Track the last FULLY-EXECUTED step for the final checkpoint.  An early

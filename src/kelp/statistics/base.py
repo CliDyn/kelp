@@ -1,0 +1,537 @@
+"""The contract between the step loop and the statistics items.
+
+An item (:class:`Statistic`) is registered under its ``type`` name
+(:func:`register_item`) and sees one :class:`StepView` per executed step:
+the particle states before the step (after the release activation of that
+step) and after it (after the periodic fold and the beaching hook), in
+geographic coordinates.  The arrays of a view are read-only views of the
+state's arrays (rotated meshes: of their geographic conversion); an item
+never writes into them and never keeps them past the call.
+
+The light result of the statistics checks of a call is a :class:`RunPlan`
+(``StatisticsSet.preflight``); the working set of the running call is a
+:class:`RunContext` (``StatisticsSet.begin``).  :func:`check_headroom` is the
+int64 bound of every integer accumulator over the run's declared scope.
+"""
+from __future__ import annotations
+
+import abc
+from dataclasses import dataclass, fields
+from types import MappingProxyType
+from typing import (TYPE_CHECKING, Any, ClassVar, Dict, List, Mapping, Optional, Sequence,
+                    Tuple, Type)
+
+import numpy as np
+
+from .clock import AgeBins, StatsClock, Windows, age_seconds
+from .config import ItemSpec, WindowSpec
+
+if TYPE_CHECKING:  # annotations only: the set imports the kernels' modules itself
+    from .grids import DepthBins, Labels
+    from .lines import LineSet
+
+try:
+    from numba import njit
+    _HAVE_NUMBA = True
+except ImportError:  # pragma: no cover - the environment ships numba
+    _HAVE_NUMBA = False
+
+__all__ = ["DenseArray", "StateArray", "Accumulator", "ResolvedInputs", "RunPlan", "RunContext",
+           "StepView", "Statistic", "ITEM_TYPES", "register_item", "scatter_add",
+           "check_headroom"]
+
+#: Every integer accumulator must stay below this bound over the declared scope.
+INT64_BOUND = 2 ** 63
+
+
+# ---------------------------------------------------------------------------
+# Value types
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class DenseArray:
+    """A dense snapshot array of an item: int64 data and its dims."""
+    data: np.ndarray
+    dims: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StateArray:
+    """Per-particle (or table) state of an item for a checkpoint; the leading
+    dim is ``"particle"`` (local order) unless ``dims`` says otherwise."""
+    data: np.ndarray
+    dims: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Accumulator:
+    """An integer accumulator of an item, for the headroom bound.
+
+    Attributes
+    ----------
+    name : str
+        The dense array it accumulates into.
+    multiplicity : int
+        Contributions one particle can make to it in one step (>= 1).
+    max_term : int
+        Largest absolute integer term of one contribution (>= 1).
+    """
+    name: str
+    multiplicity: int
+    max_term: int
+
+    def __post_init__(self) -> None:
+        for key in ("multiplicity", "max_term"):
+            v = getattr(self, key)
+            if isinstance(v, bool) or int(v) != v or int(v) < 1:
+                raise ValueError(f"Accumulator {self.name!r}: {key} must be an integer >= 1, "
+                                 f"got {v!r}")
+            object.__setattr__(self, key, int(v))
+
+
+def _frozen_mapping(d: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
+    return MappingProxyType(dict(d or {}))
+
+
+@dataclass(frozen=True)
+class ResolvedInputs:
+    """The decoded inputs of a statistics section (immutable).
+
+    Built once per ``run_tracking`` call and shared by the sets of all its
+    realizations.  The mappings are read-only.
+
+    Attributes
+    ----------
+    grids, labels, depth_bins, age_bins, window_specs : mapping
+        By definition name.
+    line_sets : mapping
+        Crossings item name -> its :class:`~kelp.statistics.lines.LineSet`.
+    provenance : mapping
+        Input name (``"grids.<n>"``, ``"labels.<n>"``, ``"lines.<item>"``) ->
+        ``{"sha256", "grid", "path"}``.
+    nbytes : int
+        Decoded size of the arrays above.
+    """
+    grids: Mapping[str, object]
+    labels: Mapping[str, Labels]
+    depth_bins: Mapping[str, DepthBins]
+    age_bins: Mapping[str, AgeBins]
+    window_specs: Mapping[str, WindowSpec]
+    line_sets: Mapping[str, LineSet]
+    provenance: Mapping[str, dict]
+    nbytes: int
+
+    def __post_init__(self) -> None:
+        for f in fields(self):
+            if f.name != "nbytes":
+                object.__setattr__(self, f.name, _frozen_mapping(getattr(self, f.name)))
+        object.__setattr__(self, "nbytes", int(self.nbytes))
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    """The light result of ``StatisticsSet.preflight`` for one call.
+
+    No array of particle length: the clock, the leg's windows, the sampling
+    phases, the cohort table, the item shapes and the byte counts.
+
+    Attributes
+    ----------
+    clock : StatsClock
+        The record clock of the call (fresh call: its origin ``t_g0`` is the
+        origin the step loop computes for the call).
+    start_step, n_steps : int
+        First global step of the call and its number of steps.
+    planned_steps : int
+        Steps of the whole configured run.
+    three_d, track_reason : bool
+    windows : mapping
+        Window name -> :class:`~kelp.statistics.clock.Windows` of this leg.
+    phases : mapping
+        Item name -> sampling phase (items with ``every_steps > 1``).
+    cohort_table : dict or None
+        The cohort table columns (no per-particle index).
+    shapes : mapping
+        Item name -> dense array name -> ``(dims, shape)``.
+    nbytes_working : int
+        What ``begin`` and the items allocate for the call.
+    nbytes_plan : int
+        The size of this plan.
+    """
+    clock: StatsClock
+    start_step: int
+    n_steps: int
+    planned_steps: int
+    three_d: bool
+    track_reason: bool
+    windows: Mapping[str, Windows]
+    phases: Mapping[str, int]
+    cohort_table: Optional[Dict[str, np.ndarray]]
+    shapes: Mapping[str, Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]]
+    nbytes_working: int
+    nbytes_plan: int
+
+
+@dataclass
+class RunContext:
+    """The working set of one ``run_single_realization`` call, built by
+    ``StatisticsSet.begin`` from the plan.
+
+    Attributes
+    ----------
+    release_step : numpy.ndarray
+        int64 ``(P,)``: ``max(r, 0)`` of every particle's release step.
+    cohort : numpy.ndarray or None
+        int32 ``(P,)``: the cohort row of every particle (-1: none).
+    """
+    clock: StatsClock
+    n_particles: int
+    particle_offset: int
+    start_step: int
+    n_steps: int
+    planned_steps: int
+    three_d: bool
+    track_reason: bool
+    release_step: np.ndarray
+    cohort: Optional[np.ndarray]
+    cohort_table: Optional[Dict[str, np.ndarray]]
+    windows: Mapping[str, Windows]
+    inputs: ResolvedInputs
+
+
+# ---------------------------------------------------------------------------
+# The step view
+# ---------------------------------------------------------------------------
+
+def _readonly_view(a: Optional[np.ndarray]) -> Optional[np.ndarray]:
+    """A read-only view of ``a`` (never a copy; ``a`` itself is untouched)."""
+    if a is None:
+        return None
+    v = np.asarray(a).view()
+    v.flags.writeable = False
+    return v
+
+
+class StepView:
+    """What the items see of global step ``g``.
+
+    ``status0`` and ``lon0/lat0/z0`` are the state before the step, after the
+    release activation of the step; ``status1``, ``reason1`` and
+    ``lon1/lat1/z1`` the state after the step, the periodic fold and the
+    beaching hook.  Positions are geographic.  Every array is a read-only
+    view; the lookups (:meth:`cell`, :meth:`label`, ...) are computed once
+    per step and shared by the items.
+
+    Parameters
+    ----------
+    g : int
+        Global step.
+    ctx : RunContext
+    prev, state : ParticleState
+        The states before and after the step.
+    lon0, lat0, lon1, lat1 : numpy.ndarray
+        Geographic positions of ``prev`` and ``state`` (the state's own
+        arrays on a geographic mesh).
+    """
+
+    __slots__ = ("g", "ctx", "status0", "status1", "reason1", "lon0", "lat0", "z0",
+                 "lon1", "lat1", "z1", "_prev", "_state", "_moved", "_cells", "_labels",
+                 "_depth", "_windows", "_ages")
+
+    def __init__(self, g: int, ctx: RunContext, prev: Any, state: Any, lon0: np.ndarray,
+                 lat0: np.ndarray, lon1: np.ndarray, lat1: np.ndarray) -> None:
+        self.g = int(g)
+        self.ctx = ctx
+        self.status0 = _readonly_view(prev.status)
+        self.status1 = _readonly_view(state.status)
+        self.reason1 = _readonly_view(getattr(state, "failure_reason", None))
+        self.lon0 = _readonly_view(lon0)
+        self.lat0 = _readonly_view(lat0)
+        self.z0 = _readonly_view(prev.z)
+        self.lon1 = _readonly_view(lon1)
+        self.lat1 = _readonly_view(lat1)
+        self.z1 = _readonly_view(state.z)
+        self._prev = prev
+        self._state = state
+        self._moved: Optional[np.ndarray] = None
+        self._cells: Dict[str, np.ndarray] = {}
+        self._labels: Dict[str, np.ndarray] = {}
+        self._depth: Dict[str, np.ndarray] = {}
+        self._windows: Dict[str, int] = {}
+        self._ages: Dict[str, np.ndarray] = {}
+
+    @property
+    def moved(self) -> np.ndarray:
+        """bool ``(P,)``: any of the three state coordinates changed in the step."""
+        if self._moved is None:
+            p, s = self._prev, self._state
+            m = (p.lon != s.lon) | (p.lat != s.lat) | (p.z != s.z)
+            m.flags.writeable = False
+            self._moved = m
+        return self._moved
+
+    def cell(self, grid: str) -> np.ndarray:
+        """int32 ``(P,)``: the cell of ``grid`` holding the post-step position (-1: none)."""
+        c = self._cells.get(grid)
+        if c is None:
+            c = np.asarray(self.ctx.inputs.grids[grid].cell_of(self.lon1, self.lat1),
+                           dtype=np.int32)
+            c.flags.writeable = False
+            self._cells[grid] = c
+        return c
+
+    def label(self, labels: str) -> np.ndarray:
+        """int32 ``(L, P)``: the labels of the post-step position, one row per layer."""
+        lab = self._labels.get(labels)
+        if lab is None:
+            spec = self.ctx.inputs.labels[labels]
+            lab = np.ascontiguousarray(spec.at(self.cell(spec.grid)))
+            lab.flags.writeable = False
+            self._labels[labels] = lab
+        return lab
+
+    def depth_bin(self, name: str) -> np.ndarray:
+        """int32 ``(P,)``: the depth bin of the post-step depth (-1: none)."""
+        d = self._depth.get(name)
+        if d is None:
+            d = self.ctx.inputs.depth_bins[name].index(self.z1)
+            d.flags.writeable = False
+            self._depth[name] = d
+        return d
+
+    def window_end(self, name: str) -> int:
+        """Index of the window of ``name`` that holds the step end; -1 outside."""
+        w = self._windows.get(name)
+        if w is None:
+            ctx = self.ctx
+            w = int(ctx.windows[name].index(ctx.clock.step_end(self.g)))
+            self._windows[name] = w
+        return w
+
+    def age_bin_end(self, name: str) -> np.ndarray:
+        """int32 ``(P,)``: the age bin of every particle at the step end (-1: none)."""
+        a = self._ages.get(name)
+        if a is None:
+            ctx = self.ctx
+            a = ctx.inputs.age_bins[name].index(
+                age_seconds(self.g, 1.0, ctx.release_step, ctx.clock.dt))
+            a.flags.writeable = False
+            self._ages[name] = a
+        return a
+
+
+# ---------------------------------------------------------------------------
+# The item contract and the registry
+# ---------------------------------------------------------------------------
+
+class Statistic(abc.ABC):
+    """One statistics item.
+
+    Life cycle per call: ``shapes`` and ``accumulators`` (preflight, before
+    any allocation), ``start`` (allocation; ``state_in`` from a restart),
+    ``update`` once per executed step, then ``commit`` / ``state_out`` /
+    ``take_rows`` whenever the set writes.
+
+    Class attributes
+    ----------------
+    type : str
+        The registered type name (set by :func:`register_item`).
+    table_rule : dict
+        How each table of the item merges across ``shards``, ``legs`` and
+        ``jobs``.
+    window_rule : str
+        ``"step_end"`` or ``"event"``: which windows a store keeps.
+    step_columns : tuple of str
+        Table or row columns that hold global steps (rebased in a jobs merge).
+    """
+    type: ClassVar[str] = ""
+    table_rule: ClassVar[Dict[str, str]] = {"shards": "concat", "legs": "last", "jobs": "concat"}
+    window_rule: ClassVar[str] = "step_end"
+    step_columns: ClassVar[Tuple[str, ...]] = ()
+
+    def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
+        self.spec = spec
+        self.inputs = inputs
+        self.name = spec.name
+
+    def sample_spec(self) -> Optional[Tuple[int, Optional[float]]]:
+        """``(every_steps, origin)`` of an item that samples every N steps, else None.
+
+        ``origin`` is seconds on the clock axis, ``None`` (0.0 on the clock
+        axis) or an ISO date (converted on the clock's calendar axis).
+        """
+        return None
+
+    @abc.abstractmethod
+    def shapes(self, *, windows: Mapping[str, Windows],
+               cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
+               track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
+        """The dense arrays of the item: name -> ``(dims, shape)``."""
+
+    @abc.abstractmethod
+    def accumulators(self) -> List[Accumulator]:
+        """The integer accumulators, from the item's spec and inputs alone."""
+
+    def state_bytes(self, n_particles: int) -> int:
+        """Bytes of per-particle state the item keeps for ``n_particles``."""
+        return 0
+
+    @abc.abstractmethod
+    def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
+        """Allocate for the call; ``state_in`` is the item's restart state."""
+
+    @abc.abstractmethod
+    def update(self, view: StepView) -> None:
+        """Account one executed step."""
+
+    def state_out(self) -> Dict[str, StateArray]:
+        """The item's checkpoint state."""
+        return {}
+
+    @abc.abstractmethod
+    def commit(self) -> Dict[str, DenseArray]:
+        """The dense snapshot so far (this leg)."""
+
+    def coords(self) -> Dict[str, np.ndarray]:
+        """Coordinates of the dense dims."""
+        return {}
+
+    def attrs(self) -> Dict[str, object]:
+        """Attributes of the item's group (conventions, sampling, ...)."""
+        return {}
+
+    def write_open_state(self) -> Dict[str, StateArray]:
+        """End-of-store tables (e.g. what is open when the store closes)."""
+        return {}
+
+    def stream_columns(self) -> Optional[Dict[str, np.dtype]]:
+        """Columns of the item's event rows, or None for an item without rows."""
+        return None
+
+    def take_rows(self) -> Optional[Dict[str, np.ndarray]]:
+        """The event rows since the last call."""
+        return None
+
+
+#: Registered item classes by type name.
+ITEM_TYPES: Dict[str, Type[Statistic]] = {}
+
+
+def register_item(type_name: str):
+    """Class decorator: register a :class:`Statistic` subclass as ``type_name``.
+
+    A second class under the same name is refused, unless it is the same
+    class definition again (same module and qualified name: a reload).
+    """
+    def deco(cls: Type[Statistic]) -> Type[Statistic]:
+        if not (isinstance(cls, type) and issubclass(cls, Statistic)):
+            raise TypeError(f"register_item({type_name!r}): {cls!r} is not a Statistic subclass")
+        old = ITEM_TYPES.get(type_name)
+        if old is not None and old is not cls and (
+                old.__module__, old.__qualname__) != (cls.__module__, cls.__qualname__):
+            raise ValueError(f"register_item: item type {type_name!r} is already registered "
+                             f"by {old.__module__}.{old.__qualname__}")
+        cls.type = type_name
+        ITEM_TYPES[type_name] = cls
+        return cls
+    return deco
+
+
+# ---------------------------------------------------------------------------
+# Accumulation and the int64 bound
+# ---------------------------------------------------------------------------
+
+if _HAVE_NUMBA:
+    @njit(cache=True, nogil=True)
+    def _scatter_add_kernel(flat, idx):  # pragma: no cover - compiled
+        n = flat.size
+        for k in range(idx.size):
+            i = idx[k]
+            if i >= n:
+                return k
+            if i >= 0:
+                flat[i] += 1
+        return -1
+else:  # pragma: no cover
+    def _scatter_add_kernel(flat, idx):
+        bad = np.flatnonzero(idx >= flat.size)
+        first = int(bad[0]) if bad.size else idx.size
+        ok = idx[:first]
+        np.add.at(flat, ok[ok >= 0], 1)
+        return first if bad.size else -1
+
+
+def scatter_add(acc: np.ndarray, flat_index: np.ndarray) -> None:
+    """``acc.reshape(-1)[i] += 1`` for every ``i >= 0`` of ``flat_index``, serially.
+
+    Parameters
+    ----------
+    acc : numpy.ndarray
+        C-contiguous int64 accumulator, updated in place.
+    flat_index : numpy.ndarray
+        int64 flat indices into ``acc``; negative entries are skipped.
+
+    Raises
+    ------
+    TypeError
+        ``acc`` is not a C-contiguous int64 array, or ``flat_index`` not int64.
+    IndexError
+        An index ``>= acc.size`` (the entries before it are counted).
+    """
+    if not (isinstance(acc, np.ndarray) and acc.dtype == np.int64 and acc.flags.c_contiguous
+            and acc.flags.writeable):
+        raise TypeError("scatter_add: acc must be a writeable C-contiguous int64 array")
+    idx = np.ascontiguousarray(flat_index)
+    if idx.dtype != np.int64:
+        raise TypeError(f"scatter_add: flat_index must be int64, got {idx.dtype}")
+    bad = int(_scatter_add_kernel(acc.reshape(-1), idx.reshape(-1)))
+    if bad >= 0:
+        raise IndexError(f"scatter_add: index {int(idx.reshape(-1)[bad])} at position {bad} "
+                         f"is out of range for an accumulator of {acc.size} entries")
+
+
+def check_headroom(accumulators: Sequence[Tuple[str, Accumulator]], *, run_particles: int,
+                   run_steps: int, scope_particles: int, scope_steps: int) -> None:
+    """Refuse a run whose integer accumulators could overflow int64.
+
+    The scope is ``(scope_particles, scope_steps)``: the particles and steps
+    every store that may be merged with this one covers together.  The run
+    must fit the scope on each axis, and every accumulator must stay below
+    ``2**63`` over the whole scope:
+    ``scope_particles * scope_steps * multiplicity * max_term < 2**63``
+    (Python integers).
+
+    Parameters
+    ----------
+    accumulators : sequence of (item name, Accumulator)
+    run_particles, run_steps : int
+        This run's particles and planned steps.
+    scope_particles, scope_steps : int
+        The declared scope (``statistics.headroom``) or the default one.
+
+    Raises
+    ------
+    ValueError
+        The run exceeds the scope on an axis (the message names
+        ``statistics.headroom.particles`` or ``.steps`` and both numbers),
+        or an accumulator could reach ``2**63`` (the message names the item
+        and the accumulator).
+    """
+    rp, rs = int(run_particles), int(run_steps)
+    sp, ss = int(scope_particles), int(scope_steps)
+    if rp > sp:
+        raise ValueError(
+            f"statistics.headroom.particles: the run has {rp} particles, more than the "
+            f"scope of {sp} particles; valid: headroom.particles >= {rp}")
+    if rs > ss:
+        raise ValueError(
+            f"statistics.headroom.steps: the run plans {rs} steps, more than the scope of "
+            f"{ss} steps; valid: headroom.steps >= {rs}")
+    for item, acc in accumulators:
+        worst = sp * ss * int(acc.multiplicity) * int(acc.max_term)
+        if worst >= INT64_BOUND:
+            raise ValueError(
+                f"statistics item {item!r}: the accumulator {acc.name!r} could reach "
+                f"{sp} particles x {ss} steps x {acc.multiplicity} (multiplicity) x "
+                f"{acc.max_term} (max term) = {worst} >= 2**63, the int64 limit; valid: a "
+                "smaller statistics.headroom scope (particles x steps)")

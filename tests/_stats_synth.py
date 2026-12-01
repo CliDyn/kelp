@@ -1,0 +1,306 @@
+"""Synthetic cases for the in-run statistics tests (no external data).
+
+* :func:`case_2d` — a flat triangle mesh from 3 to 7 degrees E and N at 0.5
+  degrees (the layout of ``tests/test_beaching.py::_grid_mesh``), FESOM2
+  element u/v, hourly records;
+* :func:`case_3d` — the 3-D node case of the golden runs
+  (``tests/_gen_golden_3d.py::_run_mesh`` and ``_fesom2_node_ds``, whose
+  defaults are left as they are: the golden files depend on them);
+* :func:`case_2d_config` — the 2-D case on disk, as an ``AppConfig`` for
+  ``run_tracking``;
+* :func:`run` — one ``run_single_realization`` call (temporal
+  interpolation), with an optional statistics set and trajectory file;
+* :func:`stats_for` — a statistics set for a case.
+
+Nothing here imports ``kelp.statistics`` at import time, so the module also
+runs on a source without it (the dormant baseline generator uses it there).
+"""
+from __future__ import annotations
+
+import dataclasses
+import datetime as _dt
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+
+#: First record of the cases with a calendar axis.
+T0 = "2001-01-31T00:00"
+#: Record spacing of every case (seconds).
+FILE_DT = 3600.0
+#: Node coordinates of the 2-D mesh along each axis: 3, 3.5, ..., 7 degrees.
+GRID_AXIS = 3.0 + 0.5 * np.arange(9, dtype=np.float64)
+
+
+@dataclass
+class Case:
+    """A synthetic dataset on its mesh, ready for ``run_single_realization``."""
+    mesh: object
+    ds: object
+    reader: object
+    mode: object
+    file_times: np.ndarray
+    file_dt: float
+
+
+def _time_coord(n_time: int, calendar: Optional[str], t0: str) -> np.ndarray:
+    """Hourly stamps: seconds without epoch (``calendar`` None), datetime64
+    from ``t0`` (``"proleptic_gregorian"``) or cftime stamps of the calendar."""
+    hours = np.arange(n_time, dtype=np.int64)
+    if calendar is None:
+        return hours.astype(np.float64) * FILE_DT
+    if calendar == "proleptic_gregorian":
+        return np.datetime64(t0, "s") + (hours * int(FILE_DT)).astype("timedelta64[s]")
+    import cftime
+    date, _, hm = t0.partition("T")
+    y, mo, d = (int(x) for x in date.split("-"))
+    h, mi = (int(x) for x in (hm or "00:00").split(":")[:2])
+    start = cftime.datetime(y, mo, d, h, mi, calendar=calendar)
+    return np.array([start + _dt.timedelta(seconds=int(k) * int(FILE_DT)) for k in hours],
+                    dtype=object)
+
+
+def _grid_triangles(nx: int, ny: int) -> np.ndarray:
+    """0-based triangles of ``tests/test_beaching.py::_grid_mesh`` (two per cell)."""
+    elems = []
+    for j in range(ny - 1):
+        for i in range(nx - 1):
+            n0 = j * nx + i
+            n1, n2 = n0 + 1, n0 + nx
+            elems.append([n0, n1, n2])
+            elems.append([n1, n2 + 1, n2])
+    return np.array(elems, dtype=np.int32)
+
+
+def case_2d(*, n_time: int = 8, u: float = 0.3, v: float = 0.0,
+            calendar: Optional[str] = None, t0: str = T0) -> Case:
+    """The flat 2-D case: constant element ``u``/``v`` (m/s), zero ``ssh``.
+
+    Parameters
+    ----------
+    n_time : int
+        Number of hourly records.
+    u, v : float
+        Velocity on every element and record.
+    calendar : str, optional
+        ``None``: a numeric time axis in seconds without epoch;
+        ``"proleptic_gregorian"``: datetime64 stamps from ``t0``;
+        ``"noleap"`` / ``"360_day"`` (any cftime calendar): cftime stamps.
+    t0 : str
+        First stamp of a calendar axis.
+    """
+    import xarray as xr
+    from kelp.core.config import ModeConfig
+    from kelp.readers import get_reader
+    from tests.test_beaching import _grid_mesh
+
+    mesh = _grid_mesh(GRID_AXIS, GRID_AXIS)
+    ne, nn = mesh.n_elements, mesh.n_nodes
+    ds = xr.Dataset(
+        {"u": (("time", "elem"), np.full((n_time, ne), float(u))),
+         "v": (("time", "elem"), np.full((n_time, ne), float(v))),
+         "ssh": (("time", "nod2"), np.zeros((n_time, nn)))},
+        coords={"time": _time_coord(n_time, calendar, t0)})
+    return Case(mesh=mesh, ds=ds, reader=get_reader("fesom2"),
+                mode=ModeConfig(Fdrift2D=True, Fdrift3D=False),
+                file_times=np.arange(n_time, dtype=np.float64) * FILE_DT, file_dt=FILE_DT)
+
+
+def case_3d(*, n_time: int = 8, eta=None, calendar: Optional[str] = None,
+            depth=None) -> Case:
+    """The 3-D FESOM2 node case of the golden runs.
+
+    Parameters
+    ----------
+    n_time : int
+        Number of hourly records.
+    eta : array_like, optional
+        ``ssh`` per record (default zeros).
+    calendar : str, optional
+        As in :func:`case_2d` (stamps from :data:`T0`).
+    depth : callable, optional
+        ``depth(lon, lat)`` of the nodes (default 100 m everywhere).
+    """
+    from kelp.core.config import ModeConfig
+    from kelp.readers import get_reader
+    from tests._gen_golden_3d import RUN_FILE_DT, _fesom2_node_ds, _run_mesh
+
+    if depth is None:
+        def depth(lon, lat):
+            return np.full(np.shape(lon), 100.0)
+    mesh = _run_mesh(depth)
+    eta = np.zeros(n_time) if eta is None else np.asarray(eta, dtype=np.float64)
+    ds = _fesom2_node_ds(mesh, n_time, eta)
+    if calendar is not None:
+        ds = ds.assign_coords(time=_time_coord(n_time, calendar, T0))
+    mode = ModeConfig(Fdrift2D=False, Fdrift3D=True, var_u="unod", var_v="vnod",
+                      var_w="w", var_eta="ssh")
+    return Case(mesh=mesh, ds=ds, reader=get_reader("fesom2"), mode=mode,
+                file_times=np.arange(n_time, dtype=np.float64) * RUN_FILE_DT,
+                file_dt=float(RUN_FILE_DT))
+
+
+def _seed_rows(n: int) -> str:
+    """``n`` seed lines spread over the inner part of the 2-D mesh."""
+    rows = []
+    for i in range(n):
+        lon = 3.5 + 3.0 * ((i * 0.6180339887498949) % 1.0)
+        lat = 3.5 + 3.0 * ((i * 0.7548776662466927 + 0.5) % 1.0)
+        rows.append(f"{lon:.6f} {lat:.6f}\n")
+    return "".join(rows)
+
+
+def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps: int = 8,
+                   statistics: Optional[dict] = None, **overrides: Any):
+    """The 2-D case on disk, as an ``AppConfig`` for ``run_tracking``.
+
+    A FESOM2 mesh diagnostic (``tests/_fesom2_synth.write_meshdiag``, UGRID,
+    the triangles of :func:`case_2d`), a data file with ``u = 0.3`` m/s east,
+    ``v = 0`` and ``ssh = 0`` on hourly records stamped from 2001-01-31T00:00
+    (proleptic Gregorian), enough records for every realization, a seed file
+    of ``n_particles`` rows and ``data.output_path = tmp_path / ("out" +
+    ext)``; ``numerics``: ``dt = 3600``, ``rk2``, ``temporal_interp``.
+
+    Parameters
+    ----------
+    tmp_path : path-like
+        Directory of the files (created when missing).
+    ext : str
+        ``".nc"`` or ``".zarr"``: the trajectory format.
+    n_particles, n_steps : int
+    statistics : dict, optional
+        A ``statistics:`` section; ``None`` builds the ``AppConfig`` without
+        the ``statistics`` keyword (so the helper also runs on a source
+        without it).
+    **overrides
+        Fields of ``mode``, ``numerics``, ``mesh``, ``data`` or ``time`` by
+        name (e.g. ``num_runs=2, run_interval=2``); a name must belong to
+        exactly one section.
+    """
+    import xarray as xr
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from tests._fesom2_synth import write_meshdiag
+
+    tmp = Path(tmp_path)
+    tmp.mkdir(parents=True, exist_ok=True)
+    nx = GRID_AXIS.size
+    gx, gy = np.meshgrid(GRID_AXIS, GRID_AXIS)
+    tri = _grid_triangles(nx, nx)
+    mesh_path = write_meshdiag(tmp / "fesom.mesh.diag.nc", "ugrid",
+                               geometry=(gx.ravel(), gy.ravel(), tri + 1))
+    num_runs = int(overrides.get("num_runs", 1))
+    run_interval = int(overrides.get("run_interval", 0))
+    n_time = int(n_steps) + 2 + max(num_runs - 1, 0) * run_interval
+    ne, nn = tri.shape[0], nx * nx
+    data = xr.Dataset(
+        {"u": (("time", "elem"), np.full((n_time, ne), 0.3)),
+         "v": (("time", "elem"), np.zeros((n_time, ne))),
+         "ssh": (("time", "nod2"), np.zeros((n_time, nn)))},
+        coords={"time": ("time", np.arange(n_time, dtype=np.float64) * FILE_DT,
+                         {"units": "seconds since 2001-01-31 00:00:00",
+                          "calendar": "proleptic_gregorian"})})
+    nc = tmp / "vel.nc"
+    data.to_netcdf(nc)
+    seeds = tmp / "seeds.dat"
+    seeds.write_text(_seed_rows(int(n_particles)))
+
+    sections: Dict[str, Any] = {
+        "mode": ModeConfig(Fdrift2D=True, Fdrift3D=False),
+        "numerics": NumericsConfig(dt=3600.0, integrator="rk2", temporal_interp=True),
+        "mesh": MeshConfig(type="fesom2", meshpath=str(mesh_path)),
+        "data": DataConfig(ncinput=str(nc), inicloud=str(seeds),
+                           output_path=str(tmp / f"out{ext}"), time_averaging="instant"),
+        "time": TimeConfig(start_time_idx=0, n_steps=int(n_steps)),
+    }
+    by_section: Dict[str, Dict[str, Any]] = {}
+    for key, value in overrides.items():
+        owners = [name for name, obj in sections.items()
+                  if key in {f.name for f in dataclasses.fields(obj)}]
+        if len(owners) != 1:
+            raise TypeError(f"case_2d_config: override {key!r} matches the sections "
+                            f"{owners}; valid: a field of exactly one of {sorted(sections)}")
+        by_section.setdefault(owners[0], {})[key] = value
+    for name, kw in by_section.items():
+        sections[name] = dataclasses.replace(sections[name], **kw)
+    if statistics is not None:
+        from kelp.statistics.config import parse_statistics
+        sections["statistics"] = parse_statistics(statistics, tmp)
+    return AppConfig(**sections)
+
+
+def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, stats=None,
+        path=None, start_step_i: int = 0, checkpoint_freq: int = 0, restart_path=None,
+        particle_offset: int = 0, sim_time_start: Optional[float] = None, wet_streak=None,
+        preflight: bool = True, verbose: bool = False) -> dict:
+    """One ``run_single_realization`` call with ``temporal_interp=True``.
+
+    The run starts at record 0 (forward) or at the last record (backward),
+    or at ``sim_time_start``.  With ``stats`` and ``preflight`` it first
+    calls ``stats.preflight`` with the same arguments.  With ``path`` the
+    records go to a trajectory file (NetCDF or Zarr by its suffix).
+
+    Returns
+    -------
+    dict
+        ``{"record": TrajectoryRecord, "path": path}``.
+    """
+    from kelp.tracking import run_single_realization
+
+    mode = dataclasses.replace(case.mode, time_dir=float(direction))
+    n_time = int(case.ds.sizes["time"])
+    start_time_idx = 0 if direction > 0 else n_time - 1
+    kw: Dict[str, Any] = dict(
+        start_time_idx=start_time_idx, n_steps=n_steps, n_time_total=n_time,
+        verbose=verbose, checkpoint_freq=checkpoint_freq, temporal_interp=True,
+        file_times=case.file_times, file_dt=case.file_dt, sim_time_start=sim_time_start,
+        start_step_i=start_step_i, start_wet_streak=wet_streak,
+        particle_offset=particle_offset)
+    if stats is not None:
+        kw["stats"] = stats
+        if preflight:
+            stats.preflight(
+                state=init_state, mesh=case.mesh, mode=mode, numerics=numerics, ds=case.ds,
+                sim_time_start=sim_time_start, start_time_idx=start_time_idx,
+                file_times=case.file_times, n_time_total=n_time, on_exhausted="stop",
+                temporal_interp=True, dt=float(numerics.dt), direction=int(direction),
+                start_step_i=start_step_i, n_steps=n_steps,
+                particle_offset=particle_offset, realization_id=0)
+    if restart_path is not None:
+        kw["restart_path"] = restart_path
+    writer = None
+    if path is not None:
+        from kelp.writers import TrajectoryWriter
+        writer = TrajectoryWriter(str(path), init_state.n_particles)
+        writer.open()
+    try:
+        record = run_single_realization(case.mesh, case.ds, case.reader, init_state, mode,
+                                        numerics, writer=writer, **kw)
+    finally:
+        if writer is not None:
+            writer.close()
+    return {"record": record, "path": path}
+
+
+def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps: int,
+              numerics, **kw: Any):
+    """A statistics set for ``case``.
+
+    ``section`` is a ``statistics:`` section (parsed with ``tmp_path`` as the
+    config directory) or an already parsed ``StatisticsConfig``; the
+    ``AppConfig`` around it has the case's ``mode`` and the given
+    ``numerics``.  ``**kw`` goes to ``build_statistics_set``
+    (``particle_offset`` default 0).
+    """
+    from kelp.core.config import AppConfig, MeshConfig
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import StatisticsConfig, parse_statistics
+
+    parsed = (section if isinstance(section, StatisticsConfig)
+              else parse_statistics(section, Path(tmp_path)))
+    cfg = AppConfig(mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
+                    statistics=parsed)
+    kw.setdefault("particle_offset", 0)
+    return build_statistics_set(cfg, case.mesh, case.ds, n_particles=n_particles,
+                                planned_steps=planned_steps, **kw)
