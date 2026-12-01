@@ -15,7 +15,7 @@ beaching:
   - src/kelp/tracking.py:_apply_beaching_hook
   - src/kelp/core/mesh.py:build_boundary_info
   doc: docs/beaching.md
-  verified_at: c4f71cc
+  verified_at: 13114b0
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -43,7 +43,7 @@ coordinate_frame:
   - src/kelp/tracking.py:_validate_restart_frame
   - src/kelp/readers/healpix.py:_apply_rotation
   doc: docs/coordinate_frame.md
-  verified_at: c4f71cc
+  verified_at: 13114b0
 dev_config:
   code:
   - src/kelp/core/config.py:load_config
@@ -181,7 +181,7 @@ diffusion:
   - src/kelp/numerics/diffusion.py:DiffusionStepArgs
   - src/kelp/tracking.py:_resolve_composition
   doc: docs/diffusion.md
-  verified_at: c4f71cc
+  verified_at: 13114b0
 doc-sync:
   code:
   - docs/check_doc_sync.py
@@ -195,7 +195,7 @@ field_sampling:
   - src/kelp/tracking.py:_sample_record_fields
   - src/kelp/readers/fesom2.py:read_scalar_fields
   doc: docs/field_sampling.md
-  verified_at: c4f71cc
+  verified_at: 13114b0
 healpix:
   code:
   - src/kelp/readers/healpix.py:build_healpix_dual_mesh
@@ -270,27 +270,27 @@ nemo:
   - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
   - src/kelp/tracking.py:_refuse_nemo_cgrid_unsupported
   doc: docs/nemo.md
-  verified_at: c4f71cc
+  verified_at: 13114b0
 performance:
   code:
   - src/kelp/tracking.py:run_single_realization
   - src/kelp/core/io.py:LazyLerpField
   - src/kelp/writers.py:TrajectoryWriter
   doc: docs/performance.md
-  verified_at: c4f71cc
+  verified_at: 13114b0
 running:
   code:
   - src/kelp/tracking.py:run_tracking
   - src/kelp/core/config.py:TimeConfig
   - src/kelp/cli/main.py:main
   doc: docs/running.md
-  verified_at: c4f71cc
+  verified_at: 13114b0
 shared_fields:
   code:
   - src/kelp/core/shared_fields.py:SharedFieldCache
   - src/kelp/tracking.py:_shared_fields_tag
   doc: docs/configuration.md
-  verified_at: c4f71cc
+  verified_at: 13114b0
 statistics:
   code:
   - src/kelp/statistics/collection.py:StatisticsSet
