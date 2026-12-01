@@ -554,6 +554,9 @@ class StatisticsSet:
             if area and area.get("labels") is not None:
                 label_layer(inputs.labels[area["labels"]].n_layers, area.get("layer"),
                             f"statistics.items[{i}].area.layer")
+        # the item refusals that need the resolved clock (snapshots: whole-step ages)
+        for i, item in enumerate(self._items.values()):
+            item.check_plan(clock, f"statistics.items[{i}]")
         # 4. the cohort table (a resumed call: the restart's)
         if self.restart is not None:
             _cohort, table = self._restart_cohorts()
@@ -608,7 +611,9 @@ class StatisticsSet:
         for the call), for a resumed call (``start_step_i > 0`` or a
         restart given) the checks against the restart (see below), the leg's
         windows (calendar windows need a calendar axis), the sampling phase
-        of every item that samples every N > 1 steps, the cohort table (from
+        of every item that samples every N > 1 steps, the item checks that
+        need the resolved clock (``Statistic.check_plan``: the whole-step
+        ages of a ``snapshots`` item), the cohort table (from
         the state before the run; a resumed call: the restart's), the item
         shapes and byte counts, and the int64 headroom.  The result is kept
         in :attr:`plan`; no array of particle length is retained.  The checks
@@ -1271,13 +1276,14 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds) -> None:
                              "is 2-D; valid: the by keys without depth")
         if not three_d and it.type == "horizon_crossings":
             raise ValueError(f"{p}.type: horizon_crossings needs a 3-D run (mode.Fdrift3D: "
-                             "true); this run is 2-D; valid: counts, failures, crossings")
+                             "true); this run is 2-D; valid: counts, failures, crossings, "
+                             "snapshots")
         if it.type in ("crossings", "horizon_crossings") and periodic:
             raise ValueError(
                 f"{p}: a {it.type} item cannot run with numerics.{periodic[0]}: the periodic "
                 "fold moves a particle across the window without a path between the two "
                 "positions, so a crossing would be lost or invented; valid: no periodic "
-                "window, or counts and failures items only")
+                "window, or counts, failures and snapshots items only")
     calendar = [n for n, w in stats.windows.items() if w.every is not None]
     if calendar and time_axis_epoch(ds) is None:
         n = calendar[0]

@@ -679,6 +679,67 @@ def test_info_window_bins_wait_for_dt(tmp_path):
     assert item and "bins: known at run start" in item[0], item
 
 
+def test_info_checks_snapshot_ages(tmp_path):
+    """kelp info checks the ages of a snapshots item against numerics.dt when the
+    config sets it, never against a dt detected from the time axis (spec §6.5a A2)."""
+    from kelp.statistics.config import info_lines
+    suffix = "; ages: whole-step check known at run start"
+
+    def cfg_for(ages, *, dt, cohorts=None, by=("cell",), sub="a"):
+        item = {"name": "s", "type": "snapshots", "by": list(by), "ages_days": ages}
+        if "cell" in by:
+            item["grid"] = "g"
+        stats = dict(COUNTS, items=[item])
+        if cohorts is not None:
+            stats["labels"] = {"src": {"grid": "g", "boxes": {"all": [3, 7, 3, 7]}}}
+            stats["cohorts"] = cohorts
+        cfg = synth.case_2d_config(tmp_path / sub, statistics=stats, n_steps=10)
+        return dataclasses.replace(cfg, numerics=dataclasses.replace(cfg.numerics, dt=dt))
+
+    def item_line(lines):
+        found = [ln for ln in lines if ln.lstrip().startswith("item s ")]
+        assert len(found) == 1, lines
+        return found[0]
+
+    with pytest.raises(ValueError, match=r"statistics\.items\[0\]\.ages_days\[0\].*7\.2 steps"):
+        info_lines(cfg_for([0.3], dt=3600.0), None)
+    line = item_line(info_lines(cfg_for([0.3], dt=None, sub="b"), None))
+    assert "64 bins" in line and line.endswith(suffix), line          # 64 cells x 1 age
+    line = item_line(info_lines(cfg_for([0.125, 0.25], dt=3600.0, sub="c"), None))
+    assert "128 bins" in line and "ages:" not in line, line           # 64 cells x 2 ages
+    # a time axis with hourly stamps, numerics.dt unset: the detected dt is not used for a refusal
+    line = item_line(info_lines(cfg_for([0.3], dt=None, sub="d"), synth.case_2d().ds))
+    assert line.endswith(suffix), line
+    # bins known at run start (cohorts by release label): the ages are still checked
+    rl = {"by": ["release_label"], "release_label": {"labels": "src"}}
+    line = item_line(info_lines(cfg_for([0.3], dt=None, cohorts=rl, by=("cell", "cohort"),
+                                        sub="e"), None))
+    assert "bins: known at run start" in line and line.endswith(suffix), line
+    with pytest.raises(ValueError, match="7.2 steps"):
+        info_lines(cfg_for([0.3], dt=3600.0, cohorts=rl, by=("cell", "cohort"), sub="f"), None)
+
+
+def test_info_runs_on_the_example_config(tmp_path):
+    """The statistics lines of kelp info for examples/config_statistics.yaml,
+    with a seed file (so the release cohorts and every item's bins are known)
+    and a time axis with a calendar (its monthly windows)."""
+    from kelp.core.config import load_config
+    from kelp.statistics.config import info_lines
+    cfg = load_config(str(REPO / "examples" / "config_statistics.yaml"))
+    seeds = tmp_path / "seeds_3d.dat"
+    seeds.write_text("-20.0 55.0 10.0\n-5.0 60.0 300.0\n")
+    cfg = dataclasses.replace(cfg, data=dataclasses.replace(cfg.data, inicloud=str(seeds)))
+    lines = info_lines(cfg, synth.case_2d(calendar="proleptic_gregorian").ds)
+    names = [it.name for it in cfg.statistics.items]
+    for name in names:
+        found = [ln for ln in lines if ln.lstrip().startswith(f"item {name} ")]
+        assert len(found) == 1, (name, lines)
+        assert "known at run start" not in found[0], found[0]
+    (snap,) = [ln for ln in lines if ln.lstrip().startswith("item where_after ")]
+    assert "(snapshots, by [cell, cohort])" in snap and "ages:" not in snap, snap
+    assert "147456 bins" in snap, snap                    # 49152 pixels x 1 cohort x 3 ages
+
+
 # ---------------------------------------------------------------------------
 # The estimate, the compatibility record, the expected particle range
 # ---------------------------------------------------------------------------

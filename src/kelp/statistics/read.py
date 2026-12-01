@@ -18,7 +18,8 @@ the item attributes, and the derived variables
 - ``steps_in_window_cohort`` (dims ``window``, ``cohort``; when
   ``release_step`` is a cohort key): the same, counted from each cohort's
   release step on.  In a jobs-merged store a cohort's steps are those of
-  the jobs whose particles hold it;
+  the jobs whose particles hold it.  A ``snapshots`` item (particles at
+  given ages, not particle-steps) gets neither of the two;
 - ``age_interval_start`` / ``age_interval_end`` (coordinates, dims
   ``cohort``, ``age``; when ``release_step`` is a cohort key): the instants
   at which age bin ``k`` of a cohort starts and ends, ``release_time + k*w``
@@ -361,7 +362,9 @@ def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[i
                     coords=coord_vars, attrs=attrs)
     definition = attrs.get("window_definition")
     has_release_step = "release_step" in coords and tuple(coords["release_step"][1]) == ("cohort",)
-    if "window" in ds.dims and definition and "window" in coords:
+    # a snapshots item counts particles at an age, not particle-steps: no step denominator
+    step_counts = item_cfg.get("type") != "snapshots"
+    if step_counts and "window" in ds.dims and definition and "window" in coords:
         windows = _windows(coords, definition)
         covs = _coverages(gen["record"], item)
         ds["steps_in_window"] = (("window",), steps_in_window(covs, clock, windows))

@@ -1399,6 +1399,11 @@ def info_lines(config, ds) -> List[str]:
     ``release_label``, gets ``bins: known at run start``.  No label value is
     read, and nothing of the tracking loop is imported.
 
+    A ``snapshots`` item's ages are checked against ``numerics.dt``
+    (:func:`snapshot_steps`) when the configuration sets it; without it the
+    item line ends with "ages: whole-step check known at run start" (a
+    ``dt`` detected from the time axis is never used for this check).
+
     Raises
     ------
     ValueError
@@ -1406,7 +1411,8 @@ def info_lines(config, ds) -> List[str]:
         ``kelp run`` refuses it (``collection._config_refusals``): ``depth``
         in ``by``, a horizon item or ``release_depth`` in a 2-D run, a
         crossings or horizon item with a periodic window, a calendar window
-        on a time axis without calendar epoch.
+        on a time axis without calendar epoch; the ages of a ``snapshots``
+        item that are not whole, distinct steps of ``numerics.dt``.
     """
     from types import SimpleNamespace
 
@@ -1444,8 +1450,17 @@ def info_lines(config, ds) -> List[str]:
     from . import items as _items  # noqa: F401  (registers the item types)
     from .base import ITEM_TYPES
 
-    for it in stats.items:
+    for i, it in enumerate(stats.items):
         head = f"    item {it.name} ({it.type}, by [{', '.join(it.by)}]): "
+        tail = ""
+        if it.type == "snapshots":
+            # the ages need the run's dt: the configured one only, never a dt detected
+            # from the time axis (a refusal from a guessed dt would be worse than none)
+            if config.numerics.dt is not None:
+                snapshot_steps(it.options["ages_days"], float(config.numerics.dt),
+                               f"statistics.items[{i}]")
+            else:
+                tail = "; ages: whole-step check known at run start"
         unknown = None
         exact = True
         if "label" in it.by:
@@ -1460,7 +1475,7 @@ def info_lines(config, ds) -> List[str]:
         if unknown is None and "cohort" in it.by and cohorts is None:
             unknown = "bins: known at run start (needs the release cohorts)"
         if unknown is not None:
-            out.append(head + unknown)
+            out.append(head + unknown + tail)
             continue
         grids = {g: SimpleNamespace(n_cells=c) for g, (c, _e) in meta.cells.items()}
         labels = {name: SimpleNamespace(n_layers=meta.layers[name],
@@ -1498,7 +1513,7 @@ def info_lines(config, ds) -> List[str]:
         if "cell" in it.by and it.grid is not None and not meta.cells[it.grid][1]:
             mark = "about "
         exact_b = f" ({nbytes} B)" if nbytes >= 2 ** 10 else ""
-        out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}")
+        out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
     if n_steps is None:
         out.append("    peak memory: printed by the run (needs time.n_steps)")
     else:

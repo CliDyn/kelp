@@ -1,7 +1,8 @@
 """The statistics items of phase 1 that keep dense int64 accumulators.
 
-``counts`` (particle-steps, or particle-samples with ``every_steps > 1``) and
-``failures`` (observable status transitions) bin every contribution of a
+``counts`` (particle-steps, or particle-samples with ``every_steps > 1``),
+``failures`` (observable status transitions) and ``snapshots`` (particles
+at given ages, below) bin every contribution of a
 particle in one step by the item's ``by`` keys, in the listed order:
 
 ========== ================== ==================================================
@@ -23,6 +24,12 @@ dropped.  Each step builds one flat int64 bin index per contribution with
 NumPy and adds them serially (:func:`~kelp.statistics.base.scatter_add`), so
 the result does not depend on the thread count.
 
+``snapshots`` (where the particles are at given ages) bins by the same keys
+(not ``age``) plus its own dim ``snapshot_age``: each particle is counted
+once per age, at the end of the step its age reaches it, and the particles
+not in a ``count`` bin go to the row-sum arrays ``outside``, ``ended`` and
+``no_cohort`` (see :class:`Snapshots`).
+
 ``crossings`` (section lines) and ``horizon_crossings`` (a depth horizon)
 count events instead: each crossing of a step adds 1 to the bin of its own
 keys, taken at the crossing (see :class:`Crossings`).
@@ -38,12 +45,13 @@ from ..core.particles import FailureReason, ParticleStatus
 from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
                    StepView, register_item, scatter_add)
-from .clock import Windows
-from .config import ItemSpec
+from .clock import StatsClock, Windows
+from .config import ItemSpec, snapshot_steps
 from .grids import boxes_label, label_layer
 from .lines import find_crossings, find_horizon_crossings
 
-__all__ = ["Counts", "Failures", "TRANSITIONS", "REASON_CODES", "Crossings", "HorizonCrossings"]
+__all__ = ["Counts", "Failures", "TRANSITIONS", "REASON_CODES", "Snapshots", "END_STATES",
+           "Crossings", "HorizonCrossings"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
@@ -69,7 +77,8 @@ _COORD_DIM = {"cell_lon": "cell", "cell_lat": "cell", "pixel": "cell",
               "depth_lo": "depth", "depth_hi": "depth",
               "window": "window", "window_start": "window", "window_end": "window",
               "age_lo_days": "age", "age_hi_days": "age",
-              "transition": "transition", "reason": "reason"}
+              "transition": "transition", "reason": "reason",
+              "ages_days": "snapshot_age", "end_state": "end_state"}
 
 
 def _n_cohorts(table: Optional[Dict[str, np.ndarray]], name: str) -> int:
@@ -189,9 +198,27 @@ class _Binned(Statistic):
         ``extra`` gives the int64 index of each particle of ``sel`` on the
         item's own dims (e.g. ``transition``).
         """
-        n = int(sel.size)
-        if n == 0:
+        if int(sel.size) == 0:
             return
+        cidx, bad = self._index(view, sel, extra)
+        if self._labelled:
+            layer = np.arange(bad.shape[0], dtype=np.int64)[:, None]
+            oidx = np.where(bad, layer, -1)
+        else:
+            oidx = np.where(bad, 0, -1)
+        scatter_add(self._count, cidx.astype(np.int64, copy=False).reshape(-1))
+        scatter_add(self._outside, oidx.astype(np.int64, copy=False).reshape(-1))
+
+    def _index(self, view: StepView, sel: np.ndarray,
+               extra: Sequence[Tuple[str, np.ndarray]] = ()) -> Tuple[np.ndarray, np.ndarray]:
+        """``(cidx, bad)`` of the contributions of the particles ``sel``.
+
+        ``cidx`` is the int64 flat index into ``count`` of each contribution,
+        -1 where ``bad`` (a key of -1: outside every bin); both have the shape
+        ``(L, n)`` for a label item (one row per label layer), else ``(n,)``.
+        ``extra`` as for :meth:`_add`.
+        """
+        n = int(sel.size)
         sp, st, ctx = self.spec, self._stride, self._ctx
         flat = np.zeros(n, dtype=np.int64)
         bad = np.zeros(n, dtype=bool)
@@ -223,12 +250,8 @@ class _Binned(Statistic):
             layer = np.arange(lab.shape[0], dtype=np.int64)[:, None]
             bad_l = bad[None, :] | (lab < 0)
             cidx = np.where(bad_l, -1, flat[None, :] + layer * st["layer"] + lab * st["label"])
-            oidx = np.where(bad_l, layer, -1)
-        else:
-            cidx = np.where(bad, -1, flat)
-            oidx = np.where(bad, 0, -1)
-        scatter_add(self._count, cidx.astype(np.int64, copy=False).reshape(-1))
-        scatter_add(self._outside, oidx.astype(np.int64, copy=False).reshape(-1))
+            return cidx, bad_l
+        return np.where(bad, -1, flat), bad
 
     def commit(self) -> Dict[str, DenseArray]:
         """Copies of ``count`` and ``outside`` (this leg)."""
@@ -409,6 +432,174 @@ class Failures(_Binned):
         """``measure = "transitions"``."""
         self._require()
         return {"measure": "transitions"}
+
+
+#: The coordinate of the ``end_state`` dim of a ``snapshots`` item, in this order.
+END_STATES: Tuple[str, ...] = ("beached", "outside")
+
+
+@register_item("snapshots")
+class Snapshots(_Binned):
+    """Where the particles are at given ages (``ages_days``).
+
+    Age ``k`` lies ``n_k = ages_days[k] * 86400 / dt`` whole steps after the
+    release (:func:`~kelp.statistics.config.snapshot_steps`).  At the end of
+    global step ``g`` every particle with ``g - r + 1 = n_k``, ``r =
+    max(release_step, 0)``, is counted once for age ``k``, by its post-hook
+    status:
+
+    - with ``cohort`` in ``by``, a particle without a cohort (-1) adds 1 to
+      ``no_cohort[k]``, whatever its status;
+    - else ALIVE (and BEACHED with ``status: alive_and_beached``) adds 1 to
+      ``count`` at the post-hook position by the ``by`` keys (label items:
+      once per layer; ``window``: the window of the step end), or to
+      ``outside[k(, cohort)(, layer)]`` when a key is -1;
+    - else BEACHED adds 1 to ``ended[k(, cohort), 0]`` and OUTSIDE to
+      ``ended[k(, cohort), 1]`` (:data:`END_STATES`).
+
+    Each particle meets each age at most once in a run, so the item keeps no
+    per-particle state and legs, shards and jobs add exactly.  Row sum: for
+    every age and cohort (per layer for a label item), ``count`` summed over
+    its other dims plus ``outside`` plus ``ended`` summed over ``end_state``
+    is the number of particles of the cohort that reached the age within the
+    run; with ``no_cohort`` over all cohorts, every particle that reached it.
+    """
+
+    def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
+        super().__init__(spec, inputs)
+        opts = spec.options
+        self._status = str(opts.get("status", "alive"))
+        self._ages = tuple(float(a) for a in opts["ages_days"])
+        self._by_cohort = "cohort" in spec.by
+        self._steps: Optional[np.ndarray] = None
+        self._ended: Optional[np.ndarray] = None
+        self._no_cohort: Optional[np.ndarray] = None
+        self._ostride: Dict[str, int] = {}
+        self._estride: Dict[str, int] = {}
+
+    def check_plan(self, clock: StatsClock, path: str) -> None:
+        """Refuse ages that are not whole, distinct steps of ``clock.dt``."""
+        snapshot_steps(self._ages, clock.dt, path)
+
+    def _extra_dims(self, track_reason: bool) -> List[Tuple[str, int]]:
+        return [("snapshot_age", len(self._ages))]
+
+    def shapes(self, *, windows: Mapping[str, Windows],
+               cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
+               track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
+        """``count``: the ``by`` dims (``label`` as ``layer, label``) and
+        ``snapshot_age`` last; ``outside``: ``(snapshot_age[, cohort][,
+        layer])``; ``ended``: ``(snapshot_age[, cohort], end_state)``;
+        ``no_cohort``: ``(snapshot_age,)``, with ``cohort`` in ``by`` only."""
+        out = super().shapes(windows=windows, cohort_table=cohort_table, three_d=three_d,
+                             track_reason=track_reason)
+        k = len(self._ages)
+        lead_d: Tuple[str, ...] = ("snapshot_age",)
+        lead_s: Tuple[int, ...] = (k,)
+        if self._by_cohort:
+            lead_d += ("cohort",)
+            lead_s += (_n_cohorts(cohort_table, self.name),)
+        odims, oshape = lead_d, lead_s
+        if self._labelled:
+            odims, oshape = odims + ("layer",), oshape + (self._n_layers,)
+        out["outside"] = (odims, oshape)
+        out["ended"] = (lead_d + ("end_state",), lead_s + (len(END_STATES),))
+        if self._by_cohort:
+            out["no_cohort"] = (("snapshot_age",), (k,))
+        return out
+
+    def accumulators(self) -> List[Accumulator]:
+        """``count`` and ``outside`` with one contribution per label layer
+        (multiplicity ``L``), ``ended`` and ``no_cohort`` with one; term 1."""
+        out = [Accumulator("count", self._n_layers, 1),
+               Accumulator("outside", self._n_layers, 1),
+               Accumulator("ended", 1, 1)]
+        if self._by_cohort:
+            out.append(Accumulator("no_cohort", 1, 1))
+        return out
+
+    def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
+        """Allocate the leg's arrays and resolve the steps ``n_k`` from
+        ``ctx.clock.dt`` (the item keeps no per-particle state)."""
+        super().start(ctx, state_in)
+        self._steps = np.asarray(snapshot_steps(self._ages, ctx.clock.dt,
+                                                f"statistics item {self.name!r}"),
+                                 dtype=np.int64)
+        sh = self.shapes(windows=ctx.windows, cohort_table=ctx.cohort_table,
+                         three_d=ctx.three_d, track_reason=ctx.track_reason)
+        self._ostride = dict(zip(sh["outside"][0], _strides(sh["outside"][1])))
+        self._ended = np.zeros(sh["ended"][1], dtype=np.int64)
+        self._estride = dict(zip(sh["ended"][0], _strides(sh["ended"][1])))
+        self._no_cohort = (np.zeros(sh["no_cohort"][1], dtype=np.int64)
+                           if "no_cohort" in sh else None)
+
+    def update(self, view: StepView) -> None:
+        ctx = self._ctx
+        steps = self._steps
+        n = (view.g + 1) - ctx.release_step                       # int64 (P,): age in steps
+        k = np.searchsorted(steps, n)                             # the steps n_k increase
+        np.minimum(k, steps.size - 1, out=k)
+        sel = np.flatnonzero(steps[k] == n)
+        if sel.size == 0:
+            return
+        k = k[sel].astype(np.int64)
+        coh = None
+        if self._by_cohort:
+            coh = ctx.cohort[sel].astype(np.int64)
+            none = coh < 0
+            if none.any():
+                scatter_add(self._no_cohort, k[none])
+                keep = ~none
+                sel, k, coh = sel[keep], k[keep], coh[keep]
+                if sel.size == 0:
+                    return
+        s1 = view.status1[sel]
+        counted = s1 == _ALIVE
+        if self._status == "alive_and_beached":
+            counted |= s1 == _BEACHED
+        if counted.any():
+            ks = k[counted]
+            cidx, bad = self._index(view, sel[counted], [("snapshot_age", ks)])
+            os_ = self._ostride
+            obase = ks * os_["snapshot_age"]
+            if coh is not None:
+                obase = obase + coh[counted] * os_["cohort"]
+            if self._labelled:
+                layer = np.arange(bad.shape[0], dtype=np.int64)[:, None]
+                oidx = np.where(bad, obase[None, :] + layer * os_["layer"], -1)
+            else:
+                oidx = np.where(bad, obase, -1)
+            scatter_add(self._count, cidx.astype(np.int64, copy=False).reshape(-1))
+            scatter_add(self._outside, oidx.astype(np.int64, copy=False).reshape(-1))
+        end = np.full(sel.size, -1, dtype=np.int64)
+        end[~counted & (s1 == _BEACHED)] = 0
+        end[~counted & (s1 == _OUTSIDE)] = 1
+        hit = end >= 0
+        if hit.any():
+            es = self._estride
+            eidx = k[hit] * es["snapshot_age"] + end[hit] * es["end_state"]
+            if coh is not None:
+                eidx = eidx + coh[hit] * es["cohort"]
+            scatter_add(self._ended, eidx)
+
+    def commit(self) -> Dict[str, DenseArray]:
+        """Copies of ``count``, ``outside``, ``ended`` and ``no_cohort`` (this leg)."""
+        out = super().commit()
+        out["ended"] = DenseArray(self._ended.copy(), self._dims["ended"])
+        if self._no_cohort is not None:
+            out["no_cohort"] = DenseArray(self._no_cohort.copy(), self._dims["no_cohort"])
+        return out
+
+    def _extra_coords(self) -> Dict[str, np.ndarray]:
+        return {"ages_days": np.array(self._ages, dtype=np.float64),
+                "end_state": np.array(END_STATES, dtype=str)}
+
+    def attrs(self) -> Dict[str, object]:
+        """``measure = "particles at age"``, ``status`` and ``snapshot_steps``
+        (the resolved ``n_k``)."""
+        self._require()
+        return {"measure": "particles at age", "status": self._status,
+                "snapshot_steps": [int(s) for s in self._steps]}
 
 
 # ===========================================================================

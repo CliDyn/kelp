@@ -327,8 +327,9 @@ class StepView:
 class Statistic(abc.ABC):
     """One statistics item.
 
-    Life cycle per call: ``shapes`` and ``accumulators`` (preflight, before
-    any allocation), ``start`` (allocation; ``state_in`` from a restart),
+    Life cycle per call: ``check_plan``, ``shapes`` and ``accumulators``
+    (preflight, before any allocation), ``start`` (allocation; ``state_in``
+    from a restart),
     ``update`` once per executed step, then ``commit`` / ``state_out`` /
     ``take_rows`` whenever the set writes.
 
@@ -371,6 +372,28 @@ class Statistic(abc.ABC):
     @abc.abstractmethod
     def accumulators(self) -> List[Accumulator]:
         """The integer accumulators, from the item's spec and inputs alone."""
+
+    def check_plan(self, clock: StatsClock, path: str) -> None:
+        """Refuse what needs the resolved clock of the call (default: nothing).
+
+        Called by the set's plan (preflight, or a ``begin`` without one) for
+        every item, after the sampling phases and before the cohort table,
+        so before anything is written.
+
+        Parameters
+        ----------
+        clock : StatsClock
+            The record clock of the call (its ``dt`` and direction resolved).
+        path : str
+            The item's dotted config path for the messages
+            (``statistics.items[i]``).
+
+        Raises
+        ------
+        ValueError
+            The item cannot run on this clock (the message starts with ``path``).
+        """
+        return None
 
     def state_bytes(self, n_particles: int) -> int:
         """Bytes of per-particle state the item keeps for ``n_particles``."""

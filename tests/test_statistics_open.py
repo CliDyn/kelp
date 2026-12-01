@@ -249,6 +249,32 @@ def test_steps_in_window_cohort(daily, tmp_path):
     assert "steps_in_window_cohort" not in by_label
 
 
+def test_snapshots_carry_no_step_denominators(tmp_path):
+    """A snapshots item counts particles at an age, not particle-steps: the
+    reader attaches no steps_in_window (spec §6.5a A2)."""
+    from kelp.core.config import NumericsConfig
+    from kelp.core.particles import make_state
+    case = synth.case_2d(n_time=10)
+    numerics = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    section = {"grids": GRID, "windows": {"w": {"every_days": 0.25}},
+               "cohorts": {"by": ["release_time"]},
+               "items": [{"name": "s", "type": "snapshots", "by": ["cell", "window", "cohort"],
+                          "grid": "g", "window": "w", "ages_days": [0.125, 0.25]}]}
+    init = make_state(np.array([4.1, 5.2]), np.array([4.1, 5.6]))
+    store = tmp_path / "s.zarr"
+    stats = synth.stats_for(section, case, tmp_path, n_particles=2, planned_steps=8,
+                            numerics=numerics, output_path=str(store))
+    synth.run(case, init, numerics, n_steps=8, stats=stats)
+    res = _open(store)
+    ds = res.items["s"]
+    assert sorted(ds.data_vars) == ["count", "ended", "no_cohort", "outside"]
+    assert ds.attrs["measure"] == "particles at age"
+    assert ds["ages_days"].dims == ("snapshot_age",)
+    assert ds["count"].dims == ("cell", "window", "cohort", "snapshot_age")
+    assert "release_step" in ds.coords and "window_start" in ds.coords
+    assert int(ds["count"].values.sum()) == 4                 # two particles at two ages
+
+
 # ---------------------------------------------------------------------------
 # Rows and tables
 # ---------------------------------------------------------------------------
