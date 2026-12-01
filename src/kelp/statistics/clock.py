@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .config import AgeBinsSpec, CohortSpec, WindowSpec
+from .config import AgeBinsSpec, CohortSpec, WindowSpec, whole_ratio
 
 #: A float64 scalar for scalar inputs, an array for array inputs.
 FloatOrArray = Union[float, np.ndarray]
@@ -384,14 +384,15 @@ def resolve_windows(spec: WindowSpec, clock: StatsClock, g_first: int, g_last: i
 @dataclass(frozen=True, eq=False)
 class AgeBins:
     """Age bins of ``every_days`` up to ``max_days``: bin ``k`` holds the ages
-    in ``[k, k + 1) * every_days`` days, ``k < n = max_days / every_days``."""
+    in ``[k, k + 1) * every_days`` days, ``k < n = max_days / every_days``
+    (a whole number to 1e-9 relative, ``config.whole_ratio``: 0.3 / 0.1 is 3)."""
     every_days: float
     max_days: float
     name: Optional[str] = None
 
     def __post_init__(self) -> None:
-        n = self.max_days / self.every_days
-        if not (self.every_days > 0 and n >= 1 and float(n).is_integer()):
+        n = whole_ratio(self.max_days, self.every_days) if self.every_days > 0 else None
+        if n is None or n < 1:
             raise ValueError(f"age bins {self.name!r}: max_days ({self.max_days}) must be a "
                              f"whole multiple of every_days ({self.every_days})")
 
@@ -402,8 +403,8 @@ class AgeBins:
 
     @property
     def n(self) -> int:
-        """The number of bins, ``max_days / every_days``."""
-        return int(round(self.max_days / self.every_days))
+        """The number of bins, the whole number ``max_days / every_days`` is."""
+        return int(whole_ratio(self.max_days, self.every_days))
 
     @property
     def edges_days(self) -> np.ndarray:

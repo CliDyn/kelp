@@ -680,6 +680,26 @@ def test_resume_after_a_kill_starts_at_the_next_step(point, tmp_path, monkeypatc
         "covered_steps"] == [0, meta["step"]]
 
 
+def test_a_resumed_leg_keeps_the_restart_it_resumes_from(tmp_path, monkeypatch):
+    """Only a fresh call removes an old standalone restart: a resumed leg
+    killed in its first checkpoint leaves the restart it resumed from in
+    place, still naming a complete generation of the first leg's store."""
+    from kelp.writers import load_restart
+    case = synth.case_2d(n_time=16)
+    cfg = _config(case, _numerics(), tmp_path, n_steps=12)
+    restart = tmp_path / "r.nc"
+    _leg(case, cfg, _init(), store=tmp_path / "l1.zarr", restart=restart, n_steps=4)
+    named = _named(restart)
+    _kill_at(monkeypatch, "snapshot", 1)
+    with pytest.raises(_Killed):
+        _resume(case, cfg, restart, store=tmp_path / "l2.zarr", n_steps=8)
+    monkeypatch.undo()
+    assert restart.exists() and _named(restart) == named
+    meta = load_restart(str(restart))["statistics"]["meta"]
+    assert meta["store_uuid"] == _root(tmp_path / "l1.zarr")["store_uuid"]
+    assert meta["generation"] in _gens(tmp_path / "l1.zarr")
+
+
 def test_kill_in_the_first_chunk_after_its_first_checkpoint(tmp_path, monkeypatch):
     from kelp.writers import load_restart
     case = synth.case_2d(n_time=16)

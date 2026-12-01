@@ -1959,7 +1959,9 @@ def run_single_realization(
         the file the next leg resumes from, ``load_restart(path)`` with its
         ``"statistics"`` state).  Required with ``stats`` and
         ``checkpoint_freq > 0``, refused without ``stats`` (``ValueError``
-        before anything is read or written).
+        before anything is read or written).  A fresh call (``stats``
+        without a restart) removes a file an earlier run left there just
+        before its statistics store is replaced (``stats.begin``).
     start_wet_streak : np.ndarray or None
         Initial beaching consecutive-wet-step counter (int32 ``(P,)``).
         Used by ``load_restart`` to resume the resuspension state bit-for-bit.
@@ -2402,7 +2404,7 @@ def run_single_realization(
                     on_axis=on_axis, epoch=(time_axis_epoch(ds) if on_axis else None),
                     dt=dt, direction=direction, start_step_i=start_step_i,
                     n_steps=n_steps, particle_offset=particle_offset,
-                    realization_id=realization_id)
+                    realization_id=realization_id, restart_path=restart_path)
     if writer is not None:
         epoch = time_axis_epoch(ds) if on_axis else None
         cycle_period = None

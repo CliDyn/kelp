@@ -23,6 +23,7 @@ import dataclasses
 import hashlib
 import json
 import math
+import os
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -713,7 +714,8 @@ class StatisticsSet:
 
     def begin(self, *, mesh, state, mode, numerics, t_g0: float, on_axis: bool,
               epoch: Optional[Tuple[str, str]], dt: float, direction: int, start_step_i: int,
-              n_steps: int, particle_offset: int, realization_id: int) -> None:
+              n_steps: int, particle_offset: int, realization_id: int,
+              restart_path: Optional[str] = None) -> None:
         """Build the working context of the call from the plan and start the items.
 
         Called by ``run_single_realization`` once its record clock origin is
@@ -727,6 +729,12 @@ class StatisticsSet:
         item's ``start`` and creates the store at :attr:`store_path` (an
         existing tree there is replaced; no store without a path), with one
         row stream per item that logs rows.  It makes no refusal of its own.
+
+        ``restart_path`` is the call's standalone statistics restart file.  A
+        fresh call (no restart) that creates a store removes a file left
+        there by an earlier run just before the store is replaced: that
+        restart names a generation of the store being deleted, and a kill
+        before this call's first checkpoint would leave it loadable.
 
         A resumed call runs on the restart's clock (the plan's), takes the
         per-particle cohorts and the cohort table from the restart and hands
@@ -806,6 +814,8 @@ class StatisticsSet:
         self._streams = {}
         self.store = None
         if self.store_path is not None:
+            if not resumed and restart_path is not None and os.path.lexists(restart_path):
+                os.remove(restart_path)
             self.store = StatisticsStore.create(self.store_path, self._root_attrs())
             for name, item in self._items.items():
                 cols = item.stream_columns()
@@ -1245,6 +1255,12 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds) -> None:
     three_d = bool(getattr(mode, "Fdrift3D", False))
     periodic = [k for k in ("periodic_lon", "periodic_lat")
                 if getattr(numerics, k, None) is not None]
+    if not three_d and stats.cohorts is not None and "release_depth" in stats.cohorts.by:
+        # the seed loader's 0.0 of a two-column seed file is no release depth
+        raise ValueError(
+            "statistics.cohorts.by: release_depth needs a 3-D run (mode.Fdrift3D: true); this "
+            "run is 2-D, where a particle has no release depth; valid: the cohort keys "
+            "without release_depth (release_time, release_label)")
     for i, it in enumerate(stats.items):
         p = f"statistics.items[{i}]"
         if not three_d and "depth" in it.by:
@@ -1308,9 +1324,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     Raises
     ------
     ValueError
-        ``depth`` in ``by``, a horizon item or a line depth range in a 2-D
-        run; a crossings or horizon item with a periodic window; a calendar
-        window on a dataset without calendar epoch; an unknown item type.
+        ``depth`` in ``by``, a horizon item, a line depth range or the cohort
+        key ``release_depth`` in a 2-D run; a crossings or horizon item with
+        a periodic window; a calendar window on a dataset without calendar
+        epoch; an unknown item type.
     """
     stats: StatisticsConfig = config.statistics
     if stats is None:

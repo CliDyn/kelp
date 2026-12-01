@@ -136,8 +136,9 @@ per release step, or per bin of `bins_days` days from an `origin`), `release_dep
 cohort of each particle is computed once, when it is released, and never changes.
 The store holds the cohort table: one row per cohort with its key columns
 (`release_step` or `release_bin`, `release_depth`, `release_label`) and, for
-release steps, the derived `release_time`. A release depth that is missing (a 2-D
-run) is cohort value −1.
+release steps, the derived `release_time`. A release depth outside the `edges_m`
+is cohort value −1. A 2-D run tracks no depth, so `release_depth` in `cohorts.by`
+is refused there when the run starts (also when the seed file has a depth column).
 
 ### Sampling: `every_steps` and `min_follow_up_days`
 
@@ -263,7 +264,8 @@ The order of the lines is part of the configuration: it gives each line its
 index.
 
 **Pieces.** At start every edge of a line is cut into equal pieces of at most
-`max_piece_km` (5 km by default), keeping the original vertices; an edge of zero
+`max_piece_km` (5 km by default; the piece count takes the longitude scale at the
+edge's latitude nearest the equator), keeping the original vertices; an edge of zero
 length (a repeated vertex) is dropped, and a line with no edge of non-zero length
 is refused. A line whose last vertex equals its first is a closed ring. Every
 piece takes the segment id of the vertex that starts its edge (`segment_ids`, one
@@ -413,7 +415,10 @@ A run that ends normally always writes a final generation, also without
 checkpoints and also when no step ran (an empty generation). A run that stops
 with an exception writes none: its store holds the last checkpoint generation, or
 no complete generation at all. A new run replaces a store that exists at its
-destination.
+destination; a fresh run with checkpoints (not a resume) first removes the
+standalone restart an earlier run left beside it (§7.3), so no restart names a
+generation of the deleted store, even when the new run is killed before its first
+checkpoint.
 
 ### 7.3 Checkpoints, restarts and resuming
 
@@ -598,7 +603,11 @@ dense array (its bins × 8 bytes), the per-step scratch, the pre-step state the 
 already holds, the event buffers (up to 1,000,000 rows per item that logs rows,
 about 62 MiB for a crossings item with `log: true`), the per-particle state (the
 crossing summaries, the release steps and cohorts) and one checkpoint copy of the
-state and the snapshot. The inputs are estimated from the files' metadata before
+state and the snapshot. The crossing events of one step are not in the estimate:
+while they are found and binned they need about 90 bytes each (measured; up to
+about 140 with window and age keys, `per_particle` or `log`), which is small
+unless very many particles cross many lines in one step (100,000 events: about
+9 to 14 MB). The inputs are estimated from the files' metadata before
 anything is decoded, then everything in the preflight. The printed peak is the
 shared inputs, once, plus the largest working set of one realization, plus the
 light plans of all realizations. A run above `statistics.max_memory_gb` is refused

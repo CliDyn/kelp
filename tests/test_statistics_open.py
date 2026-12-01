@@ -235,15 +235,18 @@ def test_steps_in_window_cohort(daily, tmp_path):
     # cohort 0 is held by job 0 alone (steps 0 ... 29); cohort 24 by both jobs
     # (job 0 from its second pulse, job 1 from its start: steps 24 ... 53)
     assert dj["steps_in_window_cohort"].values.tolist() == [[23, 0], [7, 23], [0, 7]]
-    section = {"windows": {"d": {"every": "1D"}}, "cohorts": {"by": ["release_depth"]},
+    # cohorts without release_step (release labels; a 2-D run has no release depth)
+    section = {"windows": {"d": {"every": "1D"}}, "grids": GRID,
+               "labels": {"lab": {"grid": "g", "boxes": {"all": [3.0, 7.0, 3.0, 7.0]}}},
+               "cohorts": {"by": ["release_label"], "release_label": {"labels": "lab"}},
                "items": [{"name": "n", "type": "counts", "by": ["window", "cohort"],
                           "window": "d"}]}
     cfg = synth.case_2d_config(tmp_path, n_particles=2, n_steps=4, statistics=section)
-    depth = _open(_run(cfg)).items["n"]
-    assert "cohort" in depth.dims and "release_depth" in depth.coords
-    assert "release_step" not in depth.coords
-    assert depth["steps_in_window"].values.tolist() == [4]
-    assert "steps_in_window_cohort" not in depth
+    by_label = _open(_run(cfg)).items["n"]
+    assert "cohort" in by_label.dims and "release_label" in by_label.coords
+    assert "release_step" not in by_label.coords
+    assert by_label["steps_in_window"].values.tolist() == [4]
+    assert "steps_in_window_cohort" not in by_label
 
 
 # ---------------------------------------------------------------------------

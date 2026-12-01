@@ -383,6 +383,9 @@ def _begin_kw(case, state, numerics, plan, *, t_g0=None):
 
 def test_begin_reuses_preflight(tmp_path, monkeypatch):
     case = synth.case_2d(n_time=10)
+    # release depths are 3-D only (a 2-D run is refused): the mode says 3-D,
+    # which preflight and begin read; no step is made on the flat mesh
+    case = dataclasses.replace(case, mode=dataclasses.replace(case.mode, Fdrift3D=True))
     numerics = _euler()
     init = _state([4.0, 5.0, 6.0], [5.0, 5.0, 5.0], [0.0, 10.0, 0.0])
     section = {"windows": {"quarter": {"every_days": 0.25}},

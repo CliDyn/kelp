@@ -409,24 +409,28 @@ def test_expected_sources_disagree_refused(shards2d, tmp_path):
 
 
 def test_shard_without_a_cohort_aligns_by_value(tmp_path):
-    section = {"grids": GRID, "cohorts": {"by": ["release_depth"]},
+    # release labels (a 2-D run has no release depth): the first three seeds
+    # lie in the west box, the last three in the east box
+    section = {"grids": GRID,
+               "labels": {"lab": {"grid": "g", "boxes": {"west": [3.0, 4.6, 3.0, 7.0],
+                                                         "east": [4.6, 7.0, 3.0, 7.0]}}},
+               "cohorts": {"by": ["release_label"], "release_label": {"labels": "lab"}},
                "items": [{"name": "n", "type": "counts", "by": ["cell", "cohort"],
                           "grid": "g"}]}
     seeds = tmp_path / "dseeds.dat"
-    seeds.write_text("".join(f"{3.6 + 0.4 * i:.3f} {4.2 + 0.3 * i:.3f} "
-                             f"{15.0 if i < 3 else 200.0}\n" for i in range(6)))
+    seeds.write_text("".join(f"{3.6 + 0.4 * i:.3f} {4.2 + 0.3 * i:.3f}\n" for i in range(6)))
     cfg = synth.case_2d_config(tmp_path, n_steps=4, statistics=section, inicloud=str(seeds))
     whole = _run(_variant(cfg, tmp_path / "whole.nc"))
     files = _split(seeds, 2, tmp_path / "sh")
     stores = [_run(_variant(cfg, tmp_path / f"s{i}.nc", inicloud=f))
               for i, f in enumerate(files)]
-    for st, depth in zip(stores, (15.0, 200.0)):         # one cohort per shard, index 0
-        assert _gen(st)["tables"]["_set"]["release_depth"][0].tolist() == [depth]
+    for st, label in zip(stores, (0, 1)):               # one cohort per shard, index 0
+        assert _gen(st)["tables"]["_set"]["release_label"][0].tolist() == [label]
     merged = _merge(stores, tmp_path / "m.zarr", "shards")
     gm = _gen(merged)
     assert gm["tables"]["_set"]["cohort"][0].tolist() == [0, 0, 0, 1, 1, 1]
-    assert gm["tables"]["_set"]["release_depth"][0].tolist() == [15.0, 200.0]
-    assert gm["coords"]["n"]["release_depth"][0].tolist() == [15.0, 200.0]
+    assert gm["tables"]["_set"]["release_label"][0].tolist() == [0, 1]
+    assert gm["coords"]["n"]["release_label"][0].tolist() == [0, 1]
     assert gm["dense"]["n"]["count"][0].sum(axis=0).tolist() == [12, 12]
     assert_stores_equal(merged, whole)
 

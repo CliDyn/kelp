@@ -449,3 +449,80 @@ def test_config_module_is_import_light():
                          text=True, check=True).stdout.splitlines()
     assert out[0].startswith(src), out
     assert out[1] == "", out
+
+
+def test_check_destinations_resolves_links_and_refuses_every_nesting(tmp_path):
+    """Destinations are compared as the file system resolves them: a symbolic
+    link in a parent does not hide that two destinations are one path, and a
+    destination below another one (a store below a NetCDF trajectory file,
+    not only below a .zarr directory) is refused; the message names both."""
+    raw = _minimal()
+    del raw["output_path"]
+    (tmp_path / "actual").mkdir()
+    os.symlink(tmp_path / "actual", tmp_path / "alias")
+
+    def refused(stats, paths, checkpointing, *words):
+        with pytest.raises(ValueError) as exc:
+            check_destinations(stats, paths, checkpointing=checkpointing)
+        msg = str(exc.value)
+        assert msg.startswith("statistics.output_path") and "valid:" in msg, msg
+        for word in words:
+            assert word in msg, msg
+        return msg
+
+    # the trajectory store through the link is the statistics store
+    store = str(tmp_path / "actual" / "out.zarr")
+    traj = str(tmp_path / "alias" / "out.zarr")
+    st = parse_statistics(dict(raw, output_path=store), tmp_path)
+    refused(st, [traj], False, store, traj, "same path", "trajectory file", "statistics store")
+    # ... and a NetCDF trajectory file through the link is the restart file
+    st = parse_statistics(dict(raw, output_path=str(tmp_path / "actual" / "s.zarr")), tmp_path)
+    refused(st, [str(tmp_path / "alias" / "s_restart.nc")], True, "same path",
+            "statistics restart file")
+    # a store below the NetCDF trajectory file
+    nc = str(tmp_path / "out.nc")
+    below = str(tmp_path / "out.nc" / "stats.zarr")
+    st = parse_statistics(dict(raw, output_path=below), tmp_path)
+    refused(st, [nc], True, nc, below, "inside")
+    # ... also when the trajectory file is named through the link
+    st = parse_statistics(dict(raw, output_path=str(tmp_path / "actual" / "o.nc" / "s.zarr")),
+                          tmp_path)
+    refused(st, [str(tmp_path / "alias" / "o.nc")], False, "inside")
+    # distinct destinations behind the link pass
+    st = parse_statistics(dict(raw, output_path=str(tmp_path / "actual" / "s.zarr")), tmp_path)
+    (ok,) = check_destinations(st, [str(tmp_path / "alias" / "t.nc")], checkpointing=True)
+    assert ok.trajectory == str(tmp_path / "alias" / "t.nc")
+
+
+@pytest.mark.parametrize("every, max_days, n", [
+    (0.1, 0.3, 3), (0.1, 0.7, 7), (0.2, 1.4, 7), (1.0 / 3.0, 1.0, 3), (0.25, 1.0, 4),
+    (1.0, 10.0, 10)])
+def test_decimal_age_bin_widths_accepted(tmp_path, every, max_days, n):
+    """``max_days / every_days`` within 1e-9 (relative) of a whole number is
+    that number of bins, in the parser and in ``AgeBins`` alike; the edges
+    stay multiples of ``every_days``."""
+    import numpy as np
+
+    from kelp.statistics.clock import AgeBins
+
+    raw = _minimal()
+    raw["age_bins"] = {"a": {"every_days": every, "max_days": max_days}}
+    st = parse_statistics(raw, tmp_path)
+    assert (st.age_bins["a"].every_days, st.age_bins["a"].max_days) == (every, max_days)
+    bins = AgeBins.from_spec(st.age_bins["a"])
+    assert bins.n == n
+    assert np.array_equal(bins.edges_days, every * np.arange(n + 1, dtype=np.float64))
+    assert bins.index(np.array([0.0, (n - 0.5) * every * 86400.0, n * every * 86400.0 * 1.001]
+                               )).tolist() == [0, n - 1, -1]
+
+
+@pytest.mark.parametrize("every, max_days", [(0.3, 1.0), (10, 25), (1.0, 3.000001),
+                                             (2.0, 1.0)])
+def test_age_bins_off_a_whole_ratio_refused(tmp_path, every, max_days):
+    from kelp.statistics.clock import AgeBins
+
+    raw = _minimal()
+    raw["age_bins"] = {"a": {"every_days": every, "max_days": max_days}}
+    _refused(raw, tmp_path, "statistics.age_bins.a.max_days", "whole multiple")
+    with pytest.raises(ValueError, match="whole multiple"):
+        AgeBins(float(every), float(max_days))

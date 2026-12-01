@@ -234,6 +234,46 @@ def test_densify():
     assert ls.lon_a[0] == 179.0 and ls.lon_b[-1] == -179.0
 
 
+def _piece_km(ls):
+    """The length of every piece by the builder's own formula, at the piece's
+    own mid-latitude."""
+    dl = wrap180(ls.lon_b - ls.lon_a)
+    dy = ls.lat_b - ls.lat_a
+    mid = 0.5 * (ls.lat_a + ls.lat_b)
+    return L.KM_PER_DEG * np.sqrt((dl * np.cos(np.radians(mid))) ** 2 + dy ** 2)
+
+
+@pytest.mark.parametrize("coords", [
+    [(0.0, 30.0), (90.0, 60.0)],          # poleward: the south end is longer than the middle
+    [(90.0, -60.0), (0.0, -30.0)],        # the same in the south, towards the equator
+    [(170.0, 10.0), (-100.0, 70.0)],      # across the antimeridian
+    [(0.0, -50.0), (120.0, 40.0)],        # across the equator: the longitude scale is 1
+], ids=["north", "south", "antimeridian", "equator"])
+def test_densified_pieces_never_exceed_max_piece_km(coords):
+    """The piece count of an edge uses the largest cosine along it (1 when the
+    edge crosses the equator, else the cosine of its latitude nearest the
+    equator), so no piece is longer than ``max_piece_km``; the input-size
+    estimate counts the same pieces."""
+    from kelp.statistics.config import _line_counts
+
+    ls = L.build_line_set([_line("s", coords)], max_piece_km=500.0)
+    assert _piece_km(ls).max() <= 500.0 * (1.0 + 1e-12)
+    spec = {"inline": ({"name": "s", "coords": tuple(tuple(c) for c in coords),
+                        "depth_range": None, "segment_ids": None},)}
+    assert _line_counts(spec, 500.0) == (1, 1, ls.n_pieces)
+
+
+def test_densify_count_of_a_slanted_edge():
+    """(0, 30) -> (90, 60) at 500 km: 19 pieces with the cosine of 30 degrees
+    (the mid-latitude cosine gave 16, the longest of them 575 km)."""
+    ls = L.build_line_set([_line("s", [(0.0, 30.0), (90.0, 60.0)])], max_piece_km=500.0)
+    n = math.ceil(L.KM_PER_DEG * math.hypot(90.0 * math.cos(math.radians(30.0)), 30.0) / 500.0)
+    assert ls.n_pieces == n == 19
+    # the subdivision stays on the edge: equal steps in (lon, lat)
+    np.testing.assert_allclose(np.diff(ls.lon_a), 90.0 / n, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(np.diff(ls.lat_a), 30.0 / n, rtol=0, atol=1e-12)
+
+
 def test_exact_arrival_at_open_end_counts():
     """A step that ends exactly on the open end vertex is decided with the end
     point itself (s == 1), not with the point interpolated at frac 1 (which

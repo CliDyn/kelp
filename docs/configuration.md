@@ -494,7 +494,7 @@ the statistics is imported, read or written.
 | `grids` | — | Named grids: `{healpix: nside}` with an optional `box: [lon0, lon1, lat0, lat1]`, `{lonlat: {lon: [start, stop, step], lat: [start, stop, step]}}`, or `{lonlat: {file: path}}` (§7.2). |
 | `labels` | — | Named integer label maps on a grid: `{grid, file, var}`, `{grid, boxes: {name: box}}` or `{grid, polygons: path}` (§7.2). |
 | `depth_bins` | — | Named lists of depth edges in metres, positive down, strictly increasing (`[0.0, 100.0, 500.0]`). |
-| `age_bins` | — | Named age bins `{every_days: d, max_days: m}`; `max_days` a whole multiple of `every_days`. Age is counted from each particle's release. |
+| `age_bins` | — | Named age bins `{every_days: d, max_days: m}`; `max_days` a whole multiple of `every_days` (to 1e-9 relative, so decimal widths work: `every_days: 0.1, max_days: 0.3` is three bins). Age is counted from each particle's release. |
 | `windows` | — | Named time windows: `{every: 1D}` (calendar days), `{every: 1M}` (calendar months), or `{every_days: N}` with an optional `origin: ISO date` (fixed windows of N days; default origin the start of the run's first step). Calendar windows need a calendar time axis. |
 | `cohorts` | — | How release cohorts are formed: `{by: [...]}` with the keys `release_time`, `release_depth`, `release_label`, and the definition of each listed key (§7.3). Needed by every item with `cohort` in its `by`. |
 | `headroom` | the full run: its particles (for a shard with `shards_meta.npz` beside its seed file, the whole release) × its planned steps | `{particles: P, steps: S}`: the size of the largest merged store this run will become part of, used for the integer-overflow check at start and in every merge (`statistics.md` §11). Both integers ≥ 1. |
@@ -539,7 +539,7 @@ A label item counts once per label layer (dims `layer`, `label`).
 |---|---|
 | `cohorts.by` | The cohort keys, a non-empty list of `release_time`, `release_depth`, `release_label`. Every key defined below must be listed here. |
 | `release_time` | Without a definition: one cohort per release step (cohort column `release_step`). With `{bins_days: d}` and an optional `origin: ISO date`: one cohort per release-time bin of `d` days counted from the origin (default the start of the run's first step; column `release_bin`). |
-| `release_depth` | `{edges_m: [e0, e1, ...]}`: the release depth binned by these edges (−1 outside them or for a missing depth). |
+| `release_depth` | `{edges_m: [e0, e1, ...]}`: the release depth binned by these edges (−1 outside them). 3-D runs only: a 2-D run has no release depth and is refused when it starts. |
 | `release_label` | `{labels: name, layer: k}`: the label of the release position; `layer` may be left out only when the labels have one layer (box labels: `layer` 0). Required when `release_label` is listed. |
 
 The cohort of each particle is computed once, when it is released, and never
@@ -594,8 +594,8 @@ its key, is refused; `cell` and `label` cannot split one item.
 Some combinations need the run, not the config alone; they are refused by
 `kelp run` before any output exists (and by `kelp info` where the dataset decides):
 
-- `depth` in a `by`, a `horizon_crossings` item, or a line with `depth_range` in a 2-D
-  run (`mode.Fdrift3D: false`);
+- `depth` in a `by`, a `horizon_crossings` item, a line with `depth_range`, or
+  `release_depth` in `cohorts.by` in a 2-D run (`mode.Fdrift3D: false`);
 - a `crossings` or `horizon_crossings` item together with `numerics.periodic_lon` or
   `numerics.periodic_lat` (the periodic fold moves a particle without a path between
   its two positions);
@@ -607,8 +607,9 @@ Some combinations need the run, not the config alone; they are refused by
   grid, a HEALPix label file in RING order, a box with no pixel centre);
 - the memory estimate above `max_memory_gb`, and a run larger than its `headroom`;
 - destinations that collide: the store, its restart file and the trajectory files of
-  every realization must be distinct paths, and none may lie inside a `.zarr`
-  destination of another.
+  every realization must be distinct paths as the file system resolves them (a
+  symbolic link in a directory is followed), and none may lie inside another (a
+  `.zarr` destination or a trajectory file such as `out.nc/stats.zarr`).
 
 The CLI's `-o / --output` moves the default store with the trajectory file
 (`kelp run c.yaml -o other.zarr` writes `other_stats.zarr`); a given

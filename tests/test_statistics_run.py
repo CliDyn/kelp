@@ -257,6 +257,23 @@ def _refusal_case(tmp_path, name):
                  "items": [{"name": "n", "type": "counts", "by": ["cell", "depth"],
                             "grid": "g", "depth_bins": "d"}]}
         pat = "needs a 3-D run"
+    elif name == "release_depth_in_2d":
+        # a 2-D run has no release depth (the seed loader's 0.0 is no depth)
+        stats = {"cohorts": {"by": ["release_depth"], "release_depth": {"edges_m": [0, 10]}},
+                 "items": [{"name": "n", "type": "counts", "by": ["cohort"]}]}
+        pat = r"statistics\.cohorts\.by: release_depth needs a 3-D run"
+    elif name == "crossings_depth_in_2d":
+        stats = {"depth_bins": {"d": [0, 10, 100]},
+                 "items": [{"name": "c", "type": "crossings", "by": ["line", "depth"],
+                            "depth_bins": "d",
+                            "lines": {"inline": [{"name": "s",
+                                                  "coords": [[4.6, 3.5], [4.6, 6.5]]}]}}]}
+        pat = r"items\[0\]\.by: depth needs a 3-D run"
+    elif name == "line_depth_range_in_2d":
+        stats = {"items": [{"name": "c", "type": "crossings", "by": ["line"],
+                            "lines": {"inline": [{"name": "s", "depth_range": [0, 50],
+                                                  "coords": [[4.6, 3.5], [4.6, 6.5]]}]}}]}
+        pat = "has a depth_range, which needs a 3-D run"
     elif name == "crossings_periodic":
         stats = {"items": [{"name": "c", "type": "crossings", "by": ["line"],
                             "lines": {"inline": [{"name": "s",
@@ -283,6 +300,15 @@ def _refusal_case(tmp_path, name):
         stats = _section(output_path=str(tmp_path / "s.zarr"))
         kw.update(checkpoint_freq=2, output_path=str(tmp_path / "s_restart.nc"))
         pat = "same path"
+    elif name == "store_is_trajectory_through_a_link":
+        (tmp_path / "actual").mkdir()
+        os.symlink(tmp_path / "actual", tmp_path / "alias")
+        stats = _section(output_path=str(tmp_path / "actual" / "out.zarr"))
+        kw["output_path"] = str(tmp_path / "alias" / "out.zarr")
+        pat = "same path"
+    elif name == "store_inside_netcdf_trajectory":
+        stats = _section(output_path=str(tmp_path / "out.nc" / "stats.zarr"))
+        pat = "lies inside"
     else:
         raise AssertionError(name)
     cfg = synth.case_2d_config(tmp_path, statistics=stats, n_steps=4, **kw)
@@ -297,7 +323,9 @@ def _refusal_case(tmp_path, name):
 @pytest.mark.parametrize("name", [
     "labels_off_grid", "max_memory", "headroom_bound", "headroom_particles",
     "sampling_off_grid", "depth_in_2d", "crossings_periodic", "horizon_periodic",
-    "calendar_window_without_epoch", "store_is_trajectory", "trajectory_is_restart"])
+    "calendar_window_without_epoch", "store_is_trajectory", "trajectory_is_restart",
+    "release_depth_in_2d", "crossings_depth_in_2d", "line_depth_range_in_2d",
+    "store_is_trajectory_through_a_link", "store_inside_netcdf_trajectory"])
 def test_refusals_leave_no_output(tmp_path, name):
     from kelp.tracking import run_tracking
 
@@ -306,6 +334,63 @@ def test_refusals_leave_no_output(tmp_path, name):
     with pytest.raises(ValueError, match=pat):
         run_tracking(cfg)
     assert sorted(set(os.listdir(tmp_path)) - before) == []
+    if (tmp_path / "actual").is_dir():
+        assert os.listdir(tmp_path / "actual") == []
+
+
+def test_trajectory_override_through_a_link_refused_before_output(tmp_path):
+    """The trajectory output override (``run_tracking(output_path=...)``, the
+    CLI's ``-o``) named through a symbolic link is compared as the file
+    system resolves it: equal to the statistics store, it is refused before
+    any output, naming both paths."""
+    from kelp.tracking import run_tracking
+
+    (tmp_path / "actual").mkdir()
+    os.symlink(tmp_path / "actual", tmp_path / "alias")
+    store = str(tmp_path / "actual" / "out.zarr")
+    traj = str(tmp_path / "alias" / "out.zarr")
+    cfg = synth.case_2d_config(tmp_path, statistics=_section(output_path=store), n_steps=2,
+                               ext=".zarr")
+    before = set(os.listdir(tmp_path))
+    with pytest.raises(ValueError, match="same path") as exc:
+        run_tracking(cfg, output_path=traj)
+    assert store in str(exc.value) and traj in str(exc.value)
+    assert sorted(set(os.listdir(tmp_path)) - before) == []
+    assert os.listdir(tmp_path / "actual") == []
+
+
+def test_fresh_run_removes_the_old_statistics_restart(tmp_path, monkeypatch):
+    """A fresh run that replaces an existing store removes the standalone
+    restart the earlier run left beside it before the store is replaced, so
+    a kill in the new run's first checkpoint leaves no loadable restart that
+    names a generation of the deleted store."""
+    from kelp.statistics import store as sstore
+    from kelp.tracking import run_tracking
+    from kelp.writers import load_restart
+
+    cfg = synth.case_2d_config(tmp_path, statistics=COUNTS, n_steps=2, checkpoint_freq=1)
+    run_tracking(cfg)
+    restart = tmp_path / "out_stats_restart.nc"
+    store = tmp_path / "out_stats.zarr"
+    assert restart.exists() and _generations(store) == [2]
+    old_uuid = _attrs(store)["store_uuid"]
+
+    class Killed(Exception):
+        pass
+
+    def fault(point):
+        if point == "snapshot":
+            raise Killed(point)
+    monkeypatch.setattr(sstore, "_fault", fault)
+    with pytest.raises(Killed):
+        run_tracking(cfg)
+    new_uuid = _attrs(store)["store_uuid"]
+    assert new_uuid != old_uuid and _generations(store) == []
+    if restart.exists():                      # a restart, if any, names the new store
+        meta = load_restart(str(restart))["statistics"]["meta"]
+        assert meta["store_uuid"] == new_uuid, (meta["store_uuid"], old_uuid)
+        assert meta["generation"] in _generations(store)
+    assert not restart.exists()
 
 
 def test_refusal_in_a_later_realization_leaves_no_output(tmp_path):

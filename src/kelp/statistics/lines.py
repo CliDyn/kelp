@@ -6,9 +6,11 @@ depth horizon.
 features (``properties.name``, optional ``properties.depth_range`` and
 ``properties.segment_ids``) or inline from the config.  At start every original
 edge is cut into ``n = ceil(length_km / max_piece_km)`` equal pieces, linear in
-``(wrap180(dlon), dlat)``, with ``length_km = 111.12 * sqrt((dlon *
-cos(lat_mid))**2 + dlat**2)``, so a zero-length edge (a repeated vertex) gives no
-piece.  A polyline whose first and last vertices are equal is closed; the last
+``(wrap180(dlon), dlat)``, with ``length_km = 111.12 * sqrt((dlon * c)**2 +
+dlat**2)`` and ``c`` the largest cosine of the latitude along the edge (1 when
+the edge meets the equator, else the cosine of its end nearer the equator), so
+no piece is longer than ``max_piece_km`` by that formula at its own latitude,
+and a zero-length edge (a repeated vertex) gives no piece.  A polyline whose first and last vertices are equal is closed; the last
 piece of an open polyline owns its end vertex.
 
 **The crossing rule.**  For a piece from A to B and a step from P0 to P1, in
@@ -304,6 +306,38 @@ def _build_hash(lon_a, lat_a, lon_b, lat_b, cell: float) -> _PieceHash:
                       n_lon, n_lat, c_lon, c_lat, int(j0.min()), int(j1.max()))
 
 
+def edge_piece_count(dlon: float, lat_a: float, lat_b: float, max_piece_km: float) -> int:
+    """The number of equal pieces an edge is cut into.
+
+    ``ceil(111.12 * sqrt((dlon * c)**2 + (lat_b - lat_a)**2) / max_piece_km)``
+    with ``c`` the largest cosine of the latitude along the edge: 1 when the
+    edge meets the equator, else the cosine of the end nearer the equator
+    (the latitude is linear along the edge).  Every piece is then at most
+    ``max_piece_km`` long by the same formula with the cosine at its own
+    latitude.  The input-size estimate (``config._line_counts``) uses it too.
+
+    Parameters
+    ----------
+    dlon : float
+        ``wrap180(lon_b - lon_a)`` in degrees.
+    lat_a, lat_b : float
+        The latitudes of the edge's ends in degrees.
+    max_piece_km : float
+
+    Returns
+    -------
+    int
+        0 for an edge of zero length.
+    """
+    if min(lat_a, lat_b) <= 0.0 <= max(lat_a, lat_b):
+        c = 1.0
+    else:
+        c = math.cos(math.radians(min(abs(lat_a), abs(lat_b))))
+    dy = lat_b - lat_a
+    length = KM_PER_DEG * math.sqrt((dlon * c) ** 2 + dy * dy)
+    return int(math.ceil(length / float(max_piece_km)))
+
+
 def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
                    hash_cell_deg: Optional[float] = None) -> LineSet:
     """Densify polylines into pieces and hash the pieces.
@@ -314,9 +348,10 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
         As :func:`load_lines` returns them.
     max_piece_km : float
         Longest piece; every original edge is cut into ``ceil(length_km /
-        max_piece_km)`` equal pieces, so a zero-length edge (a repeated
-        vertex) gives none, and the open end of a line belongs to its last
-        emitted piece.
+        max_piece_km)`` equal pieces (:func:`edge_piece_count`: the length
+        with the largest cosine of the latitude along the edge), so a
+        zero-length edge (a repeated vertex) gives none, and the open end of
+        a line belongs to its last emitted piece.
     hash_cell_deg : float, optional
         Hash cell size in degrees, in ``(0, 90]``; default ``max(0.05, 2 *
         max_piece_km / 111.12)``, capped at 90 degrees (the cap changes the
@@ -405,10 +440,7 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
             xa, ya, xb, yb = float(lon[e]), float(lat[e]), float(lon[e + 1]), float(lat[e + 1])
             dl = float(wrap180(xb - xa))
             dy = yb - ya
-            lat_mid = 0.5 * (ya + yb)
-            length = KM_PER_DEG * math.sqrt((dl * math.cos(math.radians(lat_mid))) ** 2
-                                            + dy * dy)
-            n = int(math.ceil(length / mpk))       # 0 for a zero-length edge: no piece
+            n = edge_piece_count(dl, ya, yb, mpk)   # 0 for a zero-length edge: no piece
             vx = [xa] + [xa + dl * (k / n) for k in range(1, n)] + [xb]
             vy = [ya] + [ya + dy * (k / n) for k in range(1, n)] + [yb]
             seg = int(ids[e]) if ids is not None else e

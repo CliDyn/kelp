@@ -110,7 +110,8 @@ class WindowSpec:
 
 @dataclass(frozen=True)
 class AgeBinsSpec:
-    """Age bins of ``every_days`` up to ``max_days`` (a whole multiple)."""
+    """Age bins of ``every_days`` up to ``max_days`` (a whole multiple, see
+    :func:`whole_ratio`)."""
     name: str
     every_days: float
     max_days: float
@@ -278,6 +279,32 @@ def _item_canonical(it: ItemSpec) -> Dict[str, Any]:
 
 def _fail(path: str, problem: str, valid: str) -> NoReturn:
     raise ValueError(f"{path}: {problem}; valid: {valid}")
+
+
+#: Relative tolerance of a ratio of two configured numbers that must be whole.
+WHOLE_RATIO_RTOL = 1e-9
+
+
+def whole_ratio(numerator: float, denominator: float) -> Optional[int]:
+    """The whole number ``numerator / denominator`` is, or None.
+
+    The ratio counts as the nearest whole number ``n`` when it lies within
+    :data:`WHOLE_RATIO_RTOL` (relative) of it, so a decimal width such as
+    ``0.3 / 0.1`` (``2.9999999999999996`` in binary) gives 3.
+
+    Returns
+    -------
+    int or None
+        ``n``; None when the ratio is not finite or off every whole number.
+    """
+    try:
+        r = float(numerator) / float(denominator)
+    except ZeroDivisionError:
+        return None
+    if not math.isfinite(r):
+        return None
+    n = round(r)
+    return int(n) if abs(r - n) <= WHOLE_RATIO_RTOL * abs(r) else None
 
 
 def _known(names: Iterable[Any], allowed: Sequence[str], path_of: Callable[[Any], str],
@@ -532,9 +559,11 @@ def _parse_age_bins(name: str, v: Any) -> AgeBinsSpec:
             _fail(f"{path}.{key}", "missing", "a finite number > 0")
     every = _positive(raw["every_days"], f"{path}.every_days")
     max_days = _positive(raw["max_days"], f"{path}.max_days")
-    if not (max_days / every).is_integer():
+    n = whole_ratio(max_days, every)
+    if n is None or n < 1:
         _fail(f"{path}.max_days", f"max_days / every_days = {max_days} / {every} is not a whole "
-              "number", "max_days a whole multiple of every_days")
+              f"number >= 1 (to {WHOLE_RATIO_RTOL:g} relative)",
+              "max_days a whole multiple of every_days")
     return AgeBinsSpec(name, every, max_days)
 
 
@@ -954,9 +983,12 @@ def check_destinations(stats: StatisticsConfig, trajectory_paths: Sequence[Optio
     ------
     ValueError
         When two of the paths of all realizations together are the same path,
-        or a path lies inside a ``.zarr`` destination of the run (the run
-        replaces that directory).  Paths are compared after ``os.path.abspath``
-        and ``os.path.normpath``; the message names both paths and what each is.
+        or a path lies inside another one (inside a ``.zarr`` destination,
+        which the run replaces, or below a trajectory file).  Paths are
+        compared as the file system resolves them (``os.path.realpath``: a
+        symbolic link in any existing part of a path is followed), so a
+        destination named through a linked directory is the destination it
+        reaches; the message names both paths as given and what each is.
     """
     paths = list(trajectory_paths)
     n = len(paths)
@@ -964,10 +996,10 @@ def check_destinations(stats: StatisticsConfig, trajectory_paths: Sequence[Optio
         raise ValueError("check_destinations: no realization; valid: one trajectory path "
                          "(or None) per realization")
     out: List[Destinations] = []
-    entries: List[Tuple[str, str, str]] = []           # (normalised, as given, what)
+    entries: List[Tuple[str, str, str]] = []           # (resolved, as given, what)
 
     def add(p: str, what: str) -> None:
-        entries.append((os.path.normpath(os.path.abspath(p)), p, what))
+        entries.append((os.path.realpath(p), p, what))
 
     for i, tp in enumerate(paths):
         store = resolve_destination(stats, tp, i, n)
@@ -982,21 +1014,28 @@ def check_destinations(stats: StatisticsConfig, trajectory_paths: Sequence[Optio
             add(restart, f"{tag}statistics restart file")
 
     valid = ("distinct paths for every trajectory file, statistics store and statistics "
-             "restart file of every realization, none inside a .zarr destination (set "
+             "restart file of every realization, none inside another one (set "
              "statistics.output_path or the trajectory output path)")
+
+    def resolved(rp: str, given: str) -> str:
+        return "" if rp == os.path.normpath(os.path.abspath(given)) else f" (resolves to {rp!r})"
+
     for a in range(len(entries)):
         for b in range(a + 1, len(entries)):
             na, pa, wa = entries[a]
             nb, pb, wb = entries[b]
             if na == nb:
                 _fail("statistics.output_path",
-                      f"the {wa} {pa!r} and the {wb} {pb!r} are the same path", valid)
+                      f"the {wa} {pa!r} and the {wb} {pb!r} are the same path"
+                      f"{resolved(na, pa) or resolved(nb, pb)}", valid)
             for (ni, pi, wi), (no, po, wo) in (((na, pa, wa), (nb, pb, wb)),
                                                ((nb, pb, wb), (na, pa, wa))):
-                if _is_zarr_dir(no) and ni.startswith(no + os.sep):
+                if ni.startswith(no.rstrip(os.sep) + os.sep):
+                    what = ("which the run replaces" if _is_zarr_dir(no)
+                            else "a file the run writes")
                     _fail("statistics.output_path",
-                          f"the {wi} {pi!r} lies inside the {wo} {po!r}, which the run "
-                          "replaces", valid)
+                          f"the {wi} {pi!r}{resolved(ni, pi)} lies inside the {wo} "
+                          f"{po!r}{resolved(no, po)}, {what}", valid)
     return out
 
 
@@ -1111,8 +1150,9 @@ def _wrap180(x: float) -> float:
 
 def _line_counts(spec: Mapping[str, Any], max_piece_km: float) -> Tuple[int, int, int]:
     """``(n_lines, n_segments, n_pieces)`` of a crossings item's lines, without
-    building the line set (the densifying rule of ``lines.build_line_set``)."""
-    from .lines import KM_PER_DEG, load_lines
+    building the line set (the densifying rule of ``lines.build_line_set``,
+    ``lines.edge_piece_count``)."""
+    from .lines import edge_piece_count, load_lines
 
     n_pieces = n_segments = 0
     polylines = load_lines(dict(spec))
@@ -1124,11 +1164,7 @@ def _line_counts(spec: Mapping[str, Any], max_piece_km: float) -> Tuple[int, int
         for e in range(nv - 1):
             xa, ya = float(coords[e][0]), float(coords[e][1])
             xb, yb = float(coords[e + 1][0]), float(coords[e + 1][1])
-            dl = _wrap180(xb - xa)
-            dy = yb - ya
-            length = KM_PER_DEG * math.sqrt((dl * math.cos(math.radians(0.5 * (ya + yb)))) ** 2
-                                            + dy * dy)
-            n_pieces += int(math.ceil(length / float(max_piece_km)))
+            n_pieces += edge_piece_count(_wrap180(xb - xa), ya, yb, float(max_piece_km))
     return len(polylines), n_segments, n_pieces
 
 
