@@ -100,6 +100,26 @@ cost ÷ 30 (`docs/localization.md` §3). The chooser itself costs one exact batc
 once per run. `utils/check_grid_hash_cell.py` remains the tool for an explicit
 candidate and for the seed positions (the rule samples the mesh, not the seeds).
 
+### In-run statistics (the `statistics:` section)
+
+The statistics phase (` stat=…ms` in the verbose step line) runs on one thread
+after each step. Measured on one 128-core node, 1.55 M particles, the 3-D
+single-node benchmark (`benchmarks/single_node/statistics_cost.md`, 2026-12-01):
+
+| item | stat= per particle-step, geographic frame | stat= per particle-step, rotated frame |
+|---|---|---|
+| `counts` map (HEALPix nside 128 × depth × day) | 29–32 ns | 320 ns |
+| `counts` by label, cohort, age | 27–32 ns | 320–325 ns |
+| `failures` | 3–6 ns | 300 ns |
+| `crossings`, one 20,000-km line of 4,004 pieces, per particle and log | 11–22 ns | 310–320 ns |
+| `horizon_crossings` with an area | 6–7 ns | 305 ns |
+| the five together | 64–78 ns (+9 % at 128 threads, +10 % at 16) | 373–383 ns (+70 % at 128 threads, +38 % at 16) |
+
+In a rotated frame nearly all of it is the conversion of the positions to
+geographic coordinates before and after each step, done once per step for all
+items together. The phase does not shrink with threads, so its share grows with
+the thread count.
+
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
   256 GB; nextGEMS ng5 HEALPix ocean stores — zooms 7 and 9 from the archive, the other zooms
