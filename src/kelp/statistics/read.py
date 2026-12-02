@@ -35,7 +35,8 @@ The weight sums of an item with ``weighted: true`` (item attribute
 ``weight_quantum``: ``weight`` and every ``*_weight`` array) come decoded,
 float64 ``raw * weight_quantum``, with the attribute ``units`` when the
 item has ``weight_units``; the counts stay int64.  The exact int64 sums are
-``kelp.statistics.store.read_generation(path)["dense"][item][name]``.
+``kelp.statistics.store.read_generation(path)["dense"][item][name][0]`` (each
+entry is a pair ``(array, dims)``).
 
 The event rows (:meth:`StatisticsResult.rows`) come in canonical order with
 a derived ``time`` column; the end-of-store tables

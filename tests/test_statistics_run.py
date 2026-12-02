@@ -717,7 +717,7 @@ def test_info_window_bins_wait_for_dt(tmp_path):
 
 def test_info_checks_snapshot_ages(tmp_path):
     """kelp info checks the ages of a snapshots item against numerics.dt when the
-    config sets it, never against a dt detected from the time axis (spec §6.5a A2)."""
+    config sets it, never against a dt detected from the time axis."""
     from kelp.statistics.config import info_lines
     suffix = "; ages: whole-step check known at run start"
 

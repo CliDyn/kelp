@@ -713,7 +713,7 @@ def _per_age(data: np.ndarray, dims, keep=("snapshot_age",)) -> np.ndarray:
 
 
 #: Particles that reach each age of :data:`AGES` within the run, from the
-#: seeds alone (the dry run of the design).
+#: release steps and the run length alone.
 REACHED = {(False, 1): [15, 15, 14, 14, 11], (False, -1): [15, 15, 15, 15, 11],
            (True, 1): [14, 14, 14, 14, 12], (True, -1): [14, 14, 14, 14, 12]}
 

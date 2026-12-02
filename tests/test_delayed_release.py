@@ -134,7 +134,7 @@ def test_read_seeds_3col_and_4col(tmp_path):
 # --------------------------------------------------------------------------
 def test_read_seed_weights(tmp_path):
     # a header comment and a trailing "# note" on a weight row are read like by
-    # the other seed readers (Review Focus 4)
+    # the other seed readers
     from kelp.core.release import read_seed_weights
 
     p = tmp_path / "w.dat"
@@ -175,8 +175,8 @@ def test_read_seed_weights_refuses_a_non_finite_weight(tmp_path):
 
 
 def test_read_seeds_with_release_ignores_a_fifth_column(tmp_path):
-    # green on the old source; pinned against the mutant M-A3r (a reader that
-    # refuses or reinterprets a fifth column)
+    # this reader ignores a fifth column: a reader that refused or reinterpreted
+    # it would break runs whose seed files carry weights
     rows = ["# lon lat depth release_sec weight", "5.5 5.25 10 0 0.25",
             "6.5 6.25 20 7200 -3.0", "7.5 7.25 0 3600 1e6"]
     p5 = tmp_path / "s5.dat"

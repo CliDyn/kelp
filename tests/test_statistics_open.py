@@ -251,7 +251,7 @@ def test_steps_in_window_cohort(daily, tmp_path):
 
 def test_snapshots_carry_no_step_denominators(tmp_path):
     """A snapshots item counts particles at an age, not particle-steps: the
-    reader attaches no steps_in_window (spec §6.5a A2)."""
+    reader attaches no steps_in_window."""
     from kelp.core.config import NumericsConfig
     from kelp.core.particles import make_state
     case = synth.case_2d(n_time=10)

@@ -530,10 +530,10 @@ weights exactly, in fixed point.
   quantum and the unit. `weight / count` is the mean weight of the counted
   particles in a bin.
 - **Reading.** `open_statistics` returns the twins decoded, float64 `raw ·
-  weight_quantum`, under the same names, with the attribute `units`. The exact
-  int64 sums stay readable with
-  `kelp.statistics.store.read_generation(path)["dense"][item]["weight"]` (and the
-  other twin names).
+  weight_quantum`, under the same names, with the attribute `units` when
+  `statistics.weights.units` is set. The exact int64 sums stay readable with
+  `kelp.statistics.store.read_generation(path)["dense"][item]["weight"][0]` (and the
+  other twin names; `read_generation` gives each array as a pair `(array, dims)`).
 - **The printed line.** The "Statistics:" summary of the run and `kelp info` print
   `weights: quantum <q> <units>, max |q_p| = <n>, largest relative rounding error
   <e>`, where the error is the largest `|q_p·quantum − w_p| / |w_p|` over the
@@ -756,8 +756,10 @@ format other than 1. The result has:
 
 The item attributes keep the store's JSON values (dictionaries, `None`): serialise
 them before writing an item Dataset to NetCDF. The weight twins come decoded, `raw ·
-weight_quantum` in float64 with the attribute `units`; the exact int64 sums are
-`kelp.statistics.store.read_generation(path)["dense"][item][name]`.
+weight_quantum` in float64, with the attribute `units` when `statistics.weights.units`
+is set; the exact int64 sums are
+`kelp.statistics.store.read_generation(path)["dense"][item][name][0]` (each array comes
+as a pair `(array, dims)`).
 
 **Denominators.** `steps_in_window` (dim `window`) is the number of covered step
 ends per window that the item counts (sampled, before the follow-up cutoff): the

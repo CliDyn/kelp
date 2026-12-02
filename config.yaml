@@ -150,9 +150,11 @@ data:
   ncinput: path/to/u.nc       # [REQUIRED] velocity file (or u-file if split)
   # ncinput_v: path/to/v.nc   # separate v file
   # ncinput_w: path/to/w.nc   # separate w file (3D)
-  inicloud: particles.dat     # [REQUIRED] seeds: "lon lat [depth] [release_sec]"
+  inicloud: particles.dat     # [REQUIRED] seeds: "lon lat [depth] [release_sec] [weight]"
                               #   ('# comments'; release_sec = delayed-release
-                              #   offset in seconds, optional — see time.n_pulses)
+                              #   offset in seconds, optional — see time.n_pulses;
+                              #   weight = particle weight, read only with
+                              #   statistics.weights)
   # output_path: tracks.zarr  # .zarr → Zarr, otherwise NetCDF; empty = in-memory
   time_averaging: instant     # SET EXPLICITLY: mean (time-averaged output
                               #   stamped at the window END; timestamps shifted

@@ -612,7 +612,7 @@ def test_snapshot_steps():
 
 
 # ---------------------------------------------------------------------------
-# statistics.weights and the per-item weighted key (spec section 6.5a, A3)
+# statistics.weights and the per-item weighted key
 # ---------------------------------------------------------------------------
 
 _DROP = object()

@@ -651,7 +651,8 @@ class StatisticsSet:
 
         A resumed call is refused when the restart has no statistics state,
         when a section of the compatibility record (``run``, ``resolved``,
-        ``data_stat``, ``statistics``, ``provenance``) or ``job``,
+        ``data_stat``, ``statistics``, ``provenance`` and, with weights,
+        ``weights``) or ``job``,
         ``realization``, ``particle_range`` or ``planned_steps`` differs from
         this set's (the message names the first differing key by its dotted
         path, with both values), when ``start_step_i`` is not the step after

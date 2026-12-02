@@ -104,11 +104,13 @@ chain is finished and merged.
   `count[c, :, :, k]` of a `by: [cohort, label]` item over its row sum, `outside`
   and `ended` the absorbing columns (`docs/statistics.md` §6.1).
 - **Weights** (items with `weighted: true`): the twins `weight`, `outside_weight`,
-  `ended_weight`, `no_cohort_weight` come decoded as float64 in `ds[...].attrs
-  ["units"]` (quantum in the item attribute `weight_quantum`). `weight / count` is
+  `ended_weight`, `no_cohort_weight` come decoded as float64, in the unit
+  `ds[...].attrs.get("units")` (present only when `statistics.weights.units` was
+  set; the quantum is the item attribute `weight_quantum`). `weight / count` is
   the mean weight of the counted particles in a bin; `weight / steps_in_window` the
   mean weight present per window. Exact integers (multiples of the quantum):
-  `kelp.statistics.store.read_generation(path)["dense"][item]["weight"]`. Weights
+  `kelp.statistics.store.read_generation(path)["dense"][item]["weight"][0]` (each
+  array comes as a pair `(array, dims)`). Weights
   can be negative: a sum near zero is not an empty bin; check `count`.
 - **Age bins** are relative to each particle's release; the instants of bin `k` of a
   cohort are `age_interval_start` / `age_interval_end` (dims `cohort`, `age`). Calendar
