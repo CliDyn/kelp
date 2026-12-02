@@ -1450,6 +1450,30 @@ def _info_cohorts(config, stats: StatisticsConfig, dt: float) -> Tuple[int, bool
     return n, exact
 
 
+def _info_weights(config, spec: WeightsSpec) -> str:
+    """The ``weights:`` line of ``kelp info`` (without the leading indent).
+
+    With a seed file at ``data.inicloud``: its fifth column read, tiled by
+    ``time.n_pulses`` and resolved as the run resolves it (the refusals of
+    ``read_seed_weights`` and ``resolve_weights`` propagate), and the line of
+    the run's summary; without the file: the quantum and the units, the
+    column known at run start."""
+    import os
+
+    import numpy as np
+
+    path = config.data.inicloud
+    if not path or not os.path.isfile(path):
+        units = "" if spec.units is None else f" {spec.units}"
+        return (f"weights: quantum {float(spec.quantum)!r}{units}; the weight column is known "
+                "at run start")
+    from ..core.release import read_seed_weights
+    from .weights import resolve_weights
+
+    w = np.tile(read_seed_weights(path), int(config.time.n_pulses))
+    return resolve_weights(spec, w, n_particles=w.size).summary_line()
+
+
 def info_lines(config, ds) -> List[str]:
     """The ``kelp info`` summary of the ``statistics:`` section.
 
@@ -1467,6 +1491,13 @@ def info_lines(config, ds) -> List[str]:
     item line ends with "ages: whole-step check known at run start" (a
     ``dt`` detected from the time axis is never used for this check).
 
+    With ``statistics.weights`` a ``weights:`` line follows the item lines:
+    when the seed file ``data.inicloud`` exists, its fifth column is read and
+    resolved as the run does (tiled by ``time.n_pulses``) and the line is the
+    one of the run's summary (quantum, units, ``max |q_p|``, the largest
+    relative rounding error); otherwise it names the quantum and the units
+    and says the weight column is known at run start.
+
     Raises
     ------
     ValueError
@@ -1475,7 +1506,9 @@ def info_lines(config, ds) -> List[str]:
         in ``by``, a horizon item or ``release_depth`` in a 2-D run, a
         crossings or horizon item with a periodic window, a calendar window
         on a time axis without calendar epoch; the ages of a ``snapshots``
-        item that are not whole, distinct steps of ``numerics.dt``.
+        item that are not whole, distinct steps of ``numerics.dt``; the
+        refusals of the weight column (a row without a fifth column, a
+        weight that is not finite) and of ``resolve_weights``.
     """
     from types import SimpleNamespace
 
@@ -1577,6 +1610,8 @@ def info_lines(config, ds) -> List[str]:
             mark = "about "
         exact_b = f" ({nbytes} B)" if nbytes >= 2 ** 10 else ""
         out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
+    if stats.weights is not None:
+        out.append("    " + _info_weights(config, stats.weights))
     if n_steps is None:
         out.append("    peak memory: printed by the run (needs time.n_steps)")
     else:

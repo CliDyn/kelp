@@ -12,6 +12,11 @@ A ``weighted: true`` item keeps an int64 twin of each of its count arrays
 headroom of a twin uses the term ``max(1, max |q_p|)``.  The hand-driven tests
 use ``tests/_stats_synth.py::hand_set`` / ``hand_step`` (a resting state whose
 statuses each step sets), so every expected sum follows from the rule alone.
+
+In a configured run ``run_tracking`` reads the fifth seed column only when
+``statistics.weights`` is set, tiles it by ``time.n_pulses`` (the order in
+which the release repeats the seeds), resolves it once before any output and
+hands the one read-only array to the set of every realization.
 """
 import dataclasses
 import hashlib
@@ -484,3 +489,211 @@ def test_open_statistics_decodes_the_weights(tmp_path):
     assert ds.attrs["weight_quantum"] == 0.5
     plain = res.items["plain"]
     assert sorted(plain.data_vars) == ["count", "outside"]
+
+
+# ---------------------------------------------------------------------------
+# The weight column in a configured run (run_tracking)
+# ---------------------------------------------------------------------------
+
+#: The 0.5-degree grid of :data:`GRIDS` alone.
+G = {"g": GRIDS["g"]}
+#: A weighted counts item by cell, weights in Sv at quantum 0.5.
+RUN_SECTION = {"grids": G, "weights": {"quantum": 0.5, "units": "Sv"},
+               "items": [_counts("n", ["cell"], grid="g", weighted=True)]}
+#: The weights of the six seeds of ``case_2d_config``: q_p = 1, 2, ..., 6 at quantum 0.5.
+RUN_WEIGHTS = 0.5 * (np.arange(6) + 1)
+
+
+def _seed_positions(path):
+    """``(lon, lat)`` text of every row of a seed file written by ``case_2d_config``."""
+    from pathlib import Path
+    return [tuple(ln.split()[:2]) for ln in Path(path).read_text().splitlines() if ln.strip()]
+
+
+def _write_seeds(path, rows):
+    """A seed file of ``rows``: ``(lon, lat, depth, release_sec[, weight])`` text."""
+    from pathlib import Path
+    Path(path).write_text("".join(" ".join(str(x) for x in r) + "\n" for r in rows))
+
+
+def _weight_seeds(path, weights, release=None):
+    """Rewrite the seed file of ``case_2d_config`` as ``lon lat 0.0 release_sec weight``."""
+    pos = _seed_positions(path)
+    rel = [0] * len(pos) if release is None else list(release)
+    _write_seeds(path, [(lon, lat, "0.0", r, repr(float(w)))
+                        for (lon, lat), r, w in zip(pos, rel, weights)])
+    return pos
+
+
+def _store_dense(store, item):
+    """``{name: array}`` of an item's dense arrays in a store's latest generation (raw)."""
+    from kelp.statistics.store import read_generation
+    return {k: v[0] for k, v in read_generation(str(store))["dense"][item].items()}
+
+
+def _statistics_block(out):
+    """The printed "Statistics:" block: its first line and the indented lines after it."""
+    lines = out.splitlines()
+    start = [i for i, ln in enumerate(lines) if ln.startswith("  Statistics:")]
+    assert len(start) == 1, out
+    block = [lines[start[0]]]
+    for ln in lines[start[0] + 1:]:
+        if not ln.startswith("    "):
+            break
+        block.append(ln)
+    return block
+
+
+def test_run_tracking_sums_the_weight_column(tmp_path, capsys):
+    from kelp.tracking import run_tracking
+
+    cfg = synth.case_2d_config(tmp_path, statistics=RUN_SECTION, n_steps=4)
+    _weight_seeds(cfg.data.inicloud, RUN_WEIGHTS)
+    run_tracking(cfg)
+    block = _statistics_block(capsys.readouterr().out)
+    d = _store_dense(tmp_path / "out_stats.zarr", "n")
+    assert int(d["count"].sum() + d["outside"].sum()) == 6 * 4          # all alive at every step
+    assert int(d["weight"].sum() + d["outside_weight"].sum()) == (1 + 2 + 3 + 4 + 5 + 6) * 4
+    assert "    weights: quantum 0.5 Sv, max |q_p| = 6, largest relative rounding error 0" \
+        in block, block
+
+
+def test_pulses_tile_the_weights(tmp_path):
+    """A pulsed release gives each pulse's particle the weight of its seed row
+    (the seed set repeated, as the release repeats it): the store equals the
+    one of a run whose seed file lists the twelve rows by hand."""
+    from kelp.tracking import run_tracking
+
+    section = {"grids": G, "weights": {"quantum": 0.5},
+               "items": [_snap("s", ["cell"], [0.125], grid="g", weighted=True)]}
+    pulsed = synth.case_2d_config(tmp_path / "p", statistics=section, n_steps=8, n_pulses=2,
+                                  pulse_interval=7200.0)
+    pos = _weight_seeds(pulsed.data.inicloud, RUN_WEIGHTS)
+    hand = synth.case_2d_config(tmp_path / "h", statistics=section, n_steps=8)
+    _write_seeds(hand.data.inicloud,
+                 [(lon, lat, "0.0", rel, repr(float(w)))
+                  for rel in (0, 7200) for (lon, lat), w in zip(pos, RUN_WEIGHTS)])
+    run_tracking(pulsed)
+    run_tracking(hand)
+    dp = _store_dense(tmp_path / "p" / "out_stats.zarr", "s")
+    dh = _store_dense(tmp_path / "h" / "out_stats.zarr", "s")
+    # every particle reaches the age (3 steps) within the 8 steps, the pulse at step 2 included
+    assert int(dp["weight"].sum() + dp["outside_weight"].sum() + dp["ended_weight"].sum()) \
+        == 2 * (1 + 2 + 3 + 4 + 5 + 6)
+    # the six seeds lie in six cells at the age, two particles (one per pulse) in each
+    assert sorted(dh["count"][dh["count"] != 0].tolist()) == [2] * 6
+    assert sorted(dp) == sorted(dh)
+    for name in dh:
+        assert_bitwise(dp[name], dh[name], name)
+
+
+@pytest.mark.parametrize("case, pat", [
+    ("four_columns", "has no fifth column"),
+    ("nan", "not finite"),
+    ("coarse_quantum", "round to 0"),
+    ("two_pow_53", r"2\*\*53"),
+    ("headroom", r"'weight'.*max term"),
+])
+def test_weight_refusals_leave_no_output(tmp_path, case, pat):
+    import os
+    from kelp.tracking import run_tracking
+
+    section = dict(RUN_SECTION, weights={"quantum": 0.5})
+    w = [repr(float(x)) for x in RUN_WEIGHTS]
+    if case == "coarse_quantum":
+        section["weights"] = {"quantum": 100.0}          # every weight rounds to 0
+    elif case == "nan":
+        w[2] = "nan"
+    elif case == "two_pow_53":
+        w[4] = repr(2.0 ** 52)                            # 2**53 quanta of 0.5
+    elif case == "headroom":
+        section["headroom"] = {"particles": 2 ** 20, "steps": 2 ** 20}
+        w[1] = repr(0.5 * 2.0 ** 23)                      # 2**20 x 2**20 x 1 x 2**23 = 2**63
+    cfg = synth.case_2d_config(tmp_path, statistics=section, n_steps=4, checkpoint_freq=2)
+    pos = _seed_positions(cfg.data.inicloud)
+    if case == "four_columns":
+        _write_seeds(cfg.data.inicloud, [(lon, lat, "0.0", 0) for lon, lat in pos])
+    else:
+        _write_seeds(cfg.data.inicloud, [(lon, lat, "0.0", 0, x) for (lon, lat), x in zip(pos, w)])
+    before = set(os.listdir(tmp_path))
+    with pytest.raises(ValueError, match=pat):
+        run_tracking(cfg)
+    assert sorted(set(os.listdir(tmp_path)) - before) == []
+    for name in ("out.nc", "out_stats.zarr", "out_stats_restart.nc"):
+        assert not (tmp_path / name).exists(), name
+
+
+def test_realizations_share_one_weight_array(tmp_path, monkeypatch):
+    """Two realizations: the weights are resolved once and both sets hold the
+    one read-only array; each store holds the weight sums of a single run from
+    the realization's start."""
+    from kelp.statistics import collection
+    from kelp.statistics import weights as weights_module
+    from kelp.tracking import run_tracking
+
+    cfg = synth.case_2d_config(tmp_path / "m", statistics=RUN_SECTION, n_steps=2, num_runs=2,
+                               run_interval=1)
+    _weight_seeds(cfg.data.inicloud, RUN_WEIGHTS)
+    calls = []
+    for module in (weights_module, collection):
+        def counting(*a, _real=module.resolve_weights, **kw):
+            calls.append(1)
+            return _real(*a, **kw)
+        monkeypatch.setattr(module, "resolve_weights", counting)
+    built = []
+    real_build = collection.build_statistics_set
+
+    def spy(*a, **kw):
+        s = real_build(*a, **kw)
+        built.append(s)
+        return s
+    monkeypatch.setattr(collection, "build_statistics_set", spy)
+    run_tracking(cfg)
+    monkeypatch.undo()
+    assert len(calls) == 1 and len(built) == 2
+    assert built[0].weights.q is built[1].weights.q and not built[0].weights.q.flags.writeable
+    for k in range(2):
+        single = synth.case_2d_config(tmp_path / f"s{k}", statistics=RUN_SECTION, n_steps=2,
+                                      n_time=5, start_time_idx=k)
+        _weight_seeds(single.data.inicloud, RUN_WEIGHTS)
+        run_tracking(single)
+        got = _store_dense(tmp_path / "m" / f"out_r{k}_stats.zarr", "n")
+        want = _store_dense(tmp_path / f"s{k}" / "out_stats.zarr", "n")
+        assert int(got["weight"].sum() + got["outside_weight"].sum()) == 21 * 2
+        for name in ("weight", "outside_weight"):
+            assert_bitwise(got[name], want[name], f"r{k}.{name}")
+
+
+def test_a_fifth_column_without_the_key_changes_nothing(tmp_path):
+    """Without statistics.weights the fifth seed column is ignored: the
+    trajectories and the store of a run on a four-column seed file and on the
+    same file with a weight column are equal bit for bit."""
+    import netCDF4
+    from kelp.tracking import run_tracking
+
+    section = {"grids": G, "items": [_counts("n", ["cell"], grid="g"),
+                                     _snap("s", ["cell"], [0.125], grid="g")]}
+    release = [0, 3600, 0, 0, 7200, 0]              # unlike the weights: a reader that took
+    out = {}                                         # the fifth column for one would show
+    for name, fifth in (("four", False), ("five", True)):
+        cfg = synth.case_2d_config(tmp_path / name, statistics=section, n_steps=4)
+        pos = _seed_positions(cfg.data.inicloud)
+        _write_seeds(cfg.data.inicloud,
+                     [(lon, lat, "0.0", r) + ((repr(float(w)),) if fifth else ())
+                      for (lon, lat), r, w in zip(pos, release, RUN_WEIGHTS)])
+        run_tracking(cfg)
+        with netCDF4.Dataset(str(tmp_path / name / "out.nc")) as ds:
+            ds.set_auto_mask(False)
+            traj = {k: np.array(v[...]) for k, v in ds.variables.items()}
+        out[name] = (traj, {item: _store_dense(tmp_path / name / "out_stats.zarr", item)
+                            for item in ("n", "s")})
+    (t4, d4), (t5, d5) = out["four"], out["five"]
+    assert sorted(t4) == sorted(t5)
+    for k in t4:
+        assert t4[k].dtype == t5[k].dtype and t4[k].shape == t5[k].shape, k
+        assert np.array_equal(t4[k], t5[k], equal_nan=t4[k].dtype.kind == "f"), k
+    for item in d4:
+        assert sorted(d4[item]) == sorted(d5[item]) and "weight" not in d5[item]
+        for name in d4[item]:
+            assert_bitwise(d5[item][name], d4[item][name], f"{item}.{name}")
+    assert int(d4["n"]["count"].sum()) > 0

@@ -3497,12 +3497,15 @@ def _realization_output_path(output_path: Optional[str], ire: int,
 
 def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, init_state,
                           particle_offset, n_steps, starts, file_times, n_time_total,
-                          on_exhausted, temporal_interp, dt):
+                          on_exhausted, temporal_interp, dt, particle_weights=None):
     """The statistics sets of every realization of a configured run.
 
     Before the first writer of any realization exists: the destinations of
     every realization checked together (the trajectory path as the loop
-    forms it, ``_r<N>`` included), the decoded inputs estimated from their
+    forms it, ``_r<N>`` included), the particle weights resolved once
+    (``statistics.weights``: ``particle_weights``, one float per particle of
+    the run, become one read-only ``ParticleWeights`` that every
+    realization's set shares), the decoded inputs estimated from their
     metadata against ``statistics.max_memory_gb`` (stage 1), the inputs
     decoded once for all realizations, then for every realization its set,
     built and preflighted with that realization's own start (a refusal names
@@ -3516,8 +3519,17 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     """
     from .statistics import collection as _stats_collection
     from .statistics import config as _stats_config
+    from .statistics import weights as _stats_weights
 
     stats = config.statistics
+    # the weights of the run's particles, resolved once (every refusal of the
+    # resolver before any output); the one read-only q_p serves every
+    # realization.  Weights without the key, or the key without weights, are
+    # refused by build_statistics_set.
+    weights = particle_weights
+    if stats.weights is not None and particle_weights is not None:
+        weights = _stats_weights.resolve_weights(stats.weights, particle_weights,
+                                                 n_particles=init_state.n_particles)
     num_runs = int(config.time.num_runs)
     paths = [_realization_output_path(output_path, ire, num_runs) for ire in range(num_runs)]
     dests = _stats_config.check_destinations(
@@ -3558,7 +3570,7 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 particle_offset=particle_offset, planned_steps=n_steps,
                 output_path=dests[ire].store, trajectory_path=dests[ire].trajectory,
                 realization_id=ire, num_runs=num_runs, temporal_interp=temporal_interp,
-                inputs=inputs)
+                inputs=inputs, particle_weights=weights)
             s.preflight(
                 state=init_state, mesh=mesh, mode=config.mode, numerics=config.numerics,
                 ds=ds, sim_time_start=starts[ire][1], start_time_idx=starts[ire][0],
@@ -4328,11 +4340,20 @@ def run_tracking(
     # realization exists, so a refusal leaves no output.
     stat_sets = stat_dests = None
     if config.statistics is not None:
+        # statistics.weights: the fifth seed column, one weight per seed row;
+        # a pulsed release repeats the seed set, so its weights are tiled in
+        # the order of build_release_state.  Read only when the key is set.
+        seed_weights = None
+        if config.statistics.weights is not None:
+            from .core.release import read_seed_weights
+            seed_weights = np.tile(read_seed_weights(config.data.inicloud),
+                                   int(config.time.n_pulses))
         stat_sets, stat_dests = _build_run_statistics(
             config, mesh, ds, output_path=output_path, checkpoint_freq=checkpoint_freq,
             init_state=init_state, particle_offset=particle_offset, n_steps=n_steps,
             starts=starts, file_times=file_times, n_time_total=n_time_total,
-            on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt)
+            on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt,
+            particle_weights=seed_weights)
 
     records = []
 

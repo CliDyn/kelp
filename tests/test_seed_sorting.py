@@ -64,6 +64,26 @@ class TestSortSeeds:
         assert "# note" in txt                  # original line preserved
         assert np.loadtxt(out, comments="#", ndmin=2).shape == (2, 3)
 
+    def test_rows_keep_their_weight(self, tmp_path):
+        """A five-column seed file (``lon lat depth release_sec weight``):
+        the rows are reordered and each keeps its weight."""
+        from kelp.core.release import read_seed_weights
+        rng = np.random.default_rng(5)
+        n = 40
+        rows = np.column_stack([rng.uniform(-180, 180, n),
+                                np.degrees(np.arcsin(rng.uniform(-0.9, 0.9, n))),
+                                rng.uniform(0, 500, n), rng.uniform(0, 7200, n),
+                                0.5 * np.arange(n) + 0.25])
+        p = tmp_path / "s.dat"
+        np.savetxt(p, rows, fmt="%.7f")
+        out = sort_seeds(p, nside=16)
+        a_in, a_out = np.loadtxt(p, ndmin=2), np.loadtxt(out, ndmin=2)
+        assert a_out.shape == a_in.shape == (n, 5)
+        assert not np.array_equal(a_out, a_in)          # the order changed
+        weight_of = {tuple(r[:4]): r[4] for r in a_in}
+        assert all(weight_of[tuple(r[:4])] == r[4] for r in a_out)
+        assert sorted(read_seed_weights(str(out))) == sorted(read_seed_weights(str(p)))
+
     def test_output_overwriting_input_rejected(self, tmp_path):
         p = tmp_path / "s.dat"
         p.write_text("1.0 2.0\n3.0 4.0\n")

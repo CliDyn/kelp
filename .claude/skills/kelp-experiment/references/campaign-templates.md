@@ -108,6 +108,10 @@ def resume_point(gstep):
         return start_idx + int(gstep), sim_t           # (a time search repeats a record when the stamps jitter within the dt check; past the end the run stops at once)
     fidx = int(np.searchsorted(ft, sim_t, side="right") - 1)   # temporal_interp: the bracket of that sim time
     return fidx, sim_t
+weights = None
+if cfg.statistics is not None and cfg.statistics.weights is not None:   # the fifth seed column, on every leg
+    from kelp.core.release import read_seed_weights
+    weights = np.tile(read_seed_weights(cfg.data.inicloud), cfg.time.n_pulses)
 files = glob.glob(os.path.join(RDIR, "restart_step*.nc"))
 if files:                                    # RESUME: state from the newest numbered restart
     r = load_restart(max(files, key=lambda f: int(re.search(r"step(\d+)", os.path.basename(f)).group(1))))
@@ -141,7 +145,8 @@ while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall 
     if cfg.statistics is not None:   # one statistics store per chunk; legs merge with utils/concat_statistics.py --kind legs
         stats = build_statistics_set(cfg, mesh, ds, n_particles=state.n_particles, particle_offset=poff,
                                      planned_steps=cfg.time.n_steps, start_step_i=gstep,
-                                     output_path=os.path.join(SEG, f"stats_{gstep:08d}.zarr"), restart=st_restart)
+                                     output_path=os.path.join(SEG, f"stats_{gstep:08d}.zarr"), restart=st_restart,
+                                     particle_weights=weights)
         stats.preflight(state=state, mesh=mesh, mode=cfg.mode, numerics=cfg.numerics, ds=ds, sim_time_start=sim_t,
                         start_time_idx=fidx, file_times=ft, n_time_total=n_time_total,
                         on_exhausted=cfg.time.on_exhausted, temporal_interp=cfg.numerics.temporal_interp,
@@ -214,6 +219,11 @@ analysis reads it.
 - A resumed chunk is checked before its segment exists: the configuration may change only
   in the output, checkpoint and cache settings (`time.n_steps` stays as it is), and the
   input files must be the same. A refusal names the key that differs.
+- With `statistics.weights` the driver reads the fifth seed column (`read_seed_weights`,
+  tiled by `time.n_pulses` as the release repeats the seeds) on every leg, fresh and
+  resumed, and passes it as `particle_weights`. A resume whose weight column differs from
+  the one the run started with (another value or another order of the rows) is refused
+  before its segment exists (`weights.sha256 differs`): keep the seed file of a chain as it is.
 - At the end merge the stores of the legs into one: `python utils/concat_statistics.py
   --kind legs <out>.zarr <segments>/stats_*.zarr` — legs first, then shards
   (`--kind shards`), then jobs (`--kind jobs`). The merged store equals the store of the

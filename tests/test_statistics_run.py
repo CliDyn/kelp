@@ -650,6 +650,42 @@ def test_info_prints_the_summary_without_tracking(tmp_path):
     assert lines[-1] == "    peak memory: printed by the run (needs time.n_steps)"
 
 
+def test_info_prints_the_weights(tmp_path):
+    """With statistics.weights kelp info reads the seed file's fifth column and
+    prints the weights line of the run's summary; without the seed file it says
+    the column is known at run start; a seed file without the column is
+    refused as the run refuses it.  Nothing of the tracking loop is imported."""
+    from kelp.core.config import load_config
+    from kelp.statistics.config import info_lines
+
+    stats = {"grids": GRID, "weights": {"quantum": 0.5, "units": "Sv"},
+             "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "g",
+                        "weighted": True}]}
+    yml = _yaml_config(tmp_path, stats)
+    seeds = Path(load_config(str(yml)).data.inicloud)
+    pos = [ln.split()[:2] for ln in seeds.read_text().splitlines() if ln.strip()]
+    seeds.write_text("".join(f"{lon} {lat} 0.0 0 {0.5 * (i + 1)!r}\n"
+                             for i, (lon, lat) in enumerate(pos)))
+    out = _info(yml)
+    assert out.returncode == 0, out.stderr
+    assert "RC 0 IMPORTED []" in out.stdout, (out.stdout, out.stderr)
+    lines = out.stdout.splitlines()
+    want = "    weights: quantum 0.5 Sv, max |q_p| = 6, largest relative rounding error 0"
+    assert want in lines, out.stdout
+    assert lines[lines.index(want) - 1].lstrip().startswith("item n "), out.stdout
+    # no seed file yet: the column is known at run start
+    cfg = load_config(str(yml))
+    cfg = dataclasses.replace(cfg, data=dataclasses.replace(
+        cfg.data, inicloud=str(tmp_path / "missing.dat")))
+    assert "    weights: quantum 0.5 Sv; the weight column is known at run start" in \
+        info_lines(cfg, None)
+    # a seed file without the fifth column: refused, as kelp run refuses it
+    seeds.write_text("".join(f"{lon} {lat} 0.0 0\n" for lon, lat in pos))
+    out = _info(yml)
+    assert "RC 1 IMPORTED []" in out.stdout, (out.stdout, out.stderr)
+    assert "error: statistics:" in out.stderr and "no fifth column" in out.stderr, out.stderr
+
+
 @pytest.mark.parametrize("stats, pat", [
     (dict(COUNTS, cohorts={"by": ["release_depth"]},
           items=[{"name": "n", "type": "counts", "by": ["cohort"]}]),

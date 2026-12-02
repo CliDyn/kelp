@@ -67,6 +67,14 @@ class ParticleWeights:
         """The headroom term ``max(1, max |q_p|)`` (an all-zero run counts as 1)."""
         return max(1, int(self.max_abs_q))
 
+    def summary_line(self) -> str:
+        """The ``weights:`` line of the run's "Statistics:" summary and of
+        ``kelp info``: the quantum and the units, ``max |q_p|`` and the
+        largest relative rounding error (without the leading indent)."""
+        units = "" if self.units is None else f" {self.units}"
+        return (f"weights: quantum {self.quantum!r}{units}, max |q_p| = {self.max_abs_q}, "
+                f"largest relative rounding error {self.max_rel_error:.3g}")
+
     def record(self) -> Dict[str, Any]:
         """The fields of the compatibility record: ``quantum``, ``units``,
         ``particles``, ``sum_q`` (exact) and ``sha256``."""

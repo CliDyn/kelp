@@ -738,12 +738,8 @@ class StatisticsSet:
                 sum(math.prod(int(x) for x in s) for _d, s in shapes.values())
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
                        f"{bins} bins, {format_bytes(nbytes)}")
-        pw = self.weights
-        if pw is not None:
-            units = "" if pw.units is None else f" {pw.units}"
-            out.append(f"    weights: quantum {pw.quantum!r}{units}, max |q_p| = "
-                       f"{pw.max_abs_q}, largest relative rounding error "
-                       f"{pw.max_rel_error:.3g}")
+        if self.weights is not None:
+            out.append("    " + self.weights.summary_line())
         out.append(
             f"    shared: inputs {format_bytes(mem['inputs'])} ({mem['inputs']} B, once for "
             f"every realization), scratch {format_bytes(mem['scratch'])}, prev_state "

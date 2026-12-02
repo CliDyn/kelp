@@ -82,6 +82,21 @@ class TestSplit:
         np.testing.assert_array_equal(np.vstack(rows),
                                       [[1, 2], [3, 4], [5, 6]])
 
+    def test_shards_keep_the_weight_column(self, tmp_path):
+        """A five-column seed file (``lon lat depth release_sec weight``):
+        the shards keep the weight of every row, in order."""
+        from kelp.core.release import read_seed_weights
+        p, arr = self._seedfile(tmp_path, n=10, cols=4)
+        w = 0.25 * np.arange(10) - 1.0                 # distinct, signed
+        np.savetxt(p, np.column_stack([arr, w]), fmt="%.6f")
+        files = split_seeds(p, 3, outdir=tmp_path / "sh")
+        back = np.vstack([np.loadtxt(f, ndmin=2) for f in files])
+        assert back.shape == (10, 5)
+        np.testing.assert_array_equal(back, np.loadtxt(p, ndmin=2))
+        np.testing.assert_array_equal(
+            np.concatenate([read_seed_weights(str(f)) for f in files]),
+            read_seed_weights(str(p)))
+
     def test_more_shards_than_rows_raises(self, tmp_path):
         p, _ = self._seedfile(tmp_path, n=2)
         with pytest.raises(ValueError, match="shards"):

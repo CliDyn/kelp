@@ -157,8 +157,81 @@ def test_template_names_the_statistics_calls():
     compile(code, chain.DRIVER_FILE, "exec")
     for name in ("build_statistics_set(", "stats.preflight(", "stats=stats",
                  "restart_path=rpath", 'statistics=rr["statistics"]',
-                 "stats.trajectory_attrs("):
+                 "stats.trajectory_attrs(", "read_seed_weights(", "particle_weights=weights"):
         assert name in code, name
+
+
+#: A weighted counts item and a weighted snapshots item, weights in Sv at quantum 0.5.
+WSECTION = {
+    "grids": GRID, "weights": {"quantum": 0.5, "units": "Sv"},
+    "items": [
+        {"name": "n", "type": "counts", "by": ["cell"], "grid": "g", "weighted": True},
+        {"name": "s", "type": "snapshots", "by": ["cell"], "grid": "g", "ages_days": [0.125],
+         "weighted": True},
+    ],
+}
+
+
+def _weighted_yaml(tmp_path):
+    """The 8-step case of :func:`synth.case_2d_yaml` with two pulses two hours
+    apart and :data:`WSECTION`, its seed rows ``lon lat 0.0 0 w`` with
+    ``w = 0.5 * (i + 1)`` (``q_p = i + 1``)."""
+    y = synth.case_2d_yaml(tmp_path, n_steps=8, statistics=WSECTION, n_pulses=2,
+                           pulse_interval=7200.0)
+    seeds = Path(yaml.safe_load(y.read_text())["data"]["inicloud"])
+    pos = [ln.split()[:2] for ln in seeds.read_text().splitlines() if ln.strip()]
+    seeds.write_text("".join(f"{lon} {lat} 0.0 0 {0.5 * (i + 1)!r}\n"
+                             for i, (lon, lat) in enumerate(pos)))
+    return y, seeds
+
+
+def test_driver_block_with_weights(tmp_path, monkeypatch):
+    """The driver reads the weight column on the fresh and on the resumed leg
+    and tiles it by the pulses: the merged legs equal run_tracking."""
+    import json
+
+    from kelp.core.config import load_config
+    from kelp.statistics.merge import concat_statistics
+    from kelp.statistics.store import read_generation
+    from kelp.tracking import run_tracking
+    from tests.test_statistics_merge import assert_stores_equal
+
+    y, _seeds = _weighted_yaml(tmp_path)
+    seg, rdir = tmp_path / "seg", tmp_path / "rst"
+    with monkeypatch.context() as m:          # the first job's budget ends after one chunk
+        chain.exec_driver(y, seg, rdir, every=4, budget_s=chain.budget_stop(m, 1))
+    assert _ls(seg, "stats_") == ["stats_00000000.zarr"]
+    chain.exec_driver(y, seg, rdir, every=4)
+    stores = [seg / "stats_00000000.zarr", seg / "stats_00000004.zarr"]
+    assert _ls(seg, "stats_") == [p.name for p in stores]
+    merged = concat_statistics([str(p) for p in stores], str(tmp_path / "m.zarr"), kind="legs")
+    cfg = load_config(str(y))
+    run_tracking(cfg)
+    out = Path(cfg.data.output_path)
+    assert_stores_equal(merged, out.with_name(f"{out.stem}_stats.zarr"))
+    g = read_generation(str(merged))
+    d = g["dense"]["n"]
+    # the pulse at step 0 is counted at 8 step ends, the pulse at step 2 at 6; sum q = 21 each
+    assert int(d["weight"][0].sum() + d["outside_weight"][0].sum()) == 21 * 8 + 21 * 6
+    rec = json.loads(g["root_attrs"]["compat"]["weights"]["text"])
+    assert (rec["particles"], rec["sum_q"]) == (12, 42)
+
+
+def test_driver_block_refuses_an_edited_weight_column(tmp_path, monkeypatch):
+    """Two weights of the seed file swapped between the jobs of a chain: the
+    resumed job is refused before its segment exists."""
+    y, seeds = _weighted_yaml(tmp_path)
+    seg, rdir = tmp_path / "seg", tmp_path / "rst"
+    with monkeypatch.context() as m:
+        chain.exec_driver(y, seg, rdir, every=4, budget_s=chain.budget_stop(m, 1))
+    assert _ls(rdir) == ["restart_step00000003.nc"]
+    rows = [ln.split() for ln in seeds.read_text().splitlines() if ln.strip()]
+    rows[0][4], rows[1][4] = rows[1][4], rows[0][4]            # the same sum, another order
+    seeds.write_text("".join(" ".join(r) + "\n" for r in rows))
+    with pytest.raises(ValueError, match=r"weights\.sha256 differs"):
+        chain.exec_driver(y, seg, rdir, every=4)
+    assert not (seg / "part_00000004.zarr").exists()
+    assert not (seg / "stats_00000004.zarr").exists()
 
 
 def test_driver_block_runs_a_chain(tmp_path):
