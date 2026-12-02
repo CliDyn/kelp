@@ -222,6 +222,39 @@ measurement.
 | (g) | horizon | 1330.2 | +3.4 % | 954.1 | 11.5 | 28.3 | 7.4 | 2.14 | 29 |
 | (a) again | none (the benchmark), repeated | 1287.4 | +0.1 % | 969.3 | – | 0.6 | – | 2.13 | 28 |
 
+### Snapshots and weights: rotated frame, 128 threads, `stat=` only
+
+Measured 2026-12-02 at commit `7ad7d1d`, the same node type, zoom, particles and
+steps as above. The shared file system was about ten times slower than on
+2026-12-01 that day (each run took 240–400 s of wall time against 22–27 s), so
+the total steady step was dominated by the trajectory output and is not usable:
+run (a) and its repeat gave 6,140 and 3,696 ms. The `stat=` phase does not touch
+the file system, and for the five old items it came out within 1–12 % of the
+table above ((b) 117.6 against 118.0 ms). The job reached its time limit after
+this configuration, so the 16-thread and geographic-frame rows of runs (h)–(j)
+are not measured.
+
+| run | statistics | stat= [ms] | stat= / particle-step [ns] | peak RSS [GB] |
+|---|---|---|---|---|
+| (b) | all five | 117.6 | 75.9 | 2.58 |
+| (c) | map | 46.7 | 30.1 | 2.48 |
+| (d) | strip | 65.3 | 42.1 | 2.40 |
+| (e) | failures | 12.1 | 7.8 | 2.40 |
+| (f) | section | 25.5 | 16.5 | 2.49 |
+| (g) | horizon | 17.0 | 11.0 | 2.41 |
+| (h) | snapshots | 67.9 | 43.8 | 2.39 |
+| (i) | all five, weighted | 136.1 | 87.9 | 2.64 |
+| (j) | all five + snapshots | 169.4 | 109.4 | 2.59 |
+
+The steady `stat=` of (h) and (j), split into the steady steps that end at an age
+(steps 8, 10, 12: every particle binned) and the other steady steps (9, 11: the age
+test only):
+
+| run | at an age [ms] (ns per particle-step) | other steps [ms] (ns per particle-step) |
+|---|---|---|
+| (h) snapshots | 99.5 (64.2) | 20.4 (13.2) |
+| (j) all five + snapshots | 196.3 (126.7) | 129.1 (83.4) |
+
 ### Reading the numbers
 
 - In the geographic frame the five items together add 8.9 % (128 threads) and
@@ -244,3 +277,11 @@ measurement.
   shrinks little with threads (by about a fifth from 16 to 128 threads, while the
   step shrinks 5.7-fold): its share of the step grows with the thread count.
 - Peak memory: +0.2 GB for all five items over run (a) (2.3 against 2.1 GB).
+- A `snapshots` item by cohort and label (rotated frame, 128 threads) costs about
+  64 ns per particle-step at a step where every particle reaches an age and about
+  13 ns at the other steps (the age test of every particle). With releases spread
+  over time a step bins only the particles that reach an age at it, so its cost
+  lies between the two.
+- Weights (`weighted: true` on all five items, the weight twins) add about 16 % to
+  the statistics phase of the five items: 87.9 against 75.9 ns per particle-step,
+  and +0.06 GB to the peak memory.

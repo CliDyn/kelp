@@ -970,6 +970,10 @@ map; five such items together added 8.9\,\% to the steady step at 128 threads an
 and after the step to geographic coordinates, which added about 5~ns per particle-step at 128 threads and 12~ns at
 16 threads; there the five items together cost 76--98~ns per particle-step and added 11--19\,\% to the steady
 step. The phase shrinks little with the thread count, so its share of the step grows with it.
+In a rotated frame at 128 threads a \code{snapshots} item by cohort and label cost about 64~ns per particle-step
+at a step where every particle reaches an age and about 13~ns at the other steps, where it only tests each
+particle's age; weights on all five items (\conf{weighted: true}) added about 16\,\% to their phase (88 against
+76~ns per particle-step). These two were not measured at 16 threads or in the geographic frame.
 
 The binning with NumPy and the serial accumulation (\fn{scatter\_add}) run on one thread; the HEALPix pixel
 lookup (\fn{ang2pix\_nest}), the crossing search of lines and horizons (\fn{\_count\_pass}, \fn{\_fill\_pass},

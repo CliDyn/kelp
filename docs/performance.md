@@ -123,8 +123,11 @@ before and after each step, done once per step for all items together, adds abou
 parallel kernel it cost about 300 ns on one thread. The binning and the
 accumulation run on one thread, so the phase shrinks little with threads (by
 about a fifth from 16 to 128) and its share of the step grows with the thread
-count. The cost of a `snapshots` item and of weighted items (`statistics.weights`)
-is not in these measurements.
+count. In a rotated frame at 128 threads a `snapshots` item by cohort and label cost
+about 64 ns per particle-step at a step where every particle reaches an age and
+about 13 ns at the other steps; weights (`statistics.weights`, `weighted: true`)
+on all five items added about 16 % to their statistics phase (88 against 76 ns).
+Neither was measured at 16 threads or in the geographic frame.
 
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
