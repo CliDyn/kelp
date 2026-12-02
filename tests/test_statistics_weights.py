@@ -94,6 +94,60 @@ def test_record_section_is_canonical_json():
     assert sec["sha256"] == hashlib.sha256(sec["text"].encode("utf-8")).hexdigest()
 
 
+def test_merged_record():
+    """The record of a ``shards`` or ``jobs`` merge: the first part's quantum and
+    units, the particles and ``sum_q`` summed as Python integers (exact in
+    JSON above 2**53), the digest of the ``(offset, count, digest)`` triples
+    for ``shards`` (decision 5) and None for ``jobs``."""
+    from kelp.statistics.weights import merged_record
+
+    a = {"quantum": 0.5, "units": "Sv", "particles": 4, "sum_q": 2 ** 62, "sha256": "aa"}
+    b = dict(a, particles=np.int64(2), sum_q=2 ** 62, sha256="bb")
+    m = merged_record("shards", [(0, 4, a), (4, 2, b)])
+    assert (m["particles"], m["sum_q"], m["quantum"], m["units"]) == (6, 2 ** 63, 0.5, "Sv")
+    assert type(m["particles"]) is int and type(m["sum_q"]) is int
+    assert m["sha256"] == hashlib.sha256(b'[[0,4,"aa"],[4,2,"bb"]]').hexdigest()
+    back = json.loads(record_section(m)["text"])
+    assert back == m and back["sum_q"] == 2 ** 63 and type(back["sum_q"]) is int
+    j = merged_record("jobs", [(0, 4, a), (0, 2, b)])
+    assert j["sha256"] is None and (j["particles"], j["sum_q"]) == (6, 2 ** 63)
+    assert json.loads(record_section(j)["text"])["sha256"] is None
+    with pytest.raises(ValueError, match=r"legs"):
+        merged_record("legs", [(0, 4, a)])
+
+
+def test_compat_record_holds_the_weights(tmp_path):
+    """With ``statistics.weights`` the set's compatibility record has a sixth
+    section ``weights``, the canonical JSON of ``ParticleWeights.record()``;
+    the other five are those of the record without weights.  A set without
+    weights keeps five sections."""
+    from kelp.core.config import AppConfig, MeshConfig
+    from kelp.statistics.collection import compat_record
+    from kelp.statistics.config import parse_statistics
+
+    case = synth.case_2d(n_time=4)
+    numerics = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    weighted = synth.stats_for(SV, case, tmp_path, n_particles=6, planned_steps=2,
+                               numerics=numerics, particle_weights=SV_WEIGHTS)
+    pw = weighted.weights
+    rec = weighted.compat["weights"]
+    assert json.loads(rec["text"]) == pw.record() and rec == record_section(pw.record())
+    assert sorted(weighted.compat) == ["data_stat", "provenance", "resolved", "run",
+                                       "statistics", "weights"]
+    plain = synth.stats_for({"grids": GRIDS, "items": [_counts("n", ["cell"], grid="g")]},
+                            case, tmp_path, n_particles=6, planned_steps=2, numerics=numerics)
+    assert "weights" not in plain.compat and len(plain.compat) == 5
+    # the keyword of compat_record: only the sixth section differs
+    cfg = AppConfig(mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
+                    statistics=parse_statistics(SV, tmp_path))
+    kw = dict(temporal_interp=True, composition=None, time_averaging="instant",
+              inputs=weighted.inputs)
+    without = compat_record(cfg, case.mesh, **kw)
+    with_w = compat_record(cfg, case.mesh, weights=pw, **kw)
+    assert sorted(without) == sorted(set(with_w) - {"weights"})
+    assert {k: with_w[k] for k in without} == without and with_w["weights"] == rec
+
+
 
 # ---------------------------------------------------------------------------
 # Weighted sums beside the counts

@@ -89,17 +89,18 @@ def _set(case, cfg, *, store, n_particles=5, planned_steps=None, **kw):
 
 def _leg(case, cfg, init, *, store, restart, n_steps, start_step_i=0, R=None, path=None,
          checkpoint_freq=4, planned_steps=None, particle_offset=0, realization_id=0,
-         t_start=0.0, stats=True, wet_streak=None):
+         t_start=0.0, stats=True, wet_streak=None, particle_weights=None):
     """One leg of a run: a set built for the leg (``R``: the restart's
-    statistics) and one ``synth.run`` call; the leg starts at ``t_start +
-    start_step_i * dt`` as the leg driver computes it."""
+    statistics; ``particle_weights`` passed to ``build_statistics_set``) and
+    one ``synth.run`` call; the leg starts at ``t_start + start_step_i * dt``
+    as the leg driver computes it."""
     dt = float(cfg.numerics.dt)
     sim_time_start = (t_start + start_step_i * dt) if (start_step_i or t_start) else None
     s = None
     if stats:
         s = _set(case, cfg, store=store, start_step_i=start_step_i, restart=R,
                  planned_steps=planned_steps, particle_offset=particle_offset,
-                 realization_id=realization_id)
+                 realization_id=realization_id, particle_weights=particle_weights)
     out = synth.run(case, init, cfg.numerics, n_steps=n_steps, stats=s, path=path,
                     start_step_i=start_step_i, checkpoint_freq=checkpoint_freq,
                     restart_path=None if (restart is None or not stats) else str(restart),
@@ -812,6 +813,43 @@ def test_restart_without_net_is_refused(tmp_path):
         _leg(case, cfg, r["state"], store=tmp_path / "l2.zarr", restart=restart, n_steps=8,
              start_step_i=8, R=R, wet_streak=r["wet_streak"])
     assert not (tmp_path / "l2.zarr").exists()
+
+
+def test_resume_with_other_weights_is_refused(tmp_path):
+    """The ``weights`` section of the compatibility record holds the digest of
+    the ``q_p`` bytes: a resume whose weights are a permutation of the
+    interrupted run's (the same particles, quantum and sum) is refused in
+    preflight, before any writer; the resume with the same weights runs, and a
+    ``legs`` merge of the two legs keeps the record unchanged."""
+    from kelp.statistics.merge import concat_statistics
+    from kelp.writers import load_restart
+    case = synth.case_2d(n_time=20)
+    section = {"grids": GRID, "weights": {"quantum": 1.0},
+               "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "g",
+                          "weighted": True}]}
+    cfg = _config(case, _numerics(), tmp_path, section=section, n_steps=16)
+    wa = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    wb = np.array([2.0, 1.0, 3.0, 4.0, 5.0])            # the same sum
+    restart = tmp_path / "r.nc"
+    _leg(case, cfg, _init(), store=tmp_path / "l1.zarr", restart=restart, n_steps=8,
+         particle_weights=wa)
+    r = load_restart(str(restart))
+    assert r["step_i"] == 7
+    seg = tmp_path / "seg.nc"
+    with pytest.raises(ValueError, match=r"weights\.sha256 differs"):
+        _leg(case, cfg, r["state"], store=tmp_path / "l2.zarr", restart=restart, n_steps=8,
+             start_step_i=8, R=r["statistics"], wet_streak=r["wet_streak"], path=seg,
+             particle_weights=wb)
+    assert not seg.exists() and not (tmp_path / "l2.zarr").exists()
+    _leg(case, cfg, r["state"], store=tmp_path / "l2.zarr", restart=restart, n_steps=8,
+         start_step_i=8, R=r["statistics"], wet_streak=r["wet_streak"], particle_weights=wa)
+    assert _root(tmp_path / "l2.zarr")["leg_first_step"] == 8
+    w1 = _root(tmp_path / "l1.zarr")["compat"]["weights"]
+    assert json.loads(w1["text"])["sum_q"] == 15
+    merged = concat_statistics([str(tmp_path / "l1.zarr"), str(tmp_path / "l2.zarr")],
+                               str(tmp_path / "m.zarr"), kind="legs")
+    assert _root(merged)["compat"]["weights"] == w1
+    assert _root(tmp_path / "l2.zarr")["compat"]["weights"] == w1
 
 
 def test_resume_needs_only_the_restart_file(tmp_path):

@@ -4,17 +4,21 @@ Three kinds; each checks its inputs before anything is written and refuses
 with a message that names the input and the field:
 
 - ``shards``: the stores of the particle shards of one run.  Equal
-  configuration (every section of the compatibility record), ``job``,
+  configuration (every section of the compatibility record; of the
+  ``weights`` section the quantum and the units), ``job``,
   ``realization``, clock and covered steps; disjoint particle ranges whose
   union is the expected full range (the stores' ``expected_particles``, a
   particle count, or the shard manifest ``shards_meta.npz``).
 - ``legs``: consecutive legs of one particle set, ordered by their first
-  step.  Every input but the last is read through its complete generation
-  that ends at the step before the next input's first step (a killed store
+  step; every section of the compatibility record equal (the whole
+  ``weights`` record: the same particles carry the same weights).  Every
+  input but the last is read through its complete generation that ends at
+  the step before the next input's first step (a killed store
   and the store resumed from it are legs); a later original store must have
   been resumed from exactly that generation.
 - ``jobs``: independent runs of one experiment (equal configuration except
-  their time window and job key) on a common step grid: whole-second
+  their time window and job key; of the ``weights`` section the quantum and
+  the units) on a common step grid: whole-second
   ``t_g0`` and ``dt``, every job a whole number of steps after the first job
   in run order (the reference).  Every step ``g`` of a job becomes ``g +
   rebase`` on the reference's grid; rows and tables carry the job key, and
@@ -35,7 +39,11 @@ in canonical order; the end-of-store tables follow each item's
 ``n_particles_total``, ``legs``, ``covered_span`` and ``jobs``; in a jobs
 merge the ``covered_steps`` of each ``jobs`` entry are on that job's own
 step grid, and the store has no single ``job``, ``particle_offset`` or
-``particle_range``.
+``particle_range``.  The compatibility record of a ``shards`` or ``jobs``
+merge with weights carries the merged ``weights`` record
+(``weights.merged_record``: the summed particles and ``sum_q``; for
+``shards`` the digest of the inputs' ``(particle_offset, particle_count,
+digest)``, for ``jobs`` none); a ``legs`` merge keeps the reference's.
 
 The command line is ``utils/concat_statistics.py``.
 """
@@ -52,6 +60,7 @@ from . import items as _items  # noqa: F401  (registers the item types)
 from . import store as _store
 from .base import ITEM_TYPES, DenseArray, StateArray, Statistic
 from .clock import StatsClock
+from .weights import merged_record, record_section
 
 __all__ = ["KINDS", "JOB_TIME_KEYS", "concat_statistics"]
 
@@ -60,8 +69,12 @@ KINDS = ("shards", "legs", "jobs")
 #: The ``time`` keys of the ``run`` section that may differ between jobs.
 JOB_TIME_KEYS = ("start_time_idx", "start_date", "n_steps", "end_time_idx", "duration_days",
                  "n_pulses", "pulse_interval")
-#: The sections of the compatibility record.
-_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance")
+#: The sections of the compatibility record (``weights`` only with
+#: ``statistics.weights``; a section missing in every input is equal).
+_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights")
+#: The keys of the ``weights`` record a shards or jobs merge compares (the
+#: particles, the sum and the digest differ between shards and jobs).
+_WEIGHTS_COMPARED = ("quantum", "units")
 #: The clock attributes of a store.
 _CLOCK_KEYS = ("t_g0_hex", "dt", "direction", "time_units", "time_calendar")
 #: The key columns of a cohort table, in their order.
@@ -206,7 +219,9 @@ def _difference(a: Any, b: Any, path: str) -> Tuple[str, Any, Any]:
 
 def _compat(inp: _Input, kind: str) -> Dict[str, Any]:
     """The compatibility record of an input as JSON values per section; a
-    jobs merge leaves out the ``run.time`` keys of its time window."""
+    jobs merge leaves out the ``run.time`` keys of its time window, a shards
+    or jobs merge keeps of the ``weights`` record only the quantum and the
+    units."""
     compat = inp.attrs.get("compat")
     if not isinstance(compat, dict):
         raise _refusal(kind, f"the input {inp.path} has no compatibility record (root "
@@ -220,6 +235,8 @@ def _compat(inp: _Input, kind: str) -> Dict[str, Any]:
                 and isinstance(value.get("time"), dict):
             value = dict(value, time={k: v for k, v in value["time"].items()
                                       if k not in JOB_TIME_KEYS})
+        if kind in ("shards", "jobs") and sec == "weights" and isinstance(value, dict):
+            value = {k: value.get(k) for k in _WEIGHTS_COMPARED}
         out[sec] = value
     return out
 
@@ -797,6 +814,13 @@ def _root_attrs(plan: _Plan) -> Dict[str, Any]:
     attrs.update(merged_kind=kind, merged_from=[p.inp.uuid for p in parts],
                  particle_ranges=particle_ranges, n_particles_total=total, legs=leg_list,
                  covered_span=[int(plan.span[0]), int(plan.span[1])], jobs=job_list)
+    weights = (attrs.get("compat") or {}).get("weights")
+    if kind != "legs" and weights is not None:
+        compat = dict(attrs["compat"])
+        compat["weights"] = record_section(merged_record(kind, [
+            (p.inp.particle_range[0] if kind == "shards" else 0, p.inp.n_particles,
+             json.loads(p.inp.attrs["compat"]["weights"]["text"])) for p in parts]))
+        attrs["compat"] = compat
     return attrs
 
 

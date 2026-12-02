@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -177,4 +177,53 @@ def record_section(record: Mapping[str, Any]) -> Dict[str, str]:
     return {"text": text, "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
 
 
-__all__ = ["ParticleWeights", "resolve_weights", "record_section"]
+def merged_record(kind: str,
+                  parts: Sequence[Tuple[int, int, Mapping[str, Any]]]) -> Dict[str, Any]:
+    """The weights record of a ``shards`` or ``jobs`` merge.
+
+    Parameters
+    ----------
+    kind : str
+        ``"shards"`` or ``"jobs"`` (a ``legs`` merge keeps its inputs' common
+        record and needs none).
+    parts : sequence of (int, int, mapping)
+        ``(particle_offset, particle_count, record)`` of every input in the
+        output order (shards: by particle range; a jobs part has offset 0);
+        ``record`` is the input's weights record (``ParticleWeights.record``
+        or a merged record).
+
+    Returns
+    -------
+    dict
+        ``quantum`` and ``units`` of the first part (the merge has compared
+        them); ``particles`` and ``sum_q`` summed as Python integers (exact
+        in JSON at any size); ``sha256``: for ``shards`` the hex SHA-256 of
+        the compact JSON ``[[particle_offset, particle_count, sha256], ...]``
+        of the parts (so a later ``legs`` merge of shard-merged stores
+        compares every shard's weights; the shards of shard-merged stores
+        give another digest than the flat merge of the same shards), for
+        ``jobs`` None (a jobs merge is the last).
+
+    Raises
+    ------
+    ValueError
+        Another ``kind``, or no part.
+    """
+    if kind not in ("shards", "jobs"):
+        raise ValueError(f"merged_record: kind {kind!r}; valid: shards, jobs (a legs merge keeps "
+                         "the record of its inputs)")
+    if not parts:
+        raise ValueError("merged_record: no part; valid: one (offset, count, record) per input")
+    first = parts[0][2]
+    particles = sum(int(rec["particles"]) for _off, _n, rec in parts)
+    sum_q = sum(int(rec["sum_q"]) for _off, _n, rec in parts)
+    sha: Optional[str] = None
+    if kind == "shards":
+        triples = [[int(off), int(n), str(rec["sha256"])] for off, n, rec in parts]
+        sha = hashlib.sha256(json.dumps(triples, separators=(",", ":")).encode("utf-8")
+                             ).hexdigest()
+    return {"quantum": first["quantum"], "units": first["units"], "particles": int(particles),
+            "sum_q": int(sum_q), "sha256": sha}
+
+
+__all__ = ["ParticleWeights", "resolve_weights", "record_section", "merged_record"]

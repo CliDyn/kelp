@@ -260,14 +260,14 @@ def _hand_case(epoch):
 
 def _hand_store(tmp, name, section, *, t_g0=0.0, dt=3600.0, n_steps=4, n_particles=3,
                 particle_offset=0, realization=0, num_runs=1, epoch=EPOCH, numerics=None,
-                start=None, moves=None):
+                start=None, moves=None, particle_weights=None):
     """A store written by a statistics set driven by hand (no tracker).
 
     ``begin`` with the given clock, one ``update`` per step and the final
     ``commit``.  The particles stand at ``start`` (``(lon, lat)`` arrays;
     default 5 E, 5 N) except in the steps of ``moves`` (``{g: (lon0, lat0,
     lon1, lat1)}``: the positions before and after step ``g``; they stay at
-    the end position).
+    the end position).  ``particle_weights`` goes to ``build_statistics_set``.
     """
     from kelp.core.config import NumericsConfig
     from kelp.core.particles import make_state
@@ -277,7 +277,7 @@ def _hand_store(tmp, name, section, *, t_g0=0.0, dt=3600.0, n_steps=4, n_particl
     stats = synth.stats_for(section, case, tmp, n_particles=n_particles, planned_steps=n_steps,
                             numerics=num, output_path=str(path),
                             particle_offset=particle_offset, realization_id=realization,
-                            num_runs=num_runs)
+                            num_runs=num_runs, particle_weights=particle_weights)
     if start is None:
         lon, lat = np.full(n_particles, 5.0), np.full(n_particles, 5.0)
     else:
@@ -1121,6 +1121,99 @@ def test_snapshots_when_the_forcing_ends_early(tmp_path):
     # short legs on the same forcing give the same store
     out = chain.run_legs(_load(y), tmp_path / "w", every=4)
     assert_stores_equal(_merge(out["stores"], tmp_path / "m.zarr", "legs"), direct)
+
+
+# ---------------------------------------------------------------------------
+# The weights record of the compatibility record
+# ---------------------------------------------------------------------------
+
+#: :data:`HAND` with its counts item weighted in Sv at quantum 0.5.
+WHAND = dict(HAND, weights={"quantum": 0.5, "units": "Sv"},
+             items=[dict(HAND["items"][0], weighted=True)])
+
+
+def _weights_record(store):
+    """The ``weights`` record of a store's compatibility record (JSON values)."""
+    return json.loads(_root(store)["compat"]["weights"]["text"])
+
+
+def _triples_digest(triples):
+    import hashlib
+    return hashlib.sha256(json.dumps(triples, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def test_shards_merge_writes_the_merged_weights_record(tmp_path):
+    """A shards merge compares quantum and units only and writes the merged
+    record: the summed particles and ``sum_q``, the digest of the inputs'
+    ``(particle_offset, particle_count, digest)`` in particle order; every
+    other section is the reference input's."""
+    import hashlib
+    ws = [np.array([0.5, 1.0, 1.5]), np.array([2.0, -0.5, 0.0]), np.array([4.0, 4.0, 1.0])]
+    stores = [_hand_store(tmp_path, f"s{k}.zarr", WHAND, particle_offset=10 + 3 * k,
+                          particle_weights=w) for k, w in enumerate(ws)]
+    recs = [_weights_record(s) for s in stores]
+    assert len({r["sha256"] for r in recs}) == 3
+    merged = _merge([stores[2], stores[0], stores[1]], tmp_path / "m.zarr", "shards",
+                    expected_particles=9)
+    compat = _root(merged)["compat"]
+    rec = json.loads(compat["weights"]["text"])
+    assert rec["particles"] == 9 and rec["sum_q"] == sum(r["sum_q"] for r in recs) == 27
+    assert (rec["quantum"], rec["units"]) == (0.5, "Sv")
+    assert rec["sha256"] == _triples_digest([[10 + 3 * k, 3, r["sha256"]]
+                                             for k, r in enumerate(recs)])
+    assert rec["sha256"] not in {r["sha256"] for r in recs}          # spec review A, F6
+    assert compat["weights"]["sha256"] == hashlib.sha256(
+        compat["weights"]["text"].encode("utf-8")).hexdigest()
+    ref = _root(stores[0])["compat"]
+    assert sorted(compat) == sorted(ref) and all(compat[k] == ref[k] for k in ref
+                                                 if k != "weights")
+    gen = _gen(merged)["dense"]["n"]                    # four steps of every particle
+    assert int(gen["weight"][0].sum() + gen["outside_weight"][0].sum()) == 4 * rec["sum_q"]
+    # another quantum in one shard: refused
+    odd = _hand_store(tmp_path, "q.zarr", dict(WHAND, weights={"quantum": 0.25, "units": "Sv"}),
+                      particle_offset=16, particle_weights=ws[2])
+    with pytest.raises(ValueError, match=r"statistics\.weights\.quantum"):
+        _merge([stores[0], stores[1], odd], tmp_path / "m2.zarr", "shards",
+               expected_particles=9)
+    assert not (tmp_path / "m2.zarr").exists()
+
+
+def test_jobs_merge_writes_the_merged_weights_record(tmp_path):
+    """A jobs merge writes the summed particles and ``sum_q`` and a null digest
+    (a jobs-merged store is merged no further)."""
+    a = _hand_store(tmp_path, "a.zarr", dict(WHAND, job=0),
+                    particle_weights=np.array([1.0, 2.0, 3.0]))
+    b = _hand_store(tmp_path, "b.zarr", dict(WHAND, job=1), t_g0=3600.0, n_particles=2,
+                    particle_weights=np.array([-1.5, 10.0]))
+    ra, rb = _weights_record(a), _weights_record(b)
+    merged = _merge([b, a], tmp_path / "m.zarr", "jobs")
+    rec = _weights_record(merged)
+    assert rec["sha256"] is None
+    assert rec["particles"] == 5 and rec["sum_q"] == ra["sum_q"] + rb["sum_q"] == 29
+    assert (rec["quantum"], rec["units"]) == (0.5, "Sv")
+
+
+def test_legs_merge_compares_the_weights(tmp_path):
+    """A legs merge compares the whole record: legs whose weights are a
+    permutation of each other are refused on the digest, also when the legs
+    are shard-merged stores (the digest of the triples sees every shard)."""
+    wa, wb = np.array([1.0, 2.0, 3.0]), np.array([2.0, 1.0, 3.0])
+    a = _hand_store(tmp_path, "a.zarr", WHAND, particle_weights=wa)
+    b = _hand_store(tmp_path, "b.zarr", WHAND, particle_weights=wb)
+    with pytest.raises(ValueError, match=r"differ in weights\.sha256"):
+        _merge([a, b], tmp_path / "m.zarr", "legs")
+    assert not (tmp_path / "m.zarr").exists()
+    s0 = _hand_store(tmp_path, "s0.zarr", WHAND, particle_offset=10, particle_weights=wa)
+    s1 = _hand_store(tmp_path, "s1.zarr", WHAND, particle_offset=13, particle_weights=wa)
+    s0b = _hand_store(tmp_path, "s0b.zarr", WHAND, particle_offset=10, particle_weights=wa)
+    s1b = _hand_store(tmp_path, "s1b.zarr", WHAND, particle_offset=13, particle_weights=wb)
+    A = _merge([s0, s1], tmp_path / "A.zarr", "shards", expected_particles=6)
+    B = _merge([s0b, s1b], tmp_path / "B.zarr", "shards", expected_particles=6)
+    ra, rb = _weights_record(A), _weights_record(B)
+    assert {k: ra[k] for k in ra if k != "sha256"} == {k: rb[k] for k in rb if k != "sha256"}
+    with pytest.raises(ValueError, match=r"differ in weights\.sha256"):
+        _merge([A, B], tmp_path / "AB.zarr", "legs")
+    assert not (tmp_path / "AB.zarr").exists()
 
 
 # ---------------------------------------------------------------------------

@@ -38,7 +38,7 @@ from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, l
                     load_labels)
 from .lines import build_line_set, load_lines
 from .store import EVENT_FLUSH_ROWS, STORE_FORMAT, EventStream, StatisticsStore
-from .weights import ParticleWeights, resolve_weights
+from .weights import ParticleWeights, record_section, resolve_weights
 
 __all__ = ["resolve_inputs", "StatisticsSet", "build_statistics_set", "compat_record"]
 
@@ -221,8 +221,9 @@ def _tables_equal(a: Optional[Dict[str, np.ndarray]], b: Optional[Dict[str, np.n
                and np.array_equal(a[k], b[k]) for k in a)
 
 
-#: The sections of the compatibility record, in the order a resume compares them.
-_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance")
+#: The sections of the compatibility record, in the order a resume compares them
+#: (``weights`` only with ``statistics.weights``; a section missing on both sides is equal).
+_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights")
 #: Prefix of the cohort table columns among the set's restart arrays.
 _COHORT_TABLE = "cohort_table__"
 #: Largest difference (seconds) between a resumed call's own clock origin and
@@ -452,7 +453,9 @@ class StatisticsSet:
 
         In this order: the restart has statistics; every section of the
         compatibility record (``run``, ``resolved``, ``data_stat``,
-        ``statistics``, ``provenance``), then ``job``, ``realization``,
+        ``statistics``, ``provenance`` and, with weights, ``weights``: the
+        quantum, the units, the particles, the exact sum and the digest of
+        the ``q_p`` bytes), then ``job``, ``realization``,
         ``particle_range`` and ``planned_steps`` equal this set's; the call
         starts at the step after the restart's; the clock's ``dt``,
         ``direction``, ``units`` and ``calendar`` equal the call's, and the
@@ -1166,11 +1169,13 @@ def _section(obj: Any) -> Dict[str, str]:
 
 
 def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[str],
-                  time_averaging: Optional[str], inputs: ResolvedInputs) -> Dict[str, dict]:
+                  time_averaging: Optional[str], inputs: ResolvedInputs,
+                  weights: Optional[ParticleWeights] = None) -> Dict[str, dict]:
     """The compatibility record of a statistics store.
 
-    Five sections, each kept as its canonical JSON text (mapping keys
-    sorted, every list in its order) with the SHA-256 of that text:
+    Five sections, and a sixth with ``weights``, each kept as its canonical
+    JSON text (mapping keys sorted, every list in its order) with the
+    SHA-256 of that text:
 
     - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time`` of the
       configuration (``dataclasses.asdict``) without ``data.output_path``,
@@ -1185,7 +1190,10 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path and of every
       set ``data.ncinput*`` path (``tracking._path_fingerprint``);
     - ``statistics``: ``StatisticsConfig.compat_dict()``;
-    - ``provenance``: the SHA-256 of every statistics input.
+    - ``provenance``: the SHA-256 of every statistics input;
+    - ``weights`` (only with ``weights``): ``record_section(weights.record())``
+      — the quantum, the units, the particles, ``sum_q`` (an exact JSON
+      integer) and the SHA-256 of the ``q_p`` bytes.
 
     Parameters
     ----------
@@ -1198,6 +1206,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     time_averaging : str or None
         The resolved time averaging of the run.
     inputs : ResolvedInputs
+    weights : ParticleWeights, optional
+        The integer weights of the set's particles (``statistics.weights``).
 
     Returns
     -------
@@ -1238,10 +1248,13 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
         if value:
             data_stat[f"data.{key}"] = _path_fingerprint(value)
     provenance = {name: v.get("sha256") for name, v in inputs.provenance.items()}
-    return {"run": _section(run), "resolved": _section(resolved),
-            "data_stat": _section(data_stat),
-            "statistics": _section(config.statistics.compat_dict()),
-            "provenance": _section(provenance)}
+    record = {"run": _section(run), "resolved": _section(resolved),
+              "data_stat": _section(data_stat),
+              "statistics": _section(config.statistics.compat_dict()),
+              "provenance": _section(provenance)}
+    if weights is not None:
+        record["weights"] = record_section(weights.record())
+    return record
 
 
 def _resolved_time_averaging(config) -> str:
@@ -1411,9 +1424,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         every realization: its ``q`` is read-only).
 
     The set carries the store's compatibility record (:func:`compat_record`,
-    with the resolved diffusion composition and time averaging of the run)
-    and the expected full particle range (``shards_meta.npz`` beside a
-    shard's seed file), which is also the default headroom scope.
+    with the resolved diffusion composition and time averaging of the run,
+    and the ``weights`` section of the resolved weights) and the expected
+    full particle range (``shards_meta.npz`` beside a shard's seed file),
+    which is also the default headroom scope.
 
     Raises
     ------
@@ -1463,7 +1477,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         from ..tracking import _resolve_composition
         composition = _resolve_composition(numerics.diffusion, numerics.integrator)
     compat = compat_record(config, mesh, temporal_interp=tinterp, composition=composition,
-                           time_averaging=_resolved_time_averaging(config), inputs=inputs)
+                           time_averaging=_resolved_time_averaging(config), inputs=inputs,
+                           weights=weights)
     return StatisticsSet(stats, inputs, items, store_path=store_path, n_particles=n_particles,
                          particle_offset=particle_offset, planned_steps=planned_steps,
                          start_step_i=start_step_i, realization_id=realization_id,
