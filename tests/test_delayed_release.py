@@ -130,6 +130,68 @@ def test_read_seeds_3col_and_4col(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# read_seed_weights: the fifth seed column (statistics.weights)
+# --------------------------------------------------------------------------
+def test_read_seed_weights(tmp_path):
+    # a header comment and a trailing "# note" on a weight row are read like by
+    # the other seed readers (Review Focus 4)
+    from kelp.core.release import read_seed_weights
+
+    p = tmp_path / "w.dat"
+    p.write_text("# lon lat depth release_sec weight\n"
+                 "5 5 0 0 0.25\n"
+                 "6 6 10 3600 0.0\n"
+                 "\n"
+                 "7 7 0 0 -1.5   # note\n")
+    w = read_seed_weights(str(p))
+    assert w.dtype == np.float64
+    assert w.tolist() == [0.25, 0.0, -1.5]
+
+
+def test_read_seed_weights_names_the_first_row_without_the_column(tmp_path):
+    from kelp.core.release import read_seed_weights
+
+    p = tmp_path / "mixed.dat"
+    p.write_text("# a comment line\n"
+                 "5 5 0 0 1.0\n"
+                 "6 6 0 0\n"
+                 "7 7 0 0 2.0\n")
+    with pytest.raises(ValueError, match=r"line 3 has no fifth column") as exc:
+        read_seed_weights(str(p))
+    assert "lon lat depth release_sec weight" in str(exc.value)
+    p4 = tmp_path / "four.dat"
+    p4.write_text("5 5 0 0\n6 6 0 7200\n")
+    with pytest.raises(ValueError, match=r"line 1 has no fifth column"):
+        read_seed_weights(str(p4))
+
+
+def test_read_seed_weights_refuses_a_non_finite_weight(tmp_path):
+    from kelp.core.release import read_seed_weights
+
+    p = tmp_path / "nan.dat"
+    p.write_text("5 5 0 0 1.0\n6 6 0 0 nan\n")
+    with pytest.raises(ValueError, match=r"line 2.*not finite"):
+        read_seed_weights(str(p))
+
+
+def test_read_seeds_with_release_ignores_a_fifth_column(tmp_path):
+    # green on the old source; pinned against the mutant M-A3r (a reader that
+    # refuses or reinterprets a fifth column)
+    rows = ["# lon lat depth release_sec weight", "5.5 5.25 10 0 0.25",
+            "6.5 6.25 20 7200 -3.0", "7.5 7.25 0 3600 1e6"]
+    p5 = tmp_path / "s5.dat"
+    p5.write_text("\n".join(rows) + "\n")
+    p4 = tmp_path / "s4.dat"
+    p4.write_text("\n".join([rows[0]] + [" ".join(r.split()[:4]) for r in rows[1:]]) + "\n")
+    five = read_seeds_with_release(str(p5))
+    four = read_seeds_with_release(str(p4))
+    assert len(five) == len(four) == 4
+    for a, b in zip(five, four):
+        assert a.dtype == b.dtype == np.float64
+        assert a.tobytes() == b.tobytes()
+
+
+# --------------------------------------------------------------------------
 # Mechanism equivalence: a delayed particle, after release, follows the SAME
 # path as a normal particle (constant-in-time velocity), forward AND backward.
 # --------------------------------------------------------------------------

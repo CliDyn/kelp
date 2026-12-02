@@ -439,7 +439,7 @@ def test_config_module_is_import_light():
     env = dict(os.environ)
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     code = (
-        "import sys, kelp.statistics.config, kelp.statistics\n"
+        "import sys, kelp.statistics.config, kelp.statistics, kelp.statistics.weights\n"
         "heavy = [m for m in ('numba', 'xarray', 'kelp.tracking', 'kelp.numerics',\n"
         "                     'kelp.statistics.collection', 'kelp.statistics.read')\n"
         "         if m in sys.modules]\n"
@@ -552,16 +552,17 @@ def _snapshots(**change):
 def test_snapshots_item_parses(tmp_path):
     (it,) = parse_statistics(_snapshots(), tmp_path).items
     assert (it.type, it.by, it.grid, it.age_bins) == ("snapshots", ("cell", "cohort"), "g", None)
-    assert it.options == {"status": "alive", "ages_days": (0.5, 1.0, 2.5)}
+    assert it.options == {"status": "alive", "ages_days": (0.5, 1.0, 2.5), "weighted": False}
     assert [type(a) for a in it.options["ages_days"]] == [float, float, float]
     # the labels form and the other status; the canonical text carries both options
     st = parse_statistics(_snapshots(by=["label", "cohort"], grid=None, labels="l",
                                      status="alive_and_beached"), tmp_path)
     (it,) = st.items
     assert (it.by, it.grid, it.labels) == (("label", "cohort"), None, "l")
-    assert it.options == {"status": "alive_and_beached", "ages_days": (0.5, 1.0, 2.5)}
+    assert it.options == {"status": "alive_and_beached", "ages_days": (0.5, 1.0, 2.5),
+                          "weighted": False}
     assert json.loads(st.text)["items"][0]["options"] == {
-        "status": "alive_and_beached", "ages_days": [0.5, 1.0, 2.5]}
+        "status": "alive_and_beached", "ages_days": [0.5, 1.0, 2.5], "weighted": False}
 
 
 @pytest.mark.parametrize("change, pat", [
@@ -603,3 +604,81 @@ def test_snapshot_steps():
     # the hint names the smallest valid age, never 0.0 days (plan review A, N1)
     assert ">= 1 step (0.041666666666666664 days)" in str(exc.value)
     assert "0.0 days" not in str(exc.value)
+
+
+# ---------------------------------------------------------------------------
+# statistics.weights and the per-item weighted key (spec section 6.5a, A3)
+# ---------------------------------------------------------------------------
+
+_DROP = object()
+
+
+def _five_items(weighted=_DROP):
+    """One item of each of the five types, each with ``weighted`` when given."""
+    items = [
+        {"name": "c", "type": "counts", "by": ["cell"], "grid": "g"},
+        {"name": "f", "type": "failures", "by": ["cell"], "grid": "g"},
+        {"name": "x", "type": "crossings", "by": ["line"],
+         "lines": {"inline": [{"name": "L", "coords": [[1, 1], [2, 2]]}]}},
+        {"name": "h", "type": "horizon_crossings", "by": ["direction"], "depth": 100},
+        {"name": "s", "type": "snapshots", "by": ["cell"], "grid": "g", "ages_days": [1]},
+    ]
+    if weighted is not _DROP:
+        for it in items:
+            it["weighted"] = weighted
+    return items
+
+
+def test_weights_key_parses(tmp_path):
+    from kelp.statistics.config import WeightsSpec
+
+    raw = _minimal()
+    raw["weights"] = {"quantum": 0.5, "units": "Sv"}
+    raw["items"] = _five_items(weighted=True)
+    cfg = parse_statistics(raw, tmp_path)
+    assert cfg.weights == WeightsSpec(0.5, "Sv")
+    assert [it.type for it in cfg.items] == list(BY_KEYS)
+    for it in cfg.items:
+        assert it.options["weighted"] is True, it.type
+    assert json.loads(cfg.text)["weights"] == {"quantum": 0.5, "units": "Sv"}
+    assert cfg.compat_dict()["weights"] == {"quantum": 0.5, "units": "Sv"}
+    # units are optional; an integer quantum is kept as a float
+    raw["weights"] = {"quantum": 2}
+    cfg = parse_statistics(raw, tmp_path)
+    assert cfg.weights == WeightsSpec(2.0, None) and type(cfg.weights.quantum) is float
+    assert json.loads(cfg.text)["weights"] == {"quantum": 2.0, "units": None}
+    # a section without the key: weights null, every item weighted: false
+    raw = _minimal()
+    raw["items"] = _five_items()
+    cfg = parse_statistics(raw, tmp_path)
+    assert cfg.weights is None and json.loads(cfg.text)["weights"] is None
+    assert cfg.compat_dict()["weights"] is None
+    for it in cfg.items:
+        assert it.options["weighted"] is False, it.type
+    assert [o["options"]["weighted"] for o in json.loads(cfg.text)["items"]] == [False] * 5
+
+
+@pytest.mark.parametrize("weights, weighted, pat", [
+    (_DROP,                             True,  r"items\[0\]\.weighted.*needs statistics\.weights"),
+    ({"quantum": 0.5},                  False, r"statistics\.weights: no item has weighted: true"),
+    ({"quantum": 0.5},                  _DROP, r"statistics\.weights: no item has weighted: true"),
+    ({"units": "Sv"},                   True,  r"statistics\.weights\.quantum"),          # missing
+    ({"quantum": 0},                    True,  r"statistics\.weights\.quantum"),
+    ({"quantum": -1},                   True,  r"statistics\.weights\.quantum"),
+    ({"quantum": float("nan")},         True,  r"statistics\.weights\.quantum"),
+    ({"quantum": "x"},                  True,  r"statistics\.weights\.quantum"),
+    ({"quantum": 0.5, "units": 5},      True,  r"statistics\.weights\.units"),
+    ({"quantum": 0.5, "units": ""},     True,  r"statistics\.weights\.units"),
+    ({"quantum": 0.5, "unit": "Sv"},    True,  r"statistics\.weights\.unit: unknown key"),
+    (None,                              True,  r"statistics\.weights: got None"),         # explicit null
+    ({"quantum": 0.5},                  "yes", r"items\[0\]\.weighted: got 'yes'"),
+])
+def test_weights_refusals(tmp_path, weights, weighted, pat):
+    raw = _minimal()
+    if weights is not _DROP:
+        raw["weights"] = weights
+    if weighted is not _DROP:
+        raw["items"][0]["weighted"] = weighted
+    with pytest.raises(ValueError, match=pat) as exc:
+        parse_statistics(raw, tmp_path)
+    assert "valid:" in str(exc.value), str(exc.value)

@@ -42,7 +42,7 @@ SNAPSHOT_MAX_AGES = 256
 WINDOW_EVERY: Tuple[str, ...] = ("1D", "1M")
 
 _TOP_KEYS = ("output_path", "max_memory_gb", "job", "trajectories", "grids", "labels",
-             "depth_bins", "age_bins", "headroom", "windows", "cohorts", "items")
+             "depth_bins", "age_bins", "headroom", "windows", "cohorts", "weights", "items")
 _PHASE2_TOP = ("fields", "variables", "groups")
 _PHASE2_TYPES = ("field_events", "regions", "sums", "age_moments")
 _PHASE2_BY = ("group",)
@@ -52,13 +52,15 @@ _COMMON_ITEM_KEYS = ("name", "type", "by")
 _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
     "counts": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "age_bins",
                                    "status", "every_steps", "every_steps_origin",
-                                   "min_follow_up_days"),
-    "failures": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "age_bins"),
+                                   "min_follow_up_days", "weighted"),
+    "failures": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "age_bins",
+                                     "weighted"),
     "crossings": _COMMON_ITEM_KEYS + ("depth_bins", "window", "age_bins", "lines",
-                                      "max_piece_km", "per_particle", "log"),
-    "horizon_crossings": _COMMON_ITEM_KEYS + ("window", "age_bins", "depth", "area"),
+                                      "max_piece_km", "per_particle", "log", "weighted"),
+    "horizon_crossings": _COMMON_ITEM_KEYS + ("window", "age_bins", "depth", "area",
+                                              "weighted"),
     "snapshots": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "status",
-                                      "ages_days"),
+                                      "ages_days", "weighted"),
 }
 
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
@@ -155,6 +157,15 @@ class CohortSpec:
 
 
 @dataclass(frozen=True)
+class WeightsSpec:
+    """``statistics.weights``: particle weights from the fifth seed column, summed
+    in fixed point as the integers ``rint(w / quantum)``; ``units`` names the
+    unit of the weights (text, optional)."""
+    quantum: float
+    units: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class ItemSpec:
     """One statistics item.  ``grid`` ... ``age_bins`` name definitions of the
     section; ``options`` holds the type's own keys with their defaults filled in."""
@@ -191,6 +202,7 @@ class StatisticsConfig:
     windows: Dict[str, WindowSpec] = field(default_factory=dict)
     cohorts: Optional[CohortSpec] = None
     items: Tuple[ItemSpec, ...] = ()
+    weights: Optional[WeightsSpec] = None
 
     def _canonical(self) -> Dict[str, Any]:
         trajectories: Any = self.trajectories.kind
@@ -222,6 +234,8 @@ class StatisticsConfig:
             "windows": {n: {"every": w.every, "every_days": w.every_days, "origin": w.origin}
                         for n, w in sorted(self.windows.items())},
             "cohorts": cohorts,
+            "weights": None if self.weights is None else {
+                "quantum": self.weights.quantum, "units": self.weights.units},
             "items": [_item_canonical(it) for it in self.items],
         }
 
@@ -498,6 +512,21 @@ def _parse_headroom(v: Any) -> Dict[str, int]:
             _fail(f"{path}.{key}", "missing", "an integer >= 1")
         out[key] = _int(raw[key], f"{path}.{key}", 1)
     return out
+
+
+def _parse_weights(v: Any) -> WeightsSpec:
+    """``statistics.weights``: ``{quantum: <finite number > 0>, units: <text>}``,
+    ``units`` optional."""
+    path = "statistics.weights"
+    raw = _mapping(v, path, "{quantum: q, units: text}: quantum a finite number > 0, "
+                            "units optional")
+    _check_keys(raw, path, ("quantum", "units"))
+    if "quantum" not in raw:
+        _fail(f"{path}.quantum", "missing", "a finite number > 0")
+    quantum = _positive(raw["quantum"], f"{path}.quantum")
+    units = (_text(raw["units"], f"{path}.units", "a non-empty text (the unit of the weights)")
+             if "units" in raw else None)
+    return WeightsSpec(quantum, units)
 
 
 def _parse_grid(name: str, v: Any, config_dir: Path) -> GridSpec:
@@ -893,6 +922,7 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         elif "label" in by:
             _fail(ap, "by: label needs area", avalid)
         options = {"depth": _positive(raw["depth"], f"{p}.depth"), "area": area}
+    options["weighted"] = _bool(raw.get("weighted", False), f"{p}.weighted")
 
     return ItemSpec(name=name, type=typ, by=tuple(by), grid=refs.get("grid"),
                     labels=refs.get("labels"), depth_bins=refs.get("depth_bins"),
@@ -929,7 +959,8 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     ValueError
         For an empty section, an unknown or phase-2 key, a wrong type or value,
         a missing or unknown reference, a duplicate item name, a destination
-        that does not end in ``.zarr``.  The text starts with the dotted path of
+        that does not end in ``.zarr``, an item with ``weighted: true`` without
+        ``statistics.weights`` and ``statistics.weights`` without such an item.  The text starts with the dotted path of
         the key and ends with ``valid: <list>``.
     """
     config_dir = Path(config_dir)
@@ -958,6 +989,7 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     trajectories = (_parse_trajectories(raw["trajectories"]) if "trajectories" in raw
                     else TrajectorySelection("all", None))
     headroom = _parse_headroom(raw["headroom"]) if "headroom" in raw else None
+    weights = _parse_weights(raw["weights"]) if "weights" in raw else None
 
     grids = {n: _parse_grid(n, g, config_dir)
              for n, g in _named(raw, "grids", "grids").items()}
@@ -987,11 +1019,22 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         first[item.name] = i
         items.append(item)
 
+    # weights and weighted items go together: a weighted item without weights has
+    # nothing to add, and weights without a weighted item would be ignored
+    weighted = [i for i, it in enumerate(items) if it.options["weighted"]]
+    if weighted and weights is None:
+        _fail(f"statistics.items[{weighted[0]}].weighted",
+              "weighted: true needs statistics.weights",
+              "statistics.weights: {quantum: q, units: text}, or weighted: false")
+    if weights is not None and not weighted:
+        _fail("statistics.weights", "no item has weighted: true",
+              "weighted: true on an item, or remove statistics.weights")
+
     return StatisticsConfig(
         output_path=output_path, max_memory_gb=max_memory_gb, job=job,
         trajectories=trajectories, grids=grids, labels=labels, depth_bins=depth_bins,
         age_bins=age_bins, headroom=headroom, windows=windows, cohorts=cohorts,
-        items=tuple(items))
+        items=tuple(items), weights=weights)
 
 
 # ---------------------------------------------------------------------------
@@ -1536,6 +1579,7 @@ __all__ = [
     "ReleaseDepthSpec",
     "ReleaseLabelSpec",
     "CohortSpec",
+    "WeightsSpec",
     "ItemSpec",
     "TrajectorySelection",
     "StatisticsConfig",

@@ -498,6 +498,7 @@ the statistics is imported, read or written.
 | `age_bins` | — | Named age bins `{every_days: d, max_days: m}`; `max_days` a whole multiple of `every_days` (to 1e-9 relative, so decimal widths work: `every_days: 0.1, max_days: 0.3` is three bins). Age is counted from each particle's release. |
 | `windows` | — | Named time windows: `{every: 1D}` (calendar days), `{every: 1M}` (calendar months), or `{every_days: N}` with an optional `origin: ISO date` (fixed windows of N days; default origin the start of the run's first step). Calendar windows need a calendar time axis. |
 | `cohorts` | — | How release cohorts are formed: `{by: [...]}` with the keys `release_time`, `release_depth`, `release_label`, and the definition of each listed key (§7.3). Needed by every item with `cohort` in its `by`. |
+| `weights` | — | `{quantum: q, units: text}`: particle weights from the fifth seed column, summed in units of quantum (§7.4 `weighted`). `quantum` a finite number > 0; `units` optional text. Refused when no item has `weighted: true`. |
 | `headroom` | the full run: its particles (for a shard with `shards_meta.npz` beside its seed file, the whole release) × its planned steps | `{particles: P, steps: S}`: the size of the largest merged store this run will become part of, used for the integer-overflow check at start and in every merge (`statistics.md` §11). Both integers ≥ 1. |
 | `items` | — (required) | The non-empty list of statistics items (§7.4). |
 
@@ -553,11 +554,11 @@ the listed order), and the options of its type:
 
 | `type` | `by` keys | Options (default) |
 |---|---|---|
-| `counts` | `cell`, `label`, `depth`, `window`, `cohort`, `age` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `status` (`alive`; or `alive_and_beached`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none) |
-| `failures` | `cell`, `label`, `depth`, `window`, `cohort`, `age` | `grid`, `labels`, `depth_bins`, `window`, `age_bins` |
-| `crossings` | `line`, `line_segment`, `direction`, `depth`, `window`, `cohort`, `age` | `lines` (required), `depth_bins`, `window`, `age_bins`; `max_piece_km` (`5.0`), `per_particle` (`false`), `log` (`false`) |
-| `horizon_crossings` | `label`, `direction`, `window`, `cohort`, `age` | `depth` (required, metres positive down), `area` (none), `window`, `age_bins` |
-| `snapshots` | `cell`, `label`, `depth`, `window`, `cohort` | `grid`, `labels`, `depth_bins`, `window`; `ages_days` (required), `status` (`alive`; or `alive_and_beached`) |
+| `counts` | `cell`, `label`, `depth`, `window`, `cohort`, `age` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `status` (`alive`; or `alive_and_beached`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none), `weighted` (`false`) |
+| `failures` | `cell`, `label`, `depth`, `window`, `cohort`, `age` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `weighted` (`false`) |
+| `crossings` | `line`, `line_segment`, `direction`, `depth`, `window`, `cohort`, `age` | `lines` (required), `depth_bins`, `window`, `age_bins`; `max_piece_km` (`5.0`), `per_particle` (`false`), `log` (`false`), `weighted` (`false`) |
+| `horizon_crossings` | `label`, `direction`, `window`, `cohort`, `age` | `depth` (required, metres positive down), `area` (none), `window`, `age_bins`; `weighted` (`false`) |
+| `snapshots` | `cell`, `label`, `depth`, `window`, `cohort` | `grid`, `labels`, `depth_bins`, `window`; `ages_days` (required), `status` (`alive`; or `alive_and_beached`), `weighted` (`false`) |
 
 The references go with their `by` key: `cell` ↔ `grid`, `label` ↔ `labels`, `depth` ↔
 `depth_bins`, `window` ↔ `window`, `age` ↔ `age_bins`; `cohort` needs the
@@ -598,6 +599,13 @@ its key, is refused; `cell` and `label` cannot split one item.
 - `area` (horizon_crossings): `{labels: name, layer: k}` or `{boxes: {name: box}}`;
   a crossing outside the area adds to `outside`, whether or not `label` is in `by`.
   `by: label` needs an `area`.
+- `weighted` (every type): also sum the particle weights. Each count array gets an
+  int64 twin with the same dims (`weight` beside `count`, `outside_weight`,
+  `ended_weight`, `no_cohort_weight`) that adds the particle's integer weight
+  `q_p = rint(w_p / quantum)` (half to even) where the count adds 1; `w_p` is the fifth
+  column of the particle's seed row (`lon lat depth release_sec weight`, depth and
+  release_sec written, 0 allowed; every pulse of a pulsed release carries the weight
+  of its row). `weighted: true` needs `statistics.weights`.
 
 ### 7.5 What is refused when the run starts
 

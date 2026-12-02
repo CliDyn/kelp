@@ -39,7 +39,7 @@ EXAMPLE = ROOT / "examples" / "config_statistics.yaml"
 SUB_KEYS = ("every_nth", "particles", "steps", "healpix", "box", "lonlat", "lon", "lat",
             "file", "var", "boxes", "polygons", "every", "every_days", "origin", "max_days",
             "bins_days", "edges_m", "labels", "layer", "inline", "coords", "depth_range",
-            "segment_ids")
+            "segment_ids", "quantum", "units")
 
 #: Files whose ``statistics:`` YAML blocks must parse.
 DOCS_WITH_BLOCKS = (

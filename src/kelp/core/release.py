@@ -308,11 +308,64 @@ def read_seeds_with_release(path: str):
     return lon, lat, z, release_sec
 
 
+def read_seed_weights(path: str) -> np.ndarray:
+    """Read the particle weights of a seed file: the fifth column of every row.
+
+    The weight is the fifth whitespace-separated field of each data row
+    (``lon lat depth release_sec weight``; depth and release_sec must then be
+    written, 0 allowed).  ``#`` starts a comment, on its own line or after the
+    fields; blank lines are skipped, so the rows are those of
+    :func:`read_seeds_with_release`, which ignores the fifth column.  Used when
+    ``statistics.weights`` is set; further columns are ignored.
+
+    Parameters
+    ----------
+    path : str
+        The seed file.
+
+    Returns
+    -------
+    numpy.ndarray
+        float64, one weight per data row, in the file's order.
+
+    Raises
+    ------
+    ValueError
+        For the first row with fewer than five fields, and for a weight that is
+        not a finite number; the message names the line of the file (1-based,
+        comment lines counted).
+    """
+    out = []
+    with open(path, encoding="utf-8-sig") as fh:
+        for n, line in enumerate(fh, start=1):
+            fields = line.split("#", 1)[0].split()
+            if not fields:
+                continue
+            if len(fields) < 5:
+                raise ValueError(
+                    f"seed file {path!r}: line {n} has no fifth column (the weight); "
+                    "statistics.weights needs 'lon lat depth release_sec weight' on every "
+                    "row (depth and release_sec may be 0)")
+            try:
+                w = float(fields[4])
+            except ValueError:
+                raise ValueError(
+                    f"seed file {path!r}: line {n}: the weight {fields[4]!r} is not a "
+                    "number; valid: a finite number in the fifth column") from None
+            if not np.isfinite(w):
+                raise ValueError(
+                    f"seed file {path!r}: line {n}: the weight {fields[4]!r} is not finite; "
+                    "valid: a finite number in the fifth column")
+            out.append(w)
+    return np.asarray(out, dtype=np.float64)
+
+
 __all__ = [
     "build_release_state",
     "activate_released",
     "mask_dormant_for_record",
     "read_seeds_with_release",
+    "read_seed_weights",
     "read_particle_offset",
     "check_particle_offset",
     "PARTICLE_OFFSET_TAG",
