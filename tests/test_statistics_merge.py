@@ -1161,7 +1161,7 @@ def test_shards_merge_writes_the_merged_weights_record(tmp_path):
     assert (rec["quantum"], rec["units"]) == (0.5, "Sv")
     assert rec["sha256"] == _triples_digest([[10 + 3 * k, 3, r["sha256"]]
                                              for k, r in enumerate(recs)])
-    assert rec["sha256"] not in {r["sha256"] for r in recs}          # spec review A, F6
+    assert rec["sha256"] not in {r["sha256"] for r in recs}          # never a part's own
     assert compat["weights"]["sha256"] == hashlib.sha256(
         compat["weights"]["text"].encode("utf-8")).hexdigest()
     ref = _root(stores[0])["compat"]

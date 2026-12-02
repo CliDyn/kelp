@@ -598,10 +598,10 @@ def test_snapshot_steps():
                                          r"0\.3333333333333333"):
         snapshot_steps([0.3], 3600.0, "p")
     with pytest.raises(ValueError, match=r"ages_days\[1\].*both resolve to step 24"):
-        snapshot_steps([1.0, 1.0000000000001], 3600.0, "p")              # spec review A, F3
+        snapshot_steps([1.0, 1.0000000000001], 3600.0, "p")              # two ages, one step
     with pytest.raises(ValueError, match=r"ages_days\[0\]") as exc:
         snapshot_steps([1e-9], 3600.0, "p")                              # below one step
-    # the hint names the smallest valid age, never 0.0 days (plan review A, N1)
+    # the hint names the smallest valid age, never 0.0 days
     assert ">= 1 step (0.041666666666666664 days)" in str(exc.value)
     assert "0.0 days" not in str(exc.value)
     # numerics.dt that is not a finite number > 0 (kelp info reads it unchecked)

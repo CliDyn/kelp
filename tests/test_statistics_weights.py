@@ -61,7 +61,7 @@ def test_resolve_rounds_half_to_even():
                            "sha256": pw.sha256}
 
 
-def test_resolve_zero_weights():                                         # spec review A, F5
+def test_resolve_zero_weights():
     pw = resolve_weights(WeightsSpec(1.0), np.zeros(3), n_particles=3)
     assert (pw.q.tolist(), pw.max_abs_q, pw.max_term, pw.max_rel_error, pw.sum_q) == ([0, 0, 0], 0, 1, 0.0, 0)
 
@@ -103,7 +103,7 @@ def test_merged_record():
     """The record of a ``shards`` or ``jobs`` merge: the first part's quantum and
     units, the particles and ``sum_q`` summed as Python integers (exact in
     JSON above 2**53), the digest of the ``(offset, count, digest)`` triples
-    for ``shards`` (decision 5) and None for ``jobs``."""
+    in output order for ``shards`` and None for ``jobs``."""
     from kelp.statistics.weights import merged_record
 
     a = {"quantum": 0.5, "units": "Sv", "particles": 4, "sum_q": 2 ** 62, "sha256": "aa"}
