@@ -87,16 +87,22 @@ that a verbose run prints and compares them with the measured rows of \srcfile{d
 
 \paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats}. The
 configuration skill has a section on the \conf{statistics} block: when to use it (maps, section crossings,
-horizon crossings or strandings of many particles, counted at every step without writing every trajectory), the
+horizon crossings, strandings or the positions at given ages of many particles, counted at every step without
+writing every trajectory), the
 strict validation, the rule that every reference goes with its \conf{by} key, a short template, the cell-edge
 convention of lon-lat grids with the half-step example of \cref{sec:stats-where}, the keys that need a
-three-dimensional run, the refusal of crossing items with periodic windows, the destination of the store and its
-restart, and \code{kelp info} as the check. The analysis skill has a reference file on reading a statistics
+three-dimensional run, the refusal of crossing items with periodic windows, the whole-step ages of a
+\code{snapshots} item, the particle weights with their fifth seed column and the choice of the quantum, the
+striping of \conf{every\_nth} on a gridded seed file, the destination of the store and its restart, and
+\code{kelp info} as the check. The analysis skill has a reference file on reading a statistics
 store: when the store and when the trajectories answer a question, the denominators (\code{steps\_in\_window},
-per cohort from its release, particle-samples, the \code{outside} counter), age bins and calendar days,
-censoring of the per-particle tables, and merged stores keyed by job and particle. The experiment skill's leg
-driver builds a statistics set for every leg, writes one store per leg next to the segments, carries the
-statistics state through the numbered restarts, and leaves the legs to be merged with
+per cohort from its release, particle-samples, the \code{outside} counter, the row sum of the particles at an
+age, the decoded weight sums), age bins and calendar days, net against gross crossing counts and the reason to
+report net counts from diffusive runs, censoring of the per-particle tables, and merged stores keyed by job and
+particle. The experiment skill's leg
+driver builds a statistics set for every leg, reads the weight column again on every leg when the run sums
+weights, writes one store per leg next to the segments, carries the statistics state through the numbered
+restarts, and leaves the legs to be merged with
 \code{utils/concat\_statistics.py --kind legs}.
 
 \begin{figure}[t]

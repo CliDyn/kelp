@@ -102,12 +102,16 @@ configuration has a \conf{statistics} section; \cref{tab:codemap-stats} lists it
 \midrule \endhead
 parse\_statistics, StatisticsConfig, resolve\_destination, check\_destinations & statistics/config.py & \cref{sec:stats-example,sec:stats-store} \\
 inputs\_estimate, memory\_estimate, info\_lines & statistics/config.py & \cref{sec:stats-memory} \\
+snapshot\_steps, WeightsSpec & statistics/config.py & \cref{sec:stats-snapshots,sec:stats-weights} \\
 Statistic, register\_item, StepView, scatter\_add, check\_headroom & statistics/base.py & \cref{sec:stats-items,sec:stats-memory} \\
 StatsClock, resolve\_windows, Windows, age\_seconds, sample\_phase, sampled, follow\_up\_ok, cohort\_table, steps\_in\_window & statistics/clock.py & \cref{sec:stats-clock,sec:stats-read} \\
 LonLatGrid, HealpixGrid, ang2pix\_nest, DepthBins, Labels, label\_layer & statistics/grids.py & \cref{sec:stats-where} \\
 geographic\_positions & statistics/grids.py & \cref{sec:stats-hook,sec:stats-cost} \\
 load\_lines, edge\_piece\_count, build\_line\_set, find\_crossings, find\_horizon\_crossings & statistics/lines.py & \cref{sec:stats-lines,sec:stats-horizons} \\
 Counts, Failures, Crossings, HorizonCrossings, TRANSITIONS, SUMMARY\_COLUMNS, ROW\_COLUMNS & statistics/items.py & \cref{sec:stats-items} \\
+Snapshots, END\_STATES, WEIGHT\_TWINS & statistics/items.py & \cref{sec:stats-snapshots,sec:stats-weights} \\
+ParticleWeights, resolve\_weights, record\_section, merged\_record & statistics/weights.py & \cref{sec:stats-weights,sec:stats-merge} \\
+read\_seed\_weights & core/release.py & \cref{sec:stats-weights} \\
 resolve\_inputs, build\_statistics\_set, compat\_record & statistics/collection.py & \cref{sec:stats-memory,sec:stats-restart} \\
 select\_trajectories & statistics/collection.py & \cref{sec:stats-traj} \\
 StatisticsSet (preflight, begin, update, commit, retire\_previous) & statistics/collection.py & \cref{sec:stats-hook,sec:stats-store} \\

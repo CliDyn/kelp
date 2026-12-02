@@ -225,7 +225,7 @@ data:
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
   # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars and beaching.dry_mask_var
-  inicloud:   particles.dat                # lon lat [depth] [release_sec]
+  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight]   (weight: statistics.weights only)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
 
@@ -250,8 +250,8 @@ you want after it, or late pulses never activate (the run warns).
 
 ## In-run statistics (`statistics:`)
 
-Maps, section crossings, horizon crossings or strandings of many particles, counted at
-every step without writing every trajectory: an optional sixth section,
+Maps, section crossings, horizon crossings, strandings or the positions at given ages
+of many particles, counted at every step without writing every trajectory: an optional sixth section,
 `statistics:`. Unlike the other five it refuses every unknown key, a wrong type and an
 explicit `null` at load, with the dotted path of the key. Definitions are named
 (`grids`, `labels`, `depth_bins`, `age_bins`, `windows`, `cohorts`) and every item names
@@ -280,6 +280,11 @@ statistics:
         inline:
           - name: s1
             coords: [[-30.0, 60.0], [-10.0, 62.0]]
+    - name: where_after                  # each particle once per age, at the step it reaches it
+      type: snapshots
+      by: [cell]
+      grid: box_grid
+      ages_days: [30.0, 90.0]            # whole steps of numerics.dt, strictly increasing
 ```
 
 - `lonlat` `[start, stop, step]` are cell edges; a file of cell centres goes in as
@@ -288,12 +293,28 @@ statistics:
 - `depth` in a `by`, `horizon_crossings`, a line `depth_range` and `release_depth` in
   `cohorts.by` need a 3-D run; `crossings` and `horizon_crossings` items are refused with
   `numerics.periodic_lon/lat`.
+- `snapshots` (ages in `ages_days`): an age off the step grid, or two ages on one step,
+  is refused at start with the nearest whole-step ages; no `age_bins`, `every_steps`
+  or `min_follow_up_days` on this item. Particles that stranded or left the domain
+  by the age land in `ended`; fractions divide by the row sum per age, not by the
+  number released (`docs/statistics.md` §6.1).
+- Particle weights: `statistics.weights: {quantum: 0.001, units: Sv}` plus
+  `weighted: true` on the items that should sum them; the weight is the FIFTH seed
+  column (`lon lat depth release_sec weight`, depth and release_sec written, 0
+  allowed). Each weight is rounded to whole quanta: a weight ≥ 2⁵³ quanta, or a
+  non-zero weight that rounds to 0, is refused — pick the quantum from the smallest
+  and largest weight. `weighted` without `weights`, and `weights` without a
+  weighted item, are refused at load.
+- `trajectories: {every_nth: N}` keeps global indices divisible by N: on a seed file
+  written as a grid row by row, pick N with no common factor with the row length
+  (or sort the seeds with `utils/sort_seeds.py`), or the kept tracks form stripes.
 - The store goes to `<trajectory stem>_stats.zarr` (set `statistics.output_path`,
   ending in `.zarr`, when the run writes no trajectories); with `checkpoint_freq > 0`
   the restart `<store>_restart.nc` lies beside it.
-- Check with `kelp info config.yaml`: it prints the items, their bins and bytes; the
-  run prints the peak memory and refuses above `statistics.max_memory_gb` (8 GiB by
-  default).
+- Check with `kelp info config.yaml`: it prints the items, their bins and bytes, the
+  `snapshots` ages against a configured `numerics.dt` and the `weights:` line from
+  the seed file; the run prints the peak memory and refuses above
+  `statistics.max_memory_gb` (8 GiB by default).
 - Every key: `docs/configuration.md` §7; what is counted and how to read it:
   `docs/statistics.md`; template: `examples/config_statistics.yaml`.
 

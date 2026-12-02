@@ -50,3 +50,15 @@ or when particles are released over time.
   activate. **Size the window:** `n_steps · dt` must cover the LAST release
   time **plus** the drift you want to see after it — otherwise late pulses
   never activate (the run warns) or barely move.
+- **A weight per particle** (a transport, a volume, a mass) for in-run statistics
+  with `statistics.weights` → a **5th seed column** `weight`; columns 3 (depth)
+  and 4 (`release_sec`) must then be written, 0 allowed:
+  ```python
+  np.savetxt("seeds.dat", np.column_stack([lonlat, depth, rel, weight]),
+             fmt="%.8f %.8f %.3f %.1f %.9g")
+  ```
+  Write the weight with enough digits for the chosen quantum (`%.9g`, not `%.1f`).
+  Every pulse of `n_pulses` carries the weight of its row. Without
+  `statistics.weights` the column is ignored; with it, a row without the column is
+  refused. `utils/sort_seeds.py` and `utils/split_seeds.py` keep the column with
+  its particle. Mechanics: `kelp-config` (In-run statistics).

@@ -123,7 +123,9 @@ step, taken after the release activation, and the state after the step, the peri
 the step (optionally also the \code{BEACHED} ones); a crossing item tests the particles that are \code{ALIVE}
 before the step and \code{ALIVE} or \code{BEACHED} after it; a \code{failures} item counts the status changes
 between the two states, \code{ALIVE}$\to$\code{BEACHED}, \code{ALIVE}$\to$\code{OUTSIDE} and
-\code{BEACHED}$\to$\code{ALIVE}, split by the failure reason of \cref{sec:life-reason} when the run tracks it. A
+\code{BEACHED}$\to$\code{ALIVE}, split by the failure reason of \cref{sec:life-reason} when the run tracks it;
+a \code{snapshots} item counts every particle once at each of its ages, at the step end at which the age is
+reached, by its status then (\code{BEACHED} and \code{OUTSIDE} particles in a separate counter). A
 removal that the \conf{on\_failure} criterion turns into a stranding is therefore counted as a stranding, while a
 particle that the hook strands and resuspends within the same call appears \code{ALIVE} in both states and is not
 counted. A particle released in a step is \code{ALIVE} in its pre-step state, at its release position, and a
@@ -157,7 +159,9 @@ records each particle's release position and release time, the start of the step
 (\cref{eq:out-release}), so the rounded schedule can be read back from the file. The
 diffusive noise is keyed by the global step, so a particle released later draws a different sequence from one
 released at the start, by design. A run with a single release and no offsets reduces exactly to the
-unscheduled case.
+unscheduled case. A fifth column of the seed file, the particle's weight, is read only by the in-run
+statistics with \conf{statistics.weights} (\cref{sec:stats-weights}); with it, the depth and the release
+offset must be written, and every pulse of a seed carries the weight of its row.
 
 \codeanchor{The statuses and failure reasons are the enumerations \fn{ParticleStatus} and \fn{FailureReason} in
 \srcfile{core/particles.py}; lateral removal and the revert are in the integrator kernels of

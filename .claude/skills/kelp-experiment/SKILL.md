@@ -278,6 +278,10 @@ Design the ladder before any data exists, by these rules, not by a threshold:
 - Name the event mechanism in the report only once measured (speed at the
   event, zero-velocity element census, the control arm) and fix one analysis horizon
   first — the reading rules are in `kelp-analysis` ("Reading a dt ladder").
+- With diffusion, ladder net crossing counts, not gross ones: the in-run statistics'
+  gross crossing counts (summed over directions, per particle, event rows) grow by
+  roughly √2 per halving of `dt` and never converge; net counts, first crossings
+  and parity do.
 - Wall time is linear in substeps: size the deepest rung against the cap (step 7).
 
 ## Campaign skeleton (copy these — they are the slots agents skip when left as prose)

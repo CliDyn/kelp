@@ -10,15 +10,22 @@ where it does not. Background: `docs/statistics.md`.
 
 - **The store** when the statistic is a count the run could make at every step:
   presence by cell, depth and window; section or horizon crossings by direction;
-  strandings and resuspensions; the same per release cohort and age. It sees every
+  strandings and resuspensions; where the particles are at fixed ages after their
+  release (a `snapshots` item: +τ maps, endpoint maps, connectivity at an age); the
+  same per release cohort and age, and with `weighted: true` the same summed over
+  particle weights. It sees every
   step of every particle (a crossing between two records is counted, a stay
   shorter than the record interval too) and its counts are exact integers, equal
   across shards, legs and thread counts.
 - **The trajectories** for anything the run did not count: a statistic decided after
-  the run, a +τ snapshot map, pair separations, a path shape, a value sampled at
-  records. With `statistics.trajectories: {every_nth: N}` only every N-th particle
-  (global index) is in the file: a fraction from the thinned file is a sample of
-  1/N of the release, and the store has the full counts for the same run.
+  the run, a +τ map at an age no `snapshots` item lists, pair separations, a path
+  shape, a value sampled at records. With `statistics.trajectories: {every_nth: N}`
+  only every N-th particle (global index) is in the file: a fraction from the thinned
+  file is a sample of 1/N of the release, and the store has the full counts for the
+  same run. The sample is by index, not by position: on a seed file written as a
+  grid row by row, an N sharing a factor with the row length keeps stripes of the
+  grid, so check the release map of the kept particles before treating them as an
+  even sample.
 - Never mix the two in one ratio without saying so: the store counts at every step
   end, the file at the record steps.
 
@@ -86,12 +93,45 @@ chain is finished and merged.
 - **`outside`** holds every contribution that fell outside the bins (outside the grid
   or box, no label, beyond the last depth or age bin): add it to the total before a
   fraction "of all particle-steps", or quote it.
+- **Particles at an age** (`snapshots`, `measure = "particles at age"`): one count per
+  particle and age, not particle-steps, so no `steps_in_window`. For age `k` (and
+  cohort `c`) the denominator is the row sum: `count` summed over its other dims +
+  `outside` + `ended` summed over `end_state`; with cohorts, `no_cohort` holds the
+  particles released outside every cohort bin. Particles released too late to reach
+  the age are in none of them (censored): never divide by the number released.
+  `ended` is the state AT the age (`beached`, `outside`): a particle beached then
+  and resuspended later stays `beached` for that age. Connectivity at an age is
+  `count[c, :, :, k]` of a `by: [cohort, label]` item over its row sum, `outside`
+  and `ended` the absorbing columns (`docs/statistics.md` §6.1).
+- **Weights** (items with `weighted: true`): the twins `weight`, `outside_weight`,
+  `ended_weight`, `no_cohort_weight` come decoded as float64 in `ds[...].attrs
+  ["units"]` (quantum in the item attribute `weight_quantum`). `weight / count` is
+  the mean weight of the counted particles in a bin; `weight / steps_in_window` the
+  mean weight present per window. Exact integers (multiples of the quantum):
+  `kelp.statistics.store.read_generation(path)["dense"][item]["weight"]`. Weights
+  can be negative: a sum near zero is not an empty bin; check `count`.
 - **Age bins** are relative to each particle's release; the instants of bin `k` of a
   cohort are `age_interval_start` / `age_interval_end` (dims `cohort`, `age`). Calendar
   days from cohort and age are exact only for releases at a calendar midnight, daily
   age bins and a forward run: `res.calendar_day(item)` gives them then and refuses
   otherwise. Calendar-day totals need a `window` axis in the item's `by` (here
   `region_month` gives calendar months directly).
+
+## Net and gross crossing counts
+
+- A crossings item counts each crossing with its `direction` (0 or 1, in physical
+  time). The net count is `count.sel(direction=0) − count.sel(direction=1)`; the
+  per-particle summary (`per_particle: true`) carries `count` (both directions) and
+  `net` per particle and line, so `(count + net) / 2` crossed in direction 0,
+  `(count − net) / 2` in direction 1, and the parity `count % 2`; on a line that
+  cannot be passed around (coast to coast, closed) an odd count means the particle
+  ended on the other side, on a line with free ends it need not.
+- **With diffusion, report net counts.** A random walk near a line or a horizon
+  crosses it again and again; the gross counts (summed over directions, the
+  per-particle `count`, the event rows, gross horizon crossings) grow by roughly √2
+  per halving of `dt`, so they are not a property of the flow. Net counts, the first
+  and last crossing and the parity are stable. A gross count from a diffusive run is
+  quoted with its `dt` and called a step-dependent number, never a transport.
 
 ## Censoring
 
@@ -109,6 +149,10 @@ chain is finished and merged.
 
 - Merge legs first, then shards, then jobs (`utils/concat_statistics.py --kind legs |
   shards | jobs`); a store of one shard alone describes only its particles.
+- Stores of runs with weights carry a `weights` record: a `legs` merge needs it
+  equal, a `shards` / `jobs` merge only the same quantum and units. The shards digest
+  depends on how shards were grouped: merge every leg's shards the same way, or the
+  `legs` merge is refused on `weights.sha256`.
 - In a `jobs` store particles are keyed by **(job, particle)** — the same particle
   index in two jobs is two particles — and every table row is censored at the last
   covered step of its own job. Event rows carry `job`; their `time` is their own job's
