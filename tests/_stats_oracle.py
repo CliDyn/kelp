@@ -22,7 +22,13 @@ steps and particles and the formulas of the design written out again here:
   the transitions ALIVE->BEACHED, ALIVE->OUTSIDE, BEACHED->ALIVE;
 * half-open bins everywhere, one ``outside`` count for a contribution with
   any key outside its bins; a missing per-particle summary entry is
-  ``count == 0``.
+  ``count == 0``;
+* snapshots at ages: each particle meets age ``k`` once, at the step
+  ``g = r + n_k - 1`` (``n_k = round(ages_days[k] * 86400 / dt)``, ``r`` the
+  release step, at least 0), skipped when ``g`` lies after the last step; a
+  particle without a cohort goes to ``no_cohort``, a counted post-hook status
+  to ``count`` at the post-hook position (``outside`` with a key -1), BEACHED
+  and OUTSIDE otherwise to ``ended`` (``end_state`` beached, outside).
 
 From the statistics package it imports only :class:`StatsClock`, to read the
 clock attributes of a store (``t_g0`` from its hex text); every rule is
@@ -677,7 +683,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                            if (planned_steps - (g + 1)) * clock.dt >= float(mfu) * 86400.0]
         win_list: List[Tuple[int, float, float]] = []
         if win is not None:
-            if typ in ("counts", "failures"):
+            if typ in ("counts", "failures", "snapshots"):
                 found = {win.locate(clock.step_end(g)) for g in counted}
                 win_list = sorted(found, key=lambda w: w[1])
             else:
@@ -704,6 +710,94 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         n_cohorts = 0 if cohort_table is None else len(next(iter(cohort_table.values())))
         if "cohort" in by:
             item_coords.update({k: v.copy() for k, v in cohort_table.items()})
+
+        # ---- snapshots at ages ---------------------------------------------
+        if typ == "snapshots":
+            grid = grids[it["grid"]] if "cell" in by else None
+            lab = labels[it["labels"]] if "label" in by else None
+            ages_days = [float(a) for a in it["ages_days"]]
+            n_k = [int(round(a * 86400.0 / clock.dt)) for a in ages_days]
+            if any(abs(n * clock.dt - a * 86400.0) > 1e-6 * clock.dt
+                   for n, a in zip(n_k, ages_days)):
+                raise NotImplementedError("oracle: ages off the step grid")
+            n_ages = len(n_k)
+            by_cohort = "cohort" in by
+            sizes = []
+            for key in by:
+                if key == "cell":
+                    sizes.append(("cell", grid.n_cells))
+                    item_coords.update(grid.coords())
+                elif key == "label":
+                    sizes += [("layer", lab.n_layers), ("label", lab.n_labels)]
+                    item_coords["label"] = np.arange(lab.n_labels)
+                    if lab.names is not None:
+                        item_coords["label_name"] = np.array(lab.names)
+                elif key == "depth":
+                    sizes.append(("depth", dbins.n))
+                elif key == "window":
+                    sizes.append(("window", len(win_list)))
+                elif key == "cohort":
+                    sizes.append(("cohort", n_cohorts))
+                else:
+                    raise NotImplementedError(f"oracle: by key {key!r} of a snapshots item")
+            sizes.append(("snapshot_age", n_ages))
+            lead = [("snapshot_age", n_ages)] + ([("cohort", n_cohorts)] if by_cohort else [])
+            o_sizes = lead + ([("layer", lab.n_layers)] if lab is not None else [])
+            e_sizes = lead + [("end_state", 2)]
+            count = np.zeros(tuple(n for _, n in sizes), dtype=np.int64)
+            outside = np.zeros(tuple(n for _, n in o_sizes), dtype=np.int64)
+            ended = np.zeros(tuple(n for _, n in e_sizes), dtype=np.int64)
+            no_cohort = np.zeros(n_ages, dtype=np.int64)
+            alive_states = ((ALIVE,) if it.get("status", "alive") == "alive"
+                            else (ALIVE, BEACHED))
+            for p in range(n_part):
+                r = int(r_all[p])
+                for k, n in enumerate(n_k):
+                    g = r + n - 1                     # the step whose end has age n * dt
+                    if g > g_last:
+                        continue                      # not reached within the run
+                    if by_cohort and int(cohort[p]) < 0:
+                        no_cohort[k] += 1
+                        continue
+                    cpart = (int(cohort[p]),) if by_cohort else ()
+                    s1 = int(steps["status1"][g, p])
+                    if s1 not in alive_states:
+                        if s1 == BEACHED:
+                            ended[(k,) + cpart + (0,)] += 1
+                        elif s1 == OUTSIDE:
+                            ended[(k,) + cpart + (1,)] += 1
+                        else:
+                            raise AssertionError(f"oracle: particle {p} has status {s1} at "
+                                                 f"step {g}, after its release")
+                        continue
+                    lon1, lat1, z1 = pos("1", g, p)
+                    layers = lab.at(lon1, lat1) if lab is not None else [None]
+                    for layer, lab_value in enumerate(layers):
+                        keys: List[int] = []
+                        for key in by:
+                            if key == "cell":
+                                keys.append(grid.cell_of(lon1, lat1))
+                            elif key == "label":
+                                keys += [layer, lab_value]
+                            elif key == "depth":
+                                keys.append(dbins.index(z1))
+                            elif key == "window":
+                                keys.append(window_index(clock.step_end(g)))
+                            elif key == "cohort":
+                                keys.append(int(cohort[p]))
+                        if any(x < 0 for x in keys):
+                            outside[(k,) + cpart + ((layer,) if lab is not None else ())] += 1
+                        else:
+                            count[tuple(keys) + (k,)] += 1
+            item_coords["ages_days"] = np.array(ages_days, dtype=np.float64)
+            item_coords["end_state"] = np.array(["beached", "outside"])
+            dense[name] = {"count": (count, tuple(d for d, _ in sizes)),
+                           "outside": (outside, tuple(d for d, _ in o_sizes)),
+                           "ended": (ended, tuple(d for d, _ in e_sizes))}
+            if by_cohort:
+                dense[name]["no_cohort"] = (no_cohort, ("snapshot_age",))
+            coords[name] = item_coords
+            continue
 
         # ---- counts and failures -------------------------------------------
         if typ in ("counts", "failures"):

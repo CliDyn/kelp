@@ -24,7 +24,10 @@ steps and fractions, positions and coordinates bit for bit.
 
 ``test_oracle_preconditions`` first checks, against numbers computed in the
 test from the seeds, the analytic flow, ``dt`` and the geometry, that the
-compared quantities are not empty.
+compared quantities are not empty.  ``test_snapshot_row_sum`` checks the row
+sum of the three ``snapshots`` items (positions at five ages, the last one
+not reached by the particles released late) against the particles that
+reach each age, counted from the seeds.
 """
 from __future__ import annotations
 
@@ -163,6 +166,14 @@ def _section(tmp: Path, three_d: bool) -> dict:
              "by": ["line", "line_segment", "direction"] + depth + ["window", "cohort", "age"],
              "per_particle": True, "log": True, "max_piece_km": 1000.0,
              "lines": {"inline": _lines_3d() if three_d else _lines_2d()}},
+            # snapshots at ages: positions by cell, depth, day and cohort; at-age
+            # connectivity on the two label layers; a plain map
+            {"name": "at_age", "type": "snapshots", "grid": "west", "window": "d",
+             "by": ["cell"] + depth + ["window", "cohort"], "ages_days": AGES},
+            {"name": "conn", "type": "snapshots", "labels": "layered", "by": ["cohort", "label"],
+             "status": "alive_and_beached", "ages_days": AGES},
+            {"name": "plain", "type": "snapshots", "grid": "lab", "by": ["cell"],
+             "ages_days": AGES},
         ],
     }
     if HAVE_HEALPY:
@@ -184,8 +195,12 @@ def _section(tmp: Path, three_d: bool) -> dict:
     return sec
 
 
+#: Ages of the snapshots items (days): 3, 6, 12, 24, 27 steps of the 2-D run
+#: (dt 3600 s), 6, 12, 24, 48, 54 of the 3-D run (dt 1800 s); the last one is
+#: not reached by the particles released late.
+AGES = [0.125, 0.25, 0.5, 1.0, 1.125]
 HORIZON = 40.0
-SECTORS_3D = {"south": [4.5, 5.5, 4.5, 5.0], "mid": [4.5, 5.5, 5.0, 5.15]}
+SECTORS_3D ={"south": [4.5, 5.5, 4.5, 5.0], "mid": [4.5, 5.5, 5.0, 5.15]}
 #: 3-D w per record: amplitude (m/s) and period (records).
 W_AMP, W_PERIOD = 2e-3, 12.0
 #: The 2-D pin: its crossing lies PIN_S seconds before the midnight
@@ -673,6 +688,88 @@ def test_oracle_preconditions(scenario_runs, three_d, direction):
             assert _sum_to(count, dims, ("direction",)).tolist() == [inside[0], inside[1]], label
             assert int(_dense(src, "h40", "outside")[0]) == n_out, label
 
+    # snapshots: every age a whole number of steps, resolved by the run as here
+    n_k = [a * 86400.0 / dt for a in AGES]
+    assert all(n == round(n) for n in n_k)
+    for item in ("at_age", "conn", "plain"):
+        assert gen["item_attrs"][item]["snapshot_steps"] == [int(round(n)) for n in n_k], item
+        assert gen["item_attrs"][item]["measure"] == "particles at age", item
+
+
+def _per_age(data: np.ndarray, dims, keep=("snapshot_age",)) -> np.ndarray:
+    """``data`` summed over every dim not in ``keep``, the kept dims in the
+    order of ``keep``."""
+    kept = [d for d in dims if d in keep]
+    summed = _sum_to(data, dims, keep)
+    return np.transpose(summed, [kept.index(d) for d in keep if d in kept])
+
+
+#: Particles that reach each age of :data:`AGES` within the run, from the
+#: seeds alone (the dry run of the design).
+REACHED = {(False, 1): [15, 15, 14, 14, 11], (False, -1): [15, 15, 15, 15, 11],
+           (True, 1): [14, 14, 14, 14, 12], (True, -1): [14, 14, 14, 14, 12]}
+
+
+@pytest.mark.parametrize("direction", DIRS)
+@pytest.mark.parametrize("three_d", DIMS)
+def test_snapshot_row_sum(scenario_runs, three_d, direction):
+    """Per age (and per cohort; per label layer for ``conn``) the four arrays
+    of a snapshots item add up to the particles that reached the age within
+    the run, in the store and in the oracle."""
+    res = scenario_runs(three_d, direction)
+    sc, gen, orc = res["sc"], res["store"]["gen"], res["oracle"]
+    n_part = sc.init.n_particles
+    rel = np.maximum(np.asarray(sc.init.release_step, dtype=np.int64), 0)
+    n_k = np.array([int(round(a * 86400.0 / sc.dt)) for a in AGES], dtype=np.int64)
+    hit = (rel[None, :] + n_k[:, None] - 1) <= sc.n_steps - 1          # (age, particle)
+    reached = hit.sum(axis=1)
+    assert reached.tolist() == REACHED[(three_d, direction)]
+    assert reached.min() < n_part                                     # right-censoring is present
+    for label, src in (("run", gen), ("oracle", orc)):
+        cohort = np.asarray(gen["tables"]["_set"]["cohort"][0] if label == "run"
+                            else orc["tables"]["_set"]["cohort"])
+        n_coh = int(cohort.max()) + 1
+        for item in ("at_age", "conn", "plain"):
+            arrays = src["dense"][item]
+            count, cd = _dense(src, item)
+            outside, od = _dense(src, item, "outside")
+            ended, ed = _dense(src, item, "ended")
+            layered = "layer" in cd
+            keep = ("snapshot_age", "layer") if layered else ("snapshot_age",)
+            nc = (_dense(src, item, "no_cohort")[0] if "no_cohort" in arrays
+                  else np.zeros(n_k.size, dtype=np.int64))
+            if layered:
+                nc = nc[:, None]
+            total = (_per_age(count, cd, keep) + _per_age(outside, od, keep)
+                     + _per_age(ended, ed, keep[:1])[(slice(None),) + (None,) * layered] + nc)
+            want = reached[:, None] if layered else reached
+            assert (total == want).all(), (label, item, total.tolist(), reached.tolist())
+            if "cohort" not in cd:
+                continue
+            # the row-sum arrays of a cohort item carry the cohort dim
+            assert od[:2] == ed[:2] == ("snapshot_age", "cohort"), (label, item, od, ed)
+            # the row sum per cohort: the particles of the cohort that reached the age
+            keep_c = ("snapshot_age", "cohort") + (("layer",) if layered else ())
+            per_c = (_per_age(count, cd, keep_c) + _per_age(outside, od, keep_c)
+                     + _per_age(ended, ed, keep_c[:2])[(slice(None),) * 2 + (None,) * layered])
+            want_c = np.stack([(hit & (cohort == c)[None, :]).sum(axis=1)
+                               for c in range(n_coh)], axis=1)
+            assert per_c.shape[1] == n_coh, (label, item)
+            if layered:
+                want_c = want_c[:, :, None]
+            assert (per_c == want_c).all(), (label, item, per_c.tolist(), want_c.tolist())
+            assert (nc.ravel() == (hit & (cohort < 0)[None, :]).sum(axis=1)).all(), (label, item)
+
+        def arr(item, name):
+            return _dense(src, item, name)[0]
+        at_end = arr("at_age", "ended")
+        assert at_end[..., 0].sum() > 0 and at_end[..., 1].sum() > 0, label   # beached, outside
+        assert arr("at_age", "outside").sum() > 0 and arr("at_age", "count").sum() > 0, label
+        assert arr("conn", "ended")[..., 0].sum() == 0, label                 # alive_and_beached
+        assert arr("conn", "ended")[..., 1].sum() > 0, label
+        # the 3-D particle released below the cohort edges, at each of its five ages
+        assert int(arr("at_age", "no_cohort").sum()) == (5 if three_d else 0), label
+
 
 def _without_depth_ranges(section: dict) -> dict:
     """The section with the depth ranges of its lines removed (to find the
@@ -775,6 +872,9 @@ ROT_SECTION = {
         {"name": "sec", "type": "crossings", "by": ["line", "direction", "window"],
          "window": "h", "per_particle": True, "log": True,
          "lines": {"inline": [{"name": "m", "coords": [[0.05, 4.9], [0.05, 5.1]]}]}},
+        # ages of one and three steps: the step ends in cell 1 and cell 3
+        {"name": "snap", "type": "snapshots", "grid": "g", "by": ["cell"],
+         "ages_days": [1.0 / 24.0, 3.0 / 24.0]},
     ],
 }
 
@@ -822,6 +922,10 @@ def test_rotated_frame_matches_the_unrotated_run(tmp_path):
             _same_values(ga["coords"][item][name][0], want, f"{item}.{name}")
     assert int(_dense(gb, "cells")[0].sum()) == 3
     assert int(_dense(gb, "sec")[0].sum()) == 1
+    snap, snap_dims = _dense(gb, "snap")
+    assert snap_dims == ("cell", "snapshot_age")
+    assert [int(c) for c in np.flatnonzero(snap[:, 0])] == [1]
+    assert [int(c) for c in np.flatnonzero(snap[:, 1])] == [3]
     for item in gb["tables"]:
         for name, (want, _d) in gb["tables"][item].items():
             got = ga["tables"][item][name][0]

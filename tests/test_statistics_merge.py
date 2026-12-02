@@ -9,7 +9,10 @@ grid.  Every merge is exact and checks its inputs before it writes anything:
 the merged store equals the store of the one run it stands for, bit for bit,
 dense arrays aligned on their coordinate values, event rows in canonical
 order, end-of-store tables and the covered steps per window.  The kinds
-compose in the order ``legs`` → ``shards`` → ``jobs``.
+compose in the order ``legs`` → ``shards`` → ``jobs``.  The ``snapshots``
+items (positions at given ages) keep no per-particle state and go through
+every kind as they are, also with an age reached at the first or the last
+step of a leg and with the forcing ending before an age is reached.
 """
 from __future__ import annotations
 
@@ -926,6 +929,198 @@ def test_kinds_compose(tmp_path):
     final = _merge(merged, tmp_path / "final.zarr", "jobs")
     assert_stores_equal(final, _merge(whole, tmp_path / "ref.zarr", "jobs"))
     assert [j["rebase"] for j in _root(final)["jobs"]] == [0, 4]
+
+
+# ---------------------------------------------------------------------------
+# snapshots through the merges
+# ---------------------------------------------------------------------------
+
+#: Ages of the snapshots items of :data:`SNAP_SECTION`: 3, 6 and 12 steps of 3600 s.
+SNAP_AGES = [0.125, 0.25, 0.5]
+#: Two snapshots items (positions by cell, six-hour window and cohort on the
+#: western grid; at-age connectivity from the source labels to the destination
+#: labels) and crossings with the summary and the log.
+SNAP_SECTION = {
+    "grids": dict(GRID, gw={"lonlat": {"lon": [3, 5.5, 0.5], "lat": [3, 7, 0.5]}}),
+    "labels": {"src": {"grid": "g", "boxes": {"south": [3, 7, 3, 5], "north": [3, 7, 5, 6]}},
+               "dst": {"grid": "g", "boxes": {"west": [3, 5, 3, 7], "mid": [5, 6, 3, 7]}}},
+    "windows": {"w": {"every_days": 0.25, "origin": "2001-01-31T00:00"}},
+    "cohorts": {"by": ["release_time", "release_label"], "release_label": {"labels": "src"}},
+    "items": [
+        {"name": "snap", "type": "snapshots", "by": ["cell", "window", "cohort"], "grid": "gw",
+         "window": "w", "ages_days": SNAP_AGES},
+        {"name": "conn", "type": "snapshots", "by": ["cohort", "label"], "labels": "dst",
+         "ages_days": SNAP_AGES},
+        {"name": "x", "type": "crossings", "by": ["line", "window"], "window": "w",
+         "per_particle": True, "log": True,
+         "lines": {"inline": [{"name": "cap", "coords": CAP},
+                              {"name": "m", "coords": [[4.25, 5.3], [4.25, 5.9]]}]}}]}
+#: lon, lat, release_sec: release steps 0, 2, 5; two rows north of the labels; two that leave the mesh
+SNAP_SEEDS = [(3.50, 5.00, 0), (3.80, 4.20, 7200), (4.40, 4.60, 18000), (4.90, 4.80, 0),
+              (5.20, 3.80, 7200), (5.70, 4.40, 18000), (6.30, 5.20, 0), (4.20, 5.60, 7200),
+              (3.70, 6.60, 18000), (5.60, 6.70, 0), (6.985, 4.00, 0), (6.990, 5.50, 7200)]
+
+
+def _snap_seeds(path):
+    """:data:`SNAP_SEEDS` as a seed file (``lon lat 0.0 release_sec``)."""
+    Path(path).write_text("".join(f"{lon:.6f} {lat:.6f} 0.0 {rel}\n"
+                                  for lon, lat, rel in SNAP_SEEDS))
+    return Path(path)
+
+
+def _reach_steps(last_step=15, dt=3600.0):
+    """``{global step: ages reached there}`` from the seeds: the step
+    ``g = r + n_k - 1`` of every seed and age, up to ``last_step``."""
+    out = {}
+    for _lon, _lat, rel in SNAP_SEEDS:
+        r = int(round(rel / dt))
+        for a in SNAP_AGES:
+            g = r + int(round(a * 86400.0 / dt)) - 1
+            if g <= last_step:
+                out[g] = out.get(g, 0) + 1
+    return out
+
+
+def _snap_yaml(tmp, **kw):
+    """The YAML configuration of the 16-step run of :data:`SNAP_SECTION` on
+    :data:`SNAP_SEEDS`."""
+    tmp = Path(tmp)
+    tmp.mkdir(parents=True, exist_ok=True)
+    seeds = _snap_seeds(tmp / "snap_seeds.dat")
+    kw.setdefault("n_steps", 16)
+    return synth.case_2d_yaml(tmp, statistics=SNAP_SECTION, inicloud=str(seeds), **kw)
+
+
+def _row_sums(gen, item):
+    """Per age: ``count`` over its other dims (per label layer) + ``outside``
+    + ``ended`` + ``no_cohort`` of a snapshots item, as ``(age, layer)``
+    (one layer for an item without labels)."""
+    d = gen["dense"][item]
+
+    def per(name, keep):
+        a, dims = d[name]
+        dims = tuple(dims)
+        axes = tuple(i for i, x in enumerate(dims) if x not in keep)
+        s = a.sum(axis=axes)
+        kept = [x for x in dims if x in keep]
+        s = np.transpose(s, [kept.index(x) for x in keep if x in kept])
+        return s if "layer" in kept else s[:, None]
+    layered = "layer" in d["count"][1]
+    keep = ("snapshot_age", "layer") if layered else ("snapshot_age",)
+    out = per("count", keep) + per("outside", keep) + per("ended", ("snapshot_age",))
+    if "no_cohort" in d:
+        out = out + d["no_cohort"][0][:, None]
+    return out
+
+
+def test_snapshots_shards_equal_the_unsharded_run(tmp_path):
+    seeds = _snap_seeds(tmp_path / "snap_seeds.dat")
+    cfg = synth.case_2d_config(tmp_path, n_steps=16, statistics=SNAP_SECTION,
+                               inicloud=str(seeds))
+    files = _split(seeds, 3, tmp_path / "sh")
+    whole = _run(_variant(cfg, tmp_path / "whole.nc"))
+    shards = [_run(_variant(cfg, tmp_path / f"s{i}.nc", inicloud=f))
+              for i, f in enumerate(files)]
+    g = _gen(whole)
+    sums = {item: {k: int(v[0].sum()) for k, v in g["dense"][item].items()}
+            for item in ("snap", "conn")}
+    assert sums == {"snap": {"count": 17, "outside": 5, "ended": 6, "no_cohort": 5},
+                    "conn": {"count": 19, "outside": 3, "ended": 6, "no_cohort": 5}}
+    # a shard lacks cohorts: the merge aligns the cohort dims by value
+    assert [len(_gen(s)["tables"]["_set"]["release_step"][0]) for s in shards] == [4, 4, 2]
+    assert len(g["tables"]["_set"]["release_step"][0]) == 5
+    t = g["tables"]["x"]
+    assert t["net"][0].sum(axis=0).tolist() == [0, -1]
+    assert t["count"][0].sum(axis=0).tolist() == [2, 1]
+    merged = _merge([shards[2], shards[0], shards[1]], tmp_path / "m.zarr", "shards")
+    assert_stores_equal(merged, whole)
+
+
+def test_snapshots_legs_equal_the_uncut_run(tmp_path):
+    y = _snap_yaml(tmp_path)
+    # chunks end at steps 3, 7, 11, 15 (the job ends after step 7: cut at 8); an
+    # age is reached at the last step of a chunk (7, also the last step of the
+    # first job, and 11) and at the first step of a chunk (4)
+    reach = _reach_steps()
+    assert {4, 7, 11} <= set(reach)
+    out = chain.run_legs(_load(y), tmp_path / "w", every=4, cuts=(8,))
+    assert len(out["stores"]) == 4
+    assert [j["first_step"] for j in out["jobs"]] == [0, 8]
+    merged = _merge(out["stores"], tmp_path / "m.zarr", "legs")
+    assert _root(merged)["legs"] == [[0, 3], [4, 7], [8, 11], [12, 15]]
+    # each leg holds the ages reached in its own steps, nothing twice
+    for store, (g0, g1) in zip(out["stores"], [(0, 3), (4, 7), (8, 11), (12, 15)]):
+        want = sum(n for g, n in reach.items() if g0 <= g <= g1)
+        assert int(_row_sums(_gen(store), "snap").sum()) == want, (g0, g1)
+    assert_stores_equal(merged, _uncut(y))
+
+
+def test_snapshots_legs_after_a_kill(tmp_path):
+    y = _snap_yaml(tmp_path)
+    out = chain.run_legs(_load(y), tmp_path / "w", every=8, checkpoint_freq=3,
+                         kill=(0, 2, "snapshot"), resume="checkpoint")
+    job = out["jobs"][1]
+    assert job["restart"] is not None and Path(job["restart"]).name == "part_00000000.restart.nc"
+    S = job["first_step"]
+    # ages are reached after the step the resume continued from and before the
+    # kill (in the lost generation): they are counted once, by the resumed leg
+    assert S == 3 and {4, 5} <= set(_reach_steps())
+    merged = _merge(out["stores"], tmp_path / "m.zarr", "legs")
+    assert_stores_equal(merged, _uncut(y))
+
+
+def test_snapshots_driver_block(tmp_path):
+    y = _snap_yaml(tmp_path)
+    seg = tmp_path / "seg"
+    chain.exec_driver(y, seg, tmp_path / "rst", 5)
+    stores = sorted(seg.glob("stats_*.zarr"))
+    assert [p.name for p in stores] == ["stats_00000000.zarr", "stats_00000005.zarr",
+                                        "stats_00000010.zarr", "stats_00000015.zarr"]
+    assert_stores_equal(_merge(stores, tmp_path / "m.zarr", "legs"), _uncut(y))
+
+
+def test_snapshots_two_jobs_equal_one_pulsed_run(tmp_path):
+    P = 6
+    ages = [0.125, 0.5, 1.0, 2.5]
+    section = _jobs_section(grids=SNAP_SECTION["grids"],
+                            headroom={"particles": 4 * P, "steps": 96})
+    section["items"] = section["items"] + [
+        {"name": "snap", "type": "snapshots", "by": ["cell", "window", "cohort"], "grid": "gw",
+         "window": "d", "ages_days": ages},
+        {"name": "all", "type": "snapshots", "by": ["cell"], "grid": "g", "ages_days": ages}]
+    base = synth.case_2d_config(tmp_path, n_particles=P, n_steps=96, n_time=98,
+                                statistics=section, n_pulses=2, pulse_interval=86400.0)
+    a = _run(_variant(base, tmp_path / "a.nc", job=0))
+    b = _run(_variant(base, tmp_path / "b.nc", job=1, start_time_idx=48, n_steps=48))
+    whole = _run(_variant(base, tmp_path / "c.nc", n_pulses=4))
+    # four waves of six; the two waves released at 48 h and 72 h do not reach 2.5 days
+    g = _gen(whole)
+    assert g["dense"]["all"]["count"][0].sum(axis=0).tolist() == [24, 24, 24, 12]
+    merged = _merge([b, a], tmp_path / "m.zarr", "jobs")
+    assert_stores_equal(merged, whole,
+                        particle_map=lambda job, p: np.where(job == 0, p, 2 * P + p))
+
+
+def test_snapshots_when_the_forcing_ends_early(tmp_path):
+    # a 16-step request on 10 hourly records: the run stops when the forcing ends
+    y = _snap_yaml(tmp_path / "short", n_time=10)
+    direct = _uncut(y)
+    G = _covered(direct)[1]
+    assert G < 15
+    full = _gen(_uncut(_snap_yaml(tmp_path / "full")))
+    rel = np.array([int(round(r / 3600.0)) for _lon, _lat, r in SNAP_SEEDS])
+    n_k = np.array([int(round(a * 24)) for a in SNAP_AGES])
+    reach_g = rel[None, :] + n_k[:, None] - 1                       # (age, seed)
+    want, want_full = (reach_g <= G).sum(axis=1), (reach_g <= 15).sum(axis=1)
+    assert (want < want_full).any() and (want > 0).any()
+    gen = _gen(direct)
+    for item in ("conn", "snap"):
+        assert (_row_sums(gen, item) == want[:, None]).all(), item
+        assert (_row_sums(full, item) == want_full[:, None]).all(), item
+    assert _row_sums(gen, "conn")[-1, 0] < _row_sums(full, "conn")[-1, 0]
+    # short legs on the same forcing give the same store
+    out = chain.run_legs(_load(y), tmp_path / "w", every=4)
+    assert_stores_equal(_merge(out["stores"], tmp_path / "m.zarr", "legs"), direct)
 
 
 # ---------------------------------------------------------------------------
