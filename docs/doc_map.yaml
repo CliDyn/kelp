@@ -143,7 +143,7 @@ dev_statistics:
   - src/kelp/tracking.py:_statistics_checkpoint
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: bf25690
+  verified_at: 86c1ea6
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -309,7 +309,7 @@ statistics:
   - src/kelp/statistics/weights.py:resolve_weights
   - utils/concat_statistics.py
   doc: docs/statistics.md
-  verified_at: bf25690
+  verified_at: 86c1ea6
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step
