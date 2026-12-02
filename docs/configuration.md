@@ -193,7 +193,7 @@ the remaining keys are not even validated.
 | `ncinput_w` | `""` | Separate vertical-velocity file (3-D). Empty = no W or W is in `ncinput`. FESOM 1.4: as `ncinput_v`. HEALPix: the one store that holds w, checked like `ncinput_v`, not opened in a 2-D run (one warning); for a store without w, `utils/reconstruct_w_healpix.py` writes one (docs/w_reconstruction.md §6). |
 | `ncinput_eta` | `""` | **healpix only** (other readers reject it). Separate ssh store for products whose velocity store carries no sea-surface height — the ng5 recipe: u/v from the 3-D store, `avg_zos` from the 2-D store. Empty = ssh is in `ncinput`, or a `3D`→`2D` filename sibling is auto-derived; if neither exists the run proceeds with eta = 0 (one warning). Both stores must share the exact same time axis (validated). |
 | `ncinput_scalars` | `""` | **healpix only** (refused for every other mesh type when the data are opened). One store or a list of stores searched for the variables the run reads as scalars — `mode.sample_vars` and, with beaching enabled, `beaching.dry_mask_var`: each comes from the first of these stores that holds it, else from `ncinput`, else the run is refused naming every store searched. Only those variables are joined; every listed store is checked like `ncinput_v` (§5.1), and none is opened when the run reads no scalar (one warning). An empty entry in the list is refused. Empty (default) = scalars from `ncinput`. |
-| `inicloud` | `""` (required) | Initial particle positions: whitespace-separated text, one particle per row, `lon lat [depth] [release_sec]` in degrees (+ metres positive down; + seconds), `#` comments allowed. Depth column is optional (0 when absent). The optional 4th column is a **delayed-release offset in seconds** from the run start (default 0 = released immediately); see `time.n_pulses` / `time.pulse_interval`. Coordinates are geographic even for rotated-frame runs. |
+| `inicloud` | `""` (required) | Initial particle positions: whitespace-separated text, one particle per row, `lon lat [depth] [release_sec] [weight]` in degrees (+ metres positive down; + seconds; + the particle's weight), `#` comments allowed. Depth column is optional (0 when absent). The optional 4th column is a **delayed-release offset in seconds** from the run start (default 0 = released immediately); see `time.n_pulses` / `time.pulse_interval`. The optional 5th column is the particle's **weight**, read only with `statistics.weights` (§7.1; depth and release offset must then be written, 0 allowed) and ignored otherwise. Coordinates are geographic even for rotated-frame runs. |
 | `particle_offset` | `null` | Global index of the seed file's first particle in the full release, for a run over one SHARD of it (2026-10-04). Every random draw (diffusion, the vertical Az kick, stochastic beaching and resuspension) is keyed by `particle_offset + i`, so a sharded run with ONE common seed merges into exactly the unsharded run. `null` = the `# kelp particle_offset N` header that `utils/split_seeds.py` writes into every shard file, else 0. A value that disagrees with the header is refused, as is an offset above 0 with `time.n_pulses > 1` (a pulsed release replicates the seed set and cannot be sharded). An integer in [0, 2⁶³). Any comment before the data that mentions `particle_offset` or `particle-offset` (any case) must be exactly that header with ASCII digits (a near miss such as `particle_offset: 5` is refused, never read as 0; prose like "particle offset from the coast" is not affected). Stamped as the output attribute `particle_offset`, next to `random_draws` (0/1: whether the run draws random numbers at all). |
 | `output_path` | `""` (in-memory) | Trajectory output. Backend chosen **by extension**: `.zarr` → Zarr v3, anything else → NetCDF4 (use `.nc`; a wrong extension is not rejected, it just writes NetCDF). Empty = keep trajectories in memory only (returned as `TrajectoryRecord` objects). The file follows output format 2 (`kelp_output_format = 2`: dimensions `trajectory`/`time`, CF calendar time, `release_*` variables) — layout in `io_and_time.md` §5. With `time.num_runs > 1`, each realization gets a suffixed file: `name_r0.nc`, `name_r1.nc`, … CLI `-o/--output` overrides. **Reading output mid-run:** a NetCDF4 file is HDF5-locked and unreadable by other processes until the run closes it (and a hard-killed run leaves it un-closed) — use `.zarr` (lock-free, readable as it grows) or `numerics.output_flush_every` (buffered NetCDF) to inspect partial results during a long run. |
 | `time_averaging` | `null` (warn + guess) | Whether velocity records are time-averages (`"mean"`, e.g. FESOM2 monthly means) or instantaneous snapshots (`"instant"`, typical FESOM-C). `"mean"` shifts every file timestamp from the *end* of its averaging window to the window *midpoint* before any time interpolation, so it fits only means stamped at the window end; for means stamped anywhere else (e.g. at the window start) use `time_stamp` + `time_window` instead (next rows). **Always set this explicitly** — when omitted, KELP warns and guesses (`fesom2` and `healpix` → `mean`, otherwise `instant`). Any other value raises `ValueError`. It is never set together with the stamp options: when any of `time_stamp`, `time_window` or `time_offset` is set, a set `time_averaging` is refused when the run starts (the options already place every record at the time it represents, and nothing shifts the axis again), and the output records `time_averaging = "resolved_from_options"`. **`fesom14`: leave it unset** — that reader resolves what time each record represents itself (next rows), nothing shifts its time axis again, and a set value is refused when the run starts; the output then records `time_averaging = "resolved_by_reader"`. |
@@ -451,8 +451,9 @@ spaced records without known windows (§6, `on_exhausted`), come only when a run
 ## 7. `statistics` — in-run statistics
 
 An optional sixth section. With it the run counts, at every step and for every
-particle, where the particles are, which status changes they go through and which
-lines and depth horizons they cross, and writes the counts into a statistics store
+particle, where the particles are, which status changes they go through, which
+lines and depth horizons they cross and where they are at given ages after their
+release (optionally summing particle weights as well), and writes the counts into a statistics store
 (a Zarr directory) beside the trajectory output. What each item counts, the store,
 the checkpoints, merging and reading are described in `statistics.md`; this section
 lists the keys. A complete example is `examples/config_statistics.yaml`.
@@ -480,8 +481,9 @@ definition that does not exist, an item option given without the `by` key it
 belongs to (and a `by` key without its option) are all refused at load, by
 `kelp run` and `kelp info` alike, with a message that starts with the dotted path of
 the key (`statistics.items[2].grid: ...`) and ends with `valid: ...`. Definitions
-that no item uses are allowed, with one exception: a calendar window (`every:`),
-used or not, is refused on a time axis without a calendar epoch (§7.5). Without the section the run is unchanged: nothing of
+that no item uses are allowed, with two exceptions: a calendar window (`every:`),
+used or not, is refused on a time axis without a calendar epoch (§7.5), and
+`weights` without an item with `weighted: true` is refused at load. Without the section the run is unchanged: nothing of
 the statistics is imported, read or written.
 
 ### 7.1 Top-level keys
@@ -498,9 +500,16 @@ the statistics is imported, read or written.
 | `age_bins` | — | Named age bins `{every_days: d, max_days: m}`; `max_days` a whole multiple of `every_days` (to 1e-9 relative, so decimal widths work: `every_days: 0.1, max_days: 0.3` is three bins). Age is counted from each particle's release. |
 | `windows` | — | Named time windows: `{every: 1D}` (calendar days), `{every: 1M}` (calendar months), or `{every_days: N}` with an optional `origin: ISO date` (fixed windows of N days; default origin the start of the run's first step). Calendar windows need a calendar time axis. |
 | `cohorts` | — | How release cohorts are formed: `{by: [...]}` with the keys `release_time`, `release_depth`, `release_label`, and the definition of each listed key (§7.3). Needed by every item with `cohort` in its `by`. |
-| `weights` | — | `{quantum: q, units: text}`: particle weights from the fifth seed column, summed in units of quantum (§7.4 `weighted`). `quantum` a finite number > 0; `units` optional text. Refused when no item has `weighted: true`. |
+| `weights` | — | `{quantum: q, units: text}`: particle weights from the fifth seed column, summed in units of quantum (§7.4 `weighted`; `statistics.md` §6.2). `quantum` a finite number > 0; `units` optional text. Refused when no item has `weighted: true`. |
 | `headroom` | the full run: its particles (for a shard with `shards_meta.npz` beside its seed file, the whole release) × its planned steps | `{particles: P, steps: S}`: the size of the largest merged store this run will become part of, used for the integer-overflow check at start and in every merge (`statistics.md` §11). Both integers ≥ 1. |
 | `items` | — (required) | The non-empty list of statistics items (§7.4). |
+
+**`trajectories: {every_nth: N}` on a gridded seed file.** The selection keeps the
+particles whose global index is a multiple of N, whatever their position. On a seed
+file written as a regular grid row by row, a row length that shares a factor with N
+keeps whole columns or bands of the grid instead of an even sample. Choose N coprime
+with the row length (no common factor), or sort the seeds first with
+`utils/sort_seeds.py`.
 
 Names (of grids, labels, bins, windows and items) are letters, digits and single
 underscores, starting with a letter (`[A-Za-z][A-Za-z0-9_]*`, no `__`). Dates (`origin`,
@@ -565,12 +574,21 @@ The references go with their `by` key: `cell` ↔ `grid`, `label` ↔ `labels`, 
 `statistics.cohorts` section. A key without its reference, or a reference without
 its key, is refused; `cell` and `label` cannot split one item.
 
-- `status` (counts): which particles are counted at a step end — `alive`, or
-  `alive_and_beached`.
-- `ages_days` (snapshots): 1 to 256 ages in days, strictly increasing, each a whole
-  number of steps (`ages_days · 86400 / dt`, to 1e-9 relative); refused at run start
-  otherwise, with the nearest whole-step ages, and when two ages resolve to the same
-  step.
+- `status` (counts, snapshots): which particles count as present — `alive`, or
+  `alive_and_beached`. A `counts` item counts these particles at a step end; a
+  `snapshots` item counts them in `count` (or `outside`) at an age and puts every
+  other particle that reaches the age into `ended`, so under `alive` a BEACHED
+  particle goes to `ended` (`beached`), under `alive_and_beached` to `count`.
+- `ages_days` (snapshots, required): 1 to 256 ages in days after each particle's
+  release, strictly increasing, each a whole number of steps (`ages_days · 86400 /
+  dt`, to 1e-9 relative); refused at run start otherwise, with the nearest
+  whole-step ages, and when two ages resolve to the same step. A particle is counted
+  once per age, at the end of the step at which its age reaches it, by its status
+  then: `count` (dims of `by`, then `snapshot_age`), `outside` (a `by` key without a
+  bin), `ended` (`end_state`: `beached`, `outside`) and, with `cohort` in `by`,
+  `no_cohort` (particles without a cohort); see `statistics.md` §6.1 for the row sum
+  that is the denominator of every fraction. The keys `age`, `age_bins`,
+  `every_steps` and `min_follow_up_days` are refused on a `snapshots` item.
 - `every_steps: N` (counts): count only the step ends on a sampling grid of every N
   steps, `every_steps_origin + k·N·dt`. Without `every_steps_origin` the grid starts at
   time 0 of the run's clock axis, the epoch of its time units: the forcing's first raw
@@ -592,8 +610,10 @@ its key, is refused; `cell` and `label` cannot split one item.
   the edge each vertex starts (the `line_segment` dim; default: the edge index).
 - `max_piece_km` (crossings): lines are cut into pieces of at most this length at
   start; the counts do not depend on it beyond rounding.
-- `per_particle` (crossings): keep per particle and line the number of crossings and
-  the first and last crossing (time, direction, segment), as a table in the store.
+- `per_particle` (crossings): keep per particle and line the number of crossings
+  (`count`), the net count (`net`: +1 per crossing in direction 0, −1 per crossing in
+  direction 1) and the first and last crossing (time, direction, segment), as a
+  table in the store (58 bytes per particle and line).
 - `log` (crossings): write one row per crossing (particle, line, time, direction,
   position) into the store.
 - `area` (horizon_crossings): `{labels: name, layer: k}` or `{boxes: {name: box}}`;
@@ -605,15 +625,28 @@ its key, is refused; `cell` and `label` cannot split one item.
   `q_p = rint(w_p / quantum)` (half to even) where the count adds 1; `w_p` is the fifth
   column of the particle's seed row (`lon lat depth release_sec weight`, depth and
   release_sec written, 0 allowed; every pulse of a pulsed release carries the weight
-  of its row). `weighted: true` needs `statistics.weights`.
+  of its row). `weighted: true` needs `statistics.weights`. Zero and negative weights
+  are allowed. `open_statistics` returns the twins as float64 `raw · quantum`; the
+  item attributes `weight_quantum` and `weight_units` record the quantum and the
+  unit (`statistics.md` §6.2).
+
+**Crossing counts in diffusive runs.** With horizontal or vertical diffusion
+(`numerics.diffusion`) a particle's random walk crosses a line or a horizon many
+times while it is near it, so gross crossing counts — the counts of a `crossings` or
+`horizon_crossings` item summed over the two directions, the per-particle `count`
+and the event rows — grow as `dt` shrinks, by roughly a factor √2 per halving of
+`dt`. Net counts (direction 0 minus direction 1, the per-particle `net`), the first
+and last crossing and the parity are stable: report net counts from diffusive runs.
 
 ### 7.5 What is refused when the run starts
 
 Some combinations need the run, not the config alone; they are refused by
 `kelp run` before any output exists. `kelp info` already refuses those the config and
 the dataset's time axis decide alone: the 2-D keys of the first bullet except a line's
-`depth_range`, the periodic window, and a calendar window on a time axis without
-calendar epoch.
+`depth_range`, the periodic window, a calendar window on a time axis without
+calendar epoch, the `snapshots` ages when `numerics.dt` is set in the configuration
+(a configured `dt` that is not a finite number > 0 too), and the refusals of the
+weight column when the seed file exists.
 
 - `depth` in a `by`, a `horizon_crossings` item, a line with `depth_range`, or
   `release_depth` in `cohorts.by` in a 2-D run (`mode.Fdrift3D: false`);
@@ -627,6 +660,18 @@ calendar epoch.
   whole number of steps, a file whose centres are not regular or do not match the
   grid, a HEALPix label file in RING order, a box with no pixel centre);
 - the memory estimate above `max_memory_gb`, and a run larger than its `headroom`;
+- `snapshots` ages that are not a whole number of steps of the run's `dt` (the
+  nearest whole-step ages are named), and two ages that fall on the same step;
+- with `statistics.weights`: a seed row without the fifth (weight) column (the first
+  such line is named), a weight that is not a finite number, a weight at or beyond
+  2⁵³ quanta (`|w / quantum| ≥ 2⁵³`), a non-zero weight that rounds to 0 at the
+  quantum (their number and the smallest weight are named), and a weighted item
+  whose sums could reach 2⁶³ over the `headroom` scope (largest term `max(1,
+  max|q_p|)`; a coarser quantum is the way out);
+- a resume whose weight column differs from the one the run started with (other
+  values or another order; `weights.sha256 differs`), and a resume from a restart
+  whose per-particle crossing summary has no `net` column (written before the
+  column existed);
 - destinations that collide: the store, its restart file and the trajectory files of
   every realization must be distinct paths as the file system resolves them (a
   symbolic link in a directory is followed), and none may lie inside another (a

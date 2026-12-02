@@ -7,7 +7,11 @@
 # its particles are and what they cross, and write the result into a
 # statistics store beside the trajectory output
 # (tracks_statistics_stats.zarr for the output_path below).  The run keeps
-# every 100th trajectory only; the statistics see every particle.
+# every 100th trajectory only; the statistics see every particle.  The
+# selection is by the particle's index in the seed file: on a seed file
+# written as a regular grid row by row, choose every_nth without a common
+# factor with the row length (or sort the seeds with utils/sort_seeds.py),
+# or the kept trajectories form stripes of the grid.
 #
 # Items:
 #   presence     - particle-steps per HEALPix cell, depth layer and month
@@ -19,7 +23,21 @@
 #                  layer, with a first/last crossing summary per particle
 #   thermocline  - crossings of the 200 m horizon, per direction and month
 #   where_after  - particles per HEALPix cell and release cohort at three
-#                  ages (30, 90 and 270 days after the release)
+#                  ages (30, 90 and 270 days after the release); each age
+#                  must be a whole number of steps (dt = 1 day here)
+#
+# Particle weights (not used here): to sum a weight per particle, such as
+# a transport in Sv, add
+#   weights: {quantum: 0.001, units: Sv}
+# to the statistics: section, weighted: true to the items that should sum
+# it, and a fifth column to the seed file: "lon lat depth release_sec
+# weight" (write depth and release_sec, 0 allowed).  Each item then gets
+# exact weighted twins of its counts (weight, outside_weight, ...);
+# docs/statistics.md section 6.2.
+#
+# In runs with diffusion, report net crossing counts (direction 0 minus
+# direction 1): gross counts grow as dt shrinks (docs/statistics.md
+# section 12).
 #
 # Reference: docs/statistics.md (what is counted, the store, merging,
 # reading) and docs/configuration.md section 7 (every key).

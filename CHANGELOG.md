@@ -13,13 +13,20 @@ the tracker was developed privately from 2026-06.
   every step and for every particle, where the particles are, which status
   changes they go through and which section lines and depth horizons they cross,
   and write the counts into a statistics store (Zarr) beside the trajectory
-  output. Four item types are available: `counts` (particle-steps per HEALPix or
+  output. Five item types are available: `counts` (particle-steps per HEALPix or
   lon-lat cell or per label, depth layer, time window, release cohort and age),
   `failures` (strandings, exits from the domain and resuspensions), `crossings`
-  (section lines, by line, segment, direction and depth, with an optional first
-  and last crossing per particle and an optional row per crossing) and
-  `horizon_crossings` (a depth horizon, by direction, optionally inside an area).
-  Directions are those of the water in physical time, also in backward runs.
+  (section lines, by line, segment, direction and depth, with an optional row per
+  crossing and an optional summary per particle and line that holds the number of
+  crossings, the net count in the two directions and the first and last
+  crossing), `horizon_crossings` (a depth horizon, by direction, optionally inside
+  an area) and `snapshots` (where each particle is at given ages after its
+  release, counted once at the step at which it reaches each age, which gives
+  endpoint maps and, with release-label cohorts and destination labels, the
+  connectivity matrix at a fixed age; particles that left the domain or stranded
+  are kept in separate columns, so the counts of each age and cohort add up to the
+  particles that reached that age). Directions are those of the water in physical
+  time, also in backward runs.
   Every count is an exact integer, so the result does not depend on the number
   of threads, and stores written by the shards of a run, by the legs of a chain or
   by independent jobs on one step grid are merged with
@@ -34,6 +41,20 @@ the tracker was developed privately from 2026-06.
   their sizes. Runs without the section are unchanged. `docs/statistics.md`
   describes what is counted and how to read it, `docs/configuration.md` §7 lists
   every key, and `examples/config_statistics.yaml` is a complete example.
+- Particle weights in the in-run statistics: with `statistics.weights` and
+  `weighted: true` on an item, the run also sums a weight per particle, such as a
+  volume transport or a mass, read from a fifth column of the seed file. The
+  weights are summed exactly as integer multiples of a chosen quantum, so the
+  weighted sums are as reproducible as the counts and merge in the same way over
+  shards, legs and jobs; zero and negative weights are allowed. Weights that the
+  quantum cannot represent are refused before the run starts, a resume with a
+  changed weight column is refused, and `kelp.statistics.open_statistics` returns
+  the sums in the units of the weights. The documentation also states two limits
+  of the statistics: in runs with diffusion, the gross number of crossings of a
+  line or a horizon grows as the time step shrinks while net counts do not, so net
+  counts are the ones to report; and `statistics.trajectories: {every_nth: N}` on
+  a seed file written as a regular grid selects stripes of the grid unless N has
+  no common factor with the row length or the seeds are sorted first.
 - `utils/reconstruct_w_healpix.py` reconstructs the vertical velocity from
   continuity for HEALPix stores that carry the layer velocities and the
   sea-surface height but no vertical velocity, such as ICON in the DestinE

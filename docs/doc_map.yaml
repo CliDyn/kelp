@@ -138,6 +138,8 @@ dev_statistics:
   - src/kelp/statistics/read.py:open_statistics
   - src/kelp/statistics/lines.py:build_line_set
   - src/kelp/statistics/items.py:Counts
+  - src/kelp/statistics/items.py:Snapshots
+  - src/kelp/statistics/weights.py:resolve_weights
   - src/kelp/tracking.py:_statistics_checkpoint
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
@@ -303,6 +305,8 @@ statistics:
   - src/kelp/statistics/grids.py:LonLatGrid
   - src/kelp/statistics/lines.py:find_crossings
   - src/kelp/statistics/items.py:Crossings
+  - src/kelp/statistics/items.py:Snapshots
+  - src/kelp/statistics/weights.py:resolve_weights
   - utils/concat_statistics.py
   doc: docs/statistics.md
   verified_at: 2bfb9f3

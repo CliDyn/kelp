@@ -72,7 +72,9 @@ into its own small dataclass. (Every key is documented in
    engine keeps no record of what a mesh was prepared for.
 
 4. **Load the seed particles.** `read_seeds_with_release(config.data.inicloud)`
-   reads the initial positions (`lon lat [depth] [release_sec]`); once `dt` is
+   reads the initial positions (`lon lat [depth] [release_sec]`; a fifth column,
+   the particle weight, is read separately by `read_seed_weights` only when
+   `statistics.weights` is set); once `dt` is
    known the `ParticleState` is built by `build_release_state` (delayed-release
    aware — not-yet-released particles start frozen as `NOT_RELEASED`).
    On a rotated mesh these geographic seed coordinates are rotated into the

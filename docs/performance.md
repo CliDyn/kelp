@@ -123,7 +123,8 @@ before and after each step, done once per step for all items together, adds abou
 parallel kernel it cost about 300 ns on one thread. The binning and the
 accumulation run on one thread, so the phase shrinks little with threads (by
 about a fifth from 16 to 128) and its share of the step grows with the thread
-count.
+count. The cost of a `snapshots` item and of weighted items (`statistics.weights`)
+is not in these measurements.
 
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,

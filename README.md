@@ -86,7 +86,7 @@ mesh:
   meshpath: path/to/fesom.mesh.diag.nc   # the mesh — usually a separate
 data:                                      # directory from the velocity data
   ncinput:  path/to/fesom2_output         # file or directory of <var>.fesom.<year>.nc
-  inicloud: particles.dat                  # seeds: "lon lat [depth] [release_sec]"
+  inicloud: particles.dat                  # seeds: "lon lat [depth] [release_sec] [weight]"
   output_path: trajectories.nc             # .nc or .zarr; empty = keep in RAM
   time_averaging: mean                     # mean (averaged output) / instant
 time:
@@ -311,7 +311,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `ncinput_w` | `""` | separate w file (3D); refused for `nemo` (W from continuity); HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
 | `ncinput_scalars` | `""` | HEALPix only: one store or a list of stores for the sampled scalars and the beaching dry mask |
-| `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec]` per line |
+| `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight]` per line (the weight only for `statistics.weights`) |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set, and for FESOM 1.4 (the reader resolves each record's time; refused) |
@@ -418,10 +418,12 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   singularity off the ocean for Arctic / transpolar runs; output is geographic.
 - **Scalar sampling along trajectories** — temperature, salinity, or any
   node-based field, recorded at each particle.
-- **In-run statistics** — presence maps, strandings and section or depth-horizon
-  crossings counted at every step for every particle into a small Zarr store,
-  exact across threads, shards and restarts, so the trajectories can be thinned
-  or left out ([`docs/statistics.md`](docs/statistics.md)).
+- **In-run statistics** — presence maps, strandings, section or depth-horizon
+  crossings (with a net count per particle) and the positions at given ages
+  (endpoint maps, connectivity at a fixed age) counted at every step for every
+  particle into a small Zarr store, optionally with exact sums of particle
+  weights, exact across threads, shards and restarts, so the trajectories can be
+  thinned or left out ([`docs/statistics.md`](docs/statistics.md)).
 - **Delayed / staggered release** — pulsed or continuous sources; not-yet-released
   particles are frozen (written as gaps) until their time.
 - **Streaming output** to NetCDF or Zarr with restart checkpoints; both readable

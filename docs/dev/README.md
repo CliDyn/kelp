@@ -291,12 +291,15 @@ Paths are below `src/kelp/`.
 ### statistics/
 
 In-run statistics (the optional `statistics:` section): counts, failures, section
-and horizon crossings accumulated at every step into a Zarr statistics store, its
+and horizon crossings and the positions at given ages accumulated at every step
+into a Zarr statistics store, optionally with exact sums of particle weights, its
 merges and its reader. `statistics/config.py` (the strict parser, the destinations,
 the estimates and the `kelp info` lines; imports nothing heavy), `base.py` (the item
 contract `Statistic`, `StepView`, `check_headroom`), `clock.py` (the record clock,
-windows, cohorts, sampling, coverage), `grids.py`, `lines.py`, `items.py` (the four
-item types), `collection.py` (`build_statistics_set`, `StatisticsSet`, the
+windows, cohorts, sampling, coverage), `grids.py`, `lines.py`, `items.py` (the five
+item types: counts, failures, crossings, horizon_crossings, snapshots; the weight
+twins), `weights.py` (the integer weights `q_p` of the fifth seed column and their
+record), `collection.py` (`build_statistics_set`, `StatisticsSet`, the
 compatibility record), `store.py` (generations, the commit protocol), `merge.py`
 (`concat_statistics`; CLI `utils/concat_statistics.py`), `read.py`
 (`open_statistics`). Trap: without the section nothing of the package may run or be

@@ -12,8 +12,8 @@ arguments (`--help`).
 | `reconstruct_w.py` | YAML (`--config`) | Reconstruct Cartesian vertical velocity W from u, v, ssh when the model output has no W. |
 | `reconstruct_w_healpix.py` | YAML (positional) | Reconstruct the vertical velocity w from layer u, v and the sea-surface height of a HEALPix store (whole sphere, NEST) into a store in the DestinE layout that the HEALPix reader takes through `data.ncinput_w`; resumable, one flag per record (docs/w_reconstruction.md §6). |
 | `check_grid_hash_cell.py` | a run config | Report nodes per grid-hash window and widened anchors for candidate cells, at the seeds and the element centres. |
-| `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. |
-| `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. |
+| `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. Rows are moved whole, so extra columns such as the release offset and the weight stay with their particle. |
+| `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. Rows are copied whole, so every shard keeps the extra columns (the weight column of `statistics.weights` included). |
 | `concat_trajectories.py` | arguments | Merge shard Zarr outputs in shard order; equals the unsharded run bit for bit. Reads output format 2 and format 1; refuses mixed formats (see below). |
 | `concat_statistics.py` | arguments | Merge in-run statistics stores: the shards of one run, the legs of one particle set (a killed store and its resumed store included) or independent jobs on a common step grid; the result equals the store of the one run it stands for (see below). |
 | `fetch_nemo_test_data.py` | arguments | Download the public ORCA05 / eORCA025 / ORCA2 sources and write the crops of the data-gated NEMO tests (`KELP_TEST_NEMO_DATA`), idempotent, `--verify`. |
@@ -266,6 +266,14 @@ before anything is written, and a refusal names the input and the field.
   smallest `statistics.headroom` scope of the inputs, per axis (a run's default
   scope is its own size, so a merge that grows needs the merged scope declared
   in every run).
+- **Weights:** stores of runs with `statistics.weights` carry a `weights` section in
+  their compatibility record (quantum, units, particle count, the exact sum of the
+  integer weights, a digest of them). `--kind legs` compares it whole and keeps it;
+  `--kind shards` and `--kind jobs` compare only the quantum and the units and write
+  a merged record (the particle counts and sums added; for shards a digest of the
+  inputs' offsets, counts and digests in particle order, for jobs none). That shards
+  digest depends on how the shards are grouped: merge the shards of every leg the
+  same way. The weight twins are added like the counts.
 - An existing non-empty output is replaced only with `--force`; the output may
   not be one of the inputs.
 

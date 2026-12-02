@@ -111,7 +111,10 @@ output records each particle's release position and release instant
   `time.pulse_interval` seconds apart. With `n` seeds this makes `n × n_pulses`
   particles.
 - **Per-particle release time** (seed file): a 4th column `release_sec` — an
-  offset in seconds from the run start — per seed line.
+  offset in seconds from the run start — per seed line. A 5th column, the
+  particle's weight, is read only by the in-run statistics with
+  `statistics.weights` (`statistics.md` §6.2) and ignored otherwise; with it the
+  depth and `release_sec` columns must be written (0 allowed).
 
 ```yaml
 time:
