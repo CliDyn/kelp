@@ -200,7 +200,7 @@ def _section(tmp: Path, three_d: bool) -> dict:
 #: not reached by the particles released late.
 AGES = [0.125, 0.25, 0.5, 1.0, 1.125]
 HORIZON = 40.0
-SECTORS_3D ={"south": [4.5, 5.5, 4.5, 5.0], "mid": [4.5, 5.5, 5.0, 5.15]}
+SECTORS_3D = {"south": [4.5, 5.5, 4.5, 5.0], "mid": [4.5, 5.5, 5.0, 5.15]}
 #: 3-D w per record: amplitude (m/s) and period (records).
 W_AMP, W_PERIOD = 2e-3, 12.0
 #: The 2-D pin: its crossing lies PIN_S seconds before the midnight

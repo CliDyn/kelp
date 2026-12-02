@@ -782,9 +782,12 @@ def snapshot_steps(ages_days: Sequence[float], dt: float, path: str) -> Tuple[in
         ``{path}.ages_days[k]``: an age that is not a whole number of steps
         ``>= 1`` (the message gives the ratio, ``dt`` and the nearest
         whole-step ages below and above in days; below one step, the smallest
-        valid age), or two ages that resolve to the same step.
+        valid age), or two ages that resolve to the same step; ``{path}``: a
+        ``dt`` that is not a finite number > 0.
     """
     dt = float(dt)
+    if not (math.isfinite(dt) and dt > 0.0):
+        _fail(path, f"dt = {dt!r} s is not a finite number > 0", "numerics.dt > 0")
     out: List[int] = []
     for k, age in enumerate(ages_days):
         a = float(age)

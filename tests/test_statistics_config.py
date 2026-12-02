@@ -604,6 +604,11 @@ def test_snapshot_steps():
     # the hint names the smallest valid age, never 0.0 days (plan review A, N1)
     assert ">= 1 step (0.041666666666666664 days)" in str(exc.value)
     assert "0.0 days" not in str(exc.value)
+    # numerics.dt that is not a finite number > 0 (kelp info reads it unchecked)
+    for bad in (0.0, -3600.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match=r"p: dt = .* s is not a finite number > 0; "
+                                             r"valid: numerics\.dt > 0"):
+            snapshot_steps([0.125], bad, "p")
 
 
 # ---------------------------------------------------------------------------
