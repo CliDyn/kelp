@@ -688,12 +688,16 @@ def test_verbose_line_names_the_statistics_phase(tmp_path, capsys):
     init = _state([4.0, 5.0], [5.0, 5.0])
     synth.run(case, init, numerics, n_steps=2, verbose=True)
     plain = capsys.readouterr().out
-    assert "stat=" not in plain
-    stats = _probe_set(case, tmp_path, n_particles=2, planned_steps=2, numerics=numerics)
+    assert "stat=" not in plain                            # step lines and the summary alike
+    assert len([ln for ln in plain.splitlines() if "Phases (mean ms):" in ln]) == 1
+    stats =_probe_set(case, tmp_path, n_particles=2, planned_steps=2, numerics=numerics)
     synth.run(case, init, numerics, n_steps=2, verbose=True, stats=stats)
     out = capsys.readouterr().out
     steps = [ln for ln in out.splitlines() if ln.lstrip().startswith("step ")]
     assert len(steps) == 2 and all(re.search(r" stat=\d+\.\d rec=", ln) for ln in steps)
+    # the timing summary at the end names the statistics phase too
+    phases = [ln for ln in out.splitlines() if "Phases (mean ms):" in ln]
+    assert len(phases) == 1 and re.search(r" beach=\d+\.\d  stat=\d+\.\d  rec=\d+\.\d$", phases[0])
 
 
 # ---------------------------------------------------------------------------

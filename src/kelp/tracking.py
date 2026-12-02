@@ -2438,7 +2438,7 @@ def run_single_realization(
                              else tuple(a[traj_sel] for a in release)))
     vel = None
     _step_times = [] if verbose else None
-    _phase_times = [] if verbose else None  # (io, step, beach, rec) per step, 6.6
+    _phase_times = [] if verbose else None  # (io, step, beach, rec, stat) per step, 6.6
     _downgrade_count = 0  # how many steps had to drop time-aware RK to steady
     _recon_edge_warned = False  # one-time warn when PCHIP falls back to linear
 
@@ -2920,7 +2920,8 @@ def run_single_realization(
             _ph_step = _t_step_end - _t_io_end
             _ph_beach = _t_beach_end - _t_step_end
             _ph_rec = _t_now - (_t_stat_end if stats is not None else _t_beach_end)
-            _phase_times.append((_ph_io, _ph_step, _ph_beach, _ph_rec))
+            _ph_stat = (_t_stat_end - _t_beach_end) if stats is not None else 0.0
+            _phase_times.append((_ph_io, _ph_step, _ph_beach, _ph_rec, _ph_stat))
             counts = count_by_status(state.status)
             # Build time label: step number + current datetime or file index
             step_label = f"{step_i + 1:4d}/{n_steps}"
@@ -2937,7 +2938,7 @@ def run_single_realization(
             nr_label = (f"  not_released={counts['not_released']}"
                         if "not_released" in counts else "")
             bt = f" beach={_ph_beach*1e3:.1f}" if beach_enabled else ""
-            st = (f" stat={(_t_stat_end - _t_beach_end)*1e3:.1f}"
+            st = (f" stat={_ph_stat*1e3:.1f}"
                   if stats is not None else "")
             phase_label = (f"  (io={_ph_io*1e3:.1f} step={_ph_step*1e3:.1f}"
                            f"{bt}{st} rec={_ph_rec*1e3:.1f})")
@@ -2966,8 +2967,9 @@ def run_single_realization(
               f"first25%={q1:.1f}ms  last25%={q4:.1f}ms  total={arr.sum() / 1000:.1f}s")
         if _phase_times:
             ph = np.array(_phase_times) * 1000
+            st = f"  stat={ph[:, 4].mean():.1f}" if stats is not None else ""
             print(f"  Phases (mean ms): io={ph[:, 0].mean():.1f}  "
-                  f"step={ph[:, 1].mean():.1f}  beach={ph[:, 2].mean():.1f}  "
+                  f"step={ph[:, 1].mean():.1f}  beach={ph[:, 2].mean():.1f}{st}  "
                   f"rec={ph[:, 3].mean():.1f}")
 
     # Final checkpoint — stamped with the LAST FULLY-EXECUTED step (not the
