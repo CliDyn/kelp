@@ -1217,6 +1217,105 @@ def test_legs_merge_compares_the_weights(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Weighted items through the merges
+# ---------------------------------------------------------------------------
+
+#: :data:`SNAP_SECTION` with every item weighted, at quantum 0.5.
+WSNAP_SECTION = dict(SNAP_SECTION, weights={"quantum": 0.5},
+                     items=[dict(it, weighted=True) for it in SNAP_SECTION["items"]])
+#: The count arrays of an item and their weight twins.
+TWINS = {"count": "weight", "outside": "outside_weight", "ended": "ended_weight",
+         "no_cohort": "no_cohort_weight"}
+
+
+def _weighted_rows(path, rows):
+    """A seed file ``lon lat 0.0 release_sec weight`` with the weight
+    ``0.5 * (i + 1)`` of row ``i`` (``q = i + 1`` at quantum 0.5)."""
+    Path(path).write_text("".join(f"{float(lon):.6f} {float(lat):.6f} 0.0 {rel} "
+                                  f"{0.5 * (i + 1)!r}\n"
+                                  for i, (lon, lat, rel) in enumerate(rows)))
+    return Path(path)
+
+
+def _assert_weighted(gen, items, *, same=()):
+    """Every count array of the items has its twin, and each ``weight`` twin
+    is not zero and, except for the items in ``same`` (whose counted
+    particles all carry ``q = 1``), differs from its count array."""
+    for item in items:
+        d = gen["dense"][item]
+        for count_name, twin in TWINS.items():
+            assert (count_name in d) == (twin in d), (item, twin)
+        assert np.any(d["weight"][0] != 0), item
+        if item not in same:
+            assert not np.array_equal(d["weight"][0], d["count"][0]), item
+
+
+def test_weighted_shards_equal_the_unsharded_run(tmp_path):
+    seeds = _weighted_rows(tmp_path / "w_seeds.dat", SNAP_SEEDS)
+    cfg = synth.case_2d_config(tmp_path, n_steps=16, statistics=WSNAP_SECTION,
+                               inicloud=str(seeds))
+    files = _split(seeds, 3, tmp_path / "sh")
+    whole = _run(_variant(cfg, tmp_path / "whole.nc"))
+    shards = [_run(_variant(cfg, tmp_path / f"s{i}.nc", inicloud=f))
+              for i, f in enumerate(files)]
+    _assert_weighted(_gen(whole), ("snap", "conn", "x"))
+    merged = _merge([shards[2], shards[0], shards[1]], tmp_path / "m.zarr", "shards")
+    assert_stores_equal(merged, whole)
+    rec = _weights_record(merged)
+    assert (rec["particles"], rec["sum_q"]) == (12, 78)
+    assert (rec["quantum"], rec["units"]) == (0.5, None)
+    # the digest of the shards' (particle_offset, particle_count, digest) in particle order
+    assert rec["sha256"] == _triples_digest(
+        [[4 * k, 4, _weights_record(s)["sha256"]] for k, s in enumerate(shards)])
+
+
+def test_weighted_legs_equal_the_uncut_run(tmp_path):
+    seeds = _weighted_rows(tmp_path / "w_seeds.dat", SNAP_SEEDS)
+    y = synth.case_2d_yaml(tmp_path, n_steps=16, statistics=WSNAP_SECTION,
+                           inicloud=str(seeds))
+    out = chain.run_legs(_load(y), tmp_path / "w", every=4, cuts=(8,))
+    assert len(out["stores"]) == 4 and [j["first_step"] for j in out["jobs"]] == [0, 8]
+    merged = _merge(out["stores"], tmp_path / "m.zarr", "legs")
+    uncut = _uncut(y)
+    _assert_weighted(_gen(uncut), ("snap", "conn", "x"))
+    assert_stores_equal(merged, uncut)
+    rec = _weights_record(merged)
+    assert (rec["particles"], rec["sum_q"]) == (12, 78)
+    for store in out["stores"]:                          # a legs merge keeps the common record
+        assert _weights_record(store) == rec, store
+    assert _weights_record(uncut) == rec
+
+
+def test_weighted_jobs_equal_one_pulsed_run(tmp_path):
+    P = 6
+    ages = [0.125, 0.5, 1.0, 2.5]
+    section = _jobs_section(grids=SNAP_SECTION["grids"], weights={"quantum": 0.5},
+                            headroom={"particles": 4 * P, "steps": 96})
+    section["items"] = [dict(it, weighted=True) for it in section["items"]] + [
+        {"name": "snap", "type": "snapshots", "by": ["cell", "window", "cohort"], "grid": "gw",
+         "window": "d", "ages_days": ages, "weighted": True},
+        {"name": "all", "type": "snapshots", "by": ["cell"], "grid": "g", "ages_days": ages,
+         "weighted": True}]
+    base = synth.case_2d_config(tmp_path, n_particles=P, n_steps=96, n_time=98,
+                                statistics=section, n_pulses=2, pulse_interval=86400.0)
+    pos = [ln.split()[:2] for ln in Path(base.data.inicloud).read_text().splitlines()
+           if ln.strip()]
+    _weighted_rows(base.data.inicloud, [(lon, lat, 0) for lon, lat in pos])
+    a = _run(_variant(base, tmp_path / "a.nc", job=0))
+    b = _run(_variant(base, tmp_path / "b.nc", job=1, start_time_idx=48, n_steps=48))
+    whole = _run(_variant(base, tmp_path / "c.nc", n_pulses=4))
+    # only the particles of the first seed row (q = 1) cross the cap
+    _assert_weighted(_gen(whole), ("n", "x", "snap", "all"), same=("x",))
+    merged = _merge([b, a], tmp_path / "m.zarr", "jobs")
+    assert_stores_equal(merged, whole,
+                        particle_map=lambda job, p: np.where(job == 0, p, 2 * P + p))
+    rec = _weights_record(merged)
+    assert rec == {"quantum": 0.5, "units": None, "particles": 4 * P, "sum_q": 4 * 21,
+                   "sha256": None}
+    assert _weights_record(whole)["sum_q"] == 4 * 21
+
+
+# ---------------------------------------------------------------------------
 # The command line
 # ---------------------------------------------------------------------------
 

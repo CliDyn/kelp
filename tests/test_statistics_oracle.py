@@ -27,7 +27,11 @@ test from the seeds, the analytic flow, ``dt`` and the geometry, that the
 compared quantities are not empty.  ``test_snapshot_row_sum`` checks the row
 sum of the three ``snapshots`` items (positions at five ages, the last one
 not reached by the particles released late) against the particles that
-reach each age, counted from the seeds.
+reach each age, counted from the seeds.  The weighted runs repeat each
+scenario with signed particle weights (a zero weight, a weight half a
+quantum above an even number of quanta) on one item of every type: the
+weight twins equal the oracle's, and weights of 1.0 at quantum 1.0 give twins
+equal to the counts.
 """
 from __future__ import annotations
 
@@ -311,15 +315,19 @@ def _build(tmp: Path, three_d: bool, direction: int) -> Scenario:
 
 
 def _run(sc: Scenario, tmp: Path, *, name: str = "run", output_freq: int = 1,
-         statistics: bool = True) -> Dict[str, Path]:
-    """One run of the scenario: the trajectory file and the statistics store."""
+         statistics: bool = True, section: Optional[dict] = None,
+         particle_weights: Optional[np.ndarray] = None) -> Dict[str, Path]:
+    """One run of the scenario: the trajectory file and the statistics store
+    (``section``: another statistics section than the scenario's;
+    ``particle_weights``: the raw weights of its particles)."""
     numerics = dataclasses.replace(sc.numerics, output_freq=output_freq)
     traj, store = tmp / f"{name}.nc", tmp / f"{name}_stats.zarr"
     stats = None
     if statistics:
-        stats = synth.stats_for(sc.section, sc.case, tmp, n_particles=sc.init.n_particles,
-                                planned_steps=sc.n_steps, numerics=numerics,
-                                output_path=str(store))
+        stats = synth.stats_for(sc.section if section is None else section, sc.case, tmp,
+                                n_particles=sc.init.n_particles, planned_steps=sc.n_steps,
+                                numerics=numerics, output_path=str(store),
+                                particle_weights=particle_weights)
     synth.run(sc.case, sc.init, numerics, n_steps=sc.n_steps, direction=sc.direction,
               stats=stats, path=traj)
     return {"traj": traj, "store": store}
@@ -795,6 +803,149 @@ def test_oracle_2d(scenario_runs, direction):
 def test_oracle_3d(scenario_runs, direction):
     res = scenario_runs(True, direction)
     assert_store_equals_oracle(res["store"], res["oracle"])
+
+
+# ---------------------------------------------------------------------------
+# Particle weights against the oracle
+# ---------------------------------------------------------------------------
+
+#: The items that add the particle weights in the weighted runs (``h40``: 3-D only).
+WEIGHTED_ITEMS = ("presence", "strips", "lost", "sections", "h40", "at_age", "conn")
+#: The weight quantum of the weighted runs.
+W_QUANTUM = 0.25
+#: The particle whose weight lies half a quantum above an even number of quanta.
+W_TIE = 1
+#: The count arrays of an item and their weight twins.
+TWINS = {"count": "weight", "outside": "outside_weight", "ended": "ended_weight",
+         "no_cohort": "no_cohort_weight"}
+
+
+def _weights(n: int) -> np.ndarray:
+    """The weights of the weighted runs, ``k_p = (5 p) % 11 - 3`` quanta moved a
+    quarter quantum towards zero: rounding to the nearest quantum gives
+    ``k_p``, truncation ``k_p - sign(k_p)``; ``w_5 = 0``; signs of both kinds.
+    Particle :data:`W_TIE` (``k = 2``) lies exactly half a quantum above
+    ``k_p``: half to even gives ``k_p``, half up ``k_p + 1``."""
+    k = ((5 * np.arange(n)) % 11 - 3).astype(np.float64)
+    w = W_QUANTUM * k - 0.25 * W_QUANTUM * np.sign(k)
+    w[W_TIE] = W_QUANTUM * k[W_TIE] + 0.5 * W_QUANTUM
+    return w
+
+
+def _weighted_section(section: dict, quantum: float) -> dict:
+    """``section`` with ``statistics.weights`` and ``weighted`` on :data:`WEIGHTED_ITEMS`."""
+    import copy
+    sec = copy.deepcopy(section)
+    sec["weights"] = {"quantum": quantum}
+    for it in sec["items"]:
+        if it["name"] in WEIGHTED_ITEMS:
+            it["weighted"] = True
+    return sec
+
+
+_WCACHE: Dict[Tuple[bool, int, str], dict] = {}
+
+
+@pytest.fixture(scope="module")
+def weighted_runs(tmp_path_factory):
+    """``(three_d, direction, kind) -> {"sc", "section", "weights", "store",
+    "oracle"}``: the scenario run once per module with :data:`WEIGHTED_ITEMS`
+    weighted; ``kind`` ``"weighted"``: :func:`_weights` at quantum
+    :data:`W_QUANTUM`, ``"unit"``: every weight 1.0 at quantum 1.0.  The
+    oracle reads the run's own records and the raw weights."""
+    from kelp.writers import load_trajectories
+
+    def get(three_d: bool, direction: int, kind: str = "weighted") -> dict:
+        key = (three_d, direction, kind)
+        if key not in _WCACHE:
+            tmp = tmp_path_factory.mktemp(
+                f"oracle_{kind}_{'3d' if three_d else '2d'}_{direction:+d}")
+            sc = _build(tmp, three_d, direction)
+            n = sc.init.n_particles
+            if kind == "weighted":
+                section, w = _weighted_section(sc.section, W_QUANTUM), _weights(n)
+            else:
+                section, w = _weighted_section(sc.section, 1.0), np.ones(n)
+            paths = _run(sc, tmp, name=kind, section=section, particle_weights=w)
+            view = _store_view(paths["store"])
+            attrs = view["gen"]["root_attrs"]
+            steps = O.steps_from_records(load_trajectories(str(paths["traj"])),
+                                         t_g0=float.fromhex(attrs["t_g0_hex"]),
+                                         dt=float(attrs["dt"]),
+                                         direction=int(attrs["direction"]))
+            orc = O.oracle(section, steps, clock_attrs=attrs, planned_steps=sc.n_steps,
+                           particle_offset=0, three_d=three_d, reason=steps.get("reason1"),
+                           particle_weights=w)
+            _WCACHE[key] = {"sc": sc, "section": section, "weights": w, "store": view,
+                            "oracle": orc}
+        return _WCACHE[key]
+    yield get
+    _WCACHE.clear()
+
+
+def _weighted_names(section: dict) -> List[str]:
+    return [it["name"] for it in section["items"] if it.get("weighted")]
+
+
+@pytest.mark.parametrize("direction", DIRS)
+@pytest.mark.parametrize("three_d", DIMS)
+def test_oracle_weighted(weighted_runs, three_d, direction):
+    """Signed weights, a zero weight and a half-quantum tie: every count array
+    and its weight twin equal the oracle's (which forms the integer weights
+    from the raw ones itself)."""
+    res = weighted_runs(three_d, direction)
+    gen, orc, w = res["store"]["gen"], res["oracle"], res["weights"]
+    q = np.rint(w / W_QUANTUM).astype(np.int64)
+    assert q[5] == 0 and (q < 0).any() and q[W_TIE] == 2 and w[W_TIE] / W_QUANTUM == 2.5
+    names = _weighted_names(res["section"])
+    assert sorted(names) == sorted(n for n in WEIGHTED_ITEMS if three_d or n != "h40")
+    for label, src in (("run", gen), ("oracle", orc)):
+        for item in names:
+            arrays = src["dense"][item]
+            for count_name, twin in TWINS.items():
+                assert (count_name in arrays) == (twin in arrays), (label, item, twin)
+            # the weight twin is not identically zero and differs from its count array
+            weight, count = _dense(src, item, "weight")[0], _dense(src, item)[0]
+            assert np.any(weight != 0) and not np.array_equal(weight, count), (label, item)
+        for item in src["dense"]:
+            if item not in names:
+                assert not any(t in src["dense"][item] for t in TWINS.values()), (label, item)
+    assert_store_equals_oracle(res["store"], orc)
+
+
+@pytest.mark.parametrize("three_d", DIMS)
+def test_unit_weights_give_the_counts(weighted_runs, three_d):
+    """Every weight 1.0 at quantum 1.0: every twin equals its count array bit
+    for bit, for every item type (horizon crossings in 3-D)."""
+    res = weighted_runs(three_d, 1, "unit")
+    gen = res["store"]["gen"]
+    types = set()
+    for it in res["section"]["items"]:
+        if not it.get("weighted"):
+            continue
+        arrays = gen["dense"][it["name"]]
+        for count_name, twin in TWINS.items():
+            if count_name not in arrays:
+                continue
+            assert tuple(arrays[twin][1]) == tuple(arrays[count_name][1]), (it["name"], twin)
+            assert_bitwise(arrays[twin][0], arrays[count_name][0], f"{it['name']}.{twin}")
+        assert int(arrays["count"][0].sum()) > 0, it["name"]
+        types.add(it["type"])
+    assert types == ({"counts", "failures", "crossings", "snapshots"}
+                     | ({"horizon_crossings"} if three_d else set()))
+    assert_store_equals_oracle(res["store"], res["oracle"])
+
+
+@pytest.mark.parametrize("direction", DIRS)
+def test_no_cohort_weight(weighted_runs, direction):
+    """3-D: particle 13, released below the cohort depth edges, carries
+    ``q = rint(6.75) = 7`` and reaches all five ages: ``no_cohort`` of
+    ``at_age`` is 1 and ``no_cohort_weight`` 7 at each age."""
+    res = weighted_runs(True, direction)
+    assert int(np.rint(res["weights"][13] / W_QUANTUM)) == 7
+    for label, src in (("run", res["store"]["gen"]), ("oracle", res["oracle"])):
+        assert _dense(src, "at_age", "no_cohort")[0].tolist() == [1] * len(AGES), label
+        assert _dense(src, "at_age", "no_cohort_weight")[0].tolist() == [7] * len(AGES), label
 
 
 # ---------------------------------------------------------------------------

@@ -28,7 +28,11 @@ steps and particles and the formulas of the design written out again here:
   release step, at least 0), skipped when ``g`` lies after the last step; a
   particle without a cohort goes to ``no_cohort``, a counted post-hook status
   to ``count`` at the post-hook position (``outside`` with a key -1), BEACHED
-  and OUTSIDE otherwise to ``ended`` (``end_state`` beached, outside).
+  and OUTSIDE otherwise to ``ended`` (``end_state`` beached, outside);
+* particle weights: an item with ``weighted`` keeps a twin of each of its
+  count arrays (``weight``, ``outside_weight``, ``ended_weight``,
+  ``no_cohort_weight``) that adds ``q_p = rint(w_p / quantum)`` (half to
+  even, formed here from the raw float weights) where the count adds 1.
 
 From the statistics package it imports only :class:`StatsClock`, to read the
 clock attributes of a store (``t_g0`` from its hex text); every rule is
@@ -591,25 +595,54 @@ def _cohorts(spec: Optional[dict], steps: dict, clock: _Clock, labels: Dict[str,
 # ---------------------------------------------------------------------------
 
 class _Dense:
-    """One item's dense ``count`` (named dims) and ``outside`` (per layer or scalar)."""
+    """One item's dense ``count`` (named dims) and ``outside`` (per layer or
+    scalar); a weighted item also keeps their twins ``weight`` and
+    ``outside_weight``, which add the particle's integer weight where the
+    counts add 1."""
 
-    def __init__(self, dims: List[Tuple[str, int]], n_layers: Optional[int]) -> None:
+    def __init__(self, dims: List[Tuple[str, int]], n_layers: Optional[int],
+                 weighted: bool = False) -> None:
         self.dims = tuple(d for d, _ in dims)
         self.count = np.zeros(tuple(n for _, n in dims), dtype=np.int64)
         self.outside = np.zeros((n_layers,) if n_layers is not None else (), dtype=np.int64)
+        self.weighted = bool(weighted)
+        self.weight = np.zeros_like(self.count)
+        self.outside_weight = np.zeros_like(self.outside)
 
-    def add(self, keys: Sequence[int], layer: Optional[int] = None) -> None:
+    def add(self, keys: Sequence[int], layer: Optional[int] = None, q: int = 0) -> None:
         if any(k < 0 for k in keys):
-            if layer is None:
-                self.outside[()] += 1
-            else:
-                self.outside[layer] += 1
+            at = () if layer is None else (layer,)
+            self.outside[at] += 1
+            self.outside_weight[at] += q
         else:
             self.count[tuple(keys)] += 1
+            self.weight[tuple(keys)] += q
+
+    def arrays(self, outside_dims: Tuple[str, ...]) -> Dict[str, Tuple[np.ndarray, tuple]]:
+        """``{name: (data, dims)}``: the counts, and their twins when weighted."""
+        out = {"count": (self.count, self.dims), "outside": (self.outside, outside_dims)}
+        if self.weighted:
+            out["weight"] = (self.weight, self.dims)
+            out["outside_weight"] = (self.outside_weight, outside_dims)
+        return out
+
+
+def integer_weights(section: dict, particle_weights) -> Optional[np.ndarray]:
+    """The integer weights ``q_p = rint(w_p / quantum)`` (int64, half to even)
+    of the raw float weights, with the section's quantum; None without
+    ``statistics.weights``."""
+    spec = section.get("weights")
+    if spec is None:
+        return None
+    if particle_weights is None:
+        raise ValueError("oracle: statistics.weights without particle_weights")
+    w = np.asarray(particle_weights, dtype=np.float64)
+    return np.rint(w / float(spec["quantum"])).astype(np.int64)
 
 
 def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
-           particle_offset: int, three_d: bool, reason: Optional[np.ndarray]) -> dict:
+           particle_offset: int, three_d: bool, reason: Optional[np.ndarray],
+           particle_weights: Optional[np.ndarray] = None) -> dict:
     """Every item of a ``statistics:`` section from the every-step view.
 
     Parameters
@@ -629,6 +662,12 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         A 3-D run (depth keys allowed).
     reason : numpy.ndarray or None
         The post-hook failure reason ``(step, particle)`` when tracked.
+    particle_weights : numpy.ndarray, optional
+        The raw float weights of the run's particles (with
+        ``statistics.weights``); the oracle forms ``q_p = rint(w_p /
+        quantum)`` itself (:func:`integer_weights`), and every item with
+        ``weighted`` gets the twins ``weight``, ``outside_weight``,
+        ``ended_weight``, ``no_cohort_weight`` of its count arrays.
 
     Returns
     -------
@@ -648,6 +687,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
     cohort, cohort_table = _cohorts(section.get("cohorts"), steps, clock, labels)
     r_all = np.maximum(steps["release_step"], 0)
     g_last = n_steps - 1
+    wq = integer_weights(section, particle_weights)
+    if wq is not None and wq.shape != (n_part,):
+        raise ValueError(f"oracle: {wq.size} weights for {n_part} particles")
 
     dense: Dict[str, Dict[str, Tuple[np.ndarray, Tuple[str, ...]]]] = {}
     coords: Dict[str, Dict[str, np.ndarray]] = {}
@@ -667,6 +709,13 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         name, typ, by = it["name"], it["type"], list(it["by"])
         if not three_d and "depth" in by:
             raise ValueError("oracle: depth in a 2-D run")
+        weighted = bool(it.get("weighted", False))
+        if weighted and wq is None:
+            raise ValueError(f"oracle: item {name!r} is weighted without statistics.weights")
+
+        def q_of(p: int) -> int:
+            """The weight term of particle ``p`` (0 in an unweighted item)."""
+            return int(wq[p]) if weighted else 0
         win = windows.get(it.get("window")) if "window" in by else None
         ages = age_bins.get(it.get("age_bins")) if "age" in by else None
         dbins = depth_bins.get(it.get("depth_bins")) if "depth" in by else None
@@ -748,24 +797,31 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             outside = np.zeros(tuple(n for _, n in o_sizes), dtype=np.int64)
             ended = np.zeros(tuple(n for _, n in e_sizes), dtype=np.int64)
             no_cohort = np.zeros(n_ages, dtype=np.int64)
+            # the twins: the same bins, the particle's integer weight in place of 1
+            count_w, outside_w = np.zeros_like(count), np.zeros_like(outside)
+            ended_w, no_cohort_w = np.zeros_like(ended), np.zeros_like(no_cohort)
             alive_states = ((ALIVE,) if it.get("status", "alive") == "alive"
                             else (ALIVE, BEACHED))
             for p in range(n_part):
                 r = int(r_all[p])
+                q = q_of(p)
                 for k, n in enumerate(n_k):
                     g = r + n - 1                     # the step whose end has age n * dt
                     if g > g_last:
                         continue                      # not reached within the run
                     if by_cohort and int(cohort[p]) < 0:
                         no_cohort[k] += 1
+                        no_cohort_w[k] += q
                         continue
                     cpart = (int(cohort[p]),) if by_cohort else ()
                     s1 = int(steps["status1"][g, p])
                     if s1 not in alive_states:
                         if s1 == BEACHED:
                             ended[(k,) + cpart + (0,)] += 1
+                            ended_w[(k,) + cpart + (0,)] += q
                         elif s1 == OUTSIDE:
                             ended[(k,) + cpart + (1,)] += 1
+                            ended_w[(k,) + cpart + (1,)] += q
                         else:
                             raise AssertionError(f"oracle: particle {p} has status {s1} at "
                                                  f"step {g}, after its release")
@@ -786,16 +842,27 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             elif key == "cohort":
                                 keys.append(int(cohort[p]))
                         if any(x < 0 for x in keys):
-                            outside[(k,) + cpart + ((layer,) if lab is not None else ())] += 1
+                            at = (k,) + cpart + ((layer,) if lab is not None else ())
+                            outside[at] += 1
+                            outside_w[at] += q
                         else:
                             count[tuple(keys) + (k,)] += 1
+                            count_w[tuple(keys) + (k,)] += q
             item_coords["ages_days"] = np.array(ages_days, dtype=np.float64)
             item_coords["end_state"] = np.array(["beached", "outside"])
-            dense[name] = {"count": (count, tuple(d for d, _ in sizes)),
-                           "outside": (outside, tuple(d for d, _ in o_sizes)),
-                           "ended": (ended, tuple(d for d, _ in e_sizes))}
+            c_dims = tuple(d for d, _ in sizes)
+            o_dims = tuple(d for d, _ in o_sizes)
+            e_dims = tuple(d for d, _ in e_sizes)
+            dense[name] = {"count": (count, c_dims), "outside": (outside, o_dims),
+                           "ended": (ended, e_dims)}
             if by_cohort:
                 dense[name]["no_cohort"] = (no_cohort, ("snapshot_age",))
+            if weighted:
+                dense[name].update({"weight": (count_w, c_dims),
+                                    "outside_weight": (outside_w, o_dims),
+                                    "ended_weight": (ended_w, e_dims)})
+                if by_cohort:
+                    dense[name]["no_cohort_weight"] = (no_cohort_w, ("snapshot_age",))
             coords[name] = item_coords
             continue
 
@@ -827,7 +894,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 sizes.append(("transition", len(TRANSITIONS)))
                 if reason is not None:
                     sizes.append(("reason", N_REASONS))
-            acc = _Dense(sizes, lab.n_layers if lab is not None else None)
+            acc = _Dense(sizes, lab.n_layers if lab is not None else None, weighted)
             alive_states = ((ALIVE,) if it.get("status", "alive") == "alive"
                             else (ALIVE, BEACHED))
             counted_set = set(counted)
@@ -863,13 +930,12 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                                 keys.append(int(cohort[p]))
                             elif key == "age":
                                 keys.append(age_index(g, 1.0, p))
-                        acc.add(keys + extra, layer if lab is not None else None)
+                        acc.add(keys + extra, layer if lab is not None else None, q_of(p))
             if typ == "failures":
                 item_coords["transition"] = np.array([t[0] for t in TRANSITIONS])
                 if reason is not None:
                     item_coords["reason"] = np.arange(N_REASONS)
-            dense[name] = {"count": (acc.count, acc.dims),
-                           "outside": (acc.outside, ("layer",) if lab is not None else ())}
+            dense[name] = acc.arrays(("layer",) if lab is not None else ())
             coords[name] = item_coords
             continue
 
@@ -909,7 +975,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                          else list(area["boxes"]))
                 if names is not None:
                     item_coords["label_name"] = np.array(names)
-        acc = _Dense(sizes, None)
+        acc = _Dense(sizes, None, weighted)
         tab = None
         if per_particle:
             tab = {c: np.full((n_part, n_lines), fill, dtype=dt) for c, dt, fill in TABLE_COLUMNS}
@@ -959,7 +1025,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             keys.append(area_value)
                     if area_value is not None and area_value < 0:
                         keys.append(-1)                      # the area always restricts
-                    acc.add(keys)
+                    acc.add(keys, None, q_of(p))
                     if typ != "crossings":
                         continue
                     li = pieces.line[e["piece"]]
@@ -979,7 +1045,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     if log:
                         logged.append((particle_offset + p, li, seg, e["piece"], g, e["frac"],
                                        e["ordinal"], phys, e["lon"], e["lat"], e["z"]))
-        dense[name] = {"count": (acc.count, acc.dims), "outside": (acc.outside, ())}
+        dense[name] = acc.arrays(())
         coords[name] = item_coords
         if tab is not None:
             tables[name] = tab
