@@ -363,7 +363,9 @@ def test_weighted_headroom(tmp_path, weights, refused):
     store = tmp_path / "s.zarr"
     kw = dict(particle_weights=np.array(weights), output_path=str(store))
     if refused:
-        with pytest.raises(ValueError, match=r"'weight'.*max term"):
+        with pytest.raises(ValueError, match=r"'weight'.*max term.*valid: a smaller "
+                                             r"statistics\.headroom scope \(particles x steps\), "
+                                             r"or a larger statistics\.weights\.quantum$"):
             synth.hand_set(tmp_path, section, [4.1, 4.6], [4.1, 4.1], [0, 0], **kw)
         assert not store.exists()
     else:

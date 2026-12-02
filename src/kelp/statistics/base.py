@@ -609,4 +609,5 @@ def check_headroom(accumulators: Sequence[Tuple[str, Accumulator]], *, run_parti
                 f"statistics item {item!r}: the accumulator {acc.name!r} could reach "
                 f"{sp} particles x {ss} steps x {acc.multiplicity} (multiplicity) x "
                 f"{acc.max_term} (max term) = {worst} >= 2**63, the int64 limit; valid: a "
-                "smaller statistics.headroom scope (particles x steps)")
+                "smaller statistics.headroom scope (particles x steps)"
+                + (", or a larger statistics.weights.quantum" if int(acc.max_term) > 1 else ""))
