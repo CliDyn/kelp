@@ -11,7 +11,7 @@ the benchmark (one record at the end of the run). Zoom 8 gives about 1.55 M
 particles (1,548,988 in the benchmark rows); every run prints its own count.
 
 ```bash
-python benchmarks/single_node/statistics_cost.py                  # zoom 8, 12 steps
+python benchmarks/single_node/statistics_cost.py                  # zoom 8, 12 steps, all runs
 python benchmarks/single_node/statistics_cost.py --zoom 5 --steps 6   # a quick check
 ```
 
@@ -31,10 +31,19 @@ python benchmarks/single_node/statistics_cost.py --zoom 5 --steps 6   # a quick 
 
 - **(a)** no `statistics:` section: the benchmark configuration itself (the
   configuration file differs from the benchmark's only in the output path);
-- **(b)** the five item instances below together;
+- **(b)** the five item instances (c)–(g) below together;
 - **(c)–(g)** each of the five alone, with only the definitions it references;
+- **(h)** the `snapshots` item below alone;
+- **(i)** the five items of (b) with `weighted: true` on each, with
+  `statistics.weights` and a seed file with a weight column (below);
+- **(j)** the five items of (b) and the `snapshots` item of (h) together,
+  unweighted;
 - **(a) again**, last: the difference between the two (a) runs is the noise of
   the measurement on that machine.
+
+Runs (a)–(g) are the runs of the first measured rows, with the same
+configuration files, so their rows stay comparable; (h)–(j) were added for the
+`snapshots` item and the particle weights.
 
 | run | item | type | `by` | definitions |
 |---|---|---|---|---|
@@ -43,9 +52,40 @@ python benchmarks/single_node/statistics_cost.py --zoom 5 --steps 6   # a quick 
 | (e) | `failures` | `failures` | `cell, window` | the nside-128 grid; daily windows |
 | (f) | `section` | `crossings` | `line, direction, window` | one polyline of 20,000 km (a zigzag from 80° S to 80° N around 140° E, 4,004 pieces of at most 5 km), `per_particle: true`, `log: true`; daily windows |
 | (g) | `horizon` | `horizon_crossings` | `label, direction, window` | horizon at 100 m, `area: {labels: ...}` (the ocean boxes); daily windows |
+| (h) | `snapshots` | `snapshots` | `cohort, label` | the labels and cohorts of (d); `ages_days` 0.5, 1, 1.5, 2, 2.5, 3, 10, 30 |
 
-The exact section is in the script (`ITEMS`, `DEFINITIONS`) and in each run's
-configuration file in the work directory.
+The exact section is in the script (`ITEMS`, `DEFINITIONS`, `SNAPSHOT_AGES`,
+`WEIGHT_QUANTUM`) and in each run's configuration file in the work directory.
+
+**The ages of (h).** With the step of 6 h the eight ages end at the steps
+2, 4, 6, 8, 10, 12, 40 and 120. The script checks them with the engine's rule
+(whole, distinct steps of `dt`) before any run and refuses its own
+configuration otherwise, and it refuses a run with the `snapshots` item when
+`--steps` reaches no age. Every particle is released at the start, so every
+particle reaches an age at the same step end: at such a step the item bins
+every particle, at the other steps it only tests each particle's age. Of the
+five steady steps, three end at an age both at the default 12 steps (steps 8,
+10, 12) and at 6 steps (steps 2, 4, 6); six of the eight ages fall within 12
+steps, the last two only in longer runs. The steady `stat=` of a run with the
+item therefore mixes the two kinds of step, and a line under the table gives
+`stat=` over the steady steps at an age and over the other steady steps
+apart. With releases spread over time, as in most experiments, a step bins
+only the particles that reach an age at that step: its cost lies between the
+two.
+
+**The weights of (i).** The seed file of the weighted run is a copy of the
+benchmark's seed file, written into the work directory as
+`statcost_seeds_z<zoom>_weighted.dat` on every call with a weighted run (the
+benchmark's own seed file is never changed): each row keeps its three fields
+as they are and gains a release offset of 0 (the release stays at the start,
+so the run tracks the same particles in the same way) and the weight
+`10 ** (1 + sin(2π i / 1000))` of row `i`, from 1 to 100. With
+`statistics.weights: {quantum: 1.0e-4, units: kg}` the integer weights run
+from 10⁴ to 10⁶, with a relative rounding error of at most 5·10⁻⁵. The largest
+headroom bound of the run is the weight twin of the section,
+particles × steps × line pieces × the largest integer weight: at zoom 8 and 12
+steps 1.55·10⁶ × 12 × 4,004 × 10⁶ ≈ 7.4·10¹⁶, far below 2⁶³ ≈ 9.2·10¹⁸ (the
+same quantum holds up to about 1,480 steps at zoom 8).
 
 What the synthetic flow does with them: the zonal flow crosses the zigzag
 about 20 times per step at zoom 6 (97 k particles; zoom 8 has sixteen times as
@@ -63,10 +103,12 @@ item's per-step test as well.
   from `--threads`, and `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and
   `MKL_NUM_THREADS` set to 1 for the numpy side, so only Numba's thread count
   varies and no run inherits the heap, the caches or the thread pool of another.
-- A warm-up process with the full set runs first and is discarded, so every
-  compiled kernel is in Numba's on-disk cache before the timed runs (including
-  the kernels that compile only at the first crossing). Set `NUMBA_CACHE_DIR`
-  to a private directory when another process compiles the same kernels.
+- A warm-up process with the full set (the items of run (j)) runs first and is
+  discarded, and a second one with the weighted set of run (i) when a weighted
+  run is asked for, so every compiled kernel is in Numba's on-disk cache before
+  the timed runs (including the kernels that compile only at the first crossing
+  and the accumulation of the weights). Set `NUMBA_CACHE_DIR` to a private
+  directory when another process compiles the same kernels.
 - Each process prints its `numba.get_num_threads()`, its CPU affinity
   (`len(os.sched_getaffinity(0))`), the numpy thread settings and the particle
   count of its run; the table repeats them.
@@ -97,6 +139,9 @@ step: `io` (record reads and payload preparation), `step` (the integrator),
   thread count.
 - **Peak RSS** of the run's process and the **run wall** time (the whole run,
   set-up and the final statistics store included).
+- For a run with the `snapshots` item, a line under the table: `stat=` over
+  the steady steps that end at an age and over the other steady steps, in ms
+  and per particle (see "The ages of (h)").
 
 The per-step numbers leave out what happens outside the steps: building the
 statistics inputs at the start and writing the final generation of the store

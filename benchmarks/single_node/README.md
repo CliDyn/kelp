@@ -28,9 +28,10 @@ python benchmarks/single_node/run_bench.py --zoom 7    # quick check
   table: until 2026-09-14 the seed file was shared across zooms in one
   workdir, and two early rows silently ran the wrong particle set.
 - `statistics_cost.py` runs the same workload with and without an in-run
-  `statistics:` section (five items, each also alone; `--no-rotation` for the
-  geographic frame) and reports what the statistics add per step;
-  method and the measured rows in `statistics_cost.md`.
+  `statistics:` section (five items, each also alone, a `snapshots` item, the
+  five with particle weights; `--no-rotation` for the geographic frame) and
+  reports what the statistics add per step; method and the measured rows in
+  `statistics_cost.md`.
 
 ## Rows so far (8 steps, steady step = mean of the last 5 steps, shipped engine with the exact-nearest guard)
 

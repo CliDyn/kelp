@@ -6,7 +6,7 @@ synthetic 3-D HEALPix store, particles at every wet pixel on two depth
 horizons, fused RK2 + temporal interpolation + barycentric u/v and W,
 rotated frame, z-levels, trajectory output as the benchmark writes it)
 without statistics and with them, and reports what the statistics add to
-the step time.  Seven runs:
+the step time.  Ten runs:
 
 - (a) no ``statistics:`` section (the benchmark configuration itself);
 - (b) the five item instances below together;
@@ -21,7 +21,17 @@ the step time.  Seven runs:
      zigzag from 80 S to 80 N, cut into 5-km pieces), ``per_particle`` and
      ``log``, by line, direction and window;
   5. ``horizon``: one ``horizon_crossings`` item at 100 m, restricted to
-     the ocean boxes (``area``), by label, direction and window.
+     the ocean boxes (``area``), by label, direction and window;
+- (h) a ``snapshots`` item alone, by cohort and label (the labels and
+  cohorts of ``strip``), at eight ages (``SNAPSHOT_AGES``; every particle
+  is released at the start, so all of them reach an age at the same step
+  end: a step at an age bins every particle, the other steps only test
+  each particle's age);
+- (i) the five items of (b) with ``weighted: true``: the particle weights
+  are the fifth column of a copy of the benchmark's seed file
+  (``seed_weights``: a smooth function of the row index from 1 to 100),
+  summed in units of ``WEIGHT_QUANTUM``;
+- (j) the five items of (b) and the ``snapshots`` item of (h), unweighted.
 
 A last run repeats (a): the difference between the two (a) runs is the
 noise of the measurement.
@@ -33,11 +43,12 @@ under its own name).  Every run is a fresh process with the same
 environment (``NUMBA_NUM_THREADS`` from ``--threads``, ``OMP_NUM_THREADS``
 / ``OPENBLAS_NUM_THREADS`` / ``MKL_NUM_THREADS`` = 1 for the numpy side),
 so no run inherits the heap, the caches or the thread pool of another; a
-warm-up process with the full set runs first and is discarded, so every
-compiled kernel is in Numba's on-disk cache before the timed runs (set
-``NUMBA_CACHE_DIR`` to a private directory when another process compiles
-the same kernels).  Each process prints its Numba thread count, its CPU
-affinity and the particle count of its run.
+warm-up process with the full set (run (j)) runs first and is discarded,
+and a second one with the weighted set (run (i)) when a weighted run is
+asked for, so every compiled kernel is in Numba's on-disk cache before the
+timed runs (set ``NUMBA_CACHE_DIR`` to a private directory when another
+process compiles the same kernels).  Each process prints its Numba thread
+count, its CPU affinity and the particle count of its run.
 
 Metric, per run, from the verbose step lines of the run: the total steady
 step time = the mean over the last five steps of the whole per-step time
@@ -46,12 +57,14 @@ slowdown ``(T - T_a) / T_a`` against run (a); the ``stat=`` phase (the
 statistics hook) and the ``step=`` phase (the integrator: the benchmark's
 own steady step) over the same steps; the statistics cost per
 particle-step, from the total ``(T - T_a) / particles`` and from the
-``stat=`` phase ``stat / particles``; the peak RSS of the process.
+``stat=`` phase ``stat / particles``; the peak RSS of the process.  For a
+run with the ``snapshots`` item a line under the table splits its steady
+``stat=`` into the steps that end at an age and the others.
 
 Usage::
 
     python benchmarks/single_node/statistics_cost.py [--zoom 8] [--steps 12]
-        [--threads N] [--workdir DIR] [--runs a,b,c,d,e,f,g]
+        [--threads N] [--workdir DIR] [--runs a,b,c,d,e,f,g,h,i,j,a2]
 
 The Markdown table goes to stdout and to ``<workdir>/statistics_cost_z<zoom>
 _<threads>t.md`` (a subset of runs: their letters appended); each run's full
@@ -133,7 +146,15 @@ def _zigzag(total_km: float) -> list:
     return [[round(x, 6), y] for x, y in coords(0.5 * (lo + hi))]
 
 
-#: The five item instances: (run key, item, the definitions it needs).
+#: Ages of the ``snapshots`` item in days: whole steps of ``DT`` (6 h), at
+#: the step ends n = 2, 4, ..., 12, 40, 120.  Every particle is released at
+#: the start, so it reaches age k at the end of step n_k: six ages within the
+#: default 12 steps, three of them (n = 8, 10, 12) among its five steady
+#: steps, and three (n = 2, 4, 6) among the five steady steps of a 6-step run.
+SNAPSHOT_AGES = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 10.0, 30.0]
+
+#: The five item instances of (b), then the ``snapshots`` item of (h): (run
+#: key, item, the definitions it needs).
 ITEMS = [
     ("c", {"name": "map", "type": "counts", "by": ["cell", "depth", "window"],
            "grid": GRID, "depth_bins": "z", "window": "day"},
@@ -154,6 +175,9 @@ ITEMS = [
            "area": {"labels": "ocean"}, "by": ["label", "direction", "window"],
            "window": "day"},
      ("grids", "labels", "windows")),
+    ("h", {"name": "snapshots", "type": "snapshots", "by": ["cohort", "label"],
+           "labels": "ocean", "ages_days": SNAPSHOT_AGES},
+     ("grids", "labels", "cohorts")),
 ]
 
 DEFINITIONS = {
@@ -165,30 +189,83 @@ DEFINITIONS = {
     "cohorts": {"by": ["release_time", "release_depth"]},
 }
 
-RUNS = {"a": [], "b": [k for k, _, _ in ITEMS]}
+#: Particle weights of the weighted runs: ``statistics.weights``.  The
+#: weights run from 1 to 100 (``seed_weights``), so the integer weights
+#: ``rint(w / quantum)`` run from 1e4 to 1e6.  Headroom: the largest bound
+#: the run checks is the section's weight twin, particles x steps x line
+#: pieces (4,004) x the largest integer weight; at zoom 8 (1.55 M particles)
+#: and 12 steps 1.55e6 * 12 * 4004 * 1e6 = 7.4e16, far below 2**63 = 9.2e18.
+WEIGHT_QUANTUM = 1.0e-4
+WEIGHT_UNITS = "kg"
+
+FIVE = ["c", "d", "e", "f", "g"]
+RUNS = {"a": [], "b": FIVE}
 RUNS.update({k: [k] for k, _, _ in ITEMS})
-RUN_ORDER = ["a", "b", "c", "d", "e", "f", "g"]
+RUNS.update({"i": FIVE, "j": FIVE + ["h"]})
+WEIGHTED = {"i"}             # runs with weighted: true and the weighted seeds
+RUN_ORDER = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
 REPEAT = "a2"                # run (a) again, last: the noise of the measurement
 
 
-def _section(keys: list) -> dict:
+def seed_weights(n: int):
+    """The weights of ``n`` seed rows: ``10 ** (1 + sin(2 pi i / 1000))`` for
+    row ``i``, deterministic, positive, from 1 to 100."""
+    import numpy as np
+    return 10.0 ** (1.0 + np.sin(2.0 * np.pi * np.arange(n) / 1000.0))
+
+
+def write_weighted_seeds(seeds: Path, out: Path) -> int:
+    """Copy the benchmark's seed file ``seeds`` (``lon lat depth`` rows) to
+    ``out`` as ``lon lat depth release_sec weight`` rows: the first three
+    fields as they are, a release offset of 0 and the weight of
+    :func:`seed_weights`.  Returns the number of rows."""
+    with open(seeds) as f:
+        rows = [line.split() for line in f if line.strip()]
+    bad = next((i for i, r in enumerate(rows) if len(r) != 3), None)
+    if bad is not None:
+        sys.exit(f"{seeds}: row {bad + 1} has {len(rows[bad])} fields, expected "
+                 "3 (lon lat depth)")
+    tmp = out.with_name(out.name + ".part")
+    with open(tmp, "w") as f:
+        for r, w in zip(rows, seed_weights(len(rows))):
+            f.write(f"{r[0]} {r[1]} {r[2]} 0 {w:.9g}\n")
+    os.replace(tmp, out)
+    return len(rows)
+
+
+def _section(keys: list, weighted: bool = False) -> dict:
     """The ``statistics:`` section of the items ``keys`` (only the definitions
-    they reference)."""
+    they reference); with ``weighted``, every item gets ``weighted: true`` and
+    the section ``statistics.weights``."""
     chosen = [(item, needs) for k, item, needs in ITEMS if k in keys]
     sec: dict = {}
     for name in DEFINITIONS:
         if any(name in needs for _, needs in chosen):
             sec[name] = DEFINITIONS[name]
+    if weighted:
+        sec["weights"] = {"quantum": WEIGHT_QUANTUM, "units": WEIGHT_UNITS}
+        chosen = [(dict(item, weighted=True), needs) for item, needs in chosen]
     sec["items"] = [item for item, _ in chosen]
     return sec
 
 
 def _describe(run: str) -> str:
-    keys = RUNS["a" if run == REPEAT else run]
+    base = "a" if run == REPEAT else run
+    keys = RUNS[base]
     if not keys:
         return "none (the benchmark)" + (", repeated" if run == REPEAT else "")
     names = [item["name"] for k, item, _ in ITEMS if k in keys]
-    return "all five" if len(names) == len(ITEMS) else " + ".join(names)
+    if set(FIVE) <= set(keys):
+        names = ["all five"] + [item["name"] for k, item, _ in ITEMS
+                                if k in keys and k not in FIVE]
+    return " + ".join(names) + (", weighted" if base in WEIGHTED else "")
+
+
+def _snapshot_steps() -> list:
+    """The step ends ``n_k`` of :data:`SNAPSHOT_AGES` (the engine's rule:
+    whole, distinct steps of ``DT``; a ``ValueError`` otherwise)."""
+    from kelp.statistics.config import snapshot_steps
+    return list(snapshot_steps(SNAPSHOT_AGES, DT, "SNAPSHOT_AGES"))
 
 
 # ---------------------------------------------------------------------------
@@ -246,11 +323,13 @@ def _affinity() -> int:
 
 
 def _config_text(store: Path, seeds: Path, out: Path, steps: int,
-                 keys: list, rotated: bool = True) -> str:
+                 keys: list, rotated: bool = True,
+                 weighted: bool = False) -> str:
     """The benchmark's configuration (``run_bench.py``, key for key) plus the
-    ``statistics:`` section of ``keys`` (none for an empty list).  With
-    ``rotated=False`` the ``mesh.rotation`` line is left out: the same flow,
-    tracked in the geographic frame."""
+    ``statistics:`` section of ``keys`` (none for an empty list; weighted
+    items with ``weighted``, whose ``seeds`` then carry the weight column).
+    With ``rotated=False`` the ``mesh.rotation`` line is left out: the same
+    flow, tracked in the geographic frame."""
     text = f"""\
 mode:
   Fdrift2D: false
@@ -277,7 +356,7 @@ time:
 """
     if keys:
         import yaml
-        text += yaml.safe_dump({"statistics": _section(keys)},
+        text += yaml.safe_dump({"statistics": _section(keys, weighted)},
                                sort_keys=False, default_flow_style=None,
                                width=100)
     return text
@@ -294,10 +373,15 @@ STEP_RE = re.compile(
     r" rec=([\d.]+)\)", re.M)
 
 
+def _tail(values: list) -> list:
+    """The steps of the benchmark's steady rule: the last five (with fewer
+    than five, every step but the first)."""
+    return values[-5:] if len(values) >= 5 else values[1:]
+
+
 def _steady(values: list) -> float:
-    """The benchmark's steady rule: the mean of the last five steps (with
-    fewer than five, every step but the first)."""
-    tail = values[-5:] if len(values) >= 5 else values[1:]
+    """The benchmark's steady rule: the mean over :func:`_tail`."""
+    tail = _tail(values)
     return sum(tail) / len(tail)
 
 
@@ -357,6 +441,7 @@ def child(run: str, config: Path, steps: int) -> int:
         "io": _steady([float(v) for v in col[3]]),
         "step": _steady([float(v) for v in col[4]]),
         "stat": _steady([float(v) for v in col[5]]) if has_stat else None,
+        "stat_ms": [float(v) for v in col[5]] if has_stat else None,
         "rec": _steady([float(v) for v in col[6]]),
         "wall_s": wall,
         "peak_rss_kb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
@@ -412,6 +497,30 @@ def _table(results: dict) -> str:
     return "\n".join(lines)
 
 
+def _snapshot_split(results: dict, steps: int) -> list:
+    """One line per run with the ``snapshots`` item: its ``stat=`` over the
+    steady steps that end at an age (every particle binned) and over the
+    other steady steps (only the age test)."""
+    ages = set(_snapshot_steps())
+    tail = _tail(list(range(1, steps + 1)))      # step n ends at age n * DT
+    at = [n for n in tail if n in ages]
+    other = [n for n in tail if n not in ages]
+    lines = []
+    for run, r in results.items():
+        if "h" not in RUNS["a" if run == REPEAT else run] or not r["stat_ms"]:
+            continue
+
+        def part(ns):
+            if not ns:
+                return "none"
+            mean = sum(r["stat_ms"][n - 1] for n in ns) / len(ns)
+            return (f"n = {', '.join(map(str, ns))}: stat= {mean:.1f} ms "
+                    f"({mean * 1e6 / r['particles']:.1f} ns per particle)")
+        lines.append(f"- ({run}) {_describe(run)}, steady steps ending at an "
+                     f"age, {part(at)}; the other steady steps, {part(other)}")
+    return lines
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--zoom", type=int, default=8)
@@ -424,7 +533,7 @@ def main(argv=None) -> int:
                          "(default: a new directory under .tmp/; pass the "
                          "benchmark's directory to reuse its store)")
     ap.add_argument("--runs", default=",".join(RUN_ORDER + [REPEAT]),
-                    help="comma-separated runs among a-g and a2 (default: "
+                    help="comma-separated runs among a-j and a2 (default: "
                          "all, a2 = run (a) again at the end)")
     ap.add_argument("--no-rotation", action="store_true",
                     help="track in the geographic frame (no mesh.rotation): "
@@ -445,6 +554,15 @@ def main(argv=None) -> int:
         ap.error(f"unknown runs {bad}; valid: {', '.join(RUN_ORDER)}, {REPEAT}")
     if args.steps < 2:
         ap.error("--steps must be at least 2 (the steady rule needs a tail)")
+    try:                         # the ages of the snapshots item: whole steps
+        snap_steps = _snapshot_steps()
+    except ValueError as e:
+        ap.error(f"the snapshots item of this script: {e}")
+    reached = [n for n in snap_steps if n <= args.steps]
+    if not reached and any("h" in RUNS[r] for r in runs if r != REPEAT):
+        ap.error(f"no age of the snapshots item is reached within --steps "
+                 f"{args.steps}: the first is reached at step {snap_steps[0]}")
+    weighted_runs = any(r in WEIGHTED for r in runs)
     threads = args.threads or int(os.environ.get(
         "NUMBA_NUM_THREADS", 0)) or (os.cpu_count() or 4)
     env = dict(os.environ, NUMBA_NUM_THREADS=str(threads), **NUMPY_ENV)
@@ -477,26 +595,40 @@ def main(argv=None) -> int:
         n = write_seeds(store, seeds, args.zoom)
     else:
         n = sum(1 for _ in open(seeds))
+    # the weighted runs: a copy of the seeds with a weight column (rebuilt
+    # every time, so it always follows seed_weights and the current seeds)
+    wseeds = work / f"statcost_seeds_z{args.zoom}_weighted.dat"
+    if weighted_runs:
+        print("writing the weighted seed file ...", flush=True)
+        if write_weighted_seeds(seeds, wseeds) != n:
+            sys.exit(f"{wseeds}: row count differs from {seeds}")
     print(f"store: {store.name}  seeds: {n:,}  threads: {threads}  "
           f"steps: {args.steps}", flush=True)
 
     frame = "_norot" if args.no_rotation else ""
 
-    def prepare(run: str, keys: list) -> tuple:
+    def prepare(run: str, base: str) -> tuple:
+        """Configuration and log of ``run`` with the items of run ``base``."""
         out = work / f"statcost_out_z{args.zoom}{frame}_{run}.zarr"
         cfg = work / f"statcost_z{args.zoom}{frame}_{run}.yaml"
-        cfg.write_text(_config_text(store, seeds, out, args.steps, keys,
-                                    rotated=not args.no_rotation))
+        weighted = base in WEIGHTED
+        cfg.write_text(_config_text(store, wseeds if weighted else seeds, out,
+                                    args.steps, RUNS[base],
+                                    rotated=not args.no_rotation,
+                                    weighted=weighted))
         return cfg, work / f"statcost_z{args.zoom}{frame}_{run}.log"
 
     if not args.no_warmup:
-        print("warm-up process (the full set; compiles into the Numba "
-              "cache, timings discarded) ...", flush=True)
-        _run_child("warmup", *prepare("warmup", RUNS["b"]), args.steps, env)
+        # the full set, and the weighted set when a weighted run is asked for
+        for name, base in [("warmup", "j")] + (
+                [("warmup_weighted", "i")] if weighted_runs else []):
+            print(f"warm-up process ({_describe(base)}; compiles into the "
+                  "Numba cache, timings discarded) ...", flush=True)
+            _run_child(name, *prepare(name, base), args.steps, env)
 
     results = {}
     for run in runs:
-        cfg, log = prepare(run, RUNS["a" if run == REPEAT else run])
+        cfg, log = prepare(run, "a" if run == REPEAT else run)
         print(f"run ({run}) {_describe(run)} ...", flush=True)
         r = _run_child(run, cfg, log, args.steps, env)
         results[run] = r
@@ -524,10 +656,23 @@ def main(argv=None) -> int:
         f"store {store.name}; "
         f"steady = mean of the last five steps; every run a fresh process "
         f"after a warm-up process",
-        "",
-        _table(results),
-        "",
     ]
+    if any("h" in RUNS["a" if r == REPEAT else r] for r in results):
+        lines.append(
+            f"- snapshots: ages {SNAPSHOT_AGES} days end at steps "
+            f"{snap_steps} (dt {DT:.0f} s, every particle released at the "
+            f"start); {len(reached)} of them within {args.steps} steps, "
+            f"{sum(n in snap_steps for n in _tail(list(range(1, args.steps + 1))))}"
+            f" in the steady window")
+    if weighted_runs:
+        lines.append(
+            f"- weights: {wseeds.name}, the seeds with a fifth column "
+            f"10 ** (1 + sin(2 pi i / 1000)) for row i (1 to 100), quantum "
+            f"{WEIGHT_QUANTUM:g} {WEIGHT_UNITS}")
+    lines += ["", _table(results), ""]
+    split = _snapshot_split(results, args.steps)
+    if split:
+        lines += split + [""]
     report = "\n".join(lines)
     print("\n" + report)
     subset = "" if runs == RUN_ORDER + [REPEAT] else "_" + "".join(runs)
