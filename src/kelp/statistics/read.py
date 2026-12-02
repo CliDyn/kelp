@@ -31,6 +31,12 @@ On a calendar axis the instants (``window_start``, ``window_end``,
 ``release_time``, ``age_interval_start``, ``age_interval_end``) carry the
 clock's CF ``units`` and ``calendar``.
 
+The weight sums of an item with ``weighted: true`` (item attribute
+``weight_quantum``: ``weight`` and every ``*_weight`` array) come decoded,
+float64 ``raw * weight_quantum``, with the attribute ``units`` when the
+item has ``weight_units``; the counts stay int64.  The exact int64 sums are
+``kelp.statistics.store.read_generation(path)["dense"][item][name]``.
+
 The event rows (:meth:`StatisticsResult.rows`) come in canonical order with
 a derived ``time`` column; the end-of-store tables
 (:meth:`StatisticsResult.table`) hold per-particle state that is open at
@@ -358,8 +364,17 @@ def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[i
     cf = ({"units": clock.units, "calendar": clock.calendar} if clock.has_calendar else {})
     coord_vars = {name: (tuple(dims), a, dict(cf) if name in _INSTANTS else {})
                   for name, (a, dims) in coords.items()}
-    ds = xr.Dataset({name: (tuple(dims), a) for name, (a, dims) in dense.items()},
-                    coords=coord_vars, attrs=attrs)
+    quantum = attrs.get("weight_quantum")
+    units = attrs.get("weight_units")
+    data_vars: Dict[str, Any] = {}
+    for name, (a, dims) in dense.items():
+        if quantum is not None and (name == "weight" or name.endswith("_weight")):
+            # the fixed-point sums decoded: float64 raw * quantum
+            data_vars[name] = (tuple(dims), np.asarray(a).astype(np.float64) * float(quantum),
+                               {} if units is None else {"units": str(units)})
+        else:
+            data_vars[name] = (tuple(dims), a)
+    ds = xr.Dataset(data_vars, coords=coord_vars, attrs=attrs)
     definition = attrs.get("window_definition")
     has_release_step = "release_step" in coords and tuple(coords["release_step"][1]) == ("cohort",)
     # a snapshots item counts particles at an age, not particle-steps: no step denominator

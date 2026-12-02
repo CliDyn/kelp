@@ -768,6 +768,58 @@ def test_memory_estimate(tmp_path):
     assert d["write volume"] == 3 * (297_840_000 + 34 * 8)
 
 
+def test_memory_estimate_with_weights(tmp_path):
+    from kelp.statistics.config import memory_estimate, parse_statistics
+
+    section = {
+        "grids": GRID,
+        "labels": {"strips": {"grid": "g", "boxes": {"a": [3, 5, 3, 7], "b": [5, 7, 3, 7]}}},
+        "age_bins": {"daily": {"every_days": 1, "max_days": 365}},
+        "cohorts": {"by": ["release_time", "release_depth"]},
+        "items": [{"name": "strip", "type": "counts", "by": ["label", "cohort", "age"],
+                   "labels": "strips", "age_bins": "daily"}]}
+    count = (("layer", "label", "cohort", "age"), (34, 100, 30, 365))
+    outside = (("layer",), (34,))
+    plain = dict(memory_estimate(parse_statistics(section, tmp_path), n_particles=1000,
+                                 shapes={"strip": {"count": count, "outside": outside}},
+                                 n_generations=3, inputs_bytes=4096))
+    section["weights"] = {"quantum": 0.5, "units": "Sv"}
+    section["items"][0]["weighted"] = True
+    stats = parse_statistics(section, tmp_path)
+    shapes = {"strip": {"count": count, "outside": outside, "weight": count,
+                        "outside_weight": outside}}
+    parts = memory_estimate(stats, n_particles=1000, shapes=shapes, n_generations=3,
+                            inputs_bytes=4096)
+    d = dict(parts)
+    snapshot = 2 * (297_840_000 + 34 * 8)
+    assert d["strip.weight"] == 297_840_000 and d["strip.outside_weight"] == 34 * 8
+    assert d["particle state"] == 8 * 1000 + 4 * 1000 + 8 * 1000       # release steps, cohorts, q_p
+    assert d["checkpoint copies"] == 8 * 1000 + 4 * 1000 + snapshot     # q_p is never checkpointed
+    assert d["scratch"] == plain["scratch"] + 8 * 1000                  # the gathered q_p
+    assert d["write volume"] == 3 * snapshot
+    labels = [k for k, _ in parts]
+    assert d["total"] == sum(v for _, v in parts[:labels.index("total")])
+
+
+def test_memory_estimate_counts_the_snapshot_scratch(tmp_path):
+    """A ``snapshots`` item's per-step pass over every particle: the age in
+    steps and the index of its age (int64 each), the step of that index (int64)
+    and the match (bool), 25 bytes per particle, on top of the binning."""
+    from kelp.statistics.config import memory_estimate, parse_statistics
+
+    section = {"grids": GRID, "items": [
+        {"name": "s", "type": "snapshots", "by": ["cell"], "grid": "g",
+         "ages_days": [0.125, 0.25]},
+        {"name": "n", "type": "counts", "by": ["cell"], "grid": "g"}]}
+    shapes = {"s": {"count": (("cell", "snapshot_age"), (64, 2)),
+                    "outside": (("snapshot_age",), (2,)),
+                    "ended": (("snapshot_age", "end_state"), (2, 2))},
+              "n": {"count": (("cell",), (64,)), "outside": ((), ())}}
+    d = dict(memory_estimate(parse_statistics(section, tmp_path), n_particles=1000,
+                             shapes=shapes, n_generations=1, inputs_bytes=0))
+    assert d["scratch"] == 2 * 1000 * (8 + 4 * 1) + 25 * 1000
+
+
 def _compat(cfg, inputs, **kw):
     from types import SimpleNamespace
     from kelp.statistics.collection import compat_record

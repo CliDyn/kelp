@@ -183,6 +183,10 @@ class RunContext:
         int64 ``(P,)``: ``max(r, 0)`` of every particle's release step.
     cohort : numpy.ndarray or None
         int32 ``(P,)``: the cohort row of every particle (-1: none).
+    weight_q : numpy.ndarray or None
+        int64 ``(P,)``, read-only: the integer weight ``q_p`` of every
+        particle (``ParticleWeights.q``, shared, not copied); None without
+        ``statistics.weights``.
     """
     clock: StatsClock
     n_particles: int
@@ -197,6 +201,7 @@ class RunContext:
     cohort_table: Optional[Dict[str, np.ndarray]]
     windows: Mapping[str, Windows]
     inputs: ResolvedInputs
+    weight_q: Optional[np.ndarray] = None
 
 
 # ---------------------------------------------------------------------------
@@ -370,8 +375,18 @@ class Statistic(abc.ABC):
         """The dense arrays of the item: name -> ``(dims, shape)``."""
 
     @abc.abstractmethod
-    def accumulators(self) -> List[Accumulator]:
-        """The integer accumulators, from the item's spec and inputs alone."""
+    def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
+        """The integer accumulators, from the item's spec and inputs alone.
+
+        Parameters
+        ----------
+        weight_term : int
+            The headroom term of a weighted sum, ``max(1, max |q_p|)``
+            (``ParticleWeights.max_term``).  A weighted item (``weighted:
+            true``) adds, for each count accumulator, its weight twin with the
+            same multiplicity and ``max_term = weight_term``; other items
+            ignore it.
+        """
 
     def check_plan(self, clock: StatsClock, path: str) -> None:
         """Refuse what needs the resolved clock of the call (default: nothing).
@@ -475,6 +490,17 @@ if _HAVE_NUMBA:
             if i >= 0:
                 flat[i] += 1
         return -1
+
+    @njit(cache=True, nogil=True)
+    def _scatter_add_weighted_kernel(flat, idx, w):  # pragma: no cover - compiled
+        n = flat.size
+        for k in range(idx.size):
+            i = idx[k]
+            if i >= n:
+                return k
+            if i >= 0:
+                flat[i] += w[k]
+        return -1
 else:  # pragma: no cover
     def _scatter_add_kernel(flat, idx):
         bad = np.flatnonzero(idx >= flat.size)
@@ -483,9 +509,19 @@ else:  # pragma: no cover
         np.add.at(flat, ok[ok >= 0], 1)
         return first if bad.size else -1
 
+    def _scatter_add_weighted_kernel(flat, idx, w):
+        bad = np.flatnonzero(idx >= flat.size)
+        first = int(bad[0]) if bad.size else idx.size
+        ok, wk = idx[:first], w[:first]
+        keep = ok >= 0
+        np.add.at(flat, ok[keep], wk[keep])
+        return first if bad.size else -1
 
-def scatter_add(acc: np.ndarray, flat_index: np.ndarray) -> None:
-    """``acc.reshape(-1)[i] += 1`` for every ``i >= 0`` of ``flat_index``, serially.
+
+def scatter_add(acc: np.ndarray, flat_index: np.ndarray,
+                weights: Optional[np.ndarray] = None) -> None:
+    """``acc.reshape(-1)[i] += 1`` (or ``+= w``) for every ``i >= 0`` of
+    ``flat_index``, serially.
 
     Parameters
     ----------
@@ -493,11 +529,17 @@ def scatter_add(acc: np.ndarray, flat_index: np.ndarray) -> None:
         C-contiguous int64 accumulator, updated in place.
     flat_index : numpy.ndarray
         int64 flat indices into ``acc``; negative entries are skipped.
+    weights : numpy.ndarray, optional
+        int64, the shape of ``flat_index``: entry ``k`` adds ``weights[k]``
+        instead of 1 (the integer weights ``q_p`` of a weighted item).
 
     Raises
     ------
     TypeError
-        ``acc`` is not a C-contiguous int64 array, or ``flat_index`` not int64.
+        ``acc`` is not a C-contiguous int64 array, ``flat_index`` not int64,
+        or ``weights`` not int64.
+    ValueError
+        ``weights`` of another shape than ``flat_index``.
     IndexError
         An index ``>= acc.size`` (the entries before it are counted).
     """
@@ -507,7 +549,17 @@ def scatter_add(acc: np.ndarray, flat_index: np.ndarray) -> None:
     idx = np.ascontiguousarray(flat_index)
     if idx.dtype != np.int64:
         raise TypeError(f"scatter_add: flat_index must be int64, got {idx.dtype}")
-    bad = int(_scatter_add_kernel(acc.reshape(-1), idx.reshape(-1)))
+    if weights is None:
+        bad = int(_scatter_add_kernel(acc.reshape(-1), idx.reshape(-1)))
+    else:
+        w = np.ascontiguousarray(weights)
+        if w.dtype != np.int64:
+            raise TypeError(f"scatter_add: weights must be int64, got {w.dtype}")
+        if w.shape != idx.shape:
+            raise ValueError(f"scatter_add: weights of the shape {w.shape} for flat indices "
+                             f"of the shape {idx.shape}; valid: one weight per index")
+        bad = int(_scatter_add_weighted_kernel(acc.reshape(-1), idx.reshape(-1),
+                                               w.reshape(-1)))
     if bad >= 0:
         raise IndexError(f"scatter_add: index {int(idx.reshape(-1)[bad])} at position {bad} "
                          f"is out of range for an accumulator of {acc.size} entries")

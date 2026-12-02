@@ -33,6 +33,14 @@ not in a ``count`` bin go to the row-sum arrays ``outside``, ``ended`` and
 ``crossings`` (section lines) and ``horizon_crossings`` (a depth horizon)
 count events instead: each crossing of a step adds 1 to the bin of its own
 keys, taken at the crossing (see :class:`Crossings`).
+
+An item with ``weighted: true`` keeps, beside each of its count arrays, an
+int64 twin with the same dims (:data:`WEIGHT_TWINS`: ``weight`` beside
+``count``, ``outside_weight``, ``ended_weight``, ``no_cohort_weight``) that
+adds the contributing particle's integer weight ``q_p``
+(``RunContext.weight_q``) exactly where the count adds 1: once per label
+layer like the count, once per event for the crossing items.  The
+per-particle summary and the event rows carry no weight.
 """
 from __future__ import annotations
 
@@ -51,7 +59,7 @@ from .grids import boxes_label, label_layer
 from .lines import find_crossings, find_horizon_crossings
 
 __all__ = ["Counts", "Failures", "TRANSITIONS", "REASON_CODES", "Snapshots", "END_STATES",
-           "Crossings", "HorizonCrossings"]
+           "Crossings", "HorizonCrossings", "WEIGHT_TWINS"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
@@ -106,6 +114,69 @@ def _strides(shape: Sequence[int]) -> List[int]:
     return out[::-1]
 
 
+#: The weight twin of each count array of an item with ``weighted: true``, in
+#: this order: same dims and shape, int64, ``q_p`` where the count adds 1.
+WEIGHT_TWINS: Tuple[Tuple[str, str], ...] = (
+    ("count", "weight"), ("outside", "outside_weight"), ("ended", "ended_weight"),
+    ("no_cohort", "no_cohort_weight"),
+)
+_TWIN_OF = dict(WEIGHT_TWINS)
+_TWIN_NAMES = frozenset(_TWIN_OF.values())
+
+
+def _weighted(spec: ItemSpec) -> bool:
+    """The item's ``weighted`` option (``False`` when the spec has no such key)."""
+    return bool(spec.options.get("weighted", False))
+
+
+def _with_weight_twins(shapes: Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]],
+                       weighted: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
+    """``shapes`` with, for a weighted item, the twin of each count array after
+    the count arrays (a twin already present is placed anew from its count)."""
+    if not weighted:
+        return shapes
+    out = {k: v for k, v in shapes.items() if k not in _TWIN_NAMES}
+    for name, twin in WEIGHT_TWINS:
+        if name in out:
+            out[twin] = out[name]
+    return out
+
+
+def _with_weight_accumulators(accs: List[Accumulator], weighted: bool,
+                              weight_term: int) -> List[Accumulator]:
+    """``accs`` and, for a weighted item, the twin of each with the same
+    multiplicity and ``max_term = weight_term``."""
+    if not weighted:
+        return accs
+    return accs + [Accumulator(_TWIN_OF[a.name], a.multiplicity, int(weight_term))
+                   for a in accs]
+
+
+def _require_weight_q(name: str, ctx: RunContext) -> np.ndarray:
+    """The run's ``q_p`` for a weighted item; refused when the context has none
+    of the call's particles."""
+    q = ctx.weight_q
+    if q is None or np.shape(q) != (int(ctx.n_particles),):
+        got = "none" if q is None else f"the shape {np.shape(q)}"
+        raise ValueError(f"statistics item {name!r}: weighted: true needs the integer weights "
+                         f"of the call's {int(ctx.n_particles)} particles in the run context "
+                         f"(RunContext.weight_q), got {got}; valid: build the set with "
+                         "particle_weights")
+    return q
+
+
+def _scatter_weights(acc: np.ndarray, idx: np.ndarray, q: np.ndarray) -> None:
+    """Add ``q[j]`` at ``idx[..., j]``: ``idx`` is ``(n,)`` or, for a label
+    item, ``(L, n)`` (one row per layer, layer-major), where every particle
+    adds its ``q`` once per layer, row by row (no ``(L, n)`` weight array)."""
+    idx = idx.astype(np.int64, copy=False)
+    if idx.ndim == 1:
+        scatter_add(acc, idx, q)
+        return
+    for row in idx:
+        scatter_add(acc, row, q)
+
+
 class _Binned(Statistic):
     """Dense int64 counts binned by the ``by`` keys at the post-step position.
 
@@ -117,9 +188,12 @@ class _Binned(Statistic):
         super().__init__(spec, inputs)
         self._labelled = "label" in spec.by
         self._n_layers = inputs.labels[spec.labels].n_layers if self._labelled else 1
+        self._weighted = _weighted(spec)
         self._ctx: Optional[RunContext] = None
         self._count: Optional[np.ndarray] = None
         self._outside: Optional[np.ndarray] = None
+        self._weight: Optional[np.ndarray] = None
+        self._outside_weight: Optional[np.ndarray] = None
         self._stride: Dict[str, int] = {}
         self._dims: Dict[str, Tuple[str, ...]] = {}
 
@@ -133,7 +207,8 @@ class _Binned(Statistic):
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
         """``count``: the ``by`` dims (``label`` as ``layer, label``) plus the
-        item's own dims; ``outside``: ``(layer,)`` for a label item, else ``()``."""
+        item's own dims; ``outside``: ``(layer,)`` for a label item, else ``()``;
+        a weighted item adds their twins ``weight`` and ``outside_weight``."""
         sp, inp = self.spec, self.inputs
         dims: List[str] = []
         shape: List[int] = []
@@ -165,12 +240,15 @@ class _Binned(Statistic):
             shape.append(int(n))
         odims: Tuple[str, ...] = ("layer",) if self._labelled else ()
         oshape: Tuple[int, ...] = (self._n_layers,) if self._labelled else ()
-        return {"count": (tuple(dims), tuple(shape)), "outside": (odims, oshape)}
+        return _with_weight_twins({"count": (tuple(dims), tuple(shape)),
+                                   "outside": (odims, oshape)}, self._weighted)
 
-    def accumulators(self) -> List[Accumulator]:
-        """One contribution per label layer and step: multiplicity ``L``, term 1."""
-        return [Accumulator("count", self._n_layers, 1),
-                Accumulator("outside", self._n_layers, 1)]
+    def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
+        """One contribution per label layer and step: multiplicity ``L``, term 1
+        (the weight twins: term ``weight_term``)."""
+        return _with_weight_accumulators([Accumulator("count", self._n_layers, 1),
+                                          Accumulator("outside", self._n_layers, 1)],
+                                         self._weighted, weight_term)
 
     # -- run ---------------------------------------------------------------
 
@@ -184,6 +262,10 @@ class _Binned(Statistic):
         self._count = np.zeros(cshape, dtype=np.int64)
         self._outside = np.zeros(sh["outside"][1], dtype=np.int64)
         self._stride = dict(zip(cdims, _strides(cshape)))
+        if self._weighted:
+            _require_weight_q(self.name, ctx)
+            self._weight = np.zeros(cshape, dtype=np.int64)
+            self._outside_weight = np.zeros(sh["outside"][1], dtype=np.int64)
 
     def _require(self) -> RunContext:
         if self._ctx is None:
@@ -196,7 +278,8 @@ class _Binned(Statistic):
         to its bin, or to ``outside`` when a key is -1.
 
         ``extra`` gives the int64 index of each particle of ``sel`` on the
-        item's own dims (e.g. ``transition``).
+        item's own dims (e.g. ``transition``).  A weighted item adds the
+        particle's ``q_p`` to the twins at the same places.
         """
         if int(sel.size) == 0:
             return
@@ -208,6 +291,10 @@ class _Binned(Statistic):
             oidx = np.where(bad, 0, -1)
         scatter_add(self._count, cidx.astype(np.int64, copy=False).reshape(-1))
         scatter_add(self._outside, oidx.astype(np.int64, copy=False).reshape(-1))
+        if self._weighted:
+            q = self._ctx.weight_q[sel]
+            _scatter_weights(self._weight, cidx, q)
+            _scatter_weights(self._outside_weight, oidx, q)
 
     def _index(self, view: StepView, sel: np.ndarray,
                extra: Sequence[Tuple[str, np.ndarray]] = ()) -> Tuple[np.ndarray, np.ndarray]:
@@ -254,10 +341,15 @@ class _Binned(Statistic):
         return np.where(bad, -1, flat), bad
 
     def commit(self) -> Dict[str, DenseArray]:
-        """Copies of ``count`` and ``outside`` (this leg)."""
+        """Copies of ``count`` and ``outside`` and, weighted, of their twins (this leg)."""
         self._require()
-        return {"count": DenseArray(self._count.copy(), self._dims["count"]),
-                "outside": DenseArray(self._outside.copy(), self._dims["outside"])}
+        out = {"count": DenseArray(self._count.copy(), self._dims["count"]),
+               "outside": DenseArray(self._outside.copy(), self._dims["outside"])}
+        if self._weighted:
+            out["weight"] = DenseArray(self._weight.copy(), self._dims["weight"])
+            out["outside_weight"] = DenseArray(self._outside_weight.copy(),
+                                               self._dims["outside_weight"])
+        return out
 
     def _extra_coords(self) -> Dict[str, np.ndarray]:
         return {}
@@ -463,6 +555,9 @@ class Snapshots(_Binned):
     its other dims plus ``outside`` plus ``ended`` summed over ``end_state``
     is the number of particles of the cohort that reached the age within the
     run; with ``no_cohort`` over all cohorts, every particle that reached it.
+    With ``weighted: true`` the twins ``weight``, ``outside_weight``,
+    ``ended_weight`` and ``no_cohort_weight`` add the particle's ``q_p`` at
+    the same places.
     """
 
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
@@ -474,6 +569,8 @@ class Snapshots(_Binned):
         self._steps: Optional[np.ndarray] = None
         self._ended: Optional[np.ndarray] = None
         self._no_cohort: Optional[np.ndarray] = None
+        self._ended_weight: Optional[np.ndarray] = None
+        self._no_cohort_weight: Optional[np.ndarray] = None
         self._ostride: Dict[str, int] = {}
         self._estride: Dict[str, int] = {}
 
@@ -490,7 +587,8 @@ class Snapshots(_Binned):
         """``count``: the ``by`` dims (``label`` as ``layer, label``) and
         ``snapshot_age`` last; ``outside``: ``(snapshot_age[, cohort][,
         layer])``; ``ended``: ``(snapshot_age[, cohort], end_state)``;
-        ``no_cohort``: ``(snapshot_age,)``, with ``cohort`` in ``by`` only."""
+        ``no_cohort``: ``(snapshot_age,)``, with ``cohort`` in ``by`` only;
+        a weighted item adds the twin of each after them."""
         out = super().shapes(windows=windows, cohort_table=cohort_table, three_d=three_d,
                              track_reason=track_reason)
         k = len(self._ages)
@@ -506,17 +604,18 @@ class Snapshots(_Binned):
         out["ended"] = (lead_d + ("end_state",), lead_s + (len(END_STATES),))
         if self._by_cohort:
             out["no_cohort"] = (("snapshot_age",), (k,))
-        return out
+        return _with_weight_twins(out, self._weighted)
 
-    def accumulators(self) -> List[Accumulator]:
+    def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
         """``count`` and ``outside`` with one contribution per label layer
-        (multiplicity ``L``), ``ended`` and ``no_cohort`` with one; term 1."""
+        (multiplicity ``L``), ``ended`` and ``no_cohort`` with one; term 1
+        (the weight twins: term ``weight_term``)."""
         out = [Accumulator("count", self._n_layers, 1),
                Accumulator("outside", self._n_layers, 1),
                Accumulator("ended", 1, 1)]
         if self._by_cohort:
             out.append(Accumulator("no_cohort", 1, 1))
-        return out
+        return _with_weight_accumulators(out, self._weighted, weight_term)
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         """Allocate the leg's arrays and resolve the steps ``n_k`` from
@@ -532,6 +631,10 @@ class Snapshots(_Binned):
         self._estride = dict(zip(sh["ended"][0], _strides(sh["ended"][1])))
         self._no_cohort = (np.zeros(sh["no_cohort"][1], dtype=np.int64)
                            if "no_cohort" in sh else None)
+        if self._weighted:
+            self._ended_weight = np.zeros(sh["ended"][1], dtype=np.int64)
+            self._no_cohort_weight = (np.zeros(sh["no_cohort"][1], dtype=np.int64)
+                                      if "no_cohort" in sh else None)
 
     def update(self, view: StepView) -> None:
         ctx = self._ctx
@@ -543,14 +646,19 @@ class Snapshots(_Binned):
         if sel.size == 0:
             return
         k = k[sel].astype(np.int64)
+        q = ctx.weight_q[sel] if self._weighted else None      # q_p of the matched particles
         coh = None
         if self._by_cohort:
             coh = ctx.cohort[sel].astype(np.int64)
             none = coh < 0
             if none.any():
                 scatter_add(self._no_cohort, k[none])
+                if q is not None:
+                    scatter_add(self._no_cohort_weight, k[none], q[none])
                 keep = ~none
                 sel, k, coh = sel[keep], k[keep], coh[keep]
+                if q is not None:
+                    q = q[keep]
                 if sel.size == 0:
                     return
         s1 = view.status1[sel]
@@ -571,6 +679,10 @@ class Snapshots(_Binned):
                 oidx = np.where(bad, obase, -1)
             scatter_add(self._count, cidx.astype(np.int64, copy=False).reshape(-1))
             scatter_add(self._outside, oidx.astype(np.int64, copy=False).reshape(-1))
+            if q is not None:
+                qc = q[counted]
+                _scatter_weights(self._weight, cidx, qc)
+                _scatter_weights(self._outside_weight, oidx, qc)
         end = np.full(sel.size, -1, dtype=np.int64)
         end[~counted & (s1 == _BEACHED)] = 0
         end[~counted & (s1 == _OUTSIDE)] = 1
@@ -581,14 +693,23 @@ class Snapshots(_Binned):
             if coh is not None:
                 eidx = eidx + coh[hit] * es["cohort"]
             scatter_add(self._ended, eidx)
+            if q is not None:
+                scatter_add(self._ended_weight, eidx, q[hit])
 
     def commit(self) -> Dict[str, DenseArray]:
-        """Copies of ``count``, ``outside``, ``ended`` and ``no_cohort`` (this leg)."""
+        """Copies of ``count``, ``outside``, ``ended`` and ``no_cohort`` and,
+        weighted, of their twins (this leg), in the order of :meth:`shapes`."""
         out = super().commit()
         out["ended"] = DenseArray(self._ended.copy(), self._dims["ended"])
         if self._no_cohort is not None:
             out["no_cohort"] = DenseArray(self._no_cohort.copy(), self._dims["no_cohort"])
-        return out
+        if self._weighted:
+            out["ended_weight"] = DenseArray(self._ended_weight.copy(),
+                                             self._dims["ended_weight"])
+            if self._no_cohort_weight is not None:
+                out["no_cohort_weight"] = DenseArray(self._no_cohort_weight.copy(),
+                                                     self._dims["no_cohort_weight"])
+        return {name: out[name] for name in self._dims}
 
     def _extra_coords(self) -> Dict[str, np.ndarray]:
         return {"ages_days": np.array(self._ages, dtype=np.float64),
@@ -679,16 +800,21 @@ class _EventItem(Statistic):
     ``window`` is the window of the event time ``clock.time(g, frac)``,
     ``age`` the age bin of ``age_seconds(g, frac, r, dt)``, ``cohort`` the
     particle's cohort; the subclasses give their own keys.  An event with any
-    key ``-1`` (or outside the item's area) adds 1 to ``outside``.
+    key ``-1`` (or outside the item's area) adds 1 to ``outside``.  With
+    ``weighted: true`` the twins ``weight`` and ``outside_weight`` add the
+    crossing particle's ``q_p`` per event at the same places.
     """
 
     window_rule = "event"
 
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
+        self._weighted = _weighted(spec)
         self._ctx: Optional[RunContext] = None
         self._count: Optional[np.ndarray] = None
         self._outside: Optional[np.ndarray] = None
+        self._weight: Optional[np.ndarray] = None
+        self._outside_weight: Optional[np.ndarray] = None
         self._stride: Dict[str, int] = {}
         self._dims: Dict[str, Tuple[str, ...]] = {}
 
@@ -704,7 +830,8 @@ class _EventItem(Statistic):
     def shapes(self, *, windows: Mapping[str, Windows],
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
-        """``count``: one dim per ``by`` key, in the listed order; ``outside``: ``()``."""
+        """``count``: one dim per ``by`` key, in the listed order; ``outside``: ``()``;
+        a weighted item adds their twins ``weight`` and ``outside_weight``."""
         sp, inp = self.spec, self.inputs
         dims: List[str] = []
         shape: List[int] = []
@@ -723,12 +850,16 @@ class _EventItem(Statistic):
                 n = self._own_key_size(key)
             dims.append(key)
             shape.append(int(n))
-        return {"count": (tuple(dims), tuple(shape)), "outside": ((), ())}
+        return _with_weight_twins({"count": (tuple(dims), tuple(shape)), "outside": ((), ())},
+                                  self._weighted)
 
-    def accumulators(self) -> List[Accumulator]:
-        """``count`` and ``outside``, each with the item's events per particle and step."""
+    def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
+        """``count`` and ``outside``, each with the item's events per particle and
+        step, term 1 (the weight twins: term ``weight_term``)."""
         m = self._multiplicity()
-        return [Accumulator("count", m, 1), Accumulator("outside", m, 1)]
+        return _with_weight_accumulators([Accumulator("count", m, 1),
+                                          Accumulator("outside", m, 1)],
+                                         self._weighted, weight_term)
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         """Allocate the dense arrays of this leg."""
@@ -740,6 +871,10 @@ class _EventItem(Statistic):
         self._count = np.zeros(cshape, dtype=np.int64)
         self._outside = np.zeros((), dtype=np.int64)
         self._stride = dict(zip(cdims, _strides(cshape)))
+        if self._weighted:
+            _require_weight_q(self.name, ctx)
+            self._weight = np.zeros(cshape, dtype=np.int64)
+            self._outside_weight = np.zeros((), dtype=np.int64)
 
     def _require(self) -> RunContext:
         if self._ctx is None:
@@ -748,7 +883,8 @@ class _EventItem(Statistic):
 
     def _bin(self, g: int, particle: np.ndarray, frac: np.ndarray,
              keys: Mapping[str, np.ndarray], bad: Optional[np.ndarray] = None) -> None:
-        """Add 1 per event to its bin, or to ``outside`` when a key is -1 or ``bad``.
+        """Add 1 per event to its bin, or to ``outside`` when a key is -1 or ``bad``
+        (a weighted item: the particle's ``q_p`` to the twins as well).
 
         ``keys`` holds the int index of every event on the item's own dims;
         ``window``, ``cohort`` and ``age`` are computed here.
@@ -770,14 +906,25 @@ class _EventItem(Statistic):
             idx = np.asarray(idx).astype(np.int64, copy=False)
             flat += idx * st[key]
             bad |= idx < 0
-        scatter_add(self._count, np.where(bad, -1, flat).astype(np.int64, copy=False))
-        scatter_add(self._outside, np.where(bad, 0, -1).astype(np.int64))
+        cidx = np.where(bad, -1, flat).astype(np.int64, copy=False)
+        oidx = np.where(bad, 0, -1).astype(np.int64)
+        scatter_add(self._count, cidx)
+        scatter_add(self._outside, oidx)
+        if self._weighted:
+            q = ctx.weight_q[particle]                     # one q_p per event
+            scatter_add(self._weight, cidx, q)
+            scatter_add(self._outside_weight, oidx, q)
 
     def commit(self) -> Dict[str, DenseArray]:
-        """Copies of ``count`` and ``outside`` (this leg)."""
+        """Copies of ``count`` and ``outside`` and, weighted, of their twins (this leg)."""
         self._require()
-        return {"count": DenseArray(self._count.copy(), self._dims["count"]),
-                "outside": DenseArray(self._outside.copy(), self._dims["outside"])}
+        out = {"count": DenseArray(self._count.copy(), self._dims["count"]),
+               "outside": DenseArray(self._outside.copy(), self._dims["outside"])}
+        if self._weighted:
+            out["weight"] = DenseArray(self._weight.copy(), self._dims["weight"])
+            out["outside_weight"] = DenseArray(self._outside_weight.copy(),
+                                               self._dims["outside_weight"])
+        return out
 
     def _own_coords(self) -> Dict[str, np.ndarray]:
         return {}

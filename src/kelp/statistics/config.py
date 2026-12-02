@@ -1179,6 +1179,13 @@ def check_destinations(stats: StatisticsConfig, trajectory_paths: Sequence[Optio
 _PREV_STATE_BYTES = 32
 #: Bytes per particle of the rotation scratch (two geographic positions).
 _ROTATION_SCRATCH_BYTES = 48
+#: Bytes per particle of a ``snapshots`` item's pass over every particle in a
+#: step (``items.Snapshots.update``): the age in steps (int64), the index of the
+#: age (int64), the steps of those indices (int64) and their match (bool).
+_SNAPSHOT_SCRATCH_BYTES = 8 + 8 + 8 + 1
+#: Bytes per particle of a weighted item's step scratch (the gathered int64
+#: ``q_p`` of the contributing particles) and of the run's ``q_p`` itself.
+_WEIGHT_BYTES = 8
 #: Bytes per piece of a line set (coordinates, ids, flags, hash entries).
 _PIECE_BYTES = 60
 #: Default rows of an event stream before it writes a part (the store's flush size).
@@ -1224,15 +1231,20 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
     -------
     list of (str, int)
         In this order: ``inputs``; ``<item>.<array>`` for every dense array
-        (``product(shape) * 8``); ``scratch`` (``P * 48`` when rotated, plus
+        (``product(shape) * 8``; a weighted item's twins are listed in
+        ``shapes``); ``scratch`` (``P * 48`` when rotated, plus
         ``P * (8 + 4 * k)`` per item, ``k`` its number of ``by`` keys times
-        its label layers); ``prev_state`` (``P * 32``, already held by the
+        its label layers, plus ``P * 25`` per ``snapshots`` item (its pass over
+        every particle) and ``P * 8`` per item with ``weighted: true`` (the
+        gathered ``q_p``)); ``prev_state`` (``P * 32``, already held by the
         loop); ``event buffers`` (``flush_rows`` rows per stream);
-        ``particle state`` (the items' state, the release steps ``8 * P``
-        and, with cohorts, ``4 * P``); ``checkpoint copies`` (one copy of the
-        particle state and one of the dense snapshot).  Then ``total``, the
-        sum of every entry before it, and ``write volume`` = the dense
-        snapshot times ``n_generations`` (bytes written, not memory).
+        ``particle state`` (the items' state, the release steps ``8 * P``,
+        with cohorts ``4 * P`` and with ``statistics.weights`` the ``q_p``,
+        ``8 * P``); ``checkpoint copies`` (one copy of the particle state
+        without the ``q_p``, which is formed again by every leg and never
+        written to a checkpoint, and one of the dense snapshot).  Then
+        ``total``, the sum of every entry before it, and ``write volume`` =
+        the dense snapshot times ``n_generations`` (bytes written, not memory).
     """
     p = int(n_particles)
     state_bytes = dict(state_bytes or {})
@@ -1252,13 +1264,18 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         it = by_name.get(name)
         k = (len(it.by) if it is not None else 1) * layers
         scratch += p * (8 + 4 * k)
+        if it is not None and it.type == "snapshots":
+            scratch += _SNAPSHOT_SCRATCH_BYTES * p
+        if it is not None and it.options.get("weighted", False):
+            scratch += _WEIGHT_BYTES * p
     parts.append(("scratch", scratch))
     parts.append(("prev_state", _PREV_STATE_BYTES * p))
     parts.append(("event buffers", int(flush_rows) * sum(int(v) for v in row_bytes.values())))
-    pstate = (sum(int(v) for v in state_bytes.values()) + 8 * p
-              + (4 * p if stats.cohorts is not None else 0))
-    parts.append(("particle state", pstate))
-    parts.append(("checkpoint copies", pstate + snapshot))
+    checkpointed = (sum(int(v) for v in state_bytes.values()) + 8 * p
+                    + (4 * p if stats.cohorts is not None else 0))
+    q_bytes = _WEIGHT_BYTES * p if stats.weights is not None else 0
+    parts.append(("particle state", checkpointed + q_bytes))
+    parts.append(("checkpoint copies", checkpointed + snapshot))
     parts.append(("total", sum(v for _, v in parts)))
     parts.append(("write volume", snapshot * max(int(n_generations), 0)))
     return parts

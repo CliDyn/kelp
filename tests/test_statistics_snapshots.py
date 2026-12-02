@@ -16,7 +16,7 @@ import pytest
 
 import kelp.statistics.items  # noqa: F401  (registers the item types)
 from kelp.core.config import NumericsConfig
-from kelp.core.particles import ParticleStatus, make_state
+from kelp.core.particles import ParticleStatus
 from tests import _stats_synth as synth
 
 ALIVE = int(ParticleStatus.ALIVE)
@@ -42,29 +42,10 @@ def _numerics():
     return NumericsConfig(dt=DT, integrator="euler", temporal_interp=True)
 
 
-def _set(tmp_path, section, lon, lat, release, *, n_steps=10, direction=1, **kw):
-    """A set begun by hand on the 2-D case with ``dt = 3600``; the state stands
-    at ``(lon, lat)`` with the given release steps (``NOT_RELEASED`` where the
-    release step is > 0).  ``**kw`` goes to ``build_statistics_set``.
-    Returns ``(stats, init)``."""
-    case = synth.case_2d(n_time=4)
-    rs = np.asarray(release, dtype=np.int32)
-    init = make_state(np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64))
-    init = init.replace(release_step=rs,
-                        status=np.where(rs > 0, NOT_RELEASED, ALIVE).astype(init.status.dtype))
-    numerics = _numerics()
-    stats = synth.stats_for(section, case, tmp_path, n_particles=init.n_particles,
-                            planned_steps=n_steps, numerics=numerics, **kw)
-    stats.begin(mesh=case.mesh, state=init, mode=case.mode, numerics=numerics, t_g0=0.0,
-                on_axis=True, epoch=None, dt=DT, direction=direction, start_step_i=0,
-                n_steps=n_steps, particle_offset=0, realization_id=0)
-    return stats, init
-
-
-def _step(stats, init, g, status):
-    """``update`` of step ``g`` with the resting state at the given statuses."""
-    st = init.replace(status=np.asarray(status).astype(init.status.dtype))
-    stats.update(st, st, g)
+#: A set begun by hand on the 2-D case with ``dt = 3600`` (``tests/_stats_synth.py``).
+_set = synth.hand_set
+#: ``update`` of step ``g`` with the resting state at the given statuses.
+_step = synth.hand_step
 
 
 def _dense(stats, name):

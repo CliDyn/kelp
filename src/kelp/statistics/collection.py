@@ -24,7 +24,7 @@ import hashlib
 import json
 import math
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -38,6 +38,7 @@ from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, l
                     load_labels)
 from .lines import build_line_set, load_lines
 from .store import EVENT_FLUSH_ROWS, STORE_FORMAT, EventStream, StatisticsStore
+from .weights import ParticleWeights, resolve_weights
 
 __all__ = ["resolve_inputs", "StatisticsSet", "build_statistics_set", "compat_record"]
 
@@ -317,6 +318,10 @@ class StatisticsSet:
         nothing is written, and the items keep their event rows).
     generation : int
         The last generation :meth:`commit` wrote (0: none yet).
+    weights : ParticleWeights or None
+        The integer weights ``q_p`` of the set's particles (``statistics.weights``;
+        resolved once by :func:`build_statistics_set`), handed to the items
+        through ``RunContext.weight_q``; None without weights.
     """
 
     def __init__(self, cfg: StatisticsConfig, inputs: ResolvedInputs,
@@ -324,7 +329,8 @@ class StatisticsSet:
                  particle_offset: int, planned_steps: int, start_step_i: int,
                  realization_id: int, temporal_interp: Optional[bool],
                  restart: Optional[dict], compat: Optional[dict] = None,
-                 expected_particles: Optional[Tuple[int, int]] = None) -> None:
+                 expected_particles: Optional[Tuple[int, int]] = None,
+                 weights: Optional[ParticleWeights] = None) -> None:
         self.cfg = cfg
         self.inputs = inputs
         self.store_path = store_path
@@ -353,6 +359,7 @@ class StatisticsSet:
         #: The memory estimate of the call (``config.memory_estimate``), set by preflight.
         self.memory: Optional[List[Tuple[str, int]]] = None
         self._memory_kw: Optional[Dict[str, Any]] = None
+        self.weights = weights
 
     def _scope(self) -> Dict[str, int]:
         """The headroom scope: ``statistics.headroom``, else the expected full
@@ -517,12 +524,27 @@ class StatisticsSet:
                  if k.startswith(_COHORT_TABLE)}
         return cohort, table
 
+    def _weight_term(self) -> int:
+        """The headroom term of the weight twins, ``max(1, max |q_p|)`` (1 without
+        weights); a set with a weighted item and no weights of its particles is refused."""
+        weighted = [i for i, item in enumerate(self._items.values())
+                    if item.spec.options.get("weighted", False)]
+        pw = self.weights
+        if weighted and (pw is None or pw.n != self.n_particles):
+            got = "no particle weights" if pw is None else f"the weights of {pw.n} particles"
+            raise ValueError(
+                f"statistics.items[{weighted[0]}].weighted: the set has {got} for its "
+                f"{self.n_particles} particles; valid: build the set with particle_weights "
+                "(one weight per particle of the call, in its order)")
+        return 1 if pw is None else int(pw.max_term)
+
     def _make_plan(self, *, clock: StatsClock, state, mesh, mode, numerics, start_step_i: int,
                    n_steps: int) -> RunPlan:
         """Steps 2-6 of :meth:`preflight` on a resolved clock."""
         start_step_i, n_steps = int(start_step_i), int(n_steps)
         if start_step_i > 0 and self.restart is None:
             self._refuse_resume_without_state(start_step_i)
+        weight_term = self._weight_term()
         cfg, inputs = self.cfg, self.inputs
         three_d = bool(getattr(mode, "Fdrift3D", False))
         track_reason = getattr(state, "failure_reason", None) is not None
@@ -589,9 +611,11 @@ class StatisticsSet:
                        + sum(w.keys.nbytes + w.start.nbytes + w.end.nbytes
                              for w in windows.values())
                        + (sum(np.asarray(v).nbytes for v in table.values()) if table else 0))
-        # 6. headroom
-        accs: List[Tuple[str, Accumulator]] = [(name, acc) for name, item in self._items.items()
-                                               for acc in item.accumulators()]
+        # 6. headroom (the weight twins with the term max(1, max |q_p|))
+        accs: List[Tuple[str, Accumulator]] = [
+            (name, acc) for name, item in self._items.items()
+            for acc in (item.accumulators(weight_term)
+                        if item.spec.options.get("weighted", False) else item.accumulators())]
         scope = self._scope()
         check_headroom(accs, run_particles=self.n_particles, run_steps=self.planned_steps,
                        scope_particles=scope["particles"], scope_steps=scope["steps"])
@@ -615,7 +639,10 @@ class StatisticsSet:
         need the resolved clock (``Statistic.check_plan``: the whole-step
         ages of a ``snapshots`` item), the cohort table (from
         the state before the run; a resumed call: the restart's), the item
-        shapes and byte counts, and the int64 headroom.  The result is kept
+        shapes and byte counts, and the int64 headroom (the weight twins of a
+        weighted item with the term ``max(1, max |q_p|)``; a set with a
+        weighted item and no weights of its particles is refused first).  The
+        result is kept
         in :attr:`plan`; no array of particle length is retained.  The checks
         of the run that are not statistics checks stay in the run.
 
@@ -682,7 +709,9 @@ class StatisticsSet:
         parts (the inputs, counted once for every realization, and the
         working parts of the call) and one ``write volume`` line (the dense
         snapshot times the generations: one per checkpoint of the call and
-        the final one).
+        the final one).  With particle weights a ``weights:`` line follows the
+        item lines: the quantum and the units, ``max |q_p|`` and the largest
+        relative rounding error.
         """
         plan = self.plan
         if plan is None or self._memory_kw is None:
@@ -706,6 +735,12 @@ class StatisticsSet:
                 sum(math.prod(int(x) for x in s) for _d, s in shapes.values())
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
                        f"{bins} bins, {format_bytes(nbytes)}")
+        pw = self.weights
+        if pw is not None:
+            units = "" if pw.units is None else f" {pw.units}"
+            out.append(f"    weights: quantum {pw.quantum!r}{units}, max |q_p| = "
+                       f"{pw.max_abs_q}, largest relative rounding error "
+                       f"{pw.max_rel_error:.3g}")
         out.append(
             f"    shared: inputs {format_bytes(mem['inputs'])} ({mem['inputs']} B, once for "
             f"every realization), scratch {format_bytes(mem['scratch'])}, prev_state "
@@ -812,7 +847,7 @@ class StatisticsSet:
             start_step=plan.start_step, n_steps=plan.n_steps, planned_steps=plan.planned_steps,
             three_d=plan.three_d, track_reason=plan.track_reason, release_step=release_step,
             cohort=cohort, cohort_table=plan.cohort_table, windows=plan.windows,
-            inputs=self.inputs)
+            inputs=self.inputs, weight_q=None if self.weights is None else self.weights.q)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         for name, item in self._items.items():
             item.start(self.ctx, restart_arrays.get(name) if resumed else None)
@@ -980,6 +1015,10 @@ class StatisticsSet:
                 cd_fn = getattr(item, "coord_dims", None)
                 cd = dict(cd_fn()) if cd_fn is not None else {k: k for k in c}
                 attrs = dict(item.attrs())
+                if item.spec.options.get("weighted", False) and self.weights is not None:
+                    attrs["weight_quantum"] = float(self.weights.quantum)
+                    if self.weights.units is not None:
+                        attrs["weight_units"] = str(self.weights.units)
                 if "window" in item.spec.by and item.spec.window is not None:
                     keep = self._kept_windows(item, cov)
                     d = {k: (DenseArray(np.compress(keep, v.data, axis=v.dims.index("window")),
@@ -1293,13 +1332,50 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds) -> None:
             "calendar, or datetime stamps); valid: every_days: N")
 
 
+def _particle_weights(stats: StatisticsConfig,
+                      particle_weights: Union[np.ndarray, ParticleWeights, None],
+                      n_particles: int) -> Optional[ParticleWeights]:
+    """The integer weights of a set's particles (see :func:`build_statistics_set`)."""
+    spec = stats.weights
+    n = int(n_particles)
+    if spec is None:
+        if particle_weights is not None:
+            raise ValueError(
+                "build_statistics_set: particle_weights given, but the configuration has no "
+                "statistics.weights, so no item would add them; valid: statistics.weights: "
+                "{quantum: q} with weighted: true on an item, or no particle_weights")
+        return None
+    if particle_weights is None:
+        raise ValueError(
+            f"statistics.weights: the set of {n} particles has weighted items but no "
+            "particle_weights; valid: build_statistics_set(..., particle_weights=<one weight "
+            "per particle of the run, in its order: the fifth seed column, tiled by "
+            "time.n_pulses>)")
+    if isinstance(particle_weights, ParticleWeights):
+        pw = particle_weights
+        if pw.n != n:
+            raise ValueError(
+                f"statistics.weights: particle_weights holds the weights of {pw.n} particles, "
+                f"the set is built for {n} particles; valid: one weight per particle of the run")
+        if float(pw.quantum) != float(spec.quantum) or pw.units != spec.units:
+            raise ValueError(
+                f"statistics.weights: particle_weights were resolved with quantum "
+                f"{pw.quantum!r} and units {pw.units!r}, the configuration sets quantum "
+                f"{spec.quantum!r} and units {spec.units!r}; valid: weights resolved with "
+                "statistics.weights of this configuration")
+        return pw
+    return resolve_weights(spec, particle_weights, n_particles=n)
+
+
 def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset: int,
                          planned_steps: int, start_step_i: int = 0,
                          output_path: Optional[str] = None,
                          trajectory_path: Optional[str] = None, realization_id: int = 0,
                          num_runs: int = 1, temporal_interp: Optional[bool] = None,
                          restart: Optional[dict] = None,
-                         inputs: Optional[ResolvedInputs] = None) -> StatisticsSet:
+                         inputs: Optional[ResolvedInputs] = None,
+                         particle_weights: Union[np.ndarray, ParticleWeights, None] = None
+                         ) -> StatisticsSet:
     """The statistics set of one realization.
 
     Parameters
@@ -1324,6 +1400,15 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         of a resume is made by ``preflight``.
     inputs : ResolvedInputs, optional
         Shared inputs of the run (default: :func:`resolve_inputs`).
+    particle_weights : array_like or ParticleWeights, optional
+        With ``statistics.weights`` (required then): one float weight per
+        particle of the run, in its order (the fifth seed column, tiled by
+        ``time.n_pulses``), resolved here once to ``q_p``
+        (:func:`~kelp.statistics.weights.resolve_weights`, with its
+        refusals), or an already resolved
+        :class:`~kelp.statistics.weights.ParticleWeights` of the run's
+        particles with the section's quantum and units (one object can serve
+        every realization: its ``q`` is read-only).
 
     The set carries the store's compatibility record (:func:`compat_record`,
     with the resolved diffusion composition and time averaging of the run)
@@ -1336,13 +1421,18 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         ``depth`` in ``by``, a horizon item, a line depth range or the cohort
         key ``release_depth`` in a 2-D run; a crossings or horizon item with
         a periodic window; a calendar window on a dataset without calendar
-        epoch; an unknown item type.
+        epoch; an unknown item type; ``statistics.weights`` without
+        ``particle_weights``, ``particle_weights`` without
+        ``statistics.weights``, weights of another number of particles, a
+        ``ParticleWeights`` of another quantum or units, and the refusals of
+        ``resolve_weights``.
     """
     stats: StatisticsConfig = config.statistics
     if stats is None:
         raise ValueError("build_statistics_set: the config has no statistics section")
     mode, numerics = config.mode, config.numerics
     _config_refusals(stats, mode, numerics, ds)
+    weights = _particle_weights(stats, particle_weights, n_particles)
     if inputs is None:
         inputs = resolve_inputs(stats)
     if not getattr(mode, "Fdrift3D", False):
@@ -1379,7 +1469,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          start_step_i=start_step_i, realization_id=realization_id,
                          temporal_interp=temporal_interp, restart=restart, compat=compat,
                          expected_particles=_expected_particles(config, particle_offset,
-                                                                n_particles))
+                                                                n_particles),
+                         weights=weights)
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

@@ -53,7 +53,7 @@ class _Probe(Statistic):
     def shapes(self, *, windows, cohort_table, three_d, track_reason):
         return {"calls": ((), ())}
 
-    def accumulators(self):
+    def accumulators(self, weight_term: int = 1):
         return [Accumulator("calls", 1, 1)]
 
     def start(self, ctx, state_in):
@@ -667,6 +667,21 @@ def test_scatter_add_counts_nonnegative_indices():
         scatter_add(acc, np.array([6], dtype=np.int64))
 
 
+def test_scatter_add_weighted():
+    from kelp.statistics.base import scatter_add
+    acc = np.zeros(4, dtype=np.int64)
+    scatter_add(acc, np.array([0, 2, 2, -1, 3], dtype=np.int64),
+                np.array([5, -2, 7, 100, 0], dtype=np.int64))
+    assert acc.tolist() == [5, 0, 5, 0]
+    with pytest.raises(TypeError, match="weights must be int64"):
+        scatter_add(acc, np.array([0], dtype=np.int64), np.array([1.0]))
+    with pytest.raises(ValueError, match="shape"):
+        scatter_add(acc, np.array([0, 1], dtype=np.int64), np.array([1], dtype=np.int64))
+    with pytest.raises(IndexError, match="index 4 at position 1"):
+        scatter_add(acc, np.array([1, 4, 1], dtype=np.int64), np.array([3, 9, 3], dtype=np.int64))
+    assert acc.tolist() == [5, 3, 5, 0]                    # the entries before it are added
+
+
 def test_verbose_line_names_the_statistics_phase(tmp_path, capsys):
     case = synth.case_2d(n_time=8)
     numerics = _euler()
@@ -719,7 +734,7 @@ class _ShapeOnly(Statistic):
     def shapes(self, *, windows, cohort_table, three_d, track_reason):
         return {"count": (("cell", "depth", "window", "cohort", "age"), self.SHAPE)}
 
-    def accumulators(self):
+    def accumulators(self, weight_term: int = 1):
         return [Accumulator("count", 1, 1)]
 
     def start(self, ctx, state_in):

@@ -12,7 +12,10 @@
   the leg driver of the campaign templates);
 * :func:`run` — one ``run_single_realization`` call (temporal
   interpolation), with an optional statistics set and trajectory file;
-* :func:`stats_for` — a statistics set for a case.
+* :func:`stats_for` — a statistics set for a case;
+* :func:`hand_set` / :func:`hand_step` — a set begun by hand on the 2-D
+  case and driven step by step with a resting state whose statuses each
+  step sets.
 
 Nothing here imports ``kelp.statistics`` at import time, so the module also
 runs on a source without it (the dormant baseline generator uses it there).
@@ -385,3 +388,44 @@ def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps:
     kw.setdefault("particle_offset", 0)
     return build_statistics_set(cfg, case.mesh, case.ds, n_particles=n_particles,
                                 planned_steps=planned_steps, **kw)
+
+
+def hand_set(tmp_path, section, lon, lat, release, *, n_steps: int = 10, direction: int = 1,
+             dt: float = 3600.0, **kw: Any):
+    """A statistics set begun by hand on :func:`case_2d` (four records).
+
+    The state stands at ``(lon, lat)`` with the given release steps
+    (``NOT_RELEASED`` where the release step is > 0, else ``ALIVE``);
+    ``numerics``: ``dt``, Euler, temporal interpolation.  ``begin`` runs
+    without a preflight (its plan is made there), at global step 0 with the
+    record clock origin 0.0.  ``**kw`` goes to ``build_statistics_set``
+    (through :func:`stats_for`).  Drive the steps with :func:`hand_step`.
+
+    Returns
+    -------
+    (StatisticsSet, ParticleState)
+        The set and the initial state.
+    """
+    from kelp.core.config import NumericsConfig
+    from kelp.core.particles import ParticleStatus, make_state
+
+    case = case_2d(n_time=4)
+    rs = np.asarray(release, dtype=np.int32)
+    init = make_state(np.asarray(lon, dtype=np.float64), np.asarray(lat, dtype=np.float64))
+    init = init.replace(release_step=rs, status=np.where(
+        rs > 0, int(ParticleStatus.NOT_RELEASED), int(ParticleStatus.ALIVE)
+    ).astype(init.status.dtype))
+    numerics = NumericsConfig(dt=float(dt), integrator="euler", temporal_interp=True)
+    stats = stats_for(section, case, tmp_path, n_particles=init.n_particles,
+                      planned_steps=n_steps, numerics=numerics, **kw)
+    stats.begin(mesh=case.mesh, state=init, mode=case.mode, numerics=numerics, t_g0=0.0,
+                on_axis=True, epoch=None, dt=float(dt), direction=direction, start_step_i=0,
+                n_steps=n_steps, particle_offset=0, realization_id=0)
+    return stats, init
+
+
+def hand_step(stats, init, g: int, status) -> None:
+    """``stats.update`` of global step ``g`` with the resting state of
+    :func:`hand_set` at the given statuses (before and after the step)."""
+    st = init.replace(status=np.asarray(status).astype(init.status.dtype))
+    stats.update(st, st, g)

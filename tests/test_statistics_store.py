@@ -549,7 +549,7 @@ class _Raiser(Statistic):
     def shapes(self, *, windows, cohort_table, three_d, track_reason):
         return {"calls": ((), ())}
 
-    def accumulators(self):
+    def accumulators(self, weight_term: int = 1):
         return [Accumulator("calls", 1, 1)]
 
     def start(self, ctx, state_in):
