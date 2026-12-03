@@ -39,7 +39,12 @@ in canonical order; the end-of-store tables follow each item's
 ``table_rule`` along the row dim its class declares (``table_row_dim``:
 ``particle`` for the set's table and one row per particle, else e.g.
 ``pending``), concatenated in the order of the inputs' particle ranges (jobs:
-of their job keys).  A merged store's record keeps a list of coverages per item
+of their job keys).  Item attributes of a ``field_events`` item's pending
+buffer combine by merge kind: ``legs`` keeps ``pending_now`` and
+``pending_capacity_records`` from the last leg and the maximum
+``pending_high_water`` across legs; ``shards`` and ``jobs`` sum
+``pending_now`` (matching the merged pending table length) and
+``pending_capacity_records`` and drop ``pending_high_water``.  A merged store's record keeps a list of coverages per item
 (one per leg, or per job with its ``rebase``).  Its root attributes add
 ``merged_kind``, ``merged_from``, ``particle_ranges``,
 ``n_particles_total``, ``legs``, ``covered_span`` and ``jobs``; in a jobs
@@ -661,9 +666,47 @@ def _dense_layout(plan: _Plan, metas: List[Dict[str, Any]], cohort_table, cohort
                     coords[name] = rm["coords"][name][0]
         shapes = {name: (dims, tuple(dim_size[d] for d in dims))
                   for name, (dims, _shape) in rm["arrays"].items()}
+        attrs = _merge_item_attrs(kind, rm["attrs"], [m["items"][item]["attrs"] for m in metas])
         layout[item] = {"coords": coords, "coord_dims": cdims, "shapes": shapes,
-                        "index": index, "attrs": rm["attrs"]}
+                        "index": index, "attrs": attrs}
     return layout
+
+
+def _merge_item_attrs(kind: str, ref_attrs: Dict[str, Any],
+                      part_attrs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Combine per-item group attributes across merged parts.
+
+    Most attributes are identical across inputs and come from ``ref_attrs``.
+    When an item carries pending-buffer telemetry (``pending_now``):
+
+    - ``legs``: ``pending_now`` and ``pending_capacity_records`` come from the
+      last leg (matching the merged pending table and any capacity raised on
+      resume), and ``pending_high_water`` is the maximum across legs.
+    - ``shards`` / ``jobs``: ``pending_now`` and ``pending_capacity_records``
+      are summed across parts (so ``pending_now`` equals the merged pending
+      table length), and ``pending_high_water`` is dropped because per-part
+      peaks occur at different steps.
+    """
+    attrs = dict(ref_attrs)
+    if "pending_now" not in attrs:
+        return attrs
+    if kind == "legs":
+        last = part_attrs[-1]
+        attrs["pending_now"] = int(last["pending_now"])
+        if "pending_capacity_records" in last:
+            attrs["pending_capacity_records"] = int(last["pending_capacity_records"])
+        if all("pending_high_water" in a for a in part_attrs):
+            attrs["pending_high_water"] = max(int(a["pending_high_water"]) for a in part_attrs)
+        else:
+            attrs.pop("pending_high_water", None)
+    else:
+        attrs["pending_now"] = sum(int(a["pending_now"]) for a in part_attrs)
+        if all("pending_capacity_records" in a for a in part_attrs):
+            attrs["pending_capacity_records"] = sum(
+                int(a["pending_capacity_records"]) for a in part_attrs
+            )
+        attrs.pop("pending_high_water", None)
+    return attrs
 
 
 def _item_types(inp: _Input) -> Dict[str, str]:
