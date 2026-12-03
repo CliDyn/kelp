@@ -1189,8 +1189,9 @@ _SNAPSHOT_SCRATCH_BYTES = 8 + 8 + 8 + 1
 #: Bytes per particle of a weighted item's step scratch (the gathered int64
 #: ``q_p`` of the contributing particles) and of the run's ``q_p`` itself.
 _WEIGHT_BYTES = 8
-#: Bytes per piece of a line set (coordinates, ids, flags, hash entries).
-_PIECE_BYTES = 60
+#: Bytes per piece of a line set (coordinates, ids, the turns beside the
+#: coordinates, hash entries), measured on a meridian.
+_PIECE_BYTES = 116
 #: Default rows of an event stream before it writes a part (the store's flush size).
 _FLUSH_ROWS = 1_000_000
 
@@ -1346,7 +1347,7 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
     coordinates; a HEALPix box: the box's share of the pixels, plus the
     pixel lookup ``12 * nside**2 * 4``); labels ``layers * cells * 4`` (the
     layers of a label file from its metadata; boxes and polygons: one); line
-    pieces ``60 * n_pieces`` after densifying.  No label value is read.
+    pieces ``116 * n_pieces`` after densifying.  No label value is read.
     """
     meta = _InputsMeta()
     for name, g in stats.grids.items():

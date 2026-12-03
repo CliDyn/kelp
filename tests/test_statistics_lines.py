@@ -10,6 +10,7 @@ particle is eligible, and the coordinates are exactly representable, so the
 import dataclasses
 import json
 import math
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -61,6 +62,122 @@ def _cells(ls):
         for t in range(h.starts[c], h.starts[c + 1]):
             out.setdefault(int(h.pieces[t]), set()).add(divmod(int(h.keys[c]), h.n_lon))
     return out
+
+
+_EPS = Fraction(1, 2 ** 200)                # the shift (+eps, +eps**2) as exact numbers
+
+
+def _turns(d):
+    """The whole turns ``n`` that bring the exact difference ``d`` into (-180, 180]."""
+    return -math.ceil((d - 180) / 360)
+
+
+def _exact_pieces(coords):
+    """The pieces ``(A, B)`` of a polyline as exact numbers, written out from the rule: the
+    longitude is carried continuously along the line; an edge of zero length (the float test
+    of the line set) gives no piece; a piece ends on the start of the piece that follows; a
+    closed line (last vertex = first within two units in the last place, in any longitude
+    branch) ends on its first vertex plus whole turns."""
+    lon = [float(c[0]) for c in coords]
+    lat = [float(c[1]) for c in coords]
+    pieces = []
+    turn = 0
+    for i in range(len(coords) - 1):
+        start = Fraction(lon[i]) + 360 * turn
+        turn += _turns(Fraction(lon[i + 1]) - Fraction(lon[i]))
+        if wrap180(lon[i + 1] - lon[i]) == 0.0 and lat[i + 1] == lat[i]:
+            continue
+        pieces.append([(start, Fraction(lat[i])), (Fraction(lon[i + 1]) + 360 * turn, Fraction(lat[i + 1]))])
+    for q in range(len(pieces) - 1):
+        pieces[q][1] = pieces[q + 1][0]
+    gap = Fraction(float(wrap180(lon[-1] - lon[0])))
+    if lat[-1] == lat[0] and abs(gap) <= 2 * Fraction(math.ulp(max(abs(lon[0]), abs(lon[-1]), 360.0))):
+        first, last = pieces[0][0], pieces[-1][1]
+        pieces[-1][1] = (first[0] + 360 * round((last[0] - first[0]) / 360), first[1])
+    return pieces
+
+
+def _orient(a, b, c):
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _images(pieces, x0, x1):
+    """The images of a step from ``x0`` to ``x1`` that can meet the pieces."""
+    lo = min(min(a[0], b[0]) for a, b in pieces)
+    hi = max(max(a[0], b[0]) for a, b in pieces)
+    return [k for k in range(-6, 7) if max(x0, x1) + 360 * k >= lo - 1 and min(x0, x1) + 360 * k <= hi + 1]
+
+
+def _exact_events(coords, p0, p1):
+    """``[(piece, step_direction)]`` of the step: exact arithmetic on the exact pieces and on
+    every image of the step, both step ends moved by ``(eps, eps**2)``."""
+    pieces = _exact_pieces(coords)
+    x0, x1 = Fraction(p0[0]), Fraction(p1[0])
+    x1 += 360 * _turns(x1 - x0)
+    y0, y1 = Fraction(p0[1]), Fraction(p1[1])
+    if (x0, y0) == (x1, y1):
+        return []
+    out = []
+    for image in _images(pieces, x0, x1):
+        q0 = (x0 + 360 * image + _EPS, y0 + _EPS * _EPS)
+        q1 = (x1 + 360 * image + _EPS, y1 + _EPS * _EPS)
+        for k, (a, b) in enumerate(pieces):
+            d0, d1 = _orient(a, b, q0), _orient(a, b, q1)
+            ea, eb = _orient(q0, q1, a), _orient(q0, q1, b)
+            assert d0 != 0 and d1 != 0 and ea != 0 and eb != 0
+            if (d0 > 0) != (d1 > 0) and (ea > 0) != (eb > 0):
+                out.append((k, 0 if d1 > 0 else 1))
+    return sorted(out)
+
+
+def _exact_winding(ring, p):
+    """Winding number of the closed ring (no turn around the globe) around the shifted point,
+    summed over the images of the point."""
+    pieces = _exact_pieces(ring)
+    assert pieces[-1][1] == pieces[0][0]
+    x = Fraction(p[0])
+    total = 0
+    for image in _images(pieces, x, x):
+        q = (x + 360 * image + _EPS, Fraction(p[1]) + _EPS * _EPS)
+        for a, b in pieces:
+            if a[1] <= q[1] < b[1] and _orient(a, b, q) > 0:
+                total += 1
+            elif b[1] <= q[1] < a[1] and _orient(a, b, q) < 0:
+                total -= 1
+    return total
+
+
+def _per_step(ev, n):
+    """Sorted ``(piece, step_direction)`` of every step."""
+    out = [[] for _ in range(n)]
+    for p, q, d in zip(ev.particle.tolist(), ev.piece.tolist(), ev.step_direction.tolist()):
+        out[p].append((q, d))
+    return [sorted(x) for x in out]
+
+
+def _net(ev, n):
+    net = np.zeros(n, dtype=np.int64)
+    np.add.at(net, ev.particle, 1 - 2 * ev.step_direction.astype(np.int64))
+    return net
+
+
+SQUARE = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]                 # counter-clockwise: inside is its + side
+RINGS = {
+    "square": SQUARE,
+    "square_clockwise": SQUARE[::-1],
+    "square_midpoints": [(0, 0), (.5, 0), (1, 0), (1, .5), (1, 1), (.5, 1), (0, 1), (0, .5), (0, 0)],
+    "ell": [(0, 0), (2, 0), (2, 1), (1, 1), (1, 2), (0, 2), (0, 0)],
+    "triangle": [(0, 0), (2, 1), (1, 3), (0, 0)],
+    "notch": [(0, 0), (2, 0), (1, 1), (2, 2), (0, 2), (0, 0)],
+}
+OPEN = {
+    "bent": [(0, 0), (1, 1), (2, 1), (2, 2.5)],
+    "spike": [(0, 0), (1, 0), (1, 1), (1, 0), (2, 0)],
+    "meridian": [(1, -1), (1, 0.5), (1, 2)],
+}
+_AXIS = [-1.0 + 0.5 * i for i in range(9)]
+LATTICE = [(x, y) for x in _AXIS for y in _AXIS]                   # 81 points, half of them on a line
+PAIRS = [(a[0], a[1], b[0], b[1]) for a in LATTICE for b in LATTICE if a != b]   # 6480 steps
 
 
 # ---------------------------------------------------------------------------
@@ -141,55 +258,51 @@ def test_crossing_in_an_adjacent_piece_image(cell):
 
 
 def test_vertex_hit_counted_once():
-    ls = _set(_line("v", [(5.0, 4.0), (5.0, 5.0), (5.0, 6.0)]))
-    assert ls.n_pieces == 2
-    ev = _cross(ls, [(4.5, 5.0, 5.5, 5.0)])
-    assert ev.piece.tolist() == [1]                 # s == 0 on the second piece owns the vertex
-    assert ev.frac.tolist() == [0.5]
+    ls = _set(_line("v", [(5.0, 4.0), (5.0, 5.0), (5.0, 6.0)], segment_ids=[3, 7, 0]))
+    assert ls.n_pieces == 2 and ls.lon_e.tolist() == [5.0, 5.0] and ls.turn_e.tolist() == [0, 0]
+    ev = _cross(ls, [(4.5, 5.0, 5.5, 5.0), (5.5, 5.0, 4.5, 5.0), (4.5, 4.5, 5.5, 5.5), (5.5, 5.5, 4.5, 4.5),
+                     (4.5, 5.5, 5.5, 4.5)], z0=[10.0] * 5, z1=[30.0] * 5)
+    assert ev.particle.tolist() == [0, 1, 2, 3, 4]
+    assert ev.piece.tolist() == [1, 1, 0, 0, 1]
+    assert ls.piece_segment[ev.piece].tolist() == [7, 7, 3, 3, 7]
+    assert ev.frac.tolist() == [0.5] * 5
+    assert ev.step_direction.tolist() == [1, 0, 1, 0, 1]
+    assert ev.z.tolist() == [20.0] * 5
 
 
-def test_open_line_end_vertex_owned():
+def test_step_through_an_open_end_vertex():
+    # the step moved north misses the top end and meets the bottom end; a rising
+    # step through the top end meets the line, a falling one does not
     ls = _set(MERID)
-    assert ls.piece_owns_end.tolist() == [True]
-    assert _cross(ls, [(4.5, 6.0, 5.5, 6.0)]).piece.tolist() == [0]    # the last vertex
-    assert _cross(ls, [(4.5, 4.0, 5.5, 4.0)]).piece.tolist() == [0]    # the first vertex
-    assert _cross(ls, [(4.5, 6.001, 5.5, 6.001)]).particle.size == 0
+    assert ls.lon_e.tolist() == [5.0] and ls.turn_a.tolist() == [0] and ls.turn_e.tolist() == [0]
+    ev = _cross(ls, [(4.5, 6.0, 5.5, 6.0), (4.5, 4.0, 5.5, 4.0), (4.5, 6.001, 5.5, 6.001),
+                     (4.5, 5.5, 5.5, 6.5), (4.5, 6.5, 5.5, 5.5)])
+    assert ev.particle.tolist() == [1, 3]
 
 
 def test_closed_polyline_closing_vertex_once():
     ring = _line("r", [(5.0, 4.0), (6.0, 4.0), (6.0, 5.0), (5.0, 5.0), (5.0, 4.0)])
     ls = _set(ring)
-    assert ls.n_pieces == 4 and not ls.piece_owns_end.any()
+    assert ls.n_pieces == 4 and ls.lon_e.tolist() == [6.0, 6.0, 5.0, 5.0] and not ls.turn_e.any()
     ev = _cross(ls, [(4.5, 3.5, 5.5, 4.5)])         # the diagonal through the closing vertex
-    assert ev.piece.tolist() == [0]                 # the first piece's start owns it
+    assert ev.piece.tolist() == [0]                 # the displaced step meets the first piece
     assert ev.frac.tolist() == [0.5]
+    back = _cross(ls, [(5.5, 4.5, 4.5, 3.5)])
+    assert back.piece.tolist() == [0] and back.step_direction[0] == 1 - ev.step_direction[0]
     # a closing vertex written in another longitude branch closes the ring as well
     ring360 = _line("r", [(5.0, 4.0), (6.0, 4.0), (6.0, 5.0), (5.0, 5.0), (365.0, 4.0)])
-    assert not _set(ring360).piece_owns_end.any()
-
-
-def test_touch_from_minus_and_return_counts_two():
-    ls = _set(_line("m", [(5.0, 6.0), (5.0, 4.0)]))     # southward: west is its - side
-    e1 = _cross(ls, [(4.875, 5.0, 5.0, 5.0)])
-    e2 = _cross(ls, [(5.0, 5.0, 4.875, 5.0)])
-    assert e1.frac.tolist() == [1.0] and e2.frac.tolist() == [0.0]
-    assert np.signbit(e2.frac).tolist() == [False]
-    assert e1.step_direction.tolist() == [0] and e2.step_direction.tolist() == [1]
-
-
-def test_touch_from_plus_counts_none():
-    ls = _set(MERID)                                       # northward: west is its + side
-    assert _cross(ls, [(4.875, 5.0, 5.0, 5.0)]).particle.size == 0
-    assert _cross(ls, [(5.0, 5.0, 4.875, 5.0)]).particle.size == 0
+    ls360 = _set(ring360)
+    assert ls360.lon_e.tolist() == [6.0, 6.0, 5.0, 5.0] and not ls360.turn_e.any()    # the first vertex itself
 
 
 def test_collinear_motion_counts_none():
-    # Both ends have d = 0, the same side under d >= 0 and under d > 0, so the
-    # side mutant M4f leaves this green; it is red under a sign-product rule
-    # (d0 * d1 > 0 -> no crossing, M4k), which counts motion along the line.
+    # Both ends of a step along the line lie on it and take one side from the
+    # shift (east of the line), so motion along the line is no crossing; a step
+    # that then leaves the line to the west crosses it, one to the east does not.
     ls = _set(MERID)
     assert _cross(ls, [(5.0, 4.5, 5.0, 5.5)]).particle.size == 0
     assert _cross(ls, [(5.0, 3.5, 5.0, 6.5)]).particle.size == 0
+    assert _cross(ls, [(5.0, 4.5, 5.0, 5.0), (5.0, 5.0, 4.9, 5.2), (5.0, 5.0, 5.1, 5.2)]).particle.tolist() == [1]
 
 
 def test_two_crossings_in_one_step_ordered():
@@ -218,7 +331,7 @@ def test_densify():
     assert ls.piece_segment.tolist() == [7] * 21 + [3]
     assert ls.n_segments == 10                               # the largest declared id + 1
     assert ls.piece_line.tolist() == [0] * 22
-    assert ls.piece_owns_end.tolist() == [False] * 21 + [True]
+    assert ls.lon_e.tolist() == ls.lon_b.tolist() and not ls.turn_a.any() and not ls.turn_e.any()
     assert ls.lat_a[0] == 4.0 and ls.lat_b[20] == 4.9 and ls.lat_a[21] == 4.9 and ls.lat_b[21] == 4.94
     assert np.array_equal(ls.lat_b[:-1], ls.lat_a[1:]) and np.array_equal(ls.lon_b[:-1], ls.lon_a[1:])
     np.testing.assert_allclose(np.diff(ls.lat_a[:21]), 0.9 / 21, rtol=0, atol=1e-12)
@@ -274,29 +387,25 @@ def test_densify_count_of_a_slanted_edge():
     np.testing.assert_allclose(np.diff(ls.lat_a), 30.0 / n, rtol=0, atol=1e-12)
 
 
-def test_exact_arrival_at_open_end_counts():
-    """A step that ends exactly on the open end vertex is decided with the end
-    point itself (s == 1), not with the point interpolated at frac 1 (which
-    rounds to s = 1 + 2 ulp and dropped the event)."""
+def test_exact_arrival_at_an_open_end():
+    """A step that ends exactly on the open end vertex: the end vertex counts as
+    east of the line, so reached from the west it is a crossing (at ``frac`` 1,
+    with the end point itself), from the east none."""
     ls = _set(_line("e", [(0.0, 0.0), (0.0, 0.01)]))      # west is the + side
-    arrive = _cross(ls, [(0.01, -0.04, 0.0, 0.01)])          # from the - side onto the end
-    assert arrive.piece.tolist() == [0] and arrive.frac.tolist() == [1.0]
-    assert arrive.lon.tolist() == [0.0] and arrive.lat.tolist() == [0.01]
-    assert arrive.step_direction.tolist() == [0]
-    leave = _cross(ls, [(0.0, 0.01, 0.01, -0.04)])           # and back to the - side
-    assert leave.piece.tolist() == [0] and leave.frac.tolist() == [0.0]
-    assert leave.step_direction.tolist() == [1]
+    ev = _cross(ls, [(0.01, -0.04, 0.0, 0.01), (0.0, 0.01, 0.01, -0.04),
+                     (-0.01, -0.04, 0.0, 0.01), (0.0, 0.01, -0.01, -0.04)])
+    assert ev.particle.tolist() == [2, 3] and ev.frac.tolist() == [1.0, 0.0]
+    assert ev.lon.tolist() == [0.0, 0.0] and ev.lat.tolist() == [0.01, 0.01]
+    assert ev.step_direction.tolist() == [1, 0]
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "known weak spot of the fixed rule: an interior shared vertex met at an inexact "
-    "frac (3/11) is decided with the interpolated point in each piece's own chart; "
-    "here s = 1.0 on the first piece (not owned) and s = -5.6e-17 on the second, so "
-    "no piece owns the hit (0 events instead of 1)"))
-def test_shared_vertex_at_an_inexact_frac_known_tie():
+def test_shared_vertex_at_an_inexact_frac_counts_once():
+    """An interior shared vertex met at an inexact ``frac`` (3/11): one event, on
+    the piece the displaced step meets."""
     ls = _set(_line("v", [(0.0, 0.0), (0.0, 1.0 / 32), (0.0, 1.0 / 16)]))
     ev = _cross(ls, [(3.0 / 1024, 17.0 / 1024, -8.0 / 1024, 72.0 / 1024)])   # meets (0, 1/32) at 3/11
-    assert ev.piece.tolist() == [1]
+    assert ev.piece.tolist() == [1] and ev.step_direction.tolist() == [0]
+    assert ev.frac.tolist() == [3.0 / 11.0]
 
 
 def test_polar_step_just_short_of_a_half_turn():
@@ -315,15 +424,16 @@ def test_polar_step_just_short_of_a_half_turn():
 def test_repeated_terminal_vertex_keeps_the_open_end():
     plain = _set(_line("t", [(0.0, 0.0), (0.0, 0.03125)]))
     repeated = _set(_line("t", [(0.0, 0.0), (0.0, 0.03125), (0.0, 0.03125)]))
-    assert repeated.n_pieces == 1 and repeated.piece_owns_end.tolist() == [True]
-    step = [(-0.0078125, 0.03125, 0.0078125, 0.03125)]      # through the end vertex
+    assert repeated.n_pieces == 1 and repeated.lon_e.tolist() == [0.0]
+    # through the end vertex: due east (misses the line), and rising (meets it)
+    steps = [(-0.0078125, 0.03125, 0.0078125, 0.03125), (-0.0078125, 0.0234375, 0.0078125, 0.0390625)]
     for ls in (plain, repeated):
-        ev = _cross(ls, step)
-        assert ev.piece.tolist() == [0] and ev.frac.tolist() == [0.5]
+        ev = _cross(ls, steps)
+        assert ev.particle.tolist() == [1] and ev.piece.tolist() == [0] and ev.frac.tolist() == [0.5]
     # a repeated interior vertex: no piece, the other edges keep their indices
     inner = _set(_line("i", [(0.0, 0.0), (0.0, 0.5), (0.0, 0.5), (0.0, 1.0)]))
     assert inner.n_pieces == 2 and inner.piece_segment.tolist() == [0, 2]
-    assert inner.piece_owns_end.tolist() == [False, True] and inner.n_segments == 3
+    assert inner.lon_e.tolist() == [0.0, 0.0] and inner.n_segments == 3
     with pytest.raises(ValueError, match="line 'z' has no edge of nonzero length"):
         _set(_line("z", [(1.0, 1.0), (1.0, 1.0)]))
 
@@ -346,8 +456,11 @@ def test_event_at_an_endpoint_is_the_endpoint():
     ev = _cross(ls, [(0.01, 0.0, -0.02, 0.0)], z0=[0.7], z1=[0.1])
     assert ev.frac.tolist() == [0.0] and ev.lon.tolist() == [0.01] and ev.z.tolist() == [0.7]
     # the end in another longitude branch is normalised after the copy
-    ev = _cross(ls, [(359.98, 0.0, 360.01, 0.0)])
-    assert ev.frac.tolist() == [1.0] and ev.lon[0] == L._norm_lon(360.01)
+    # (360.25 is 0.25 + 360 exactly; float(360.01) is not float(0.01) + 360 and ends short of the line)
+    quarter = _set(_line("q", [(0.25, 1.0), (0.25, -1.0)]))
+    ev = _cross(quarter, [(359.5, 0.0, 360.25, 0.0), (359.98, 0.0, 360.01, 0.0)])
+    assert ev.particle.tolist() == [0] and ev.frac.tolist() == [1.0] and ev.lon.tolist() == [0.25]
+    assert _cross(ls, [(359.98, 0.0, 360.01, 0.0)]).particle.size == 0
 
 
 def test_segment_axis_covers_declared_ids():
@@ -580,3 +693,353 @@ def test_geojson_equals_inline(tmp_path):
             {"type": "Feature", "properties": {"name": "x"},
              "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}}]}))
         L.load_lines({"file": bad})
+
+
+@pytest.mark.parametrize("name", list(RINGS) + list(OPEN))
+def test_exact_hits_equal_the_shifted_geometry(name):
+    coords = {**RINGS, **OPEN}[name]
+    got = _per_step(_cross(_set(_line("r", coords)), PAIRS), len(PAIRS))
+    bad = [(s, g) for s, g in zip(PAIRS, got) if g != _exact_events(coords, s[:2], s[2:])]
+    assert not bad, (len(bad), bad[:3])
+
+
+@pytest.mark.parametrize("name", list(RINGS))
+def test_ring_net_is_the_inside_difference(name):
+    ring = RINGS[name]
+    net = _net(_cross(_set(_line("r", ring)), PAIRS), len(PAIRS))
+    wn = {p: _exact_winding(ring, p) for p in LATTICE}
+    want = np.array([wn[s[2:]] - wn[s[:2]] for s in PAIRS])
+    assert np.array_equal(net, want), int(np.sum(net != want))
+
+
+def test_paths_along_the_edges_of_a_ring():
+    ls = _set(_line("r", SQUARE))
+    steps = [(-1, 0, 0, 0), (0, 0, -1, 0),         # onto a corner along an edge's line, and back
+             (0, 0, 1, 0), (1, 0, .5, .5),          # along the south edge, then inside
+             (.5, .5, 0, 1), (0, 1, -1, 1)]         # to a corner, then out along an edge's line
+    ev = _cross(ls, steps)
+    assert _net(ev, 6).tolist() == [1, -1, -1, 1, -1, 0]
+    assert _per_step(ev, 6) == [[(3, 0)], [(3, 1)], [(1, 1)], [(1, 0)], [(2, 1)], []]
+
+
+def test_reversed_step_reverses_the_events():
+    for coords in list(RINGS.values()) + list(OPEN.values()):
+        ls = _set(_line("r", coords))
+        fwd = _per_step(_cross(ls, PAIRS), len(PAIRS))
+        back = _per_step(_cross(ls, [(s[2], s[3], s[0], s[1]) for s in PAIRS]), len(PAIRS))
+        assert fwd == [sorted((q, 1 - d) for q, d in e) for e in back]
+    lines, (lon0, lat0, z0, lon1, lat1, z1, ok) = _random_case(1, n_steps=40000)
+    ls = L.build_line_set(lines, max_piece_km=20.0)
+    f = L.find_crossings(ls, lon0, lat0, z0, lon1, lat1, z1, ok)
+    b = L.find_crossings(ls, lon1, lat1, z1, lon0, lat0, z0, ok)
+    key = lambda e, flip: sorted(zip(e.particle.tolist(), e.piece.tolist(),
+                                     (1 - e.step_direction if flip else e.step_direction).tolist()))
+    assert f.particle.size > 2000 and key(f, False) == key(b, True)
+
+
+def test_corner_tip_touch_counts_two_or_none():
+    ev = _cross(_set(_line("r", SQUARE)), [(-.5, .5, .5, -.5), (.5, 1.5, 1.5, .5)])   # through (0,0); (1,1)
+    assert _per_step(ev, 2) == [[(0, 1), (3, 0)], []]
+    assert ev.frac.tolist() == [0.5, 0.5] and ev.piece.tolist() == [0, 3]             # equal frac: by piece
+
+
+def test_point_on_a_line_counts_as_east_of_it():
+    north = _set(MERID)                                       # west is its + side
+    south = _set(_line("m", [(5.0, 6.0), (5.0, 4.0)]))        # west is its - side
+    steps = [(4.875, 5.0, 5.0, 5.0), (5.0, 5.0, 4.875, 5.0),  # from the west onto the line, and back
+             (5.125, 5.0, 5.0, 5.0), (5.0, 5.0, 5.125, 5.0),  # from the east onto the line, and back
+             (5.0, 4.5, 5.0, 5.5)]                            # along the line
+    for ls, d_in in ((north, 1), (south, 0)):
+        ev = _cross(ls, steps)
+        assert ev.particle.tolist() == [0, 1] and ev.frac.tolist() == [1.0, 0.0]
+        assert np.signbit(ev.frac).tolist() == [False, False]
+        assert ev.step_direction.tolist() == [d_in, 1 - d_in]
+    zonal = _set(_line("z", [(4.0, 5.0), (6.0, 5.0)]))        # north is its + side: on the line = north
+    ev = _cross(zonal, [(5.0, 4.875, 5.0, 5.0), (5.0, 5.0, 5.0, 4.875), (5.0, 5.125, 5.0, 5.0),
+                        (5.0, 5.0, 5.0, 5.125), (4.5, 5.0, 5.5, 5.0)])
+    assert ev.particle.tolist() == [0, 1] and ev.step_direction.tolist() == [0, 1]
+    assert ev.frac.tolist() == [1.0, 0.0]
+
+
+def test_step_from_a_corner_vertex():
+    corner = [(0.0, -1.0), (0.0, 0.0), (1.0, 0.0)]     # north to (0, 0), then east: only the south-east
+    ls = _set(_line("c", corner))                       # quadrant is the - side; the vertex counts as north-east
+    steps = [(0, 0, .5, .5), (.5, .5, 0, 0), (0, 0, .5, -.5), (.5, -.5, 0, 0),
+             (0, 0, -.5, -.5), (-.5, -.5, 0, 0), (0, 0, -.5, .5), (-.5, .5, 0, 0)]
+    got = _per_step(_cross(ls, steps), 8)
+    assert got == [_exact_events(corner, s[:2], s[2:]) for s in steps]
+    assert got == [[], [], [(1, 1)], [(1, 0)], [(0, 0), (1, 1)], [(0, 1), (1, 0)], [], []]
+
+
+def _rings_of_random_vertices(seed, n):
+    """``n`` rings of 3 to 8 vertices, every second one near (0, 0) where floats are finest."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(n):
+        k = int(rng.integers(3, 9))
+        far = len(out) % 2 == 0
+        cx, cy = ((rng.uniform(-150, 150), rng.uniform(-60, 60)) if far
+                  else (rng.uniform(-2, 2), rng.uniform(-2, 2)))
+        r = rng.uniform(0.2, 3)
+        ang = np.sort(rng.uniform(0, 2 * np.pi, k))
+        rad = r * rng.uniform(0.4, 1.0, k)
+        v = [(float(cx + rad[i] * np.cos(ang[i])), float(cy + rad[i] * np.sin(ang[i]))) for i in range(k)]
+        out.append(v + [v[0]])
+    return rng, out
+
+
+def _aimed_steps(rng, v, n):
+    """Steps through or within rounding of the vertices of the ring ``v``: straight passes with
+    both ends far away, steps onto and off a vertex, steps along a piece through its end; each
+    also with every coordinate moved by up to two units in the last place."""
+    def nudged(s):
+        return tuple(float(c + rng.integers(-2, 3) * np.spacing(c)) for c in s)
+    steps = []
+    for i in range(len(v) - 1):
+        (vx, vy), (wx, wy) = v[i], v[i + 1]
+        for _ in range(n):
+            th = rng.uniform(0, 2 * np.pi)
+            l0, l1 = rng.uniform(0.3, 2), rng.uniform(0.3, 2)
+            far0 = (vx - l0 * np.cos(th), vy - l0 * np.sin(th))
+            far1 = (vx + l1 * np.cos(th), vy + l1 * np.sin(th))
+            t0, t1 = rng.uniform(-0.6, 0.6), rng.uniform(0.4, 1.6)
+            along0 = (vx + t0 * (wx - vx), vy + t0 * (wy - vy))
+            along1 = (vx + t1 * (wx - vx), vy + t1 * (wy - vy))
+            for s in ((*far0, *far1),                     # through the vertex
+                      (*far0, vx, vy), (vx, vy, *far1),   # onto it, off it
+                      (*along0, *along1),                 # along the piece that starts there
+                      (*along0, wx, wy), (vx, vy, *along1)):
+                steps += [tuple(float(c) for c in s), nudged(s), nudged(s)]
+    return steps
+
+
+@pytest.mark.parametrize("other_branch", [False, True])
+def test_steps_at_vertices_and_along_pieces_within_rounding(other_branch):
+    rng, rings = _rings_of_random_vertices(7, 24)
+    total = events = 0
+    for v in rings:
+        steps = _aimed_steps(rng, v, 4)
+        coords = v[:-1] + [(v[0][0] + 360.0, v[0][1])] if other_branch else v   # the closing vertex + 360
+        ev = _cross(_set(_line("r", coords)), steps)
+        got = _per_step(ev, len(steps))
+        bad = [(s, g) for s, g in zip(steps, got) if g != _exact_events(v, s[:2], s[2:])]
+        assert not bad, (len(bad), bad[:2])
+        wn = [_exact_winding(v, s[2:]) - _exact_winding(v, s[:2]) for s in steps]
+        assert _net(ev, len(steps)).tolist() == wn
+        total += len(steps)
+        events += ev.particle.size
+    assert total > 8000 and events > 4000, (total, events)
+
+
+def test_steps_aimed_at_the_vertices_of_a_densified_line():
+    ls = _set(_line("d", [(10.0, 50.0), (10.7, 50.9), (11.9, 51.0)]), max_piece_km=5.0)
+    assert ls.n_pieces == 40
+    verts = list(zip(ls.lon_a.tolist(), ls.lat_a.tolist())) + [(float(ls.lon_b[-1]), float(ls.lat_b[-1]))]
+    rng = np.random.default_rng(5)
+    steps = []
+    for q in range(1, ls.n_pieces):
+        vx, vy = verts[q]
+        for _ in range(20):
+            th = rng.uniform(0, 2 * np.pi)
+            s = (vx - 0.01 * np.cos(th), vy - 0.01 * np.sin(th), vx + 0.01 * np.cos(th), vy + 0.01 * np.sin(th))
+            steps.append(tuple(float(c + rng.integers(-1, 2) * np.spacing(c)) for c in s))
+    got = _per_step(_cross(ls, steps), len(steps))
+    assert got == [_exact_events(verts, s[:2], s[2:]) for s in steps]
+    assert sum(len(g) == 1 for g in got) > 0.8 * len(steps)
+
+
+def test_antimeridian_ring_exact_hits():
+    ring = [(179.0, 0.0), (-179.0, 0.0), (-179.0, 2.0), (179.0, 2.0), (179.0, 0.0)]
+    pts = [(x - 360.0 if x >= 180.0 else x, -1.0 + 0.5 * j)
+           for x in [178.0 + 0.5 * i for i in range(9)] for j in range(9)]
+    steps = [(a[0], a[1], b[0], b[1]) for a in pts for b in pts if a != b]
+    want = [_exact_events(ring, s[:2], s[2:]) for s in steps]
+    wn = {p: _exact_winding(ring, p) for p in pts}
+    rng = np.random.default_rng(3)
+    moved = [(s[0] + 360.0 * rng.integers(-1, 2), s[1], s[2] + 360.0 * rng.integers(-1, 2), s[3])
+             for s in steps]                                           # the ends in other longitude branches
+    for coords in (ring, ring[:-1] + [(-181.0, 0.0)]):                 # the closing vertex in another branch
+        ls = _set(_line("r", coords))
+        assert ls.lon_e.tolist() == [-179.0, -179.0, 179.0, 179.0] and ls.turn_a.tolist() == [0, 1, 1, 0]
+        assert ls.turn_e.tolist() == [1, 1, 0, 0]
+        ev = _cross(ls, steps)
+        assert _per_step(ev, len(steps)) == want
+        assert _net(ev, len(steps)).tolist() == [wn[s[2:]] - wn[s[:2]] for s in steps]
+        assert _per_step(_cross(ls, moved), len(steps)) == want
+
+
+def test_python_fallback_agrees_on_exact_hits(monkeypatch):
+    ls = _set(_line("r", RINGS["notch"]))
+    steps = PAIRS[::7]
+    ev = _cross(ls, steps)
+    with monkeypatch.context() as m:
+        for name in L._KERNELS:
+            m.setattr(L, name, getattr(getattr(L, name), "py_func", getattr(L, name)))
+        m.setattr(L, "wrap180", getattr(L.wrap180, "py_func", L.wrap180))
+        ev_py = _cross(ls, steps)
+    assert ev.particle.size > 100
+    _assert_events_equal(ev, ev_py)
+
+
+def _closure_steps(lon0):
+    """Steps at the longitude ``lon0`` of a ring along 80 N and within rounding of it; the
+    first nine cross the ring once."""
+    west, east = float(np.nextafter(lon0, -400.0)), float(np.nextafter(lon0, 400.0))
+    return [(lon0, 79.5, lon0, 80.5), (lon0, 80.5, lon0, 79.5), (east, 79.5, east, 80.5),
+            (west, 79.5, west, 80.5), (lon0 - 0.5, 79.5, lon0 + 0.5, 80.5), (lon0 + 0.5, 79.5, lon0 - 0.5, 80.5),
+            (lon0 + 360.0, 79.5, lon0 + 360.0, 80.5), (lon0 - 1e-14, 79.5, lon0 + 1e-14, 80.5),
+            (lon0 + 1e-14, 79.5, lon0 - 1e-14, 80.5), (lon0, 80.0, lon0 + 1.0, 79.0), (lon0 - 1.0, 81.0, lon0, 80.0)]
+
+
+@pytest.mark.parametrize("lon0, sense", [(17.3, 1), (12.7, 1), (152.2, 1), (152.3, 1), (179.3, 1), (200.3, 1),
+                                         (-179.8, -1)])
+@pytest.mark.parametrize("typed", ["first", "other_branch"])
+def test_circumpolar_ring_closes_exactly(lon0, sense, typed):
+    """A ring around the pole (eastward for ``sense`` +1, westward for -1), crossed at its
+    closure longitude and within rounding of it: once.  ``float(lon0 + 360)`` is not
+    ``lon0 + 360`` (1.07e-14 above for 17.3, as much below for 12.7, 5.7e-14 off beyond 152),
+    so the closing vertex is the first vertex plus one turn, never a float sum."""
+    closing = lon0 if typed == "first" else lon0 + sense * 360.0
+    ring = [(lon0 + sense * 90.0 * k, 80.0) for k in range(4)] + [(closing, 80.0)]
+    ls = _set(_line("c", ring), max_piece_km=1e5)
+    assert ls.n_pieces == 4 and ls.turn_a.tolist() == [0, 0, 0, 0]
+    assert ls.lon_e.tolist() == [lon0 + sense * 90.0, lon0 + sense * 180.0, lon0 + sense * 270.0, lon0]
+    assert ls.turn_e.tolist() == [0, 0, 0, sense]
+    steps = _closure_steps(lon0)
+    ev = _cross(ls, steps)
+    got = _per_step(ev, len(steps))
+    assert got == [_exact_events(ring, s[:2], s[2:]) for s in steps]
+    assert [len(g) for g in got[:9]] == [1] * 9
+    assert _net(ev, len(steps)).tolist()[:9] == [sense * v for v in (1, -1, 1, 1, 1, 1, 1, 1, 1)]
+
+
+@pytest.mark.parametrize("sense", [1, -1])
+@pytest.mark.parametrize("max_piece_km", [1e5, 50.0])
+def test_circumpolar_ring_written_in_one_branch(sense, max_piece_km):
+    """A ring around the pole with every longitude in [-180, 180): the turn changes inside the
+    ring, where it passes the antimeridian; also cut into pieces of 50 km."""
+    lons = [100.3, -169.7, -79.7, 10.3] if sense > 0 else [-79.7, -169.7, 100.3, 10.3]
+    ring = [(x, 80.0) for x in lons] + [(lons[0], 80.0)]
+    ls = _set(_line("c", ring), max_piece_km=max_piece_km)
+    if max_piece_km == 1e5:
+        assert ls.turn_a.tolist() == ([0, 1, 1, 1] if sense > 0 else [0, 0, -1, -1])
+        assert ls.turn_e.tolist() == ([1, 1, 1, 1] if sense > 0 else [0, -1, -1, -1])
+        assert ls.lon_e.tolist() == lons[1:] + lons[:1]
+    else:
+        assert ls.n_pieces > 100 and ls.lon_e[-1] == lons[0]
+        assert ls.turn_e[-1] - ls.turn_a[0] == sense
+    verts = list(zip(ls.lon_a.tolist(), ls.lat_a.tolist())) + [(float(ls.lon_b[-1]), float(ls.lat_b[-1]))]
+    assert len(_exact_pieces(verts)) == ls.n_pieces
+    rng = np.random.default_rng(13)
+    steps = []
+    for x in lons + [float(v) for v in rng.choice(ls.lon_a, 12)]:
+        x = float(wrap180(x))
+        for dx in (0.0, float(np.spacing(x)), -float(np.spacing(x))):
+            steps += [(x + dx, 79.5, x + dx, 80.5), (x + dx, 80.5, x - dx, 79.5)]
+        steps += [(x - 0.3, 79.8, x + 0.4, 80.1), (x, 80.0, x + 0.2, 80.3), (x - 0.2, 79.9, x, 80.0)]
+    ev = _cross(ls, steps)
+    got = _per_step(ev, len(steps))
+    assert got == [_exact_events(verts, s[:2], s[2:]) for s in steps]
+    assert all(len(g) == 1 for g, s in zip(got, steps) if abs(s[3] - s[1]) == 1.0)
+
+
+def test_repeated_vertex_on_another_branch():
+    """A vertex written twice, the second time one turn away: no piece, and the pieces on both
+    sides keep one frame.  Open and closed lines, the repeat inside the line and at its end;
+    360.0 and 361.0 are exact copies, ``float(377.3)`` is 1.07e-14 off ``17.3 + 360``."""
+    cases = {
+        "open_end": ([(0.0, 0.0), (1.0, 0.0), (361.0, 0.0)], [0], [1.0], [0]),
+        "open_inside": ([(0.0, 0.0), (1.0, 0.0), (361.0, 0.0), (362.0, 0.0)], [0, -1], [361.0, 362.0], [-1, -1]),
+        "open_inside_decimal": ([(16.3, 0.0), (17.3, 0.0), (377.3, 0.0), (378.3, 0.0)], [0, -1],
+                                [377.3, 378.3], [-1, -1]),
+        "closed_end": ([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0), (360.0, 0.0)],
+                       [0, 0, 0, 0], [1.0, 1.0, 0.0, 0.0], [0, 0, 0, 0]),
+        "closed_inside": ([(0.0, 0.0), (1.0, 0.0), (361.0, 0.0), (361.0, 1.0), (360.0, 1.0), (360.0, 0.0)],
+                          [0, -1, -1, -1], [361.0, 361.0, 360.0, 0.0], [-1, -1, -1, 0]),
+    }
+    for name, (coords, turn_a, lon_e, turn_e) in cases.items():
+        ls = _set(_line("r", coords), max_piece_km=1e5)
+        assert ls.turn_a.tolist() == turn_a and ls.lon_e.tolist() == lon_e and ls.turn_e.tolist() == turn_e, name
+        x = coords[1][0]                                  # the longitude of the repeated vertex
+        xs = [x - 0.5, x, float(np.nextafter(x, 400.0)), float(np.nextafter(x, -400.0)), x + 0.5,
+              float(coords[2][0]) - 360.0]
+        steps = [(v, -0.5, v, 0.5) for v in xs] + [(v, 0.5, v, -0.5) for v in xs]
+        steps += [(x - 0.5, 0.0, x + 0.5, 0.0), (x + 0.5, 0.25, x - 0.5, -0.25), (x - 0.25, -0.5, x + 0.25, 1.5)]
+        ev = _cross(ls, steps)
+        got = _per_step(ev, len(steps))
+        assert got == [_exact_events(coords, s[:2], s[2:]) for s in steps], name
+        assert len(got[0]) == 1, name
+        if name.startswith("closed"):
+            assert _net(ev, len(steps)).tolist() == [_exact_winding(coords, s[2:]) - _exact_winding(coords, s[:2])
+                                                     for s in steps], name
+
+
+def test_longitude_pairs_are_compared_exactly():
+    """``lon + 360 * turn`` is never rounded: 0.01 + 360 is 9.1e-15 above ``float(360.01)``,
+    17.3 + 360 is 1.07e-14 below ``float(377.3)``, 12.7 + 360 as much above ``float(372.7)``."""
+    assert L._xsign(0.01, 1, 360.01, 0) == 1 and L._xsign(360.01, 0, 0.01, 1) == -1
+    assert L._xsign(17.3, 1, 377.3, 0) == -1 and L._xsign(12.7, 1, 372.7, 0) == 1
+    assert L._xsign(5.0, 1, 365.0, 0) == 0 and L._xsign(5.0, 0, 5.0, 0) == 0 and L._xsign(5.5, 0, 5.0, 0) == 1
+    # a step of 9.1e-15 degrees due west off a vertex, written across two branches: the line turns
+    # by one at 0.01, the step starts on that vertex and ends at float(360.01), just west of it
+    coords = [(359.0, -1.0), (0.01, 0.0), (0.01, 1.0)]
+    ls = _set(_line("t", coords), max_piece_km=1e5)
+    assert ls.turn_a.tolist() == [0, 1] and ls.turn_e.tolist() == [1, 1]
+    steps = [(0.01, 0.0, 360.01, 0.0), (360.01, 0.0, 0.01, 0.0)]
+    got = _per_step(_cross(ls, steps), 2)
+    assert got == [_exact_events(coords, s[:2], s[2:]) for s in steps]
+    assert got == [[(1, 0)], [(1, 1)]]
+
+
+def test_antimeridian_ring_with_decimal_vertices_closes_exactly():
+    ring = [(179.3, 0.1), (-179.1, 0.2), (-178.7, 2.3), (179.6, 2.1), (179.3, 0.1)]
+    ls = _set(_line("a", ring), max_piece_km=1e5)
+    assert ls.turn_a.tolist() == [0, 1, 1, 0] and ls.turn_e.tolist() == [1, 1, 0, 0]
+    assert ls.lon_e.tolist() == [-179.1, -178.7, 179.6, 179.3]
+    rng = np.random.default_rng(9)
+    steps = _aimed_steps(rng, ring, 40)
+    steps += [(float(rng.uniform(178, 182)), float(rng.uniform(-1, 3)), float(rng.uniform(178, 182)),
+               float(rng.uniform(-1, 3))) for _ in range(2000)]
+    steps = [(s[0] - 360.0 if s[0] >= 180.0 else s[0], s[1], s[2] - 360.0 if s[2] >= 180.0 else s[2], s[3])
+             for s in steps]
+    ev = _cross(ls, steps)
+    assert _per_step(ev, len(steps)) == [_exact_events(ring, s[:2], s[2:]) for s in steps]
+    assert _net(ev, len(steps)).tolist() == [_exact_winding(ring, s[2:]) - _exact_winding(ring, s[:2])
+                                             for s in steps]
+    assert ev.particle.size > 1000
+
+
+def test_orient_sign_is_exact():
+    """Near-collinear triples (the third point computed on the line through the first two and
+    moved by a few units in the last place), with whole turns on every longitude."""
+    rng = np.random.default_rng(21)
+    n = zero = 0
+    for _ in range(4000):
+        xa, ya, xb, yb = (float(v) for v in rng.uniform(-170, 170, 4))
+        ta, tb, tp = (int(v) for v in rng.integers(-1, 2, 3))
+        kind = rng.integers(0, 3)
+        if kind == 0:                                   # round numbers: many exact zeros
+            xa, ya, xb, yb = (float(round(v * 4) / 4) for v in (xa, ya, xb, yb))
+        t = float(rng.integers(-8, 9)) / 4 if kind == 0 else rng.uniform(-2, 2)
+        big_a, big_b = xa + 360.0 * ta, xb + 360.0 * tb
+        xp = big_a + t * (big_b - big_a) - 360.0 * tp
+        yp = ya + t * (yb - ya)
+        if kind != 0:
+            xp = float(xp + rng.integers(-3, 4) * np.spacing(xp))
+            yp = float(yp + rng.integers(-3, 4) * np.spacing(yp))
+        exact = _orient((Fraction(xa) + 360 * ta, Fraction(ya)), (Fraction(xb) + 360 * tb, Fraction(yb)),
+                        (Fraction(xp) + 360 * tp, Fraction(yp)))
+        want = (exact > 0) - (exact < 0)
+        assert L._orient_sign(xa, ta, ya, xb, tb, yb, float(xp), tp, float(yp)) == want
+        n += 1
+        zero += want == 0
+    assert n == 4000 and zero > 300
+
+
+def test_frac_stays_in_the_step():
+    assert L._frac(1.0, -3.0) == 0.25
+    assert L._frac(0.0, 0.0) == 0.0                     # not finite
+    assert L._frac(1.0, 2.0) == 0.0                     # below the step
+    assert L._frac(-1.0, -0.5) == 1.0                   # beyond it
+    f = L._frac(-0.0, 1.0)
+    assert f == 0.0 and not np.signbit(f)

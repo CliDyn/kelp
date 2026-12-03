@@ -10,39 +10,71 @@ edge is cut into ``n = ceil(length_km / max_piece_km)`` equal pieces, linear in
 dlat**2)`` and ``c`` the largest cosine of the latitude along the edge (1 when
 the edge meets the equator, else the cosine of its end nearer the equator), so
 no piece is longer than ``max_piece_km`` by that formula at its own latitude,
-and a zero-length edge (a repeated vertex) gives no piece.  A polyline whose first and last vertices are equal is closed; the last
-piece of an open polyline owns its end vertex.
+and a zero-length edge (a repeated vertex) gives no piece.  A polyline whose
+last vertex is its first -- in any longitude branch, within two units in the
+last place of the larger longitude, so ``152.3 ... 512.3`` closes as ``152.3
+... 152.3`` does -- is closed, and it closes exactly on its first vertex.
 
-**The crossing rule.**  For a piece from A to B and a step from P0 to P1, in
-degrees, in the chart of the step lifted continuously from its start::
+**Coordinates.**  A longitude in the frame of a line is an exact pair ``(lon,
+turn)``, the stored float64 and an integer, standing for the number ``X = lon
++ 360 * turn``; no float sum of the two decides anything.  The turns start at
+0 on the first vertex of a line and are carried along it (an edge adds the
+whole turns of ``wrap180(dlon) - dlon``); the end of a piece is the start pair
+of the piece that follows, and a closed line ends on its first vertex plus the
+ring's whole turns (0 for an ordinary ring, +-1 for a ring around a pole).  A
+step is ``(lon0, K) -> (lon1, K + n)`` with ``n`` the whole turns of
+``wrap180(lon1 - lon0) - (lon1 - lon0)``, for every image ``K`` of the step
+that can meet the piece.
+
+**The crossing rule.**  For a piece from A to B and a step from P0 to P1::
+
+    D(P) = (X_B - X_A) (lat_P - lat_A) - (lat_B - lat_A) (X_P - X_A)
+    E(V) = (X_1 - X_0) (lat_V - lat_0) - (lat_1 - lat_0) (X_V - X_0)
+
+``D`` is the side of a step end against the piece's line (``+`` is the left of
+A -> B) and ``E`` the side of a vertex against the step's line.  The step
+crosses the piece when its two ends lie on different sides of the piece's
+line and the piece's two vertices on different sides of the step's line.  Both
+signs are exact for the stored coordinates: a floating-point filter decides
+the clear cases and exact floating-point expansions (Dekker's split,
+Shewchuk's expansions) the rest.  An exact zero is decided as if both ends of
+every step stood an infinitesimal distance to the east and, where that decides
+nothing, to the north (the ends moved by ``(eps, eps**2)``; symbolic
+perturbation, as in Simulation of Simplicity)::
+
+    plus(P) = D > 0, or D == 0 and (lat_B < lat_A, or lat_B == lat_A and X_B > X_A)
+    left(V) = E > 0, or E == 0 and (lat_1 > lat_0, or lat_1 == lat_0 and X_0 > X_1)
+    crossed = plus(P0) != plus(P1) and left(A) != left(B)
+
+East and north are geographic: positions reach the rule in geographic degrees,
+also on a rotated mesh, and the shift is the same for both ends of every step.
+What follows from the one rule: a position exactly on a line counts as east of
+it (north of it where the line runs exactly east-west); motion along a line is
+no crossing; a step through a vertex shared by two pieces is counted once, on
+the piece the displaced step meets; a step through the tip of a corner that
+does not change sides counts two crossings in opposite directions or none; a
+step through the end vertex of an open line counts when the displaced step
+meets the line; on a closed line the net count of every step is the change of
+inside/outside between its two ends; a reversed step gives the same crossings
+with the directions exchanged.  The rule reads the two positions of a step and
+nothing else.
+
+**frac** is the floating-point arithmetic of the chart of the piece's start,
+for the chart image ``k`` of the step's image::
 
     dlon = wrap180(lon1 - lon0)
     u0 = wrap180(lon0 - lon_A)          v0 = lat0 - lat_A
-    ud = wrap180(lon1 - lon_A)
+    ud = wrap180(lon1 - lon_A)          v1 = lat1 - lat_A
     m  = round((u0 + dlon - ud) / 360)
-    u1 = ud + 360 * m                   v1 = lat1 - lat_A
     ub = wrap180(lon_B - lon_A)         vb = lat_B - lat_A
-    d(u, v) = ub * v - vb * u           side = +1 if d >= 0 else -1
+    a0 = u0 - 360 * k                   a1 = ud + 360 * (m - k)
+    frac = d0 / (d0 - d1),  d0 = ub * v0 - vb * a0,  d1 = ub * v1 - vb * a1
 
-``+`` is the left of A -> B, and a point on the line is on the ``+`` side.  The
-step crosses the piece when the two sides differ and the meeting point lies on
-the piece::
-
-    frac = d0 / (d0 - d1)
-    uq = u0 + frac * (u1 - u0);  vq = v0 + frac * (v1 - v0)    # (u0, v0) at frac 0,
-    s  = uq / ub if |ub| >= |vb| else vq / vb                 # (u1, v1) at frac 1
-    owned = 0 <= s < 1, or s == 1 on the last piece of an open polyline
-
-``m`` is 0 for every step that does not pass the branch 180 degrees away from
-A, so then ``u1 == ud`` exactly: the end of one step and the start of the next
-have the same side bit for bit.  When the step's u-interval leaves ``(-180,
-180]``, the images of the piece shifted by ``360 * k`` (``k = -1, +1``) are
-tested as well, each only when its u-interval overlaps the step's, with ``u0 -
-360 k`` and ``ud + 360 (m - k)`` in place of ``u0`` and ``u1``; every image
-with an owned crossing gives one event.  The sign of ``d``, ``frac`` and ``s``
-do not change under a positive scaling of the longitude axis, so the rule is
-the one of a local tangent plane.  Within about 1 degree of a pole the degree
-chart distorts distances along a line while the sides stay consistent.
+clipped to ``[0, 1]``, and 0 where ``d0 == d1`` (the exact sides can differ
+where the two floats are equal).  The signs, ``frac`` and the crossings do not
+change under a positive scaling of the longitude axis, so the rule is the one
+of a local tangent plane.  Within about 1 degree of a pole the degree chart
+distorts distances along a line while the sides stay consistent.
 
 **Event values** come from the same lifted chart: ``lon = lon0 + frac * dlon``
 normalised to ``[-180, 180)``, ``lat = lat0 + frac * (lat1 - lat0)``, ``z = z0
@@ -97,10 +129,16 @@ KM_PER_DEG = 111.12
 _HASH_PAD = 1e-9
 #: Largest hash cell (degrees): a step's cells then never wrap onto themselves.
 _MAX_CELL = 90.0
+#: Relative error bound of the floating-point filter of ``_orient_sign`` and
+#: its absolute floor (keeps products near the underflow range out of the filter).
+_FILTER = 8.0 * 2.0 ** -53
+_FLOOR = 1e-290
 #: Names of the compiled kernels (the Python fallback swaps each for its
 #: ``py_func``).
-_KERNELS = ("_lower_bound", "_row", "_norm_lon", "_image_crossing", "_scan", "_less",
-            "_sort_slice", "_count_pass", "_fill_pass", "_horizon_hits", "_horizon_fill")
+_KERNELS = ("_lower_bound", "_row", "_norm_lon", "_two_sum", "_two_prod", "_grow", "_add_prod",
+            "_xsign", "_orient_exact", "_orient_sign", "_side_plus", "_vertex_left", "_frac",
+            "_scan", "_less", "_sort_slice", "_count_pass", "_fill_pass", "_horizon_hits",
+            "_horizon_fill")
 
 _GEOJSON_VALID = ("a GeoJSON FeatureCollection of LineString features, each with "
                   "properties.name and optionally properties.depth_range [lo, hi] and "
@@ -242,10 +280,18 @@ class LineSet:
         takes the id of the vertex that starts its edge.
     lon_a, lat_a, lon_b, lat_b : ndarray of float64, shape (n_pieces,)
         Piece start A and end B; consecutive pieces of a line share the vertex
-        bit for bit.
+        bit for bit.  The hash and the chart arithmetic of ``frac`` read them.
     piece_line, piece_segment : ndarray of int32, shape (n_pieces,)
-    piece_owns_end : ndarray of bool, shape (n_pieces,)
-        True on the last piece of an open polyline.
+    turn_a : ndarray of int32, shape (n_pieces,)
+        Whole turns of the piece's start: ``X_A = lon_a + 360 * turn_a``
+        exactly, carried along the line from 0 on its first vertex.
+    lon_e : ndarray of float64, shape (n_pieces,)
+    turn_e : ndarray of int32, shape (n_pieces,)
+        The piece's end vertex as the exact pair the crossing rule reads: the
+        start pair ``(lon_a, turn_a)`` of the piece that follows on the line;
+        on the last piece of a closed line the first vertex of the line plus
+        the ring's whole turns (0 for an ordinary ring, +-1 for a ring around
+        a pole); at the end of an open line ``lon_b`` with its turns.
     depth_lo, depth_hi : ndarray of float64, shape (n_lines,)
         The line's depth range, ``-inf`` / ``+inf`` without one.
     max_piece_km, hash_cell_deg : float
@@ -261,7 +307,9 @@ class LineSet:
     lat_b: np.ndarray
     piece_line: np.ndarray
     piece_segment: np.ndarray
-    piece_owns_end: np.ndarray
+    turn_a: np.ndarray
+    lon_e: np.ndarray
+    turn_e: np.ndarray
     depth_lo: np.ndarray
     depth_hi: np.ndarray
     max_piece_km: float
@@ -350,8 +398,12 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
         Longest piece; every original edge is cut into ``ceil(length_km /
         max_piece_km)`` equal pieces (:func:`edge_piece_count`: the length
         with the largest cosine of the latitude along the edge), so a
-        zero-length edge (a repeated vertex) gives none, and the open end of
-        a line belongs to its last emitted piece.
+        zero-length edge (a repeated vertex) gives none.  A line is closed
+        when its last vertex is its first, in any longitude branch, within
+        two units in the last place of the larger longitude (a longitude
+        typed as ``lon + 360`` is a rounded float); its closing vertex is
+        then the first vertex plus the ring's whole turns, never the typed
+        float.
     hash_cell_deg : float, optional
         Hash cell size in degrees, in ``(0, 90]``; default ``max(0.05, 2 *
         max_piece_km / 111.12)``, capped at 90 degrees (the cap changes the
@@ -394,7 +446,9 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
     lat_b: List[float] = []
     p_line: List[int] = []
     p_seg: List[int] = []
-    p_owns: List[bool] = []
+    t_a: List[int] = []
+    x_e: List[float] = []
+    t_e: List[int] = []
     n_segments = 0
     for li, line in enumerate(polylines):
         name = line.get("name")
@@ -434,12 +488,19 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
         # the segment axis covers every declared id (every original edge without ids)
         n_segments = max(n_segments, (int(ids.max()) if ids is not None else nv - 2) + 1)
         lon, lat = coords[:, 0], coords[:, 1]
-        closed = bool(wrap180(lon[-1] - lon[0]) == 0.0 and lat[-1] == lat[0])
+        # closed: the last vertex is the first, in any longitude branch (a longitude typed as
+        # lon + 360 is a rounded float, so the difference is compared within two units in the
+        # last place of the larger number)
+        closed = bool(lat[-1] == lat[0] and abs(float(wrap180(lon[-1] - lon[0])))
+                      <= 2.0 * math.ulp(max(abs(float(lon[0])), abs(float(lon[-1])), 360.0)))
         first_piece = len(lon_a)
+        turn = 0                                   # turns of the current vertex along the line
+        end_turn = 0                               # turns of the end of the last emitted piece
         for e in range(nv - 1):
             xa, ya, xb, yb = float(lon[e]), float(lat[e]), float(lon[e + 1]), float(lat[e + 1])
             dl = float(wrap180(xb - xa))
             dy = yb - ya
+            turn_b = turn + int(round((dl - (xb - xa)) / 360.0))
             n = edge_piece_count(dl, ya, yb, mpk)   # 0 for a zero-length edge: no piece
             vx = [xa] + [xa + dl * (k / n) for k in range(1, n)] + [xb]
             vy = [ya] + [ya + dy * (k / n) for k in range(1, n)] + [yb]
@@ -449,14 +510,27 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
                 lat_a.append(vy[k])
                 lon_b.append(vx[k + 1])
                 lat_b.append(vy[k + 1])
+                t_a.append(turn)
                 p_line.append(li)
                 p_seg.append(seg)
-                p_owns.append(False)
+            if n:
+                end_turn = turn_b
+            turn = turn_b
         if len(lon_a) == first_piece:
             raise ValueError(f"{where} has no edge of nonzero length; valid: at least two "
                              f"distinct vertices")
-        if not closed:
-            p_owns[-1] = True                      # the last emitted piece owns the open end
+        # the end vertex of a piece is the start pair of the piece that follows
+        x_e.extend(lon_a[first_piece + 1:])
+        t_e.extend(t_a[first_piece + 1:])
+        if closed:
+            wind = int(round(((lon_b[-1] + 360.0 * end_turn)
+                              - (lon_a[first_piece] + 360.0 * t_a[first_piece]))
+                             / 360.0))
+            x_e.append(lon_a[first_piece])
+            t_e.append(t_a[first_piece] + wind)
+        else:
+            x_e.append(lon_b[-1])
+            t_e.append(end_turn)
     la = np.asarray(lon_a, dtype=np.float64)
     pa = np.asarray(lat_a, dtype=np.float64)
     lb = np.asarray(lon_b, dtype=np.float64)
@@ -468,7 +542,9 @@ def build_line_set(polylines: List[Dict[str, Any]], max_piece_km: float = 5.0,
         lon_a=_readonly(la), lat_a=_readonly(pa), lon_b=_readonly(lb), lat_b=_readonly(pb),
         piece_line=_readonly(np.asarray(p_line, dtype=np.int32)),
         piece_segment=_readonly(seg_arr),
-        piece_owns_end=_readonly(np.asarray(p_owns, dtype=bool)),
+        turn_a=_readonly(np.asarray(t_a, dtype=np.int32)),
+        lon_e=_readonly(np.asarray(x_e, dtype=np.float64)),
+        turn_e=_readonly(np.asarray(t_e, dtype=np.int32)),
         depth_lo=_readonly(np.asarray(depth_lo, dtype=np.float64)),
         depth_hi=_readonly(np.asarray(depth_hi, dtype=np.float64)),
         max_piece_km=mpk, hash_cell_deg=cell,
@@ -549,39 +625,155 @@ def _norm_lon(x):
 
 
 @njit(cache=True)
-def _image_crossing(u0, v0, u1, v1, ub, vb, owns_end):
-    """(hit, frac, step_direction) of the chart step (u0, v0) -> (u1, v1)
-    against the piece (0, 0) -> (ub, vb)."""
-    d0 = ub * v0 - vb * u0
-    d1 = ub * v1 - vb * u1
-    plus0 = d0 >= 0.0
-    plus1 = d1 >= 0.0
-    if plus0 == plus1:
-        return False, 0.0, 0
-    frac = d0 / (d0 - d1)
-    if frac == 0.0:                                  # the step's start itself
-        frac = 0.0                                   # (no negative zero)
-        uq = u0
-        vq = v0
-    elif frac == 1.0:                                # the step's end itself
-        uq = u1
-        vq = v1
-    else:
-        uq = u0 + frac * (u1 - u0)
-        vq = v0 + frac * (v1 - v0)
-    if abs(ub) >= abs(vb):
-        s = uq / ub
-    else:
-        s = vq / vb
-    if not ((0.0 <= s and s < 1.0) or (owns_end and s == 1.0)):
-        return False, 0.0, 0
-    if plus1:
-        return True, frac, 0
-    return True, frac, 1
+def _two_sum(a, b):
+    """``a + b`` as a rounded sum and its exact error."""
+    s = a + b
+    t = s - a
+    return s, (a - (s - t)) + (b - t)
 
 
 @njit(cache=True)
-def _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
+def _two_prod(a, b):
+    """``a * b`` as a rounded product and its exact error (Dekker's split)."""
+    p = a * b
+    c = 134217729.0 * a
+    ah = c - (c - a)
+    al = a - ah
+    c = 134217729.0 * b
+    bh = c - (c - b)
+    bl = b - bh
+    return p, ((ah * bh - p) + ah * bl + al * bh) + al * bl
+
+
+@njit(cache=True)
+def _grow(h, n, b):
+    """Add ``b`` to the expansion ``h[:n]`` (exact); the new length."""
+    q = b
+    m = 0
+    for i in range(n):
+        q, e = _two_sum(q, h[i])
+        if e != 0.0:
+            h[m] = e
+            m += 1
+    if q != 0.0:
+        h[m] = q
+        m += 1
+    return m
+
+
+@njit(cache=True)
+def _add_prod(h, n, a, b):
+    """Add the exact product ``a * b`` to the expansion ``h[:n]``; the new length."""
+    if a == 0.0 or b == 0.0:
+        return n
+    p, e = _two_prod(a, b)
+    if e != 0.0:
+        n = _grow(h, n, e)
+    return _grow(h, n, p)
+
+
+@njit(cache=True)
+def _xsign(x1, t1, x2, t2):
+    """Sign of ``(x1 + 360 t1) - (x2 + 360 t2)``, exact."""
+    if t1 == t2:
+        return 1 if x1 > x2 else (-1 if x1 < x2 else 0)
+    h = np.empty(4, dtype=np.float64)
+    n = _grow(h, 0, x1)
+    n = _grow(h, n, -x2)
+    n = _grow(h, n, 360.0 * (t1 - t2))
+    if n == 0:
+        return 0
+    return 1 if h[n - 1] > 0.0 else -1
+
+
+@njit(cache=True)
+def _orient_exact(xa, ta, ya, xb, tb, yb, xp, tp, yp):
+    """Sign of the determinant of ``_orient_sign`` from its ten products of two
+    floats, summed exactly into an expansion (the sign of its last component)."""
+    cb = 360.0 * (tb - ta)
+    cp = 360.0 * (tp - ta)
+    h = np.empty(24, dtype=np.float64)
+    n = 0
+    n = _add_prod(h, n, xb, yp)
+    n = _add_prod(h, n, -xb, ya)
+    n = _add_prod(h, n, cb, yp)
+    n = _add_prod(h, n, -cb, ya)
+    n = _add_prod(h, n, -xa, yp)
+    n = _add_prod(h, n, -yb, xp)
+    n = _add_prod(h, n, -yb, cp)
+    n = _add_prod(h, n, yb, xa)
+    n = _add_prod(h, n, ya, xp)
+    n = _add_prod(h, n, ya, cp)
+    if n == 0:
+        return 0
+    return 1 if h[n - 1] > 0.0 else -1
+
+
+@njit(cache=True)
+def _orient_sign(xa, ta, ya, xb, tb, yb, xp, tp, yp):
+    """Exact sign of ``(XB - XA)(yp - ya) - (yb - ya)(XP - XA)``, ``X = x + 360 t``.
+
+    The float determinant decides when it lies outside its error bound; the
+    exact expansion of ``_orient_exact`` decides the rest."""
+    lb = xb - xa
+    bx = lb + 360.0 * (tb - ta)
+    by = yb - ya
+    lp = xp - xa
+    px = lp + 360.0 * (tp - ta)
+    py = yp - ya
+    det = bx * py - by * px
+    bound = _FILTER * (abs(py) * (abs(bx) + abs(lb)) + abs(by) * (abs(px) + abs(lp))) + _FLOOR
+    if det > bound:
+        return 1
+    if det < -bound:
+        return -1
+    return _orient_exact(xa, ta, ya, xb, tb, yb, xp, tp, yp)
+
+
+@njit(cache=True)
+def _side_plus(xa, ta, ya, xb, tb, yb, xp, tp, yp):
+    """True when the point P lies on the ``+`` side (the left) of the piece
+    A -> B; a point on the line is taken as moved east, then north: ``+`` when
+    the piece runs southward, or exactly eastward."""
+    s = _orient_sign(xa, ta, ya, xb, tb, yb, xp, tp, yp)
+    if s != 0:
+        return s > 0
+    if yb != ya:
+        return yb < ya
+    return _xsign(xb, tb, xa, ta) > 0
+
+
+@njit(cache=True)
+def _vertex_left(x0, k0, y0, x1, k1, y1, xv, tv, yv):
+    """True when the vertex V lies left of the step P0 -> P1; a vertex on the
+    step's line is decided with both step ends moved east, then north: left
+    when the step runs northward, or exactly westward."""
+    s = _orient_sign(x0, k0, y0, x1, k1, y1, xv, tv, yv)
+    if s != 0:
+        return s > 0
+    if y1 != y0:
+        return y1 > y0
+    return _xsign(x0, k0, x1, k1) > 0
+
+
+@njit(cache=True)
+def _frac(d0, d1):
+    """``d0 / (d0 - d1)`` clipped to ``[0, 1]``: 0 when the two are equal (the
+    exact sides can differ where the floats are equal), when the quotient is
+    not above 0, and 1 above 1."""
+    den = d0 - d1
+    if den == 0.0:
+        return 0.0
+    f = d0 / den
+    if not f > 0.0:
+        return 0.0
+    if f > 1.0:
+        return 1.0
+    return f
+
+
+@njit(cache=True)
+def _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, turn_a, lon_e, turn_e,
           keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
           j_occ_lo, j_occ_hi, write, base, o_piece, o_frac, o_dir, o_img, o_lon, o_lat, o_z):
     """Events of particle ``i``: their number, written from ``base`` on when
@@ -594,9 +786,12 @@ def _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
             and math.isfinite(y1)):
         return 0
     dlon = wrap180(x1 - x0)
+    nstep = int(np.rint((dlon - (x1 - x0)) / 360.0))
     xe = x0 + dlon
-    i_lo = int(math.floor(min(x0, xe) / c_lon))
-    i_hi = int(math.floor(max(x0, xe) / c_lon))
+    slo = min(x0, xe)
+    shi = max(x0, xe)
+    i_lo = int(math.floor(slo / c_lon))
+    i_hi = int(math.floor(shi / c_lon))
     span = i_hi - i_lo
     j_lo = max(_row(min(y0, y1), c_lat, n_lat), j_occ_lo)
     j_hi = min(_row(max(y0, y1), c_lat, n_lat), j_occ_hi)
@@ -635,51 +830,59 @@ def _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
                         continue
                     xa = lon_a[q]
                     ya = lat_a[q]
-                    u0 = wrap180(x0 - xa)
-                    v0 = y0 - ya
-                    ud = wrap180(x1 - xa)
-                    m = math.floor((u0 + dlon - ud) / 360.0 + 0.5)
-                    u1 = ud + 360.0 * m
-                    v1 = y1 - ya
-                    ub = wrap180(lon_b[q] - xa)
-                    vb = lat_b[q] - ya
-                    inside = min(u0, u1) > -180.0 and max(u0, u1) <= 180.0
-                    for kk in range(3):
-                        if kk == 0:
-                            k = 0
-                            a0 = u0
-                            a1 = u1
-                        else:
-                            if inside:
-                                break
-                            k = -1 if kk == 1 else 1
-                            plo = min(0.0, ub) + 360.0 * k
-                            phi = max(0.0, ub) + 360.0 * k
-                            if plo > max(u0, u1) or phi < min(u0, u1):
-                                continue
-                            a0 = u0 - 360.0 * k
-                            a1 = ud + 360.0 * (m - k)
-                        hit, frac, dirn = _image_crossing(a0, v0, a1, v1, ub, vb, owns[q])
-                        if hit:
-                            if write:
-                                pos = base + cnt
-                                o_piece[pos] = q
-                                o_frac[pos] = frac
-                                o_dir[pos] = dirn
-                                o_img[pos] = k
-                                if frac == 0.0:              # the endpoints themselves
-                                    o_lon[pos] = _norm_lon(x0)
-                                    o_lat[pos] = y0
-                                    o_z[pos] = z0[i]
-                                elif frac == 1.0:
-                                    o_lon[pos] = _norm_lon(x1)
-                                    o_lat[pos] = y1
-                                    o_z[pos] = z1[i]
-                                else:
-                                    o_lon[pos] = _norm_lon(x0 + frac * dlon)
-                                    o_lat[pos] = y0 + frac * (y1 - y0)
-                                    o_z[pos] = z0[i] + frac * (z1[i] - z0[i])
-                            cnt += 1
+                    ta = turn_a[q]
+                    xv = lon_e[q]
+                    tv = turn_e[q]
+                    yb = lat_b[q]
+                    # the images of the step that can meet the piece
+                    pa = xa + 360.0 * ta
+                    pb = xv + 360.0 * tv
+                    k_lo = int(math.ceil((min(pa, pb) - _HASH_PAD - shi) / 360.0))
+                    k_hi = int(math.floor((max(pa, pb) + _HASH_PAD - slo) / 360.0))
+                    for kk in range(k_lo, k_hi + 1):
+                        k1 = kk + nstep
+                        plus0 = _side_plus(xa, ta, ya, xv, tv, yb, x0, kk, y0)
+                        if plus0 == _side_plus(xa, ta, ya, xv, tv, yb, x1, k1, y1):
+                            continue
+                        if (_vertex_left(x0, kk, y0, x1, k1, y1, xa, ta, ya)
+                                == _vertex_left(x0, kk, y0, x1, k1, y1, xv, tv, yb)):
+                            continue
+                        if write:
+                            # frac: the chart of the piece's start
+                            lp = x0 - xa
+                            u0 = wrap180(lp)
+                            v0 = y0 - ya
+                            ud = wrap180(x1 - xa)
+                            m = math.floor((u0 + dlon - ud) / 360.0 + 0.5)
+                            v1 = y1 - ya
+                            ub = wrap180(lon_b[q] - xa)
+                            vb = lat_b[q] - ya
+                            k = ta + int(np.rint((u0 - lp) / 360.0)) - kk
+                            if k == 0:
+                                a0 = u0
+                                a1 = ud + 360.0 * m
+                            else:
+                                a0 = u0 - 360.0 * k
+                                a1 = ud + 360.0 * (m - k)
+                            frac = _frac(ub * v0 - vb * a0, ub * v1 - vb * a1)
+                            pos = base + cnt
+                            o_piece[pos] = q
+                            o_frac[pos] = frac
+                            o_dir[pos] = 1 if plus0 else 0
+                            o_img[pos] = k
+                            if frac == 0.0:              # the endpoints themselves
+                                o_lon[pos] = _norm_lon(x0)
+                                o_lat[pos] = y0
+                                o_z[pos] = z0[i]
+                            elif frac == 1.0:
+                                o_lon[pos] = _norm_lon(x1)
+                                o_lat[pos] = y1
+                                o_z[pos] = z1[i]
+                            else:
+                                o_lon[pos] = _norm_lon(x0 + frac * dlon)
+                                o_lat[pos] = y0 + frac * (y1 - y0)
+                                o_z[pos] = z0[i] + frac * (z1[i] - z0[i])
+                        cnt += 1
                 kp += 1
     return cnt
 
@@ -724,8 +927,8 @@ def _sort_slice(base, n, o_piece, o_frac, o_dir, o_img, o_lon, o_lat, o_z):
 
 
 @njit(parallel=True, cache=True)
-def _count_pass(lon0, lat0, z0, lon1, lat1, z1, eligible, lon_a, lat_a, lon_b, lat_b, owns,
-                keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
+def _count_pass(lon0, lat0, z0, lon1, lat1, z1, eligible, lon_a, lat_a, lon_b, lat_b, turn_a,
+                lon_e, turn_e, keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
                 j_occ_lo, j_occ_hi, counts):
     n = lon0.shape[0]
     e_i32 = np.empty(0, dtype=np.int32)
@@ -734,15 +937,15 @@ def _count_pass(lon0, lat0, z0, lon1, lat1, z1, eligible, lon_a, lat_a, lon_b, l
     for i in prange(n):
         if eligible[i]:
             counts[i] = _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b,
-                              owns, keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat,
-                              c_lon, c_lat, j_occ_lo, j_occ_hi, False, 0, e_i32, e_f64, e_i8,
-                              e_i8, e_f64, e_f64, e_f64)
+                              turn_a, lon_e, turn_e, keys, starts, cpieces, pi0, pilen, pj0,
+                              n_lon, n_lat, c_lon, c_lat, j_occ_lo, j_occ_hi, False, 0, e_i32,
+                              e_f64, e_i8, e_i8, e_f64, e_f64, e_f64)
         else:
             counts[i] = 0
 
 
 @njit(parallel=True, cache=True)
-def _fill_pass(lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
+def _fill_pass(lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, turn_a, lon_e, turn_e,
                keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
                j_occ_lo, j_occ_hi, offsets, o_particle, o_piece, o_frac, o_dir, o_img,
                o_lon, o_lat, o_z, o_ord):
@@ -752,7 +955,7 @@ def _fill_pass(lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
         c = offsets[i + 1] - base
         if c == 0:
             continue
-        _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, owns,
+        _scan(i, lon0, lat0, z0, lon1, lat1, z1, lon_a, lat_a, lon_b, lat_b, turn_a, lon_e, turn_e,
               keys, starts, cpieces, pi0, pilen, pj0, n_lon, n_lat, c_lon, c_lat,
               j_occ_lo, j_occ_hi, True, base, o_piece, o_frac, o_dir, o_img, o_lon, o_lat, o_z)
         _sort_slice(base, c, o_piece, o_frac, o_dir, o_img, o_lon, o_lat, o_z)
@@ -840,7 +1043,7 @@ def find_crossings(ls: LineSet, lon0: ArrayLike, lat0: ArrayLike, z0: ArrayLike,
     (x0, y0, zz0, x1, y1, zz1), ok = _inputs(lon0, lat0, z0, lon1, lat1, z1, eligible)
     n = x0.shape[0]
     h = ls._hash
-    geo = (ls.lon_a, ls.lat_a, ls.lon_b, ls.lat_b, ls.piece_owns_end, h.keys, h.starts,
+    geo = (ls.lon_a, ls.lat_a, ls.lon_b, ls.lat_b, ls.turn_a, ls.lon_e, ls.turn_e, h.keys, h.starts,
            h.pieces, h.piece_i0, h.piece_ilen, h.piece_j0, h.n_lon, h.n_lat,
            h.c_lon, h.c_lat, h.j_lo, h.j_hi)
     counts = np.zeros(n, dtype=np.int64)

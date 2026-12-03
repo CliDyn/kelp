@@ -687,3 +687,19 @@ def test_weights_refusals(tmp_path, weights, weighted, pat):
     with pytest.raises(ValueError, match=pat) as exc:
         parse_statistics(raw, tmp_path)
     assert "valid:" in str(exc.value), str(exc.value)
+
+
+def test_piece_bytes_is_the_size_of_a_built_line_set():
+    """The estimate's bytes per piece of a line set against a built one: a meridian from 80 S
+    to 80 N in pieces of 5 km (the coordinates, the ids, the turns and the hash)."""
+    import numpy as np
+
+    from kelp.statistics import config as C
+    from kelp.statistics.collection import _array_bytes
+    from kelp.statistics.lines import build_line_set
+    line = {"name": "s", "coords": np.array([(0.0, -80.0 + 8.0 * i) for i in range(21)]),
+            "depth_range": None, "segment_ids": None}
+    ls = build_line_set([line], max_piece_km=5.0)
+    assert ls.n_pieces == 3560
+    per_piece = _array_bytes(ls) / ls.n_pieces
+    assert abs(per_piece - C._PIECE_BYTES) < 1.0, per_piece
