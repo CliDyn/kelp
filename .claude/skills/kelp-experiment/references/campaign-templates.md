@@ -340,6 +340,8 @@ blocks is where legs died.
 ```bash
 for f in logs/<leg>_p*_$JOB.log; do grep -oE "\(io=[0-9.]+ step=[0-9.]+" $f | awk -F'[= ]' 'NR>1 && $2<500 {print $4/1000}' | sort -g | awk '{a[NR]=$1} END{print a[int((NR+1)/2)]}'; done | sort -g | tail -1   # seconds; io=/step= are ms in the log
 ```
+With a `statistics:` section the phase group reads `(io=… step=… [beach=…] stat=… rec=…)`: add each
+line's `stat=` to its `step=` before the median, or the statistics' share of the step goes unsized.
 
 **`LEDGER.md`, created before the first submit, one row per submit:**
 ```markdown

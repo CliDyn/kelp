@@ -21,7 +21,7 @@ segments afterwards. Rules that each cost a leg once:
 - Give every concurrently compiling process its own `NUMBA_CACHE_DIR`, or
   pre-warm the cache with one short run first (concurrent compiles into one
   cache crash with `NRT_adapt_ndarray_to_python: 'descr' is NULL`).
-- Measure the phase split (`io= step= rec=` in `-v`) before optimising: one
+- Measure the phase split (`io= step= rec=` in `-v`, and `stat=` with a `statistics:` section) before optimising: one
   campaign's estimate "output-dominated" was wrong (measured tracking 65 %,
   output 33 %, input 2 %).
 - The reported "minutes per model year" comes from such a leg

@@ -99,7 +99,10 @@ their old layout, do NOT re-chunk them.)
 A long run writes `part_*.zarr` segments (one per checkpoint chunk) plus a
 sibling `<name>_restarts/` directory. To read the whole run, concatenate along
 the record dimension (`time`; format 1 `obs`) — every segment of ONE format and
-ONE `time` `units`, asserted:
+ONE `time` `units`, asserted (a chain with a `statistics:` section
+also holds one `stats_<step>.zarr` per chunk: keep it out of the segment glob and merge
+those stores with `utils/concat_statistics.py --kind legs`, never `xr.concat` —
+[references/in-run-statistics.md](references/in-run-statistics.md)):
 
 - **Skip the segment still being written** (live-safe, partial run): keep
   segments whose start step ≤ the latest restart step (read precisely from the
@@ -152,7 +155,10 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
 (release 1.0 on); no such attribute and a record dimension `obs` = format 1 (every older store).
 
 - `lon, lat, z, status` have shape `(trajectory, time)`; `time(time)` and `trajectory(trajectory)`
-  are coordinate variables. `trajectory` holds GLOBAL ids (`particle_offset + i` in a shard).
+  are coordinate variables. `trajectory` holds GLOBAL ids (`particle_offset + i` in a shard;
+  in a file thinned by `statistics.trajectories: {every_nth: N}` only the kept ids, the
+  multiples of N, with `n_particles_run` in the attributes: key per-particle data such as
+  a seed row or a pulse by these ids, never by position).
 - `z` is depth, **positive-down metres** — take `abs()` if you only want magnitude.
 - `status`: **ALIVE = 1, BEACHED = 2, OUTSIDE = 3, NOT_RELEASED = 4.** Filter to
   `status == ALIVE` for presence maps / live paths. Positions of not-yet-released particles are

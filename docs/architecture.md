@@ -26,7 +26,8 @@ A run is driven by a configuration object and assembled in one place,
 `run_tracking` (`src/kelp/tracking.py:run_tracking`). The configuration is
 an `AppConfig` produced by `load_config` from a YAML file; it groups the run
 into five sections — `mode`, `numerics`, `mesh`, `data`, `time` — each parsed
-into its own small dataclass. (Every key is documented in
+into its own small dataclass, plus the optional `statistics` section, parsed
+strictly by `kelp.statistics.config.parse_statistics`. (Every key is documented in
 `configuration.md`; this overview only names the ones the pipeline acts on.)
 
 `run_tracking` builds the run in the following order.

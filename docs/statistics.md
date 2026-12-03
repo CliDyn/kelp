@@ -349,6 +349,24 @@ All five keep int64 counts with one dim per `by` key, in the listed order, plus
 the `outside` counter. With `weighted: true` each count array also gets a
 weighted twin (§6.2).
 
+**Dims and coordinates.** The dims are named after the `by` keys. `cell` carries
+`cell_lon` and `cell_lat` (the centres, lon-lat grid) or `pixel` (the NEST id,
+HEALPix grid); `label` carries `label` and, for boxes and polygons, `label_name`;
+`depth` carries the bin edges `depth_lo` and `depth_hi` (metres, positive down);
+`window` carries the window keys of §3 (`YYYYMMDD`, `YYYYMM` or the fixed-window
+index `k`) with their bounds `window_start` and `window_end` (seconds on the clock
+axis); `age` carries the bin edges `age_lo_days` and `age_hi_days`; `cohort`
+carries the columns of the cohort table. In `counts`, `failures` and `snapshots`
+a `label` key gives the two dims `layer` and `label` (no coordinate on `layer`),
+and `outside` gains the dim `layer` (a `snapshots` item's other dims: §6.1); in
+`crossings` and `horizon_crossings` every `by` key is one dim of its own name (a
+horizon's area uses one layer, so there is no `layer` dim) and `outside` is a
+scalar. An item with a `window` key carries the
+attribute `window_definition` (the definition's name and kind and, for fixed
+windows, the origin in seconds and the width in days): the reader rebuilds the
+windows from it for `steps_in_window` (§9), and a `jobs` merge compares the
+origins.
+
 **`counts`** — particle-steps (or particle-samples with `every_steps > 1`): every
 counted particle adds 1 at the end of every counted step, binned at its
 post-step position and the step end (cell or label, depth, window, cohort, age).

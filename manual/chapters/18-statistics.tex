@@ -850,6 +850,21 @@ integer sums times \code{weight\_quantum}, with the attribute \code{units} when 
 integer sums remain readable through \fn{read\_generation} in \srcfile{statistics/store.py}, which gives each
 array as a pair of the array and its dimension names.
 
+\paragraph{Dimensions and coordinates.} The dimensions of an item are named after its \conf{by} keys. A
+\code{cell} dimension carries \code{cell\_lon} and \code{cell\_lat} (the cell centres of a lon-lat grid) or
+\code{pixel} (the NEST identifier of a HEALPix pixel); \code{label} carries \code{label} and, for boxes and
+polygons, \code{label\_name}; \code{depth} carries the bin edges \code{depth\_lo} and \code{depth\_hi} (metres,
+positive down); \code{window} carries the window keys of \cref{sec:stats-clock} (\code{YYYYMMDD}, \code{YYYYMM}
+or the index $k$ of a fixed window) with their bounds \code{window\_start} and \code{window\_end} (seconds on the
+clock axis); \code{age} carries the bin edges \code{age\_lo\_days} and \code{age\_hi\_days}; \code{cohort} carries
+the columns of the cohort table. In \code{counts}, \code{failures} and \code{snapshots} items a \code{label} key
+gives the two dimensions \code{layer} and \code{label}, and \code{outside} gains the dimension \code{layer}; in
+\code{crossings} and \code{horizon\_crossings} items every \conf{by} key is one dimension of its own name (the
+area of a horizon uses one layer) and \code{outside} is a scalar. An item with a \conf{window} key carries the
+attribute \code{window\_definition} (the name and kind of the definition and, for fixed windows, the origin in
+seconds and the width in days), from which the reader rebuilds the windows for \code{steps\_in\_window} and
+which a jobs merge compares.
+
 \paragraph{Denominators.} \code{steps\_in\_window} (dimension \code{window}) is the number of covered step ends
 per window that the item counts --- sampled, and not after the follow-up cutoff --- and is the denominator of a
 particle-step count per window; in a merged store it is the union of the covered steps on the common grid, a
@@ -1024,7 +1039,8 @@ inline lines without densification and \conf{every\_steps: 1}.
     or the seeds sorted first with \code{utils/sort\_seeds.py}.
   \item The digest of a shards-merged weights record depends on how the shards are grouped
     (\cref{sec:stats-merge}).
-  \item The cost of \code{snapshots} items and of weighted items has not been measured.
+  \item The cost of \code{snapshots} items and of weighted items was measured only in a rotated frame at 128
+    threads (\cref{sec:stats-cost}).
   \item Not in this version: a helper that builds connectivity matrices or transit statistics from the
     per-particle summaries (connectivity at a fixed age is read from a \code{snapshots} item,
     \cref{sec:stats-snapshots}), and the sampling of fields at the end points of events.

@@ -310,7 +310,8 @@ statistics:
   (or sort the seeds with `utils/sort_seeds.py`), or the kept tracks form stripes.
 - The store goes to `<trajectory stem>_stats.zarr` (set `statistics.output_path`,
   ending in `.zarr`, when the run writes no trajectories); with `checkpoint_freq > 0`
-  the restart `<store>_restart.nc` lies beside it.
+  the restart `<store without .zarr>_restart.nc` (e.g. `tracks_stats_restart.nc`)
+  lies beside it.
 - Check with `kelp info config.yaml`: it prints the items, their bins and bytes, the
   `snapshots` ages against a configured `numerics.dt` and the `weights:` line from
   the seed file; the run prints the peak memory and refuses above

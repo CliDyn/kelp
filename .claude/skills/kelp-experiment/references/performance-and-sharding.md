@@ -108,6 +108,17 @@ only queue. The scaling lever is SHARDING (particles are independent):
    unsharded run (every variable's values bit for bit; container chunk
    layout may differ; pinned by tests/test_sharding.py), stochastic runs
    included. Zarr only. The merge refuses shards passed out of order.
+4. With a `statistics:` section each shard also writes its own store
+   (`<shard output stem>_stats.zarr`, so step 3's `*.zarr` glob would take it: name
+   the trajectory files there, e.g. `shards_out/shard_???.zarr`). A shard run as a
+   chain merges its legs first (`--kind legs`); then `python utils/concat_statistics.py --kind shards
+   merged_stats.zarr shards_out/*_stats.zarr --manifest shards/shards_meta.npz` —
+   equal to the unsharded run's store bit for bit (except on rotated meshes, where
+   the shard trajectories already differ at round-off). With `shards_meta.npz`
+   beside the shard seed files every shard takes the whole release as its
+   headroom scope; a shard built another way needs `statistics.headroom:
+   {particles, steps}` of the merged run in every config. Thinned trajectory
+   shards (`trajectories: {every_nth: N}`) merge with step 3 as they are.
 
 Seeds: keep `diffusion.seed` and `beaching.seed` EQUAL across shards. Each
 shard file starts with a `# kelp particle_offset N` header (written by the
@@ -149,6 +160,10 @@ Checkpoints are per-shard; resume each shard independently before merging, and
 merge these shards with `concat_trajectories.py --independent-shards` (they are not
 blocks of one release keyed like it, and each has its own seed: without the option the
 merge refuses them).
+This split writes no statistics state into the shard restarts: a run with a `statistics:`
+section resumed from one is refused (the counts before it would be lost), and seed-block
+shards are no particle ranges a `--kind shards` merge accepts. A pulsed release that needs
+in-run statistics therefore runs unsharded (the seed-file route is refused for pulses too).
 A shard's own particle index is `pulse*n_seed_shard + seed_local`, and a merged
 sharded store is shard-major, not the pulse-major order the cohort formula
 `pulse = i // n_seed` assumes — keep each shard's seed-block offset next to it

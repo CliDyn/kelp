@@ -41,7 +41,9 @@ Each step exists because skipping it cost a rerun at least once.
    without disturbing a multi-week run. Pin the clone to a known commit; pull a
    newer one only deliberately. (A resumable chain re-imports KELP every job,
    so a mid-run pull lets *later* jobs pick up a fix — e.g. a speed-up — without
-   restarting.) The editable `pip install -e` in the environment stays pointed at
+   restarting; with a `statistics:` section a pull that changes the kelp version number,
+   or a touched input file, is refused at the next resume: its compatibility record holds
+   the version and each input's size and modification time.) The editable `pip install -e` in the environment stays pointed at
    the dev repo; `PYTHONPATH` wins over it per job. Print `kelp.__file__` and
    the clone's commit at job start so the log says which copy ran; wipe the
    clone's `src/**/__pycache__` after every `git pull` (stale numba kernels).
@@ -166,10 +168,12 @@ Each step exists because skipping it cost a rerun at least once.
    the wall-clock budget AND the RAM per process. **The steady step is the
    MEDIAN of `step=` over steps ≥ 2 with `io < 0.5 s`, of the worst process** —
    never "the mean of the last 5 steps" (that convention caught a snapshot-read
-   step and inflated a reported number: 1.187 → 0.997 s clean). When reads
+   step and inflated a reported number: 1.187 → 0.997 s clean). With a `statistics:`
+   section the line also carries `stat=`, the statistics' time in that step, outside
+   `step=`: take the median of `step=` + `stat=` (cost per item: `docs/statistics.md` §11). When reads
    are NOT rare (a kerchunk store at ~10 s every k-th step), the filtered median
    no longer sizes the leg: size `--time` from the cost per MODEL DAY =
-   (Σ io + Σ step over one full read cycle) / (days per cycle), and quote the
+   (Σ io + Σ step (+ Σ stat) over one full read cycle) / (days per cycle), and quote the
    median only as the kernel cross-check. Kernel cost
    is proportional to ALIVE particles: for a pulsed run probe from a mid-run
    restart, not from the seed file (references/probes-and-timing.md).
@@ -183,7 +187,12 @@ Each step exists because skipping it cost a rerun at least once.
    Record `MaxRSS` from `sacct`: a 2-D run on a regional mesh peaks below 1 GB
    whatever the input file size, so do not tune `--mem` on an exclusive
    partition. (The "MaxRSS double-counts mmap'd pages" caveat applies only to
-   multi-process shared-cache legs.)
+   multi-process shared-cache legs.) With a `statistics:` section `kelp run` prints the
+   statistics' own memory estimate at start (the dense arrays, the per-particle state,
+   e.g. 58 B per particle and line of a crossing summary), and every run — the leg
+   driver's `preflight` too — refuses it above `statistics.max_memory_gb` (8 GiB by
+   default): put that line in the memory table, and raise the cap in the generator only
+   when the node has the room.
    **Processes per node and the node-shared snapshot cache** (`shared_fields_dir`): decide from the
    table in [references/performance-and-sharding.md](references/performance-and-sharding.md) before the probe.
    **Huge releases (≥ 10⁸ particles per process) and showcases without output:** the memory
@@ -207,7 +216,9 @@ Each step exists because skipping it cost a rerun at least once.
    itself — so do not try. Submit N jobs with `--dependency=afterany` (the next
    starts even when the previous was killed), each **resuming from the latest
    restart**; write a restart **frequently** (e.g. every 1/4 model-year) to bound
-   the work lost on a kill; **concat the segments** at the end. Surplus jobs
+   the work lost on a kill; **concat the segments** at the end (with a `statistics:` section
+   also merge the chunks' statistics stores: `utils/concat_statistics.py --kind legs`,
+   references/campaign-templates.md). Surplus jobs
    no-op once the run is complete. **Verify restart pickup is bit-for-bit** on the
    *real* setup (3D + rotation + node-layout, whatever applies) **before**
    launching the chain — resuming and running straight through must match exactly;
@@ -233,7 +244,11 @@ Each step exists because skipping it cost a rerun at least once.
    `output_freq: 20`). At millions of particles a fine `output_freq`
    is **hundreds of GB to terabytes** — choose it against your storage. The `vel_*`
    diagnostics are ≈ 40 % of the volume but there is NO config key to drop
-   them — the levers are `output_freq` and post-processing.
+   them — the levers are `output_freq` and post-processing. When the questions are counts
+   the run can make itself (maps, section or horizon crossings, strandings, positions at
+   given ages), a third lever is a `statistics:` section with `trajectories: {every_nth: N}`
+   or `none`: the counts see every particle at every step, the file keeps 1/N of the
+   particles or nothing (`kelp-config`, In-run statistics).
 
 ## Traps we have actually hit (so you don't)
 

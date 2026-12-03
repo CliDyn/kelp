@@ -52,6 +52,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
    | "with turbulent spreading / eddy diffusion" | `numerics.diffusion` (scheme below) |
    | "temperature/salinity along the path" | `mode.sample_vars: [temp, salt]` |
    | "how many strand / wash up / reach the coast" | `numerics.beaching` — the counting setup in kelp-config `references/beaching.md` (what fires on THIS mesh, the seeds in rim elements, coast versus open sea) |
+   | counts the task fixes before the run — presence maps, section or depth-horizon crossings, strandings, where the particles are at given ages, by release cohort or particle weight | by default a `statistics:` section (counted at every step for every particle, exact integers; `kelp-config`, In-run statistics; template `examples/config_statistics.yaml`); add `trajectories: {every_nth: N}` or `none` when the tracks themselves are not needed — a question decided after the run still needs the trajectories |
    | a release point/region + count | the **seeds** (step 2) |
    | "released over time / every N days / a continuous source" | `time.n_pulses` + `pulse_interval` (or a per-seed `release_sec` column) — see step 2 |
    | a duration + cadence | `dt`, `n_steps`, `temporal_interp`, `on_exhausted` |

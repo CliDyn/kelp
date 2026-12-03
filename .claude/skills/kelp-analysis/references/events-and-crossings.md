@@ -43,6 +43,12 @@ Read when counting crossings of a section, arrivals or other events, or relating
   `sort_values("t")` all turn round. Run the blocks unchanged on the negated axis — `-time` for
   `ds["time"]` and `-release_time` for `t_rel` (ages then come out positive, "first" is the first in
   the particle's own direction) — and convert instants back with `year(-t)` for the calendar.
+- **A section fixed before a new run:** by default count it in the run, with a `crossings`
+  item of the in-run statistics — every step, by direction, with an optional per-particle
+  summary (count, net, first and last crossing) and a row per crossing, and no excursion
+  missed between records ([in-run-statistics.md](in-run-statistics.md); setup: `kelp-config`,
+  In-run statistics). The loop below is for an archive already written or a section chosen
+  after the run.
 - **Section crossings from stored records:** a crossing is a sign change of (position −
   section) between two consecutive records with the particle ALIVE in both; interpolate
   longitude and depth at the crossing; count direction separately and name the

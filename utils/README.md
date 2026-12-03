@@ -224,6 +224,12 @@ trajectory output formats (`docs/io_and_time.md` §5):
   `time` — the merge compares the time values, and equal numbers on different
   epochs are not the same instants. Every other run-defining attribute must
   agree as well.
+- **Thinned shards** (`statistics.trajectories: {every_nth: N}`, attribute
+  `n_particles_run`): each shard holds only its selected particles, under
+  their global ids. The order and overlap checks use each shard's full
+  particle range, the merged store keeps those ids and carries
+  `n_particles_run` summed over the shards, and a shard without a selected
+  particle is accepted. `statistics_trajectories` must be equal in all shards.
 
 ---
 
@@ -263,9 +269,11 @@ before anything is written, and a refusal names the input and the field.
 - **Order:** the kinds compose — `legs` per shard and per job, then `shards` per
   job, then `jobs`.
 - **Headroom:** the merged particles and the covered step span must fit the
-  smallest `statistics.headroom` scope of the inputs, per axis (a run's default
-  scope is its own size, so a merge that grows needs the merged scope declared
-  in every run).
+  smallest `statistics.headroom` scope of the inputs, per axis. A run's default
+  scope is its planned steps times its expected particle range: the whole
+  release for a shard with `shards_meta.npz` beside its seed file, else its own
+  particles. A merge that grows beyond that (a `jobs` merge, shards without the
+  manifest) needs the merged scope declared in every run.
 - **Weights:** stores of runs with `statistics.weights` carry a `weights` section in
   their compatibility record (quantum, units, particle count, the exact sum of the
   integer weights, a digest of them). `--kind legs` compares it whole and keeps it;

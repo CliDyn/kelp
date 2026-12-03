@@ -85,7 +85,7 @@ campaign order of operations; \code{kelp-analysis} owns the reading of trajector
 that a verbose run prints and compares them with the measured rows of \srcfile{docs/performance.md}, and
 \code{kelp-bench} produces one machine's row of the portable benchmark (\srcfile{benchmarks/single\_node/}).
 
-\paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats}. The
+\paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats} in detail. The
 configuration skill has a section on the \conf{statistics} block: when to use it (maps, section crossings,
 horizon crossings, strandings or the positions at given ages of many particles, counted at every step without
 writing every trajectory), the
@@ -103,7 +103,13 @@ particle. The experiment skill's leg
 driver builds a statistics set for every leg, reads the weight column again on every leg when the run sums
 weights, writes one store per leg next to the segments, carries the statistics state through the numbered
 restarts, and leaves the legs to be merged with
-\code{utils/concat\_statistics.py --kind legs}.
+\code{utils/concat\_statistics.py --kind legs}; its sharding reference merges the stores of the shards
+with \code{--kind shards}, its load probe adds the \code{stat=} phase to the steady step and the
+statistics' memory estimate to the memory table. Elsewhere the skills point to them where a task meets them: the run
+skill sends counts fixed before the run to the section, the diagnosis skill sends a dominant \code{stat=}
+phase to the cost of the items, the visualization skill takes gridded maps from a store, and the
+configuration skill's continuation and beaching references say what a resume keeps and what a
+\code{failures} item adds.
 
 \begin{figure}[t]
 \centering

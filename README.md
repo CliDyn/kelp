@@ -197,7 +197,8 @@ makes the thing usable.
 
 Every option, grouped by section, with its default. Relative paths resolve
 against the **config file's** directory (not the working directory); `~` expands.
-Unknown/misspelled keys are silently ignored. All five sections must be present
+Unknown/misspelled keys are silently ignored (except in the optional `statistics`
+section, which refuses them). All five sections must be present
 (an empty one as `section: {}`). Full prose, validation and the input-file
 discovery rules: [`docs/configuration.md`](docs/configuration.md); a copy-paste
 annotated template: [`config.yaml`](config.yaml).
@@ -331,6 +332,24 @@ annotated template: [`config.yaml`](config.yaml).
 | `run_interval` | `0` | file-index shift between realizations |
 | `n_pulses` | `1` | delayed release: re-release the seed set N times (same coords) |
 | `pulse_interval` | `0.0` | seconds between pulses |
+
+### `statistics` (optional)
+
+The in-run statistics ([`docs/statistics.md`](docs/statistics.md)); every key, item
+option and refusal: [`docs/configuration.md`](docs/configuration.md) §7; a complete
+example: [`examples/config_statistics.yaml`](examples/config_statistics.yaml).
+Unknown keys, wrong types and an explicit `null` are refused at load.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `items` | required | the items: `counts`, `failures`, `crossings`, `horizon_crossings`, `snapshots`, each with `name`, `type`, `by` and the definitions it uses |
+| `output_path` | `<trajectory stem>_stats.zarr` | the statistics store (`.zarr`); required when the run has no trajectory output path |
+| `trajectories` | `all` | which trajectories are still written: `all` / `none` / `{every_nth: N}` |
+| `max_memory_gb` | `8` | cap on the estimated memory of the statistics (GiB) |
+| `job` | `0` | key of this run among independent jobs merged with `utils/concat_statistics.py --kind jobs` |
+| `grids`, `labels`, `depth_bins`, `age_bins`, `windows`, `cohorts` | — | named definitions the items use |
+| `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, summed by the items with `weighted: true` |
+| `headroom` | the run | `{particles, steps}` of the largest merged store the run becomes part of (int64 overflow check) |
 
 ## Performance
 

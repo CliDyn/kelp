@@ -6,7 +6,8 @@
 #
 # Fields marked [REQUIRED] must be set.  Everything else has a default.
 # Gotchas (details in docs/configuration.md §1):
-#   - unknown/misspelled keys are SILENTLY IGNORED (no typo protection);
+#   - unknown/misspelled keys are SILENTLY IGNORED (no typo protection),
+#     except in the optional statistics: section, which refuses them;
 #   - all five sections must be present; an empty one must be `section: {}`;
 #   - relative paths resolve relative to THIS file's directory, ~ expands.
 # ==========================================================================
@@ -190,3 +191,29 @@ time:
   #                           #   n_pulses * (seeds). Frozen until release ->
   #                           #   NaN output until then. Composes with the
   #                           #   per-particle release_sec seed column.
+
+# --- In-run statistics (optional sixth section) ----------------------------
+# Counts made at every step for every particle (maps, section and depth-horizon
+# crossings, strandings, positions at given ages), written to a Zarr store
+# beside the trajectories: <trajectory stem>_stats.zarr. Unlike the five
+# sections above it refuses unknown keys, wrong types and explicit nulls at
+# load. Every key: docs/configuration.md §7; what is counted and how to read
+# it: docs/statistics.md; a complete example: examples/config_statistics.yaml.
+# Without the section nothing of it runs.
+# statistics:
+#   trajectories: all         # all [default] / none / {every_nth: N}
+#   max_memory_gb: 8.0        # cap on the estimated memory, GiB [default: 8]
+#   grids:
+#     map: {lonlat: {lon: [-40.0, 0.0, 0.5], lat: [50.0, 70.0, 0.5]}}  # cell EDGES
+#   items:
+#     - name: presence        # particle-steps per cell
+#       type: counts
+#       by: [cell]
+#       grid: map
+#     - name: section         # crossings of a section line, by direction
+#       type: crossings
+#       by: [line, direction]
+#       lines:
+#         inline:
+#           - name: s1
+#             coords: [[-30.0, 60.0], [-10.0, 62.0]]

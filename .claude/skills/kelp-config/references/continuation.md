@@ -27,3 +27,10 @@ Read when a run continues after it finished, or a restart is reused on another m
   full multiplies the INPUT cost ×10–14 (tracking ×1.2–1.5): re-probe the
   layout before sizing `--time`; `CHECKS.md` carries this row verbatim:
   `| crop → full | input ×10–14, tracking ×1.2–1.5 | re-probe layout before sizing --time |`
+- **A run with a `statistics:` section** resumes with its counts only from its standalone
+  statistics restart (`<store without .zarr>_restart.nc`, or a chain's numbered restart) and
+  only as the same run: the resume
+  compares the compatibility record, so `time.n_steps`, the mesh, the input files and the kelp
+  version stay as they were (only output, checkpoint and cache settings may change). A
+  continuation past the planned end or on another mesh carries no counts over: run it without
+  the section, or as a new run from an `inicloud` of the last record with its own store.

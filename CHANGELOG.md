@@ -38,9 +38,13 @@ the tracker was developed privately from 2026-06.
   trajectory, every N-th one, or none. The section is checked strictly at load,
   and the memory the statistics need is estimated before the run starts and
   checked against `statistics.max_memory_gb`; `kelp info` prints the items and
-  their sizes. Runs without the section are unchanged. `docs/statistics.md`
-  describes what is counted and how to read it, `docs/configuration.md` §7 lists
-  every key, and `examples/config_statistics.yaml` is a complete example.
+  their sizes. With `-v` the timing line of every step gains a `stat=` field
+  with the time the statistics took in that step, and the mean phase times at
+  the end of the run a `stat=` entry. `utils/concat_trajectories.py` also
+  merges the thinned trajectory files of sharded runs. Runs without the section
+  are unchanged. `docs/statistics.md` describes what is counted and how to read
+  it, `docs/configuration.md` §7 lists every key, and
+  `examples/config_statistics.yaml` is a complete example.
 - Particle weights in the in-run statistics: with `statistics.weights` and
   `weighted: true` on an item, the run also sums a weight per particle, such as a
   volume transport or a mass, read from a fifth column of the seed file. The
