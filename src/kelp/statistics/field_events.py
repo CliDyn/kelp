@@ -1110,6 +1110,29 @@ class FieldEvents(Statistic):
         rec_b = _PENDING_BASE_BYTES + 8 * len(self._hold_props)
         return bands + done_b + cap * rec_b
 
+    def state_bytes_per_particle(self) -> float:
+        """Per-particle state rate in bytes (bands, done bits, pending buffer at
+        configured capacity; 0 without holds)."""
+        if not self._has_holds:
+            return 0.0
+        e = int(self._field.n_entries)
+        k = len(self._levels)
+        bands = 6 * e
+        done_b = int(np.dtype(self._done_dtype).itemsize) * e * k
+        pend = (self._pending_capacity * (_PENDING_BASE_BYTES + 8 * len(self._hold_props))
+                if self._has_pending_holds else 0.0)
+        return float(bands + done_b) + float(pend)
+
+    def scratch_bytes(self, n_particles: int) -> int:
+        """Per-step ``F1`` scratch (``8 * E * P``) and, with holds, the pending
+        buffer lookup (``4 * P + 8 * C``)."""
+        p = int(n_particles)
+        e = int(self._field.n_entries)
+        out = 8 * e * p
+        if self._has_holds:
+            out += 4 * p + 8 * self._capacity_for(p)
+        return out
+
     def generation_line(self) -> Optional[str]:
         """Pending-buffer status line printed after a generation commit."""
         if not self._has_holds or self._ctx is None or self._pool_meta is None:

@@ -677,11 +677,16 @@ class StatisticsSet:
             if specs:
                 row_bytes[name] = sum(np.dtype(dt).itemsize for spec in specs.values()
                                       for dt in spec.columns.values())
+        sampler_bytes = 8 * len(self.sample_needs) * p * 2
+        var_bytes = sum(2 * int(v) for v in self.variable_bytes.values())
         self._memory_kw = dict(
             n_particles=p, shapes=shapes, inputs_bytes=int(inputs.nbytes),
             state_bytes={name: int(item.state_bytes(p)) for name, item in self._items.items()},
             row_bytes=row_bytes, rotated=getattr(mesh, "rotation_angles", None) is not None,
-            flush_rows=EVENT_FLUSH_ROWS)
+            flush_rows=EVENT_FLUSH_ROWS,
+            scratch_bytes={name: int(item.scratch_bytes(p)) for name, item in self._items.items()},
+            sampler_bytes=sampler_bytes,
+            variable_bytes=var_bytes)
         self.memory = memory_estimate(cfg, n_generations=1, **self._memory_kw)
         mem = dict(self.memory)
         nbytes_working = mem["total"] - mem["inputs"]           # Python ints: no wrap
@@ -776,8 +781,17 @@ class StatisticsSet:
         need = int(self.inputs.nbytes) + plan.nbytes_working + plan.nbytes_plan
         cap = float(self.cfg.max_memory_gb) * 2 ** 30
         if need > cap:
-            lines = "; ".join(f"{k} {v} B" for k, v in self.memory
-                              if k not in ("total", "write volume"))
+            part_lines = []
+            for k, v in self.memory:
+                if k in ("total", "write volume"):
+                    continue
+                if k == "resident snapshots":
+                    vnames = ", ".join(self.variable_bytes)
+                    tag = f" ({vnames})" if vnames else ""
+                    part_lines.append(f"resident snapshots {v} B{tag} of statistics.variables")
+                else:
+                    part_lines.append(f"{k} {v} B")
+            lines = "; ".join(part_lines)
             raise ValueError(
                 f"statistics.max_memory_gb: the statistics of this run need {need} B "
                 f"({format_bytes(need)}: the inputs, the working set and the plan), above the "
@@ -823,19 +837,25 @@ class StatisticsSet:
             shapes = plan.shapes[name]
             nbytes = sum(mem[f"{name}.{arr}"] for arr in shapes)
             primary = getattr(item, "primary_array", "count")
-            bins = math.prod(int(x) for x in shapes[primary][1]) if primary in shapes else \
-                sum(math.prod(int(x) for x in s) for _d, s in shapes.values())
+            bins = (math.prod(int(x) for x in shapes[primary][1]) if primary in shapes
+                    else sum(math.prod(int(x) for x in s) for _d, s in shapes.values()))
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
                        f"{bins} bins, {format_bytes(nbytes)}")
         if self.weights is not None:
             out.append("    " + self.weights.summary_line())
-        out.append(
-            f"    shared: inputs {format_bytes(mem['inputs'])} ({mem['inputs']} B, once for "
-            f"every realization), scratch {format_bytes(mem['scratch'])}, prev_state "
-            f"{format_bytes(mem['prev_state'])}, event buffers "
-            f"{format_bytes(mem['event buffers'])}, particle state "
-            f"{format_bytes(mem['particle state'])}, checkpoint copies "
-            f"{format_bytes(mem['checkpoint copies'])}")
+        shared_parts = [
+            f"inputs {format_bytes(mem['inputs'])} ({mem['inputs']} B, once for every realization)",
+            f"scratch {format_bytes(mem['scratch'])}",
+            f"prev_state {format_bytes(mem['prev_state'])}",
+            f"event buffers {format_bytes(mem['event buffers'])}",
+            f"particle state {format_bytes(mem['particle state'])}",
+            f"checkpoint copies {format_bytes(mem['checkpoint copies'])}",
+        ]
+        if "sampler scratch" in mem:
+            shared_parts.append(f"sampler scratch {format_bytes(mem['sampler scratch'])}")
+        if "resident snapshots" in mem:
+            shared_parts.append(f"resident snapshots {format_bytes(mem['resident snapshots'])}")
+        out.append("    shared: " + ", ".join(shared_parts))
         out.append(f"    write volume: {format_bytes(mem['write volume'])} "
                    f"({n_gen} generation{'s' if n_gen != 1 else ''})")
         return out

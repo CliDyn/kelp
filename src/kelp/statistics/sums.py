@@ -96,6 +96,10 @@ class Sums(Counts):
         ``v_eddy`` to ``v``; ``z`` and ``age`` come from the states)."""
         return frozenset(EDDY_COMPONENT.get(q, q) for q in self._quantities), False
 
+    def scratch_bytes(self, n_particles: int) -> int:
+        """Per-step integer sample scratch (``8 * len(quantities) * P``)."""
+        return 8 * len(self._quantities) * int(n_particles)
+
     # -- shapes and headroom -----------------------------------------------
 
     def shapes(self, *, windows: Mapping[str, Windows],

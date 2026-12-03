@@ -741,6 +741,12 @@ class Statistic(abc.ABC):
         """Bytes of per-particle state the item keeps for ``n_particles``."""
         return 0
 
+    def scratch_bytes(self, n_particles: int) -> int:
+        """Bytes of transient per-step or lookup scratch for ``n_particles``
+        (not checkpointed)."""
+        del n_particles
+        return 0
+
     def window_lookback_steps(self, clock: StatsClock) -> int:
         """Steps before a leg's first step whose windows the item may still
         count into (0 for items without cross-leg pending events)."""

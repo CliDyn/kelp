@@ -1976,7 +1976,10 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
                     n_generations: int, inputs_bytes: int,
                     state_bytes: Optional[Mapping[str, int]] = None,
                     row_bytes: Optional[Mapping[str, int]] = None, rotated: bool = False,
-                    flush_rows: int = _FLUSH_ROWS) -> List[Tuple[str, int]]:
+                    flush_rows: int = _FLUSH_ROWS,
+                    scratch_bytes: Optional[Mapping[str, int]] = None,
+                    sampler_bytes: int = 0,
+                    variable_bytes: int = 0) -> List[Tuple[str, int]]:
     """The memory of one realization's statistics, part by part.
 
     Parameters
@@ -1998,6 +2001,16 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         Rotated mesh: the geographic conversion of both positions per step.
     flush_rows : int
         Rows an event stream buffers before it writes a part.
+    scratch_bytes : mapping, optional
+        Item name -> transient scratch bytes (``Statistic.scratch_bytes(P)``),
+        joined into ``scratch`` and never checkpointed.
+    sampler_bytes : int
+        Endpoint sampler scratch (``8 * n_quantities * P * 2``); listed as
+        ``"sampler scratch"`` only when non-zero.
+    variable_bytes : int
+        Resident snapshots added by ``statistics.variables`` (``2 *`` one
+        snapshot per added scalar); listed as ``"resident snapshots"`` only
+        when non-zero.
 
     Returns
     -------
@@ -2007,20 +2020,23 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         ``shapes``); ``scratch`` (``P * 48`` when rotated, plus
         ``P * (8 + 4 * k)`` per item, ``k`` its number of ``by`` keys times
         its label layers, plus ``P * 25`` per ``snapshots`` item (its pass over
-        every particle) and ``P * 8`` per item with ``weighted: true`` (the
-        gathered ``q_p``)); ``prev_state`` (``P * 32``, already held by the
-        loop); ``event buffers`` (``flush_rows`` rows per stream);
-        ``particle state`` (the items' state, the release steps ``8 * P``,
-        with cohorts ``4 * P`` and with ``statistics.weights`` the ``q_p``,
-        ``8 * P``); ``checkpoint copies`` (one copy of the particle state
-        without the ``q_p``, which is formed again by every leg and never
-        written to a checkpoint, and one of the dense snapshot).  Then
-        ``total``, the sum of every entry before it, and ``write volume`` =
-        the dense snapshot times ``n_generations`` (bytes written, not memory).
+        every particle), ``P * 8`` per item with ``weighted: true`` (the
+        gathered ``q_p``) and any item ``scratch_bytes``); ``prev_state``
+        (``P * 32``, already held by the loop); ``event buffers``
+        (``flush_rows`` rows per stream); ``particle state`` (the items' state,
+        the release steps ``8 * P``, with cohorts ``4 * P`` and with
+        ``statistics.weights`` the ``q_p``, ``8 * P``); ``checkpoint copies``
+        (one copy of the particle state without the ``q_p``, which is formed
+        again by every leg and never written to a checkpoint, and one of the
+        dense snapshot); ``sampler scratch`` (when non-zero); ``resident
+        snapshots`` (when non-zero).  Then ``total``, the sum of every entry
+        before it, and ``write volume`` = the dense snapshot times
+        ``n_generations`` (bytes written, not memory).
     """
     p = int(n_particles)
     state_bytes = dict(state_bytes or {})
     row_bytes = dict(row_bytes or {})
+    scratch_bytes = dict(scratch_bytes or {})
     parts: List[Tuple[str, int]] = [("inputs", int(inputs_bytes))]
     snapshot = 0
     by_name = {it.name: it for it in stats.items}
@@ -2040,6 +2056,7 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
             scratch += _SNAPSHOT_SCRATCH_BYTES * p
         if it is not None and it.options.get("weighted", False):
             scratch += _WEIGHT_BYTES * p
+    scratch += sum(int(v) for v in scratch_bytes.values())
     parts.append(("scratch", scratch))
     parts.append(("prev_state", _PREV_STATE_BYTES * p))
     parts.append(("event buffers", int(flush_rows) * sum(int(v) for v in row_bytes.values())))
@@ -2048,6 +2065,10 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
     q_bytes = _WEIGHT_BYTES * p if stats.weights is not None else 0
     parts.append(("particle state", checkpointed + q_bytes))
     parts.append(("checkpoint copies", checkpointed + snapshot))
+    if int(sampler_bytes):
+        parts.append(("sampler scratch", int(sampler_bytes)))
+    if int(variable_bytes):
+        parts.append(("resident snapshots", int(variable_bytes)))
     parts.append(("total", sum(v for _, v in parts)))
     parts.append(("write volume", snapshot * max(int(n_generations), 0)))
     return parts
@@ -2107,6 +2128,8 @@ class _InputsMeta:
     lines: Dict[str, Tuple[int, int, int]] = field(default_factory=dict)
     fields: Dict[str, Tuple[int, str, str]] = field(default_factory=dict)    # entries, kind, grid
     references: Dict[str, int] = field(default_factory=dict)                 # -> layers
+    field_info: Dict[str, Tuple[Tuple[int, ...], str, int]] = field(default_factory=dict)
+    reference_info: Dict[str, Tuple[Tuple[int, ...], int]] = field(default_factory=dict)
     parts: List[Tuple[str, int]] = field(default_factory=list)
 
 
@@ -2196,17 +2219,24 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
 
         for name, f in stats.fields.items():
             g = grid_of(f.grid)
-            n_entries, _shape, dtype = field_shape(f, g)
+            n_entries, gshape, dtype = field_shape(f, g)
             meta.fields[name] = (n_entries, g.kind, f.grid)
-            meta.parts.append((f"fields.{name}",
-                               n_entries * meta.cells[f.grid][0] * dtype.itemsize))
+            nbytes = n_entries * meta.cells[f.grid][0] * dtype.itemsize
+            fshape = ((n_entries,) + tuple(gshape) if g.kind == "lonlat"
+                      else (n_entries, meta.cells[f.grid][0]))
+            meta.field_info[name] = (fshape, str(dtype), nbytes)
+            meta.parts.append((f"fields.{name}", nbytes))
         for name, r in stats.references.items():
             g = grid_of(r.grid)
             bins = (None if r.depth_bins is None
                     else DepthBins(r.depth_bins, stats.depth_bins[r.depth_bins]))
-            n_layers, _shape = reference_shape(r, g, bins)
+            n_layers, gshape = reference_shape(r, g, bins)
             meta.references[name] = n_layers
-            meta.parts.append((f"references.{name}", 2 * 4 * n_layers * meta.cells[r.grid][0]))
+            nbytes = 2 * 4 * n_layers * meta.cells[r.grid][0]
+            rshape = ((2, n_layers) + tuple(gshape) if g.kind == "lonlat"
+                      else (2, n_layers, meta.cells[r.grid][0]))
+            meta.reference_info[name] = (rshape, nbytes)
+            meta.parts.append((f"references.{name}", nbytes))
     return meta
 
 
@@ -2362,6 +2392,16 @@ def info_lines(config, ds) -> List[str]:
     detail = ", ".join(f"{k} {format_bytes(v)}" for k, v in meta.parts)
     out.append(f"    inputs (from metadata): {format_bytes(inputs)} ({inputs} B)"
                + (f": {detail}" if detail else ""))
+    for fname, (fshape, fdtype, fnbytes) in meta.field_info.items():
+        dims_str = " x ".join(str(d) for d in fshape)
+        exact_b = f" ({fnbytes} B)" if fnbytes >= 2 ** 10 else ""
+        out.append(f"    input fields.{fname}: {dims_str} {fdtype}, "
+                   f"{format_bytes(fnbytes)}{exact_b}")
+    for rname, (rshape, rnbytes) in meta.reference_info.items():
+        dims_str = " x ".join(str(d) for d in rshape)
+        exact_b = f" ({rnbytes} B)" if rnbytes >= 2 ** 10 else ""
+        out.append(f"    input references.{rname}: {dims_str} int32, "
+                   f"{format_bytes(rnbytes)}{exact_b}")
     n_steps, dt = _info_steps(config, ds)
     cohorts: Optional[Tuple[int, bool]] = None
     if stats.cohorts is not None and "release_label" not in stats.cohorts.by and dt:
@@ -2372,6 +2412,33 @@ def info_lines(config, ds) -> List[str]:
 
     from . import item_types as _registered_item_types  # noqa: F401  (registers the item types)
     from .base import ITEM_TYPES
+
+    three_d = bool(getattr(config.mode, "Fdrift3D", False))
+    track_reason = bool(getattr(config.mode, "track_failure_reason", False))
+    quants = None
+    if any(it.type == "sums" for it in stats.items):
+        from .quantities import resolve_quantities
+        quants = resolve_quantities(stats, scope_steps=max(int(n_steps or 1), 1),
+                                    three_d=three_d)
+
+    grids = {g: SimpleNamespace(n_cells=c) for g, (c, _e) in meta.cells.items()}
+    labels = {name: SimpleNamespace(n_layers=meta.layers[name],
+                                    n_labels=meta.n_labels[name] or 1,
+                                    names=meta.names[name], grid=stats.labels[name].grid)
+              for name in stats.labels}
+    depth_bins = {d: SimpleNamespace(n=len(e) - 1) for d, e in stats.depth_bins.items()}
+    age_bins = {a: AgeBins.from_spec(s) for a, s in stats.age_bins.items()}
+    lines_stub = {i: SimpleNamespace(n_lines=c[0], n_segments=c[1], n_pieces=c[2])
+                  for i, c in meta.lines.items()}
+    fields_stub = {name: SimpleNamespace(name=name, n_entries=e, kind=kind, grid=g)
+                   for name, (e, kind, g) in meta.fields.items()}
+    refs_stub = {name: SimpleNamespace(name=name, grid=stats.references[name].grid,
+                                       depth_bins=stats.references[name].depth_bins,
+                                       n_layers=n)
+                 for name, n in meta.references.items()}
+    stub = SimpleNamespace(grids=grids, labels=labels, depth_bins=depth_bins,
+                           age_bins=age_bins, line_sets=lines_stub, window_specs=stats.windows,
+                           fields=fields_stub, references=refs_stub)
 
     for i, it in enumerate(stats.items):
         head = f"    item {it.name} ({it.type}, by [{', '.join(it.by)}]): "
@@ -2392,6 +2459,15 @@ def info_lines(config, ds) -> List[str]:
                 fname = it.options["field"]
                 check_label_per_entry(meta.layers[it.labels], meta.fields[fname][0],
                                       it.labels, fname, f"statistics.items[{i}]")
+        if it.type == "sums":
+            q_str = ", ".join(f"{q} {quants[q].quantum:g}" for q in it.options["quantities"])
+            tail += f"; quanta {q_str}"
+        if it.type == "horizon_crossings" and it.options.get("log", False):
+            tail += "; rows 53 B per row"
+        props = it.options.get("log_properties") or ()
+        if props:
+            tail += f"; row properties {', '.join(props)} (+{8 * len(props)} B per row)"
+
         unknown = None
         exact = True
         if "label" in it.by:
@@ -2405,57 +2481,75 @@ def info_lines(config, ds) -> List[str]:
             unknown = "bins: known at run start (needs time.n_steps and numerics.dt)"
         if unknown is None and "cohort" in it.by and cohorts is None:
             unknown = "bins: known at run start (needs the release cohorts)"
-        if unknown is not None:
+        if unknown is not None and it.type != "field_events":
             out.append(head + unknown + tail)
             continue
-        grids = {g: SimpleNamespace(n_cells=c) for g, (c, _e) in meta.cells.items()}
-        labels = {name: SimpleNamespace(n_layers=meta.layers[name],
-                                        n_labels=meta.n_labels[name] or 1,
-                                        names=meta.names[name], grid=stats.labels[name].grid)
-                  for name in stats.labels}
-        depth_bins = {d: SimpleNamespace(n=len(e) - 1) for d, e in stats.depth_bins.items()}
-        age_bins = {a: AgeBins.from_spec(s) for a, s in stats.age_bins.items()}
-        lines = {i: SimpleNamespace(n_lines=c[0], n_segments=c[1], n_pieces=c[2])
-                 for i, c in meta.lines.items()}
-        windows = {}
-        if it.window is not None:
-            w = stats.windows[it.window]
-            width = (86400.0 if w.every == "1D" else 28 * 86400.0 if w.every == "1M"
-                     else float(w.every_days) * 86400.0)
-            windows[it.window] = SimpleNamespace(
-                keys=np.empty(int(math.ceil(n_steps * float(dt or 0.0) / width)) + 1))
-            exact = False
-        table = None
-        if "cohort" in it.by:
-            table = {"cohort": np.empty(cohorts[0])}
-            exact = exact and cohorts[1]
-        if "cell" in it.by and it.grid is not None:
-            exact = exact and meta.cells[it.grid][1]
-        fields = {name: SimpleNamespace(name=name, n_entries=e, kind=kind, grid=g)
-                  for name, (e, kind, g) in meta.fields.items()}
-        references = {name: SimpleNamespace(name=name, grid=stats.references[name].grid,
-                                            depth_bins=stats.references[name].depth_bins,
-                                            n_layers=n)
-                      for name, n in meta.references.items()}
-        stub = SimpleNamespace(grids=grids, labels=labels, depth_bins=depth_bins,
-                               age_bins=age_bins, line_sets=lines, window_specs=stats.windows,
-                               fields=fields, references=references)
+
         item = ITEM_TYPES[it.type](it, stub)
-        shapes = item.shapes(windows=windows, cohort_table=table,
-                             three_d=bool(getattr(config.mode, "Fdrift3D", False)),
-                             track_reason=bool(getattr(config.mode, "track_failure_reason",
-                                                       False)))
-        primary = getattr(item, "primary_array", "count")
-        bins = (_prod(shapes[primary][1]) if primary in shapes
-                else sum(_prod(s) for _d, s in shapes.values()))
-        nbytes = sum(_prod(s) * 8 for _d, s in shapes.values())
-        mark = "" if exact else "at most "
-        if "cell" in it.by and it.grid is not None and not meta.cells[it.grid][1]:
-            mark = "about "
-        exact_b = f" ({nbytes} B)" if nbytes >= 2 ** 10 else ""
-        out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
+        shapes = {}
+        bins = nbytes = 0
+        mark = exact_b = ""
+        if unknown is None:
+            windows = {}
+            if it.window is not None:
+                w = stats.windows[it.window]
+                width = (86400.0 if w.every == "1D" else 28 * 86400.0 if w.every == "1M"
+                         else float(w.every_days) * 86400.0)
+                windows[it.window] = SimpleNamespace(
+                    keys=np.empty(int(math.ceil(n_steps * float(dt or 0.0) / width)) + 1))
+                exact = False
+            table = None
+            if "cohort" in it.by:
+                table = {"cohort": np.empty(cohorts[0])}
+                exact = exact and cohorts[1]
+            if "cell" in it.by and it.grid is not None:
+                exact = exact and meta.cells[it.grid][1]
+            shapes = item.shapes(windows=windows, cohort_table=table,
+                                 three_d=three_d, track_reason=track_reason)
+            primary = getattr(item, "primary_array", "count")
+            bins = (_prod(shapes[primary][1]) if primary in shapes
+                    else sum(_prod(s) for _d, s in shapes.values()))
+            nbytes = sum(_prod(s) * 8 for _d, s in shapes.values())
+            mark = "" if exact else "at most "
+            if "cell" in it.by and it.grid is not None and not meta.cells[it.grid][1]:
+                mark = "about "
+            exact_b = f" ({nbytes} B)" if nbytes >= 2 ** 10 else ""
+
+        if it.type == "field_events":
+            n_e = int(meta.fields[it.options["field"]][0])
+            n_l = len(it.options["levels"])
+            n_h = len(it.options.get("holds", ()))
+            n_v = int(item._ls.values.size)
+            sp = item.state_bytes_per_particle()
+            sp_str = f"{int(sp)}" if sp == int(sp) else f"{sp:g}"
+            bins_str = (unknown if unknown is not None
+                        else f"{mark}{bins} bins ({mark}{format_bytes(nbytes)})")
+            cap_str = (f", pending_capacity {it.options.get('pending_capacity', 1.0):g}"
+                       if n_h > 0 else "")
+            out.append(
+                head
+                + f"{n_e} field{'s' if n_e != 1 else ''} x "
+                + f"{n_l} level{'s' if n_l != 1 else ''}, "
+                + f"{n_h} hold{'s' if n_h != 1 else ''}, "
+                + f"{n_v} distinct value{'s' if n_v != 1 else ''}, "
+                + f"{bins_str}, "
+                + f"state {sp_str} B per particle (needs the particle count), "
+                + f"rows 75 B + 8 per property{cap_str}{tail}"
+            )
+        elif it.type == "sums":
+            n_arr = len(shapes)
+            out.append(
+                head
+                + f"{mark}{bins} bins, {n_arr} array{'s' if n_arr != 1 else ''}, "
+                + f"{mark}{format_bytes(nbytes)}{exact_b}{tail}"
+            )
+        else:
+            out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
     if stats.weights is not None:
         out.append("    " + _info_weights(config, stats.weights))
+    if stats.variables:
+        out.append(f"    variables: {', '.join(stats.variables)} "
+                   "(resident snapshots: known at run start)")
     if n_steps is None:
         out.append("    peak memory: printed by the run (needs time.n_steps)")
     else:
