@@ -159,129 +159,144 @@ Machine: HPC compute node, 2× AMD EPYC 7763 (128 cores, 256 GB), one exclusive
 node; Python 3.13; zoom 8, 1,548,988 particles, 12 steps of 6 h; every run a
 fresh process after a warm-up process; inside each run numba used the stated
 threads and `OMP_NUM_THREADS = OPENBLAS_NUM_THREADS = MKL_NUM_THREADS = 1`;
-measured 2026-12-01. The rotated-frame tables are from commit `cf5a885`, after
-the conversion of rotated-frame positions became a parallel kernel; the
-geographic-frame tables are from commit `7f93fb7`. The geographic path did not
-change between the two: a re-run at `cf5a885` gave the same `stat=` within 3 %
-(62.5 and 76.2 ns per particle-step for all five at 128 and 16 threads, against
-64.1 and 78.0), with a noisier total (its repeated run without statistics came
-out 14 % slower at 128 threads), so the earlier geographic tables stay. Rows
-"(a) again" show the noise of the total steady step: about ±3 to ±4 %. For a single cheap item the slowdown column
-is inside that noise (it can come out negative); its `stat=` column is the
-measurement.
+measured 2026-12-03 at commit `3a485de`. The source tree, the store, the seeds,
+the outputs and the Numba cache were all on the node's local storage, so the
+shared file system enters no step time. Rows "(a) again" show the noise of the
+total steady step between the two runs without statistics: −2.0 to +0.2 %.
+
+At 128 threads the totals of single runs scatter more than that: the integrator
+phase `step=` of one process came out either near 165–180 ms or near 213–236 ms,
+with or without statistics, in both frames (the measurement of 2026-12-01 showed
+the same split). For a cheap item at 128 threads the slowdown column is
+therefore dominated by that split and can come out negative; the `stat=` column
+is the measurement, and the share of the step the statistics take is `stat=`
+over the total of run (a). At 16 threads `step=` stayed within 946–995 ms and the
+totals follow `stat=`.
+
+The same runs measured earlier with the work directory on a shared file system,
+(a)–(g) on 2026-12-01 (commits `cf5a885` and `7f93fb7`) and (h)–(j) in the
+rotated frame at 128 threads on 2026-12-02 (commit `7ad7d1d`), gave `stat=` for
+the sets of items within 5 % of these rows (all five: 76.2, 97.5, 64.1 and
+78.0 ns per particle-step against 78.0, 99.4, 63.7 and 76.6 below) and for the
+single items within 1–19 %, the largest differences in the cheapest items. Their
+tables are in the history of this file.
 
 ### Rotated frame (`mesh.rotation: fesom2`, the benchmark as it is), 128 threads
 
 | run | statistics | total steady step [ms] | slowdown vs (a) | step= [ms] | stat= [ms] | (T - T_a) / particle-step [ns] | stat= / particle-step [ns] | peak RSS [GB] | run wall [s] |
 |---|---|---|---|---|---|---|---|---|---|
-| (a) | none (the benchmark) | 805.2 | +0.0 % | 167.6 | – | 0.0 | – | 2.35 | 22 |
-| (b) | all five | 959.1 | +19.1 % | 172.8 | 118.0 | 99.4 | 76.2 | 2.54 | 27 |
-| (c) | map | 892.1 | +10.8 % | 233.3 | 52.8 | 56.1 | 34.1 | 2.44 | 23 |
-| (d) | strip | 853.5 | +6.0 % | 171.5 | 66.1 | 31.2 | 42.7 | 2.40 | 23 |
-| (e) | failures | 778.0 | -3.4 % | 166.0 | 11.7 | -17.5 | 7.5 | 2.40 | 22 |
-| (f) | section | 823.7 | +2.3 % | 174.0 | 27.3 | 12.0 | 17.7 | 2.48 | 24 |
-| (g) | horizon | 831.5 | +3.3 % | 176.1 | 16.6 | 17.0 | 10.7 | 2.41 | 23 |
-| (a) again | none (the benchmark), repeated | 840.5 | +4.4 % | 174.4 | – | 22.8 | – | 2.35 | 23 |
+| (a) | none (the benchmark) | 812.8 | +0.0 % | 227.2 | – | 0.0 | – | 2.34 | 22 |
+| (b) | all five | 885.7 | +9.0 % | 170.7 | 120.8 | 47.0 | 78.0 | 2.55 | 24 |
+| (c) | map | 821.1 | +1.0 % | 213.5 | 46.5 | 5.4 | 30.0 | 2.47 | 23 |
+| (d) | strip | 852.6 | +4.9 % | 201.7 | 67.4 | 25.7 | 43.5 | 2.40 | 22 |
+| (e) | failures | 784.5 | -3.5 % | 195.9 | 11.9 | -18.3 | 7.7 | 2.40 | 21 |
+| (f) | section | 830.6 | +2.2 % | 225.4 | 29.1 | 11.5 | 18.8 | 2.49 | 23 |
+| (g) | horizon | 763.6 | -6.1 % | 166.2 | 16.0 | -31.8 | 10.3 | 2.40 | 21 |
+| (h) | snapshots | 792.0 | -2.6 % | 165.8 | 69.1 | -13.5 | 44.6 | 2.38 | 22 |
+| (i) | all five, weighted | 903.6 | +11.2 % | 179.3 | 136.8 | 58.6 | 88.3 | 2.64 | 27 |
+| (j) | all five + snapshots | 995.3 | +22.4 % | 235.8 | 177.0 | 117.8 | 114.3 | 2.54 | 24 |
+| (a) again | none (the benchmark), repeated | 813.1 | +0.0 % | 226.6 | – | 0.2 | – | 2.34 | 22 |
+
+- (h) snapshots, steady steps ending at an age, n = 8, 10, 12: stat= 101.4 ms (65.5 ns per particle); the other steady steps, n = 9, 11: stat= 20.6 ms (13.3 ns per particle)
+- (j) all five + snapshots, steady steps ending at an age, n = 8, 10, 12: stat= 204.1 ms (131.8 ns per particle); the other steady steps, n = 9, 11: stat= 136.4 ms (88.1 ns per particle)
 
 ### Rotated frame, 16 threads
 
 | run | statistics | total steady step [ms] | slowdown vs (a) | step= [ms] | stat= [ms] | (T - T_a) / particle-step [ns] | stat= / particle-step [ns] | peak RSS [GB] | run wall [s] |
 |---|---|---|---|---|---|---|---|---|---|
-| (a) | none (the benchmark) | 1563.1 | +0.0 % | 950.0 | – | 0.0 | – | 2.37 | 31 |
-| (b) | all five | 1741.3 | +11.4 % | 945.9 | 151.1 | 115.1 | 97.5 | 2.56 | 37 |
-| (c) | map | 1643.4 | +5.1 % | 975.7 | 61.5 | 51.8 | 39.7 | 2.45 | 33 |
-| (d) | strip | 1691.4 | +8.2 % | 955.4 | 79.4 | 82.8 | 51.3 | 2.43 | 34 |
-| (e) | failures | 1583.3 | +1.3 % | 952.9 | 28.6 | 13.0 | 18.5 | 2.39 | 32 |
-| (f) | section | 1646.9 | +5.4 % | 949.4 | 57.9 | 54.1 | 37.4 | 2.50 | 33 |
-| (g) | horizon | 1591.4 | +1.8 % | 953.0 | 29.8 | 18.3 | 19.3 | 2.43 | 32 |
-| (a) again | none (the benchmark), repeated | 1570.7 | +0.5 % | 955.0 | – | 4.9 | – | 2.37 | 31 |
+| (a) | none (the benchmark) | 1533.3 | +0.0 % | 950.3 | – | 0.0 | – | 2.36 | 30 |
+| (b) | all five | 1699.7 | +10.8 % | 956.8 | 153.9 | 107.4 | 99.4 | 2.56 | 33 |
+| (c) | map | 1574.7 | +2.7 % | 960.2 | 61.8 | 26.7 | 39.9 | 2.49 | 31 |
+| (d) | strip | 1606.7 | +4.8 % | 946.1 | 80.1 | 47.3 | 51.7 | 2.43 | 32 |
+| (e) | failures | 1574.5 | +2.7 % | 974.0 | 28.3 | 26.5 | 18.3 | 2.39 | 31 |
+| (f) | section | 1597.0 | +4.2 % | 949.9 | 58.9 | 41.1 | 38.0 | 2.50 | 32 |
+| (g) | horizon | 1565.2 | +2.1 % | 958.8 | 30.5 | 20.6 | 19.7 | 2.43 | 31 |
+| (h) | snapshots | 1649.2 | +7.6 % | 967.5 | 94.1 | 74.8 | 60.7 | 2.42 | 32 |
+| (i) | all five, weighted | 1715.9 | +11.9 % | 956.1 | 171.2 | 117.8 | 110.5 | 2.65 | 37 |
+| (j) | all five + snapshots | 1731.3 | +12.9 % | 949.4 | 204.6 | 127.8 | 132.1 | 2.56 | 34 |
+| (a) again | none (the benchmark), repeated | 1535.9 | +0.2 % | 949.6 | – | 1.7 | – | 2.36 | 30 |
+
+- (h) snapshots, steady steps ending at an age, n = 8, 10, 12: stat= 126.4 ms (81.6 ns per particle); the other steady steps, n = 9, 11: stat= 45.5 ms (29.4 ns per particle)
+- (j) all five + snapshots, steady steps ending at an age, n = 8, 10, 12: stat= 232.5 ms (150.1 ns per particle); the other steady steps, n = 9, 11: stat= 162.7 ms (105.0 ns per particle)
 
 ### Geographic frame (no `mesh.rotation`), 128 threads
 
 | run | statistics | total steady step [ms] | slowdown vs (a) | step= [ms] | stat= [ms] | (T - T_a) / particle-step [ns] | stat= / particle-step [ns] | peak RSS [GB] | run wall [s] |
 |---|---|---|---|---|---|---|---|---|---|
-| (a) | none (the benchmark) | 536.6 | +0.0 % | 211.5 | – | 0.0 | – | 2.12 | 18 |
-| (b) | all five | 584.1 | +8.9 % | 174.5 | 99.2 | 30.7 | 64.1 | 2.31 | 22 |
-| (c) | map | 573.0 | +6.8 % | 178.5 | 44.5 | 23.5 | 28.7 | 2.21 | 20 |
-| (d) | strip | 526.4 | -1.9 % | 169.7 | 42.3 | -6.5 | 27.3 | 2.19 | 19 |
-| (e) | failures | 523.5 | -2.4 % | 175.9 | 4.6 | -8.5 | 3.0 | 2.13 | 19 |
-| (f) | section | 506.4 | -5.6 % | 176.5 | 16.8 | -19.5 | 10.8 | 2.24 | 19 |
-| (g) | horizon | 519.2 | -3.2 % | 173.8 | 9.7 | -11.2 | 6.2 | 2.13 | 18 |
-| (a) again | none (the benchmark), repeated | 538.1 | +0.3 % | 176.4 | – | 1.0 | – | 2.10 | 18 |
+| (a) | none (the benchmark) | 473.6 | +0.0 % | 177.8 | – | 0.0 | – | 2.12 | 17 |
+| (b) | all five | 572.1 | +20.8 % | 182.4 | 98.6 | 63.6 | 63.7 | 2.32 | 19 |
+| (c) | map | 566.9 | +19.7 % | 227.5 | 43.9 | 60.2 | 28.3 | 2.19 | 18 |
+| (d) | strip | 575.1 | +21.4 % | 228.6 | 46.9 | 65.6 | 30.3 | 2.19 | 18 |
+| (e) | failures | 474.3 | +0.2 % | 176.5 | 4.3 | 0.5 | 2.8 | 2.13 | 17 |
+| (f) | section | 521.8 | +10.2 % | 213.5 | 17.9 | 31.1 | 11.6 | 2.23 | 18 |
+| (g) | horizon | 516.2 | +9.0 % | 222.3 | 9.8 | 27.6 | 6.3 | 2.13 | 17 |
+| (h) | snapshots | 562.1 | +18.7 % | 196.5 | 61.6 | 57.2 | 39.8 | 2.16 | 18 |
+| (i) | all five, weighted | 589.0 | +24.4 % | 175.2 | 122.6 | 74.5 | 79.2 | 2.39 | 22 |
+| (j) | all five + snapshots | 612.8 | +29.4 % | 166.8 | 155.4 | 89.9 | 100.3 | 2.29 | 19 |
+| (a) again | none (the benchmark), repeated | 464.3 | -2.0 % | 171.2 | – | -6.0 | – | 2.11 | 16 |
+
+- (h) snapshots, steady steps ending at an age, n = 8, 10, 12: stat= 91.9 ms (59.4 ns per particle); the other steady steps, n = 9, 11: stat= 16.1 ms (10.4 ns per particle)
+- (j) all five + snapshots, steady steps ending at an age, n = 8, 10, 12: stat= 181.0 ms (116.9 ns per particle); the other steady steps, n = 9, 11: stat= 116.8 ms (75.4 ns per particle)
 
 ### Geographic frame, 16 threads
 
 | run | statistics | total steady step [ms] | slowdown vs (a) | step= [ms] | stat= [ms] | (T - T_a) / particle-step [ns] | stat= / particle-step [ns] | peak RSS [GB] | run wall [s] |
 |---|---|---|---|---|---|---|---|---|---|
-| (a) | none (the benchmark) | 1286.4 | +0.0 % | 971.0 | – | 0.0 | – | 2.12 | 27 |
-| (b) | all five | 1419.8 | +10.4 % | 963.3 | 120.8 | 86.1 | 78.0 | 2.32 | 32 |
-| (c) | map | 1334.9 | +3.8 % | 948.6 | 50.2 | 31.3 | 32.4 | 2.21 | 28 |
-| (d) | strip | 1328.3 | +3.3 % | 969.9 | 49.3 | 27.0 | 31.9 | 2.20 | 29 |
-| (e) | failures | 1326.9 | +3.1 % | 966.5 | 9.8 | 26.1 | 6.3 | 2.14 | 29 |
-| (f) | section | 1330.2 | +3.4 % | 962.1 | 34.1 | 28.3 | 22.0 | 2.23 | 32 |
-| (g) | horizon | 1330.2 | +3.4 % | 954.1 | 11.5 | 28.3 | 7.4 | 2.14 | 29 |
-| (a) again | none (the benchmark), repeated | 1287.4 | +0.1 % | 969.3 | – | 0.6 | – | 2.13 | 28 |
+| (a) | none (the benchmark) | 1270.2 | +0.0 % | 976.6 | – | 0.0 | – | 2.12 | 26 |
+| (b) | all five | 1375.9 | +8.3 % | 966.5 | 118.6 | 68.3 | 76.6 | 2.33 | 29 |
+| (c) | map | 1314.1 | +3.5 % | 972.6 | 49.5 | 28.4 | 31.9 | 2.20 | 27 |
+| (d) | strip | 1316.1 | +3.6 % | 963.9 | 48.9 | 29.7 | 31.5 | 2.20 | 27 |
+| (e) | failures | 1277.4 | +0.6 % | 973.2 | 9.4 | 4.7 | 6.1 | 2.14 | 27 |
+| (f) | section | 1294.4 | +1.9 % | 968.1 | 34.3 | 15.7 | 22.2 | 2.25 | 27 |
+| (g) | horizon | 1257.4 | -1.0 % | 955.8 | 9.2 | -8.3 | 6.0 | 2.14 | 26 |
+| (h) | snapshots | 1310.5 | +3.2 % | 967.3 | 64.1 | 26.0 | 41.4 | 2.17 | 27 |
+| (i) | all five, weighted | 1402.8 | +10.4 % | 964.5 | 141.6 | 85.6 | 91.4 | 2.40 | 32 |
+| (j) | all five + snapshots | 1464.0 | +15.3 % | 995.0 | 175.9 | 125.1 | 113.6 | 2.30 | 30 |
+| (a) again | none (the benchmark), repeated | 1261.7 | -0.7 % | 965.8 | – | -5.5 | – | 2.12 | 26 |
 
-### Snapshots and weights: rotated frame, 128 threads, `stat=` only
+- (h) snapshots, steady steps ending at an age, n = 8, 10, 12: stat= 98.1 ms (63.4 ns per particle); the other steady steps, n = 9, 11: stat= 13.1 ms (8.4 ns per particle)
+- (j) all five + snapshots, steady steps ending at an age, n = 8, 10, 12: stat= 201.1 ms (129.8 ns per particle); the other steady steps, n = 9, 11: stat= 138.1 ms (89.2 ns per particle)
 
-Measured 2026-12-02 at commit `7ad7d1d`, the same node type, zoom, particles and
-steps as above. The shared file system was about ten times slower than on
-2026-12-01 that day (each run took 240–400 s of wall time against 22–27 s), so
-the total steady step was dominated by the trajectory output and is not usable:
-run (a) and its repeat gave 6,140 and 3,696 ms. The `stat=` phase does not touch
-the file system, and for the five old items it came out within 1–12 % of the
-table above ((b) 117.6 against 118.0 ms). The job reached its time limit after
-this configuration, so the 16-thread and geographic-frame rows of runs (h)–(j)
-are not measured.
-
-| run | statistics | stat= [ms] | stat= / particle-step [ns] | peak RSS [GB] |
-|---|---|---|---|---|
-| (b) | all five | 117.6 | 75.9 | 2.58 |
-| (c) | map | 46.7 | 30.1 | 2.48 |
-| (d) | strip | 65.3 | 42.1 | 2.40 |
-| (e) | failures | 12.1 | 7.8 | 2.40 |
-| (f) | section | 25.5 | 16.5 | 2.49 |
-| (g) | horizon | 17.0 | 11.0 | 2.41 |
-| (h) | snapshots | 67.9 | 43.8 | 2.39 |
-| (i) | all five, weighted | 136.1 | 87.9 | 2.64 |
-| (j) | all five + snapshots | 169.4 | 109.4 | 2.59 |
-
-The steady `stat=` of (h) and (j), split into the steady steps that end at an age
-(steps 8, 10, 12: every particle binned) and the other steady steps (9, 11: the age
-test only):
-
-| run | at an age [ms] (ns per particle-step) | other steps [ms] (ns per particle-step) |
-|---|---|---|
-| (h) snapshots | 99.5 (64.2) | 20.4 (13.2) |
-| (j) all five + snapshots | 196.3 (126.7) | 129.1 (83.4) |
+The lines under each table split the steady `stat=` of (h) and (j) into the
+steady steps that end at an age (every particle binned) and the other steady
+steps (the age test only).
 
 ### Reading the numbers
 
-- In the geographic frame the five items together add 8.9 % (128 threads) and
-  10.4 % (16 threads) to the total steady step, inside the design target of
-  15 %. Per particle-step the statistics phase costs 64–78 ns for all five;
-  `failures` 3–6 ns, `horizon_crossings` 6–7 ns, the section with its 4,004
-  pieces 11–22 ns, each `counts` map 27–32 ns.
-- In a rotated frame the five items together add 19.1 % (128 threads) and
-  11.4 % (16 threads) to the total steady step; per particle-step the statistics
-  phase costs 76–98 ns for all five. The conversion of the positions before and
-  after each step from the rotated frame to geographic coordinates
-  (`statistics.grids.geographic_positions`, two calls of 1.55 M points per step,
-  on all threads), done once per step for all items together, adds about 5 ns per
-  particle-step at 128 threads and about 12 ns at 16 threads (`failures` alone:
-  7.5 against 2.9 ns, and 18.5 against 6.2 ns). Before the conversion became a
-  parallel kernel (commit `7f93fb7`: `core.rotation.unrotate_lonlat` in NumPy, on
-  one thread) the rotated statistics phase cost 300–380 ns per particle-step,
-  +58 to +70 % at 128 threads.
+- Per particle-step the statistics phase of the five items together costs
+  64–77 ns in the geographic frame and 78–99 ns in a rotated frame (128 and 16
+  threads). Alone, `failures` costs 3–18 ns, `horizon_crossings` 6–20 ns, the
+  section with its 4,004 pieces 12–38 ns, the `counts` map 28–40 ns, the counts
+  by label, cohort and age 30–52 ns and the `snapshots` item 40–61 ns.
+- At 16 threads the five items add 8.3 % (geographic frame) and 10.8 % (rotated
+  frame) to the total steady step, inside the design target of 15 %. At 128
+  threads their statistics phase is 20.8 % (geographic) and 14.9 % (rotated) of
+  the total step of run (a): the step there is 2.7 and 1.9 times shorter than at
+  16 threads, the statistics phase only about a fifth shorter. The measured
+  slowdowns at 128 threads, +20.8 % and +9.0 %, also carry the split of `step=`
+  described above.
+- The rotated frame converts the positions before and after each step to
+  geographic coordinates (`statistics.grids.geographic_positions`, two calls of
+  1.55 M points per step, on all threads), once per step for all items together:
+  about 5 ns per particle-step at 128 threads and 12 ns at 16 threads (`failures`
+  alone: 7.7 against 2.8 ns, and 18.3 against 6.1 ns). Before the conversion
+  became a parallel kernel (commit `7f93fb7`: `core.rotation.unrotate_lonlat` in
+  NumPy, on one thread) the rotated statistics phase cost 300–380 ns per
+  particle-step, +58 to +70 % at 128 threads.
 - The binning and the accumulation run on one thread, so the statistics phase
-  shrinks little with threads (by about a fifth from 16 to 128 threads, while the
-  step shrinks 5.7-fold): its share of the step grows with the thread count.
-- Peak memory: +0.2 GB for all five items over run (a) (2.3 against 2.1 GB).
-- A `snapshots` item by cohort and label (rotated frame, 128 threads) costs about
-  64 ns per particle-step at a step where every particle reaches an age and about
-  13 ns at the other steps (the age test of every particle). With releases spread
-  over time a step bins only the particles that reach an age at it, so its cost
-  lies between the two.
-- Weights (`weighted: true` on all five items, the weight twins) add about 16 % to
-  the statistics phase of the five items: 87.9 against 75.9 ns per particle-step,
-  and +0.06 GB to the peak memory.
+  shrinks little with threads (by about a fifth from 16 to 128 threads, while
+  `step=` shrinks 4.2-fold in the rotated and 5.5-fold in the geographic frame):
+  its share of the step grows with the thread count.
+- A `snapshots` item by cohort and label costs 59–82 ns per particle-step at a
+  step where every particle reaches an age and 8–29 ns at the other steps (the
+  age test of every particle). With releases spread over time a step bins only
+  the particles that reach an age at it, so its cost lies between the two.
+- Weights (`weighted: true` on all five items, the weight twins) add 11–24 % to
+  the statistics phase of the five items: 88 against 78, 111 against 99, 79
+  against 64 and 91 against 77 ns per particle-step.
+- All five items and the `snapshots` item together cost 100–132 ns per
+  particle-step and add 12.9 % (rotated) and 15.3 % (geographic) to the total
+  steady step at 16 threads.
+- Peak memory: +0.2 GB for all five items over run (a) (2.33 against 2.12 GB in
+  the geographic frame at 16 threads), +0.07 to +0.09 GB more with weights, and
+  +0.04 to +0.05 GB for the `snapshots` item alone.

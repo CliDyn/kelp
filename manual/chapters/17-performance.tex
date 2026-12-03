@@ -380,8 +380,9 @@ The statistics of \cref{ch:stats} add the \code{stat=} phase to every step. Its 
 single-node benchmark of \cref{sec:perf-measure} --- its synthetic three-dimensional HEALPix store (a zonal flow of
 \SI{0.3}{m/s}), zoom 8 with \num{1548988} particles at \SI{100}{m} and \SI{500}{m}, fused RK2 with temporal
 interpolation and barycentric velocities, twelve steps of six hours --- run once without a \conf{statistics}
-section and once with each of five items alone and with all five together, every run a fresh process after a
-warm-up process, on one exclusive node with two AMD EPYC 7763 processors (December 2026).
+section, once with each of six items alone, with the first five together, weighted and unweighted, and with all
+six together, every run a fresh process after a warm-up process, on one exclusive node with two AMD EPYC 7763
+processors, with the code, the store and every output on the node's local storage (December 2026).
 \Cref{tab:perf-stats} gives the \code{stat=} phase per particle-step, the mean over the last five steps divided by
 the particles; the benchmark runs in the rotated frame, and a second set of runs without \conf{mesh.rotation}
 gives the geographic frame.
@@ -389,10 +390,11 @@ gives the geographic frame.
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{3.5pt}
 \caption{Cost of the in-run statistics: the \code{stat=} phase per particle-step in nanoseconds, in the
-geographic and in the rotated frame at 128 and 16 threads, and the slowdown of the total steady step that all
-five items together cause; \num{1548988} particles, two AMD EPYC 7763 processors; the rotated frame measured
-after its conversion to geographic positions became a parallel loop. Repeated runs without statistics differed by
-about $\pm3$ to $\pm4$\,\%.}
+geographic and in the rotated frame at 128 and 16 threads; the share of the step without statistics that the
+phase of the first five items takes, and the slowdown of the total steady step they caused; \num{1548988}
+particles, two AMD EPYC 7763 processors. Repeated runs without statistics differed by $-2.0$ to $+0.2$\,\%; at
+128 threads the integrator phase of single runs alternated between two levels, so the slowdown there scatters
+and the share is the measurement.}
 \label{tab:perf-stats}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X rrrr@{}}
 \toprule
@@ -400,29 +402,40 @@ about $\pm3$ to $\pm4$\,\%.}
 \cmidrule(lr){2-3}\cmidrule(l){4-5}
 item & 128 thr. & 16 thr. & 128 thr. & 16 thr. \\
 \midrule
-\code{counts} by cell, depth, window (HEALPix nside 128, six layers, days) & 28.7 & 32.4 & 34.1 & 39.7 \\
-\code{counts} by label, cohort, age (seven boxes; release time and depth; daily ages to 365 days) & 27.3 & 31.9 & 42.7 & 51.3 \\
-\code{failures} by cell, window & 3.0 & 6.3 & 7.5 & 18.5 \\
-\code{crossings} of one \SI{20000}{km} line of \num{4004} pieces by line, direction, window, per particle and log & 10.8 & 22.0 & 17.7 & 37.4 \\
-\code{horizon\_crossings} at \SI{100}{m} in an area, by label, direction, window & 6.2 & 7.4 & 10.7 & 19.3 \\
+\code{counts} by cell, depth, window (HEALPix nside 128, six layers, days) & 28.3 & 31.9 & 30.0 & 39.9 \\
+\code{counts} by label, cohort, age (seven boxes; release time and depth; daily ages to 365 days) & 30.3 & 31.5 & 43.5 & 51.7 \\
+\code{failures} by cell, window & 2.8 & 6.1 & 7.7 & 18.3 \\
+\code{crossings} of one \SI{20000}{km} line of \num{4004} pieces by line, direction, window, per particle and log & 11.6 & 22.2 & 18.8 & 38.0 \\
+\code{horizon\_crossings} at \SI{100}{m} in an area, by label, direction, window & 6.3 & 6.0 & 10.3 & 19.7 \\
+\code{snapshots} at eight ages by cohort, label & 39.8 & 41.4 & 44.6 & 60.7 \\
 \midrule
-all five together & 64.1 & 78.0 & 76.2 & 97.5 \\
-slowdown of the total steady step, all five & +8.9\,\% & +10.4\,\% & +19.1\,\% & +11.4\,\% \\
+the first five together & 63.7 & 76.6 & 78.0 & 99.4 \\
+the first five, weighted & 79.2 & 91.4 & 88.3 & 110.5 \\
+all six together & 100.3 & 113.6 & 114.3 & 132.1 \\
+\midrule
+first five: phase over the step without statistics & 20.8\,\% & 9.3\,\% & 14.9\,\% & 10.0\,\% \\
+first five: slowdown of the total steady step & +20.8\,\% & +8.3\,\% & +9.0\,\% & +10.8\,\% \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Three readings follow. In the geographic frame the five items together add 8.9\,\% to the total steady step at 128
-threads and 10.4\,\% at 16 threads; a single cheap item lies within the noise of the total, and its \code{stat=}
-column is the measurement. In a rotated frame the five items together add 19.1\,\% at 128 threads and 11.4\,\% at
-16 threads; the conversion of the positions before and after each step from the rotated frame to geographic
-coordinates, done once per step for all items together, adds about 5~ns per particle-step at 128 threads and
-12~ns at 16 threads (before it became a parallel loop it cost about \SI{0.3}{\micro s} on one thread). And the
-binning and the accumulation run on one thread, so the phase shrinks little with the thread count (by about a
-fifth from 16 to 128 threads, while the step shrinks 5.7-fold) and its share of the step grows with the threads. Two items of this workload measure the per-step test rather than
+Five readings follow. At 16 threads the first five items together add 8.3\,\% (geographic frame) and 10.8\,\%
+(rotated frame) to the total steady step. At 128 threads the step is shorter while the phase shrinks only by about a
+fifth, so the phase takes 20.8\,\% and 14.9\,\% of the step without statistics; there the integrator phase of
+single runs alternated between about 165--180 and 213--236~ms with or without statistics, so a single run's
+slowdown scatters (for a cheap item it can come out negative) and the \code{stat=} column is the measurement. In a
+rotated frame the conversion of the positions before and after each step to geographic coordinates, done once per
+step for all items together, adds about 5~ns per particle-step at 128 threads and 12~ns at 16 threads (before it
+became a parallel loop it cost about \SI{0.3}{\micro s} on one thread). The binning and the accumulation run on one
+thread, so the phase shrinks little with the thread count (by about a fifth from 16 to 128 threads, while the
+integrator phase shrinks 4.2- to 5.5-fold) and its share of the step grows with the threads. And a
+\code{snapshots} item costs 59--82~ns per particle-step at a step where every particle reaches an age and 8--29~ns
+at the other steps, where it only tests each particle's age, while weights on the first five items add 11--24\,\%
+to their phase. Two items of this workload measure the per-step test rather than
 the cost per event: few particles change status, and the vertical velocity depends on depth only, so all the
 particles at \SI{100}{m} cross the horizon in the first step and none later. All five items together raised the
-peak resident memory by \SI{0.2}{GB} (2.3 against \SI{2.1}{GB} in the geographic frame at 128 threads). The
+peak resident memory by \SI{0.2}{GB} (2.33 against \SI{2.12}{GB} in the geographic frame at 16 threads), and
+weights by 0.07 to \SI{0.09}{GB} more. The
 per-step numbers leave out the decoding of the inputs at the start and the final generation of the store; this
 configuration wrote no checkpoints, and with checkpoints each statistics checkpoint falls into the \code{rec=}
 phase of its step.

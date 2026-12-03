@@ -106,16 +106,26 @@ The statistics phase (` stat=…ms` in the verbose step line) runs after each st
 its NumPy binning and accumulation run on one thread; the HEALPix pixel lookup,
 the crossing search and, in a rotated frame, the conversion to geographic
 positions are parallel loops. Measured on one 128-core node, 1.55 M particles, the 3-D
-single-node benchmark (`benchmarks/single_node/statistics_cost.md`, 2026-12-01):
+single-node benchmark (`benchmarks/single_node/statistics_cost.md`, 2026-12-03, every
+file on the node's local storage); the two numbers of each cell are 128 and 16 threads:
 
 | item | stat= per particle-step, geographic frame | stat= per particle-step, rotated frame |
 |---|---|---|
-| `counts` map (HEALPix nside 128 × depth × day) | 29–32 ns | 34–40 ns |
-| `counts` by label, cohort, age | 27–32 ns | 43–51 ns |
-| `failures` | 3–6 ns | 8–19 ns |
-| `crossings`, one 20,000-km line of 4,004 pieces, per particle and log | 11–22 ns | 18–37 ns |
-| `horizon_crossings` with an area | 6–7 ns | 11–19 ns |
-| the five together | 64–78 ns (+9 % at 128 threads, +10 % at 16) | 76–98 ns (+19 % at 128 threads, +11 % at 16) |
+| `counts` map (HEALPix nside 128 × depth × day) | 28–32 ns | 30–40 ns |
+| `counts` by label, cohort, age | 30–32 ns | 44–52 ns |
+| `failures` | 3–6 ns | 8–18 ns |
+| `crossings`, one 20,000-km line of 4,004 pieces, per particle and log | 12–22 ns | 19–38 ns |
+| `horizon_crossings` with an area | 6 ns | 10–20 ns |
+| `snapshots` at eight ages by cohort and label | 40–41 ns | 45–61 ns |
+| the five above `snapshots` together | 64–77 ns (21 % of the step at 128 threads, +8 % at 16) | 78–99 ns (15 % of the step at 128 threads, +11 % at 16) |
+| the five, weighted | 79–91 ns | 88–111 ns |
+| all six together | 100–114 ns | 114–132 ns |
+
+At 16 threads the percentages are the measured slowdown of the total steady step.
+At 128 threads they are the statistics phase over the step of the run without
+statistics: there the integrator phase of single runs alternated between two
+levels (about 165–180 and 213–236 ms) with or without statistics, so the
+slowdown of a single run scatters by 10–20 %.
 
 In a rotated frame the conversion of the positions to geographic coordinates
 before and after each step, done once per step for all items together, adds about
@@ -123,11 +133,10 @@ before and after each step, done once per step for all items together, adds abou
 parallel kernel it cost about 300 ns on one thread. The binning and the
 accumulation run on one thread, so the phase shrinks little with threads (by
 about a fifth from 16 to 128) and its share of the step grows with the thread
-count. In a rotated frame at 128 threads a `snapshots` item by cohort and label cost
-about 64 ns per particle-step at a step where every particle reaches an age and
-about 13 ns at the other steps; weights (`statistics.weights`, `weighted: true`)
-on all five items added about 16 % to their statistics phase (88 against 76 ns).
-Neither was measured at 16 threads or in the geographic frame.
+count. A `snapshots` item costs 59–82 ns per particle-step at a step where every
+particle reaches an age and 8–29 ns at the other steps, where it only tests each
+particle's age; weights (`statistics.weights`, `weighted: true`) on all five items
+add 11–24 % to their statistics phase.
 
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,

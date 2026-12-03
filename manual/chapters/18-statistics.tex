@@ -978,17 +978,17 @@ and \fn{info\_lines} (\srcfile{statistics/config.py}); \fn{\_config\_refusals}, 
 
 The statistics phase appears in the verbose step line as \code{stat=} (\cref{sec:perf-measure}).
 \Cref{sec:perf-stats} gives the measured cost per item on one 128-core node with 1.55~million particles. In the
-geographic frame the phase cost about 3--6~ns per particle-step for \code{failures}, 6--7~ns for
-\code{horizon\_crossings}, 11--22~ns for a section line of \num{4004} pieces and 27--32~ns for a \code{counts}
-map; five such items together added 8.9\,\% to the steady step at 128 threads and 10.4\,\% at 16 threads, and
-\SI{0.2}{GB} to the peak memory. In a rotated frame every statistics step first converts the positions before
-and after the step to geographic coordinates, which added about 5~ns per particle-step at 128 threads and 12~ns at
-16 threads; there the five items together cost 76--98~ns per particle-step and added 11--19\,\% to the steady
-step. The phase shrinks little with the thread count, so its share of the step grows with it.
-In a rotated frame at 128 threads a \code{snapshots} item by cohort and label cost about 64~ns per particle-step
-at a step where every particle reaches an age and about 13~ns at the other steps, where it only tests each
-particle's age; weights on all five items (\conf{weighted: true}) added about 16\,\% to their phase (88 against
-76~ns per particle-step). These two were not measured at 16 threads or in the geographic frame.
+geographic frame the phase cost about 3--6~ns per particle-step for \code{failures}, 6~ns for
+\code{horizon\_crossings}, 12--22~ns for a section line of \num{4004} pieces, 28--32~ns for a \code{counts} map
+and 40--41~ns for a \code{snapshots} item at eight ages; five such items together cost 64--77~ns, added 8.3\,\% to
+the steady step at 16 threads and took 20.8\,\% of it at 128 threads, and added \SI{0.2}{GB} to the peak memory.
+In a rotated frame every statistics step first converts the positions before and after the step to geographic
+coordinates, which added about 5~ns per particle-step at 128 threads and 12~ns at 16 threads; there the five items
+together cost 78--99~ns per particle-step, added 10.8\,\% at 16 threads and took 14.9\,\% of the step at 128
+threads. The phase shrinks little with the thread count, so its share of the step grows with it. A
+\code{snapshots} item by cohort and label cost 59--82~ns per particle-step at a step where every particle reaches
+an age and 8--29~ns at the other steps, where it only tests each particle's age; weights on all five items
+(\conf{weighted: true}) added 11--24\,\% to their phase.
 
 The binning with NumPy and the serial accumulation (\fn{scatter\_add}) run on one thread; the HEALPix pixel
 lookup (\fn{ang2pix\_nest}), the crossing search of lines and horizons (\fn{\_count\_pass}, \fn{\_fill\_pass},
@@ -1039,8 +1039,6 @@ inline lines without densification and \conf{every\_steps: 1}.
     or the seeds sorted first with \code{utils/sort\_seeds.py}.
   \item The digest of a shards-merged weights record depends on how the shards are grouped
     (\cref{sec:stats-merge}).
-  \item The cost of \code{snapshots} items and of weighted items was measured only in a rotated frame at 128
-    threads (\cref{sec:stats-cost}).
   \item Not in this version: a helper that builds connectivity matrices or transit statistics from the
     per-particle summaries (connectivity at a fixed age is read from a \code{snapshots} item,
     \cref{sec:stats-snapshots}), and the sampling of fields at the end points of events.

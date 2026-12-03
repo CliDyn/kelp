@@ -869,24 +869,24 @@ integers smaller.
 
 **Cost.** Measured on one 128-core node with 1.55 M particles
 (`benchmarks/single_node/statistics_cost.md`): in the geographic frame the
-statistics phase costs about 3–6 ns per particle-step for `failures`, 6–7 ns for
-`horizon_crossings`, 11–22 ns for a section line of 4,000 pieces and 27–32 ns for
-a `counts` map; five such items together added 9–10 % to the step at 16 and 128
-threads. In a rotated frame (`mesh.rotation`) every statistics step first
+statistics phase costs per particle-step about 3–6 ns for `failures`, 6 ns for
+`horizon_crossings`, 12–22 ns for a section line of 4,000 pieces, 28–32 ns for a
+`counts` map and 40–41 ns for a `snapshots` item at eight ages; five such items
+together cost 64–77 ns, added 8 % to the step at 16 threads and took 21 % of it
+at 128 threads. In a rotated frame (`mesh.rotation`) every statistics step first
 converts the positions to geographic coordinates, which adds about 5 ns per
 particle-step at 128 threads and 12 ns at 16 threads; there the five items
-together cost 76–98 ns per particle-step and added 11–19 % to the step. Most of
+together cost 78–99 ns per particle-step, added 11 % to the step at 16 threads
+and took 15 % of it at 128 threads. A `snapshots` item costs 59–82 ns per
+particle-step at a step where every particle reaches an age and 8–29 ns at the
+other steps, and weights on all five items add 11–24 % to their statistics
+phase. Most of
 the statistics phase (the binning and the accumulation)
 runs on one thread; the HEALPix pixel lookup, the crossing search and the
 conversion of rotated-frame positions are parallel loops. Its share of the step
 therefore grows with the thread count. The verbose step line gains a
 ` stat=…ms` field with the time of the statistics in that step, and the
-mean-phases summary at the end of the run a `stat=` entry. In a rotated frame at 128 threads a
-`snapshots` item by cohort and label cost about 64 ns per particle-step at a step
-where every particle reaches an age and about 13 ns at the other steps, and
-weights on all five items added about 16 % to their statistics phase (88 against
-76 ns per particle-step); these two were not measured at 16 threads or in the
-geographic frame.
+mean-phases summary at the end of the run a `stat=` entry.
 
 **`kelp info`.** With a `statistics:` section `kelp info config.yaml` prints the
 items with their number of bins and bytes and the inputs estimated from metadata.
