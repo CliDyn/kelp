@@ -961,7 +961,8 @@ def concat_statistics(inputs: Sequence[str], out: str, *, kind: str,
         read whole by every particle range with rows in it, so the parts of
         a run's store (interleaved particles) are read about ``2 * rows /
         chunk_rows`` times, the parts of a merged store (canonical order)
-        about once.
+        about ``1 + 2 * EVENT_FLUSH_ROWS / chunk_rows`` times (about 1.5 at
+        the default).
 
     Returns
     -------

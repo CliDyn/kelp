@@ -568,6 +568,42 @@ def test_one_particle_larger_than_chunk_rows_is_not_split(tmp_path):
             np.testing.assert_array_equal(got[c], want[c], err_msg=f"{c}, chunk_rows {chunk_rows}")
 
 
+@pytest.mark.parametrize("index_max, chunk_rows", [(1000, 600), (None, 41)])
+def test_ranges_stay_few_when_chunk_rows_is_small_against_the_parts(index_max, chunk_rows,
+                                                                    tmp_path, monkeypatch):
+    # 40 parts of 500 rows, 10 000 particles interleaved.  chunk_rows holds
+    # fewer than two index entries per part: the stride is set by
+    # ROW_INDEX_MAX (1000 entries for 20 000 rows: stride 20), or chunk_rows
+    # is below 2 x 40 (stride 1).  A range still spans one index entry per
+    # part, so the ranges, and the row offsets (8 B per part and range),
+    # stay within the size of the index; a range holds at most
+    # (per_range + 2 * n_parts) strides and the rows of its last particle.
+    if index_max is not None:
+        monkeypatch.setattr(store_mod, "ROW_INDEX_MAX", index_max)
+    rng = np.random.default_rng(12)
+    n_parts, n_rows = 40, 500
+    parts_rows = [_line_rows(rng, rng.integers(0, 10_000, n_rows), k) for k in range(n_parts)]
+    parts, columns = _write_parts(tmp_path / "s.zarr", LINE_COLS, "line", parts_rows)
+    stride = _stride(n_parts * n_rows, n_parts, chunk_rows)
+    assert chunk_rows // stride < 2 * n_parts
+    entries = n_parts * (n_rows // stride + 1)               # the most index entries
+    blocks = list(merge_sorted_parts(parts, columns, "line", chunk_rows=chunk_rows))
+    offsets = 8 * n_parts * (len(blocks) + 1)                # every range has rows
+    assert len(blocks) <= entries // n_parts + 1, \
+        f"{len(blocks)} ranges, offsets {offsets} B, for an index of {entries} entries"
+    want = _one_lexsort(parts_rows, ["line"])
+    most = int(np.unique(want["particle"], return_counts=True)[1].max())
+    assert max(b["particle"].size for b in blocks) <= 3 * n_parts * stride + most
+    got = _concat(blocks)
+    one = _concat(merge_sorted_parts(parts, columns, "line", chunk_rows=10 ** 9))
+    for c in LINE_COLS:
+        np.testing.assert_array_equal(got[c], one[c], err_msg=c)
+        np.testing.assert_array_equal(got[c], want[c], err_msg=c)
+        assert got[c].dtype == LINE_COLS[c]
+    for a, b in zip(blocks[:-1], blocks[1:]):
+        assert a["particle"][-1] < b["particle"][0]          # no particle split
+
+
 @pytest.mark.parametrize("part_rows, chunk_rows", [([1], 3), ([1, 1], 7), ([2], 3),
                                                    ([1, 2, 3, 4, 5], 7), ([1], 1)])
 def test_fewer_rows_than_a_range(part_rows, chunk_rows, tmp_path):

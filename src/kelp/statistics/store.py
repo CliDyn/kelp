@@ -826,16 +826,19 @@ def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
     :func:`merge_sorted_parts`: a coarse index of every part (every
     stride-th particle, read part by part) chooses particle ranges of at
     most about ``chunk_rows`` rows in all parts together (about half of it
-    when the parts interleave); range by range, the slice of
-    every part with rows in it is read, concatenated and sorted by
-    ``(particle, *subkey, g, ordinal)`` (``np.lexsort``).  Memory is of the
-    order of ``chunk_rows`` rows plus the index, whatever the total; the
-    blocks, not the rows, depend on ``chunk_rows``.  A part is one chunk, so
-    the parts of a run (interleaved particles) are read about ``2 * total
-    rows / chunk_rows`` times, the parts of a merged store (canonical order)
-    about once.  In a jobs-merged store (part entries with a fifth element, the
-    job key) the jobs are gone through in ascending key, each over its own
-    parts, and every yielded block has a ``job`` column.
+    on average); range by range, the slice of every part with rows in it is
+    read, concatenated and sorted by ``(particle, *subkey, g, ordinal)``
+    (``np.lexsort``).  Memory is of the order of ``chunk_rows`` rows plus
+    the index, whatever the total; the blocks, not the rows, depend on
+    ``chunk_rows``.  A part is one chunk, read whole by every range with
+    rows in it, so the parts of a run (interleaved particles) are read about
+    ``2 * total rows / chunk_rows`` times, and the parts of a merged store
+    (canonical order, parts of ``EVENT_FLUSH_ROWS`` rows) about ``1 + 2 *
+    EVENT_FLUSH_ROWS / chunk_rows`` times: about three times at the default
+    ``chunk_rows``, about 1.5 times at the merge tool's ``4 *
+    EVENT_FLUSH_ROWS``.  In a jobs-merged store (part entries with a fifth
+    element, the job key) the jobs are gone through in ascending key, each
+    over its own parts, and every yielded block has a ``job`` column.
 
     One particle with more than ``chunk_rows`` rows makes its range larger
     than ``chunk_rows``.
@@ -898,8 +901,8 @@ def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
        (the coarse index), with ``stride = max(1, chunk_rows // (2 *
        n_parts), ceil(total rows / ROW_INDEX_MAX))``;
     2. from the sorted index, every ``per_range``-th value (``per_range =
-       max(1, chunk_rows // stride - n_parts)``) and the largest one are the
-       upper particles of the ranges;
+       max(n_parts, chunk_rows // stride - n_parts)``) and the largest one
+       are the upper particles of the ranges;
     3. part by part, the ``particle`` column is read again and
        ``np.searchsorted(..., side="right")`` gives the part's row offsets at
        the upper particles;
@@ -911,14 +914,24 @@ def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
     that is ``chunk_rows`` while ``2 * n_parts * stride <= chunk_rows``, and
     on average about ``per_range * stride`` (half of ``chunk_rows`` while the
     stride is ``chunk_rows // (2 * n_parts)``); the rows of one particle are
-    never split, so a particle with more rows makes its range larger.
-    Memory: the index (at most ``ROW_INDEX_MAX`` values and one per part),
-    the offsets (``8 * n_parts`` bytes per range), one range and one decoded
-    column.  The output does not depend on
+    never split, so a particle with more rows makes its range larger.  When
+    ``chunk_rows`` holds fewer than two index entries per part
+    (``chunk_rows < 2 * n_parts``, or a stride raised by ``ROW_INDEX_MAX``),
+    ``per_range`` stays ``n_parts``: a range then holds about ``n_parts *
+    stride`` rows on average and up to about twice that, more than
+    ``chunk_rows``.
+    Memory: the index (at most ``ROW_INDEX_MAX`` values and one per part;
+    twice that while the entries of the parts are joined), the offsets
+    (``8 * n_parts`` bytes per range, so no more than about the bytes of the
+    index), one range and one decoded column.  The output does not depend on
     ``chunk_rows``; the cost does: a part is one chunk, so every range reads
-    whole every part that has rows in it.  Parts in canonical order (a
-    merged store: disjoint particle ranges) are read about once; interleaved
-    parts (the parts of a run) about ``2 * total rows / chunk_rows`` times.
+    whole every part that has rows in it.  Interleaved parts (the parts of
+    a run) are read about ``2 * total rows / chunk_rows`` times; parts in
+    canonical order (a merged store: disjoint particle ranges) about ``1 +
+    2 * part rows / chunk_rows`` times (for parts of ``EVENT_FLUSH_ROWS``
+    rows about 1.5 times at ``chunk_rows = 4 * EVENT_FLUSH_ROWS`` and about
+    three times at ``EVENT_FLUSH_ROWS``; fewer where range ends fall on part
+    ends).  The ``particle`` column is read twice more (passes 1 and 3).
 
     Parameters
     ----------
@@ -962,9 +975,12 @@ def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
             sample = np.append(sample, pc[-1])
         kept.append(np.array(sample, copy=True))               # the column itself is dropped
         del pc, sample
-    samples = np.sort(np.concatenate(kept))
+    samples = np.concatenate(kept)
     del kept
-    per_range = max(1, chunk_rows // stride - n_parts)
+    samples.sort()                                             # in place
+    # a range spans at least one index entry per part: the ranges, and the
+    # offsets (one value per part and range), stay within the size of the index
+    per_range = max(n_parts, chunk_rows // stride - n_parts)
     uppers = np.unique(samples[per_range - 1::per_range])
     if uppers.size == 0 or uppers[-1] != samples[-1]:
         uppers = np.append(uppers, samples[-1])                # fewer samples than per_range: none

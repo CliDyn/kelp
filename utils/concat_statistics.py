@@ -40,8 +40,9 @@ rows (default 4 000 000), in memory of the order of three times the bytes of tha
 many rows, whatever the total.  The output does not depend on it; the read cost
 does: a row part is one chunk, read whole by every range with rows in it,
 so the parts of a run's store are read about ``2 * rows / chunk-rows`` times
-and those of a merged store about once.  Raise it for a store of many rows
-when memory allows.
+and those of a merged store (parts of 1 000 000 rows) about
+``1 + 2 000 000 / chunk-rows`` times, about 1.5 at the default.  Raise it for
+a store of many rows when memory allows.
 """
 from __future__ import annotations
 
