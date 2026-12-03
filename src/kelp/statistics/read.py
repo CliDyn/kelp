@@ -34,7 +34,12 @@ clock's CF ``units`` and ``calendar``.
 The weight sums of an item with ``weighted: true`` (item attribute
 ``weight_quantum``: ``weight`` and every ``*_weight`` array) come decoded,
 float64 ``raw * weight_quantum``, with the attribute ``units`` when the
-item has ``weight_units``; the counts stay int64.  The exact int64 sums are
+item has ``weight_units``; the counts and ``sums`` integer accumulators
+(``sum_*``, ``wsum_*``) stay int64.  For a ``sums`` item, derived float64
+variables are added from the raw integers (``NaN`` where the denominator is
+0): ``mean_<q>``, ``moment_<a>__<b>``, ``cov_<a>__<b>`` and, when weighted,
+``wmean_<q>``, ``wmoment_<a>__<b>``, ``wcov_<a>__<b>`` (using raw
+``n_weight``, so the weight quantum cancels).  The exact int64 sums are
 ``kelp.statistics.store.read_generation(path)["dense"][item][name][0]`` (each
 entry is a pair ``(array, dims)``).
 
@@ -367,6 +372,68 @@ def _cohort_steps(covs: Sequence[Coverage], clock: StatsClock, windows: Windows,
     return out
 
 
+def _div_or_nan(num: np.ndarray, denom: np.ndarray) -> np.ndarray:
+    """Element-wise ``num / denom`` in float64, ``NaN`` where ``denom == 0``."""
+    out = np.full(denom.shape, np.nan, dtype=np.float64)
+    nz = denom != 0.0
+    out[nz] = num[nz] / denom[nz]
+    return out
+
+
+def _add_sums_derived(ds, dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]],
+                      attrs: Dict[str, Any], item_cfg: dict) -> None:
+    """Attach float64 means, second moments and covariances to a ``sums`` dataset."""
+    qinfo = attrs.get("quantities") or {}
+    opts = item_cfg.get("options") or {}
+    qnames = list(opts.get("quantities") or qinfo.keys())
+    products = [tuple(p) for p in (opts.get("products") or ())]
+    n_raw, dims = dense["n"]
+    dims = tuple(dims)
+    n_f = np.asarray(n_raw, dtype=np.float64)
+
+    means: Dict[str, np.ndarray] = {}
+    for q in qnames:
+        sname = f"sum_{q}"
+        if sname not in dense or q not in qinfo:
+            continue
+        qq = float(qinfo[q]["quantum"])
+        m = _div_or_nan(np.asarray(dense[sname][0], dtype=np.float64) * qq, n_f)
+        means[q] = m
+        u = qinfo[q].get("units")
+        ds[f"mean_{q}"] = (dims, m, {} if u is None else {"units": str(u)})
+    for a, b in products:
+        sname = f"sum_{a}__{b}"
+        if sname not in dense or a not in qinfo or b not in qinfo:
+            continue
+        qa, qb = float(qinfo[a]["quantum"]), float(qinfo[b]["quantum"])
+        mom = _div_or_nan(np.asarray(dense[sname][0], dtype=np.float64) * qa * qb, n_f)
+        ds[f"moment_{a}__{b}"] = (dims, mom)
+        if a in means and b in means:
+            ds[f"cov_{a}__{b}"] = (dims, mom - means[a] * means[b])
+
+    if "n_weight" in dense:
+        nw_raw = np.asarray(dense["n_weight"][0], dtype=np.float64)
+        wmeans: Dict[str, np.ndarray] = {}
+        for q in qnames:
+            wname = f"wsum_{q}"
+            if wname not in dense or q not in qinfo:
+                continue
+            qq = float(qinfo[q]["quantum"])
+            wm = _div_or_nan(np.asarray(dense[wname][0], dtype=np.float64) * qq, nw_raw)
+            wmeans[q] = wm
+            u = qinfo[q].get("units")
+            ds[f"wmean_{q}"] = (dims, wm, {} if u is None else {"units": str(u)})
+        for a, b in products:
+            wname = f"wsum_{a}__{b}"
+            if wname not in dense or a not in qinfo or b not in qinfo:
+                continue
+            qa, qb = float(qinfo[a]["quantum"]), float(qinfo[b]["quantum"])
+            wmom = _div_or_nan(np.asarray(dense[wname][0], dtype=np.float64) * qa * qb, nw_raw)
+            ds[f"wmoment_{a}__{b}"] = (dims, wmom)
+            if a in wmeans and b in wmeans:
+                ds[f"wcov_{a}__{b}"] = (dims, wmom - wmeans[a] * wmeans[b])
+
+
 def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[int, _Job]],
                   item_cfg: dict, age_bins: Dict[str, dict]):
     """The :class:`xarray.Dataset` of one item."""
@@ -389,6 +456,8 @@ def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[i
         else:
             data_vars[name] = (tuple(dims), a)
     ds = xr.Dataset(data_vars, coords=coord_vars, attrs=attrs)
+    if item_cfg.get("type") == "sums" and "n" in dense:
+        _add_sums_derived(ds, dense, attrs, item_cfg)
     definition = attrs.get("window_definition")
     has_release_step = "release_step" in coords and tuple(coords["release_step"][1]) == ("cohort",)
     # a snapshots item counts particles at an age, not particle-steps: no step denominator
