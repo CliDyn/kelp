@@ -446,16 +446,22 @@ def load_field(spec: FieldSpec, grid: Any) -> FieldInput:
     path = f"statistics.fields.{spec.name}"
     _check_grid_name(path, spec.grid, grid)
     _check_two_by_two(path, grid)
+    box = grid.kind == "healpix" and getattr(grid, "box", None) is not None
     with _open(spec.file) as ds:
         da, n = _gridded_variable(ds, path, "var", spec.file, spec.var, grid, "field", None)
         dtype = _float_type(da.dtype)
-        vals = np.asarray(da.values).astype(dtype, copy=False)
+        if box:
+            # entry by entry: one full-length entry in memory at a time
+            vals = np.empty((n, grid.n_cells), dtype=dtype)
+            for k in range(n):
+                e = da.isel(field=k) if "field" in da.dims else da
+                vals[k] = np.asarray(e.values).astype(dtype, copy=False).reshape(-1)[grid.pixel]
+        else:
+            vals = np.asarray(da.values).astype(dtype, copy=False)
     if grid.kind == "lonlat":
         vals = vals.reshape((n, int(grid.nlat), int(grid.nlon)))
-    else:
+    elif not box:
         vals = vals.reshape((n, 12 * int(grid.nside) ** 2))
-        if getattr(grid, "box", None) is not None:
-            vals = vals[:, grid.pixel]
     return FieldInput(spec.name, grid, vals)
 
 

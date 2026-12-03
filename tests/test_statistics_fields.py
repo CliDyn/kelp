@@ -307,6 +307,9 @@ def test_healpix_field_is_nearest_pixel(tmp_path):
     p2 = _write(tmp_path / "hp2.nc", {"zos": (("field", "cell"), np.stack([data, -data]))})
     f2 = load_field(FieldSpec("f", "hp", p2, "zos"), g)
     assert f2.n_entries == 2 and np.array_equal(f2.at(1, lon, lat), -f.at(0, lon, lat))
+    f2b = load_field(FieldSpec("f", "hp", p2, "zos"), gb)        # two entries, a box
+    assert f2b.data.shape == (2, gb.n_cells)
+    assert np.array_equal(f2b.data, np.stack([data, -data])[:, gb.pixel])
     # the full length is required; pixel ids in RING order are refused
     p3 = _write(tmp_path / "short.nc", {"zos": (("cell",), data[:-1])})
     with pytest.raises(ValueError, match=f"valid: {npix}"):
@@ -438,6 +441,47 @@ def test_reference_refusals(tmp_path):
         load_reference(dataclasses.replace(_ref_spec(layered), v="vv"), g, layers, Q_U, Q_V)
 
 
+def test_reference_values_at_the_bounds(tmp_path):
+    # +-max and +-(max + half a quantum) round to +-i_max (half to even) and
+    # are kept; +-inf is no value; +-(max + a quantum) is refused
+    g = _grid("ll", *SMALL)
+    u = np.array([[6.0, -6.0, 6.0005, -6.0005], [np.inf, -np.inf, 0.0, 0.1]])
+    p = _reference_file(tmp_path, g, u, np.zeros((2, 4)), dims=("lat", "lon"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        r = load_reference(_ref_spec(p, depth_bins=None), g, None, Q_U, Q_V)
+    inv = REFERENCE_INVALID
+    assert r.iu[0].tolist() == [6000, -6000, 6000, -6000, inv, inv, 0, 100]
+    iu, _iv, ok = r.at(np.arange(8), np.zeros(8, dtype=np.int64))
+    assert ok.tolist() == [True] * 4 + [False, False, True, True]
+    assert iu.tolist() == [6000, -6000, 6000, -6000, 0, 0, 0, 100]
+    for x in (-6.001, 6.001):
+        w = u.copy()
+        w[0, 2] = x
+        p = _reference_file(tmp_path, g, w, np.zeros((2, 4)), dims=("lat", "lon"),
+                            fname=f"beyond{x}.nc")
+        with pytest.raises(ValueError, match=rf"^statistics\.references\.eul_mean\.u: 'uo' holds "
+                                             rf"{x!r} m s-1 at layer 0, cell 2 \(lon 2\.5, lat "
+                                             rf"0\.5\), beyond the bound of u"):
+            load_reference(_ref_spec(p, depth_bins=None), g, None, Q_U, Q_V)
+    # the largest int32 bound: +-(2**31 - 2) are kept and are not the invalid value
+    big = 2.0 ** 31 - 2
+    q_big = Quantity("u", "m s-1", 1.0, big, 2 ** 31 - 2)
+    u = np.array([[big, -big, 0.0, 1.0], [np.nan, 2.0, 3.0, 4.0]])
+    p = _reference_file(tmp_path, g, u, np.zeros((2, 4)), dims=("lat", "lon"), fname="big.nc")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        r = load_reference(_ref_spec(p, depth_bins=None), g, None, q_big, Q_V)
+    assert r.iu[0].tolist() == [2 ** 31 - 2, -(2 ** 31 - 2), 0, 1, inv, 2, 3, 4]
+    iu, _iv, ok = r.at(np.array([0, 1, 4]), np.zeros(3, dtype=np.int64))
+    assert ok.tolist() == [True, True, False] and iu.tolist() == [2 ** 31 - 2, -(2 ** 31 - 2), 0]
+    u[0, 1] = -(2.0 ** 31 - 1)
+    p = _reference_file(tmp_path, g, u, np.zeros((2, 4)), dims=("lat", "lon"), fname="big1.nc")
+    with pytest.raises(ValueError, match=r"^statistics\.references\.eul_mean\.u: 'uo' holds "
+                                         r"-2147483647\.0 m s-1 at layer 0, cell 1 "):
+        load_reference(_ref_spec(p, depth_bins=None), g, None, q_big, Q_V)
+
+
 def test_healpix_reference_reads_the_cells_of_the_box(tmp_path):
     nside = 2
     npix = 12 * nside * nside
@@ -496,6 +540,40 @@ def test_reference_depth_bins_refusal_comes_before_the_loader(tmp_path):
     msg = str(exc.value)
     assert msg.startswith("statistics.references.eul_mean.depth_bins: missing"), msg
     assert "dims" not in msg, msg
+    assert not out.exists() and not list(tmp_path.glob("*_stats.zarr"))
+
+
+def test_a_run_refuses_the_int32_bound_before_the_reference_file(tmp_path):
+    # u at quantum 1e-9: i_max 6e9 does not fit the int32 store; refused with
+    # the bound, before the file (whose dims are wrong as well) is opened
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig, NumericsConfig,
+                                  TimeConfig)
+    from kelp.tracking import run_tracking
+    from tests.test_tracking import _make_fesom2_3x3_3d
+
+    mesh_dir, vel_path, _ = _make_fesom2_3x3_3d(tmp_path, n_time=4, u_val=0.1, v_val=0.0,
+                                                w_val=0.0)
+    seeds = tmp_path / "seeds.dat"
+    seeds.write_text("5.0 5.0 20.0\n5.2 5.1 40.0\n")
+    g = _grid("ll", (3.0, 7.0, 0.5), (3.0, 7.0, 0.5))
+    flat = _reference_file(tmp_path, g, np.zeros((8, 8)), np.zeros((8, 8)), dims=("lat", "lon"))
+    section = {"grids": {"ll": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+               "depth_bins": {"layers": [0.0, 50.0, 100.0]},
+               "quantities": {"u": {"quantum": 1e-9}},
+               "references": {"eul_mean": {"grid": "ll", "file": flat, "u": "uo", "v": "vo",
+                                           "depth_bins": "layers"}},
+               "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "ll"}]}
+    out = tmp_path / "traj.nc"
+    cfg = AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+        numerics=NumericsConfig(dt=600.0, integrator="euler"),
+        mesh=MeshConfig(type="fesom2", meshpath=str(mesh_dir)),
+        data=DataConfig(ncinput=str(vel_path), inicloud=str(seeds), output_path=str(out),
+                        time_averaging="instant"),
+        time=TimeConfig(start_time_idx=0, n_steps=3),
+        statistics=parse_statistics(section, tmp_path))
+    with pytest.raises(ValueError, match=INT32_REFUSAL):
+        run_tracking(cfg)
     assert not out.exists() and not list(tmp_path.glob("*_stats.zarr"))
 
 
@@ -588,6 +666,55 @@ class _FieldsProbe(Statistic):
 
     def commit(self):
         return {}
+
+
+def _info_config(section, tmp_path, *, three_d=False):
+    from kelp.core.config import AppConfig, DataConfig, MeshConfig, ModeConfig, NumericsConfig, TimeConfig
+
+    return AppConfig(mode=ModeConfig(Fdrift2D=not three_d, Fdrift3D=three_d),
+                     numerics=NumericsConfig(dt=3600.0), mesh=MeshConfig(type="healpix"),
+                     data=DataConfig(), time=TimeConfig(n_steps=4),
+                     statistics=parse_statistics(section, tmp_path))
+
+
+INT32_REFUSAL = (r"^statistics\.quantities\.u: max / quantum = 6\.0 / 1e-09 gives i_max "
+                 r"6000000000, but the reference 'eul_mean' \(statistics\.references\.eul_mean\) "
+                 r"is stored as int32, which needs i_max < 2\*\*31 - 1; valid: ")
+
+
+def test_kelp_info_refuses_the_int32_bound_of_a_reference(tmp_path):
+    from kelp.statistics.config import info_lines
+
+    section, _f, ref = _section_with_inputs(tmp_path)
+    info_lines(_info_config(section, tmp_path), None)
+    fine = dict(section, quantities={"u": {"quantum": 1e-9}})
+    with pytest.raises(ValueError, match=INT32_REFUSAL):
+        info_lines(_info_config(fine, tmp_path), None)
+    # before the reference file is read: also with a file of the wrong dims
+    bad = _write(tmp_path / "bad_ref.nc", {"uo": (("layer", "cell"), np.zeros((2, 48))),
+                                           "vo": (("layer", "cell"), np.zeros((2, 48)))})
+    refs = {"eul_mean": dict(section["references"]["eul_mean"], file=bad)}
+    with pytest.raises(ValueError, match=r"^statistics\.references\.eul_mean: 'uo' has dims"):
+        info_lines(_info_config(dict(section, references=refs), tmp_path), None)
+    with pytest.raises(ValueError, match=INT32_REFUSAL):
+        info_lines(_info_config(dict(fine, references=refs), tmp_path), None)
+    # the same for v
+    fine_v = dict(section, quantities={"v": {"quantum": 1e-9}})
+    with pytest.raises(ValueError, match=r"^statistics\.quantities\.v: .*i_max 6000000000"):
+        info_lines(_info_config(fine_v, tmp_path), None)
+
+
+def test_kelp_info_refuses_a_field_on_a_one_column_grid(tmp_path):
+    from kelp.statistics.config import info_lines
+
+    g = _grid("thin", (0.0, 1.0, 1.0), (0.0, 4.0, 1.0))
+    spec = _field(tmp_path, g, np.zeros((g.nlat, g.nlon)), fname="thin.nc")
+    section = {"grids": {"thin": {"lonlat": {"lon": [0.0, 1.0, 1.0], "lat": [0.0, 4.0, 1.0]}}},
+               "fields": {"f": {"grid": "thin", "file": spec.file, "var": "zos"}},
+               "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "thin"}]}
+    with pytest.raises(ValueError, match=r"^statistics\.fields\.f\.grid: .*bilinear needs at "
+                                         r"least 2 x 2 cell centres; valid: "):
+        info_lines(_info_config(section, tmp_path), None)
 
 
 def test_kelp_info_stub_carries_fields_and_references(tmp_path):

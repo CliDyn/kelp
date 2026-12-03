@@ -2068,7 +2068,8 @@ def info_lines(config, ds) -> List[str]:
         sampled quantity or ``w`` as a row property, or a reference with
         ``depth_bins`` in a 2-D run; ``w`` sampled on a sigma mesh (the
         FESOM-C reader ``mesh.type: fesomc``); a reference without
-        ``depth_bins`` in a 3-D run; a crossings, horizon or field_events
+        ``depth_bins`` in a 3-D run; a reference when the ``i_max`` of ``u``
+        or ``v`` is ``2**31 - 1`` or more; a crossings, horizon or field_events
         item with a periodic window; a calendar window on a time axis without
         calendar epoch; the ages of a ``snapshots``
         item that are not whole, distinct steps of ``numerics.dt``; the

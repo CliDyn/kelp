@@ -312,16 +312,58 @@ def test_plan_headroom_refusal_names_the_quantum(tmp_path):
 # Step bounds and the headroom check
 # ---------------------------------------------------------------------------
 
+#: A calendar axis of whole seconds.
+CAL_AXIS = dict(units="seconds since 2000-01-01 00:00:00", calendar="proleptic_gregorian")
+
+
+def _clk(dt, t_g0=0.0, **axis):
+    return StatsClock(t_g0=t_g0, dt=dt, direction=1, **(axis or CAL_AXIS))
+
+
 def test_step_bounds():
-    assert window_step_bound(W("1D"), 3600.0) == 25 and window_step_bound(W("1M"), 3600.0) == 745
-    assert window_step_bound(W(every_days=10), 3600.0) == 241 and every_steps_bound(9000, 6) == 1501
-    assert window_step_bound(W("1D"), 7 * 3600.0) == 5          # steps starting -7, 0, 7, 14, 21 h
+    assert window_step_bound(W("1D"), _clk(3600.0)) == 25
+    assert window_step_bound(W("1M"), _clk(3600.0)) == 745
+    assert window_step_bound(W(every_days=10), _clk(3600.0)) == 241
+    assert window_step_bound(W("1D"), _clk(7 * 3600.0)) == 5     # steps starting -7, 0, 7, 14, 21 h
+    assert every_steps_bound(9000, 6) == 1501
     assert every_steps_bound(9001, 6) == 1502 and every_steps_bound(10, 1) == 11
     assert age_step_bound(AgeBins(1.0, 10.0), 3600.0) == 25
     assert age_step_bound(AgeBins(10.0, 400.0), 3600.0) == 241
     # times that are not whole seconds, a whole number of steps per bin: one more
     assert age_step_bound(AgeBins(1 / 7, 10 / 7), 86400 / 49) == 9
-    assert window_step_bound(W(every_days=1e300), 1e-300) == 2 ** 63   # no finite ratio
+    assert window_step_bound(W(every_days=1e300), _clk(1e-300)) == 2 ** 63   # no finite ratio
+
+
+def test_window_step_bound_needs_whole_second_times_and_edges():
+    # a whole W / dt: one more unless t_g0 and the window edges are whole seconds
+    half = dict(units="seconds since 2000-01-01 00:00:00.5", calendar="proleptic_gregorian")
+    origin = WindowSpec("w", every_days=1, origin="2000-01-03")
+    assert window_step_bound(W(every_days=1), _clk(3600.0, 7200.0)) == 25
+    assert window_step_bound(W(every_days=1), _clk(3600.0, 0.5)) == 26
+    assert window_step_bound(W("1D"), _clk(3600.0, 0.5)) == 26
+    assert window_step_bound(W("1D"), _clk(3600.0, 0.0, **half)) == 26     # midnight at -0.5 s
+    assert window_step_bound(W("1M"), _clk(3600.0, 0.0, **half)) == 746
+    assert window_step_bound(origin, _clk(3600.0)) == 25
+    assert window_step_bound(origin, _clk(3600.0, 0.0, **half)) == 26     # origin 172799.5 s
+    # W / dt not a whole number: ceil + 1 either way
+    assert window_step_bound(W(every_days=1), _clk(7 * 3600.0, 0.5)) == 5
+    with pytest.raises(ValueError, match=r"^statistics\.windows\.w\.origin: an ISO origin"):
+        window_step_bound(origin, StatsClock(t_g0=0.0, dt=3600.0, direction=1))
+
+
+def test_step_bound_covers_a_time_that_changes_its_exponent():
+    # t_g0 = 2**30 - 216000 s + 2**-23 s: from step 60 on the times reach 2**30
+    # and lose the last bit (to even: down), so the start of step 72 falls
+    # just before the edge of day 3; day 2 meets steps 47 ... 72, 26 steps
+    t0 = 2.0 ** 30 - 216000.0 + 2.0 ** -23
+    clk = StatsClock(t_g0=t0, dt=3600.0, direction=1)
+    spec = WindowSpec("w", every_days=1)
+    g = np.arange(120, dtype=np.int64)
+    w = resolve_windows(spec, clk, 0, 119)
+    lo, hi = w.index(clk.time(g, 0.0)), w.index(clk.time(g, 1.0))
+    meeting = [int(k) for k in g if lo[k] <= 2 <= hi[k]]
+    assert meeting == list(range(47, 73))
+    assert window_step_bound(spec, clk) >= len(meeting)
 
 
 def _bin_counts(lo, hi):
@@ -365,7 +407,7 @@ def test_step_bound_covers_mid_step_events_in_a_window():
     lo, hi = w.index(clk.time(g, 0.0)), w.index(clk.time(g, 1.0))
     meeting = [int(k) for k in g if lo[k] <= day <= hi[k]]
     assert meeting == [0, 1, 2, 3, 4]
-    assert window_step_bound(spec, clk.dt) >= len(meeting)
+    assert window_step_bound(spec, clk) >= len(meeting)
 
 
 @pytest.mark.parametrize("days", [1 / 7, 1 / 3, 0.07, 1.0])
@@ -382,12 +424,13 @@ def test_step_bound_holds_on_the_clock(days):
                                  bins.index(age_seconds(g + r, 1.0, r, dt)))
             assert max(counts) <= age_step_bound(bins, dt), (days, dt, r, counts)
         spec = WindowSpec("w", every_days=days)
-        for t0 in (0.0, 1e9 + 0.37):
-            for direction in (1, -1):
+        for direction in (1, -1):
+            # the last start: times that reach 2**30 (in the run's direction) mid-run
+            for t0 in (0.0, 1e9 + 0.37, direction * (2.0 ** 30 - (n // 2) * dt + 2.0 ** -23)):
                 clk = StatsClock(t_g0=t0, dt=dt, direction=direction)
                 w = resolve_windows(spec, clk, 0, n - 1)
                 counts = _bin_counts(w.index(clk.time(g, 0.0)), w.index(clk.time(g, 1.0)))
-                assert max(counts) <= window_step_bound(spec, dt), (days, dt, t0, counts)
+                assert max(counts) <= window_step_bound(spec, clk), (days, dt, t0, counts)
 
 
 def test_square_of_u_passes_at_the_example_scope():          # 2e7 x 9000 x 6000**2 = 6.48e18 < 2**63
@@ -558,6 +601,30 @@ def test_an_unset_unused_eddy_bound_is_left_out(tmp_path):
         ItemSpec(name="m", type="sums", options={"quantities": ("u", "u_eddy")}),))
     with pytest.raises(ValueError, match=r"^statistics\.quantities\.u_eddy: .*2\*\*53"):
         resolve_quantities(used, scope_steps=10, three_d=False)
+
+
+def test_every_item_path_to_an_eddy_quantity_lists_it_in_quantities(tmp_path):
+    # an item reads u_eddy only as a sums quantity: products name listed
+    # quantities, a reference needs an eddy quantity listed, log_properties
+    # take no eddy quantity; listed (with a reference and a product), it is
+    # resolved and refused for its bound
+    grids = {"ll": {"lonlat": {"lon": [0.0, 4.0, 1.0], "lat": [0.0, 2.0, 1.0]}}}
+    refs = {"eul": {"grid": "ll", "file": str(tmp_path / "ref.nc"), "u": "uo", "v": "vo"}}
+    base = {"grids": grids, "references": refs, "quantities": {"u": {"quantum": 1e-15}}}
+    sums = {"name": "m", "type": "sums", "by": [], "quantities": ["u"]}
+    with pytest.raises(ValueError, match=r"products\[0\]: 'u_eddy' is not in quantities"):
+        _parse(dict(base, items=[dict(sums, products=[["u_eddy", "u_eddy"]])]), tmp_path)
+    with pytest.raises(ValueError, match=r"reference: reference is given but neither u_eddy "):
+        _parse(dict(base, items=[dict(sums, reference="eul")]), tmp_path)
+    with pytest.raises(ValueError, match=r"log_properties: unknown property 'u_eddy'"):
+        _parse(dict(base, items=[{"name": "c", "type": "horizon_crossings", "by": [],
+                                  "depth": 100.0, "log": True,
+                                  "log_properties": ["u_eddy"]}]), tmp_path)
+    eddy = dict(sums, quantities=["u", "u_eddy"], products=[["u_eddy", "u_eddy"]],
+                reference="eul")
+    cfg = _parse(dict(base, items=[eddy]), tmp_path)
+    with pytest.raises(ValueError, match=r"^statistics\.quantities\.u_eddy: .*2\*\*53"):
+        resolve_quantities(cfg, scope_steps=10, three_d=False)
 
 
 def test_new_branch_names_the_weights_quantum_for_a_weight_term():

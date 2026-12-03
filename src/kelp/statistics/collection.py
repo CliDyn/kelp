@@ -36,7 +36,7 @@ from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, Resolv
 from .clock import AgeBins, StatsClock
 from .config import (StatisticsConfig, TrajectorySelection, added_read_vars, format_bytes,
                      memory_estimate, resolve_destination, store_format)
-from .fields import load_field, load_reference
+from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
                     load_labels)
 from .lines import build_line_set, load_lines
@@ -1469,6 +1469,9 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                     f"{p}.{key}: w is refused on a sigma mesh: the vertical velocity there is "
                     "the flux through the sigma surfaces, not the velocity of the trajectory "
                     "output; valid: the names without w")
+    # a reference is stored as int32: the bounds of u and v need i_max < 2**31 - 1
+    q_uv = (resolve_quantities(stats, scope_steps=1, three_d=False) if stats.references
+            else None)
     for name, ref in sorted(stats.references.items()):
         rp = f"statistics.references.{name}.depth_bins"
         if three_d and ref.depth_bins is None:
@@ -1479,6 +1482,8 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
         if not three_d and ref.depth_bins is not None:
             raise ValueError(f"{rp}: depth_bins {ref.depth_bins!r} given, but this run is 2-D "
                              "and has no depth layers; valid: a reference without depth_bins")
+        _check_int32(name, "u", q_uv["u"])
+        _check_int32(name, "v", q_uv["v"])
     calendar = [n for n, w in stats.windows.items() if w.every is not None]
     if calendar and time_axis_epoch(ds) is None:
         n = calendar[0]
@@ -1611,9 +1616,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         key ``release_depth``, ``w`` or ``z`` as a sampled quantity, ``w`` as
         a row property or a reference with ``depth_bins`` in a 2-D run;
         ``w`` sampled on a sigma mesh; a reference without ``depth_bins`` in
-        a 3-D run; a crossings, horizon or field_events item with a periodic
-        window; a calendar window on a dataset without calendar
-        epoch; an unknown item type; ``statistics.weights`` without
+        a 3-D run; a reference when the ``i_max`` of ``u`` or ``v`` is
+        ``2**31 - 1`` or more (its int32 store); a crossings, horizon or
+        field_events item with a periodic window; a calendar window on a
+        dataset without calendar epoch; an unknown item type; ``statistics.weights`` without
         ``particle_weights``, ``particle_weights`` without
         ``statistics.weights``, weights of another number of particles, a
         ``ParticleWeights`` of another quantum or units, and the refusals of
