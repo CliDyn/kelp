@@ -382,8 +382,9 @@ $(-180^\circ,180^\circ]$, $L_{\max}$ is \conf{max\_piece\_km} (\SI{5}{km} by def
 cosine of latitude along the edge --- one when the edge meets the equator, otherwise the cosine of the end
 nearer the equator --- so that no piece is longer than $L_{\max}$ at its own latitude. The original vertices are
 kept; an edge of zero length (a repeated vertex) gives no piece, and a line without an edge of non-zero length is
-refused. A line whose last vertex equals its first is a closed ring. Every piece takes the segment index of the
-vertex that starts its edge (\code{segment\_ids}, one per vertex; without them the edge index), which is the
+refused. A line whose last vertex is its first --- in any longitude branch, so \code{152.3 \dots\ 512.3} closes as
+\code{152.3 \dots\ 152.3} does --- is a closed ring, and it closes exactly on its first vertex. Every piece takes
+the segment index of the vertex that starts its edge (\code{segment\_ids}, one per vertex; without them the edge index), which is the
 \code{line\_segment} dimension of the counts.
 
 \paragraph{The side rule.} For a piece from A to B and a step from $P_0=(\lonx_0,\latx_0)$ to
@@ -399,30 +400,46 @@ $(-180,180]$,
 \end{equation}
 and the side of a point $(u,v)$ is the sign of the cross product
 \begin{equation}\label{eq:stats-side}
-  d(u,v)=u_B\,v-v_B\,u,\qquad \text{side}=\begin{cases}+&d\ge0,\\-&d<0.\end{cases}
+  d(u,v)=u_B\,v-v_B\,u,\qquad \text{side}=\begin{cases}+&d>0,\\-&d<0,\\
+  \operatorname{sign}(-v_B),\ \text{then}\ \operatorname{sign}(u_B)&d=0.\end{cases}
 \end{equation}
-The $+$ side is the left of the piece's direction (the order of the line's vertices), and a point exactly on
-the line is on the $+$ side. The step crosses the piece when its two ends lie on different sides and the meeting
-point lies on the piece:
+The $+$ side is the left of the piece's direction (the order of the line's vertices). The signs are those of the
+exact values for the stored coordinates: every longitude is taken together with its whole turns around the globe,
+and the signs are decided with exact arithmetic, so no decision depends on rounding. The step crosses the piece
+when its two ends lie on different sides of the piece's line and the piece's two vertices lie on different sides
+of the step's line (the vertex test below); then
 \begin{equation}\label{eq:stats-frac}
-  f=\frac{d_0}{d_0-d_1},\qquad (u_q,v_q)=(u_0,v_0)+f\,(u_1-u_0,\;v_1-v_0),\qquad
-  \beta=\begin{cases}u_q/u_B & \lvert u_B\rvert\ge\lvert v_B\rvert,\\ v_q/v_B & \text{otherwise,}\end{cases}
+  f=\frac{d_0}{d_0-d_1},
 \end{equation}
-with $d_0=d(u_0,v_0)$ and $d_1=d(u_1,v_1)$; $f$ is where along the step the crossing lies and $\beta$ where along
-the piece (\cref{fig:stats-crossing}). The integer $m$ is zero for every step that does not pass the branch
-$180^\circ$ away from A, so the end of one step and the start of the next have the same side bit for bit. The
-sign of $d$, $f$ and $\beta$ do not change under a positive scaling of the longitude axis, so the rule is that of a
-local tangent plane.
+with $d_0=d(u_0,v_0)$ and $d_1=d(u_1,v_1)$, is where along the step the crossing lies (\cref{fig:stats-crossing}),
+computed in floating point, kept in $[0,1]$ and $0$ where $d_0=d_1$. The integer $m$ keeps the end of the step
+on the continuous lift of its start. The signs and $f$ do not change under a positive scaling of the longitude
+axis, so the rule is that of a local tangent plane.
 
-\paragraph{Who owns a point.} Every point of a line belongs to exactly one piece: a piece owns its start and not
-its end, $0\le \beta<1$, except the last piece of an open line, which also owns the end vertex ($\beta=1$); the closing
-vertex of a ring belongs to the first piece. A step through an interior vertex is therefore counted once.
-Because a point on the line is on the $+$ side, a particle that arrives exactly on the line from the $-$ side
-crosses at $f=1$ of that step, one that leaves the line to the $-$ side crosses at $f=0$ of the next step, a
-touch from the $-$ side and back gives two crossings, one each way, which cancel in a net count, and a touch
-from the $+$ side gives none; a chain cut exactly at the touch gives the result of the uncut run. A crossing at
-$f$ exactly 0 or 1 takes the step's own end point as its position, and several crossings of one particle in one
-step are ordered by $f$, then by piece.
+\paragraph{Exact hits.} A position exactly on a line has no side of its own ($d=0$), and a vertex $V$ exactly on
+the step's line has none either: with
+\begin{equation}\label{eq:stats-vertex}
+  e(V)=(u_1-u_0)(v_V-v_0)-(v_1-v_0)(u_V-u_0)
+\end{equation}
+the vertex lies left of the step for $e>0$, right of it for $e<0$. Both zeros are decided as if every particle
+position stood an infinitesimal distance to the east and, where that decides nothing (a line or a step that runs
+exactly east--west), to the north: the positions displaced by $(\varepsilon,\varepsilon^2)$ give the last case of
+\cref{eq:stats-side} for $d=0$ and, for $e=0$, the sign of $v_1-v_0$, then of $u_0-u_1$. East and north are
+geographic, also on a rotated mesh and across the antimeridian, and the same for both ends of every step. So a
+particle that reaches a line exactly from the west crosses at $f=1$ of that step, and one that leaves it to the
+west at $f=0$ of the next step (south in place of west on a line that runs exactly east--west); reaching the line
+from the east or leaving it to the east is no crossing; a touch from the west and back gives two crossings that
+cancel in a net count, a touch from the east none; motion along a line is no crossing. A step through a vertex
+shared by two pieces is counted once, on the piece (and segment) that the displaced step meets; a step through the
+tip of a corner that does not change sides counts two crossings in opposite directions, or none; a step through
+the end vertex of an open line counts when the displaced step still meets the line. On a closed line --- a ring
+around a pole and a ring across the antimeridian included --- the net count of every step is the change of
+inside/outside between its two ends, and a step taken backwards gives the same crossings with the directions
+exchanged; a chain cut exactly at a touch gives the result of the uncut run, because the rule reads only the two
+positions of a step. A longitude is the number that is stored: $350.0$ lies on a line at $-10.0$, while the
+float64 of $350.1$ is not the float64 of $-9.9$ plus $360$ (they differ by \num{2.3e-14} degrees), so a particle
+at $350.1$ is beside a line at $-9.9$. A crossing at $f$ exactly 0 or 1 takes the step's own end point as its
+position, and several crossings of one particle in one step are ordered by $f$, then by piece.
 
 \begin{figure}[t]
 \centering
@@ -430,7 +447,7 @@ step are ordered by $f$, then by piece.
   % + side shading (left of A->B)
   \fill[laggreen!10] (0,0) -- (8,2) -- (8,3.6) -- (0,3.6) -- cycle;
   \fill[kelp!6] (0,0) -- (8,2) -- (8,-0.9) -- (0,-0.9) -- cycle;
-  \node[font=\footnotesize,laggreen!50!black,anchor=west] at (0.15,3.25) {$+$ side: $d\ge0$ (left of A$\to$B; the line itself)};
+  \node[font=\footnotesize,laggreen!50!black,anchor=west] at (0.15,3.25) {$+$ side: $d>0$ (left of A$\to$B)};
   \node[font=\footnotesize,kelp!70!black,anchor=east] at (7.9,-0.6) {$-$ side: $d<0$};
   % the line and its pieces
   \draw[lagblue,line width=1.3pt] (0,0) -- (8,2);
@@ -438,11 +455,11 @@ step are ordered by $f$, then by piece.
   \foreach \x/\y in {0/0,8/2} \node[meshnode,minimum size=5pt] at (\x,\y) {};
   \node[nodelbl,anchor=north] at (0,-0.08) {A};
   \node[nodelbl,anchor=north west] at (8,1.95) {B};
-  % piece ends: start owned (filled), end not owned (open)
+  % piece ends
   \foreach \x/\y in {2.667/0.667,5.333/1.333} {
     \node[meshnode,minimum size=4pt] at (\x,\y) {};
   }
-  \node[font=\footnotesize,lagblue!80!black,anchor=north west] at (4.6,0.55) {piece $j$: $0\le \beta<1$};
+  \node[font=\footnotesize,lagblue!80!black,anchor=north west] at (4.6,0.55) {piece $j$};
   \draw[decorate,decoration={brace,amplitude=4pt,mirror},lagblue!70] (2.72,0.52) -- (5.28,1.18);
   % the step
   \coordinate (P0) at (3.2,-0.55);
@@ -451,7 +468,7 @@ step are ordered by $f$, then by piece.
   \node[interfacept,minimum size=5pt,draw=kelp!80!black] at (P0) {};
   \node[drifter] at (P1) {};
   \node[font=\footnotesize,anchor=west] at ($(P0)+(0.12,-0.05)$) {$P_0$: $d_0<0$};
-  \node[font=\footnotesize,anchor=west] at ($(P1)+(0.18,0)$) {$P_1$: $d_1\ge0$};
+  \node[font=\footnotesize,anchor=west] at ($(P1)+(0.18,0)$) {$P_1$: $d_1>0$};
   % crossing point Q: intersection of P0P1 with AB
   \coordinate (Q) at (3.875,0.96875);
   \node[circle,fill=black,inner sep=0pt,minimum size=3.5pt] at (Q) {};
@@ -460,10 +477,9 @@ step are ordered by $f$, then by piece.
   \node[font=\footnotesize,anchor=west] at (5.3,2.2) {direction 0: $-\to+$};
 \end{tikzpicture}
 \caption{The crossing rule of a section line. The line from A to B is cut into pieces of at most
-\conf{max\_piece\_km}; the $+$ side lies to the left of the piece's direction and includes the line itself.
-A step from $P_0$ on the $-$ side to $P_1$ on the $+$ side crosses the piece that owns the meeting point $Q$:
-each piece owns its start (filled marker) and not its end, so a step through a piece boundary is counted
-once. The fraction $f$ places the event on the record clock (\cref{eq:stats-time}); the direction is stated in
+\conf{max\_piece\_km}; the $+$ side lies to the left of the piece's direction. A step from $P_0$ on the $-$
+side to $P_1$ on the $+$ side crosses the piece whose two vertices lie on different sides of the step, so a step
+through a piece boundary is counted once. The fraction $f$ places the event on the record clock (\cref{eq:stats-time}); the direction is stated in
 physical time, also in a backward run.}
 \label{fig:stats-crossing}
 \end{figure}
@@ -482,8 +498,8 @@ stays in the summary and the rows.
 
 \paragraph{The whole sphere.} Lines have no latitude limit and may run across the antimeridian and near a pole.
 Within about $1^\circ$ of a pole the degree chart distorts distances along a line, while the sides stay
-consistent. A step that changes longitude by almost $180^\circ$ (near a pole) is also tested against the images
-of a piece shifted by $\pm360^\circ$, so that no crossing is lost there; the event longitude is normalised to
+consistent. A step that changes longitude by almost $180^\circ$ (near a pole) is tested in every image, shifted
+by whole turns of $360^\circ$, that can meet a piece, so that no crossing is lost there; the event longitude is normalised to
 $[-180^\circ,180^\circ)$. A spatial hash of the pieces, with cells of $\max(0.05^\circ, 2L_{\max}/111.12)$ (at
 most $90^\circ$), only selects the candidate pieces of a step and changes no result.
 
@@ -500,8 +516,9 @@ An \conf{area} (\code{\{labels: name, layer: k\}} or \code{\{boxes: \{\dots\}\}}
 not \conf{label} is in its \conf{by}: a crossing outside the area adds to \code{outside}. With
 \code{by: [label, \dots]} the count is split by the area label at the crossing point.
 
-\codeanchor{\raggedright \fn{load\_lines}, \fn{edge\_piece\_count}, \fn{build\_line\_set}, \fn{find\_crossings} (the side
-rule, ownership and the $\pm360^\circ$ images in the compiled \fn{\_scan} and \fn{\_image\_crossing}) and
+\codeanchor{\raggedright \fn{load\_lines}, \fn{edge\_piece\_count}, \fn{build\_line\_set}, \fn{find\_crossings} (the exact
+pairs, the exact signs and the shift in the compiled \fn{\_scan}, \fn{\_orient\_sign}, \fn{\_side\_plus} and
+\fn{\_vertex\_left}) and
 \fn{find\_horizon\_crossings} in \srcfile{statistics/lines.py}; the physical direction is
 \fn{\_physical\_direction} in \srcfile{statistics/items.py}.}
 
@@ -837,7 +854,8 @@ or combined run is pinned by \code{tests/test\_statistics\_merge.py}.}
 
 \fn{open\_statistics}\code{(path, *, generation=None, verify=True)} opens a store through one complete
 generation --- the latest by default --- and verifies the checksums of the snapshot and the tables; it refuses a
-store without a complete generation and a store of another format. The result holds \code{items[name]}, an
+store without a complete generation and a store of another format (a higher format number means a newer KELP
+version wrote it). The result holds \code{items[name]}, an
 xarray dataset per item with \code{count}, \code{outside} (a \code{snapshots} item also \code{ended} and, by
 cohort, \code{no\_cohort}), the weight twins of a weighted item, the coordinates, the item attributes and the
 derived variables below; \code{rows(item)}, the event rows in canonical order in blocks that never split one particle's
@@ -1011,7 +1029,11 @@ jobs one pulsed run, and a resume after each kill point of the commit protocol e
 order, the kill points and the resume refusals are pinned by \code{tests/test\_statistics\_store.py} and
 \code{tests/test\_statistics\_restart.py}. Finally, the dormant guarantee of \cref{sec:stats-why} is checked
 against a committed baseline. The oracle covers what those tests use: daily calendar windows, numeric origins,
-inline lines without densification and \conf{every\_steps: 1}.
+inline lines without densification and \conf{every\_steps: 1}. The crossing rule itself is pinned in
+\code{tests/test\_statistics\_lines.py} against exact rational arithmetic on the displaced positions: every
+ordered pair of a lattice with half of its points on a line, steps through and within rounding of vertices,
+densified lines and rings around a pole and across the antimeridian, with the net count of every step against
+the change of inside/outside.
 
 \section{Limits of this version}\label{sec:stats-limits}
 
@@ -1021,9 +1043,6 @@ inline lines without densification and \conf{every\_steps: 1}.
   \item Calendar windows need a calendar time axis.
   \item A single particle with more than a million logged events in one store is held in memory as one block when
     the rows are read or merged.
-  \item A step through an interior vertex of a line whose meeting point rounds to neither piece exactly may, in
-    rare cases, count zero or two crossings instead of one (a case of measure zero, kept as an expected failure in
-    \code{tests/test\_statistics\_lines.py}).
   \item The item types and keys of a later version (\code{field\_events}, \code{regions}, \code{sums},
     \code{age\_moments}; the keys \code{fields}, \code{variables}, \code{groups}; the \conf{by} key
     \code{group}) are refused with ``not available in this version''.

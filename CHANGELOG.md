@@ -26,7 +26,14 @@ the tracker was developed privately from 2026-06.
   connectivity matrix at a fixed age; particles that left the domain or stranded
   are kept in separate columns, so the counts of each age and cohort add up to the
   particles that reached that age). Directions are those of the water in physical
-  time, also in backward runs.
+  time, also in backward runs. Crossings are decided with exact arithmetic on the
+  stored coordinates. A particle that lies exactly on a section line, and a step
+  that passes exactly through a vertex of one, are counted as if the particle
+  stood an infinitesimal distance to the east, or to the north where the line runs
+  exactly east–west. With this one rule the net count over a closed line, a ring
+  around a pole included, equals the change of inside and outside for every step,
+  a step and its reverse give opposite counts, and a step through a vertex shared
+  by two pieces of a line is counted once.
   Every count is an exact integer, so the result does not depend on the number
   of threads, and stores written by the shards of a run, by the legs of a chain or
   by independent jobs on one step grid are merged with

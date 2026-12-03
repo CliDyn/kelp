@@ -278,34 +278,54 @@ index.
 `max_piece_km` (5 km by default; the piece count takes the longitude scale at the
 edge's latitude nearest the equator), keeping the original vertices; an edge of zero
 length (a repeated vertex) is dropped, and a line with no edge of non-zero length
-is refused. A line whose last vertex equals its first is a closed ring. Every
-piece takes the segment id of the vertex that starts its edge (`segment_ids`, one
-per vertex; without them the edge index 0 … V−2), which is the `line_segment` dim
-of the counts; the number of segments is the largest id + 1.
+is refused. A line whose last vertex is its first — in any longitude branch, so
+`152.3 … 512.3` closes as `152.3 … 152.3` does — is a closed ring, and it closes
+exactly on its first vertex. Every piece takes the segment id of the vertex that
+starts its edge (`segment_ids`, one per vertex; without them the edge index 0 …
+V−2), which is the `line_segment` dim of the counts; the number of segments is the
+largest id + 1.
 
 **Sides.** The `+` side of a piece is the left of its direction (the order of the
-line's vertices); a point exactly on the line is on the `+` side. The side is the
-sign of the cross product of the piece and the point in a local chart of degrees,
-in which the step is lifted continuously across the antimeridian from its start.
-A step crosses a piece when its two ends are on different sides and the meeting
-point lies on the piece; `frac` is where along the step the meeting point lies.
+line's vertices). A step crosses a piece when its two ends lie on different sides
+of the piece's line **and** the piece's two vertices lie on different sides of the
+step's line. Both tests are decided with exact arithmetic on the stored coordinates
+— the float64 longitudes and latitudes of the particle and of the line's vertices,
+each longitude together with its whole turns around the globe — so no decision
+depends on rounding. `frac` is where along the step the meeting point lies, in a
+local chart of degrees in which the step is lifted continuously across the
+antimeridian.
 
-**Who owns a point.** Every point of a line belongs to exactly one piece: a piece
-owns its start and not its end (`0 <= s < 1` along the piece), except the last
-piece of an open line, which also owns the end vertex. The closing vertex of a
-ring belongs to the first piece. So a step through an interior vertex is counted
-once.
+**Exact hits.** A position exactly on a line has no side of its own, and a vertex
+exactly on a step's line has none either. Both are decided as if every particle
+position stood an infinitesimal distance to the east and, where that decides
+nothing (a line or a step that runs exactly east–west), to the north. East and
+north are geographic, also on a rotated mesh and across the antimeridian, and the
+same for both ends of every step. What follows:
 
-**Ties.** Because a point on the line is on the `+` side:
+- a particle that reaches a line exactly from the west crosses at `frac = 1` of
+  that step, and one that leaves it to the west crosses at `frac = 0` of the next
+  step (south in place of west on a line that runs exactly east–west); reaching
+  the line from the east or leaving it to the east is no crossing;
+- a touch from the west and back gives two crossings, one each way, which cancel
+  in a net count; a touch from the east gives none;
+- motion along a line is no crossing;
+- a step through a vertex shared by two pieces is counted once, on the piece (and
+  segment) that the displaced step meets;
+- a step through the tip of a corner that does not change sides counts two
+  crossings in opposite directions, or none;
+- a step through the end vertex of an open line counts when the displaced step
+  still meets the line;
+- on a closed line — a ring around a pole and a ring across the antimeridian
+  included — the net count of every step is the change of inside/outside between
+  its two ends, and a step taken backwards gives the same crossings with the
+  directions exchanged;
+- a chain cut exactly at a touch gives the result of the uncut run, because the
+  rule reads only the two positions of a step.
 
-- a particle that arrives exactly on the line from the `−` side crosses at `frac = 1`
-  of that step;
-- a particle that leaves the line to the `−` side crosses at `frac = 0` of the next
-  step;
-- a particle that touches the line from the `−` side and returns gives two
-  crossings, one each way, which cancel in a net count; a touch from the `+` side
-  gives none;
-- a chain cut exactly at the touch gives the same result as the uncut run.
+A longitude is the number that is stored: `350.0` lies on a line at `−10.0`
+(it is `−10.0 + 360` exactly), while the float64 of `350.1` is not the float64 of
+`−9.9` plus 360 (the two differ by 2.3e-14°), so a particle at `350.1` is beside a
+line at `−9.9`.
 
 A crossing exactly at `frac` 0 or 1 takes the step's own end point as its
 position. Several crossings of one particle in one step are ordered by `frac`,
@@ -326,8 +346,8 @@ counts, the per-particle summary or the rows). A crossing outside the item's
 **The whole sphere.** Lines have no latitude limit and may run over the
 antimeridian and near a pole. Within about 1° of a pole the degree chart distorts
 distances along a line, while the sides stay consistent. A step that changes
-longitude by almost 180° (near a pole) is also tested against the neighbouring
-longitude images of a piece, shifted by ±360°, so no crossing is lost there. The
+longitude by almost 180° (near a pole) is tested in every longitude image, shifted
+by whole turns of 360°, that can meet a piece, so no crossing is lost there. The
 event longitude is normalised to [−180, 180). A spatial hash of the pieces
 (cells of about twice `max_piece_km`, at least 0.05°) only selects candidate
 pieces; it changes no result.
@@ -593,6 +613,9 @@ SHA-256 of every input file), the clock (`t_g0`, `t_g0_hex`, `dt`, `direction`,
 `n_particles`, `particle_range`, `leg_first_step`, `planned_steps`,
 `headroom_scope`, `expected_particles`, `kelp_version`, `compat` (the compatibility
 record, §7.3) and `resumed_from` (the store and generation a resumed leg continues).
+A store with a higher `kelp_statistics_format` was written by a newer KELP version:
+`open_statistics` and `utils/concat_statistics.py` refuse it and name the format
+they read.
 The configuration text keeps every mapping sorted and every list in its given order:
 boxes, lines, items and cohort keys are order-sensitive, and their order is part of
 the configuration a merge compares.
@@ -913,8 +936,6 @@ the quantum and the units and says that the weight column is known at run start.
 - Calendar windows need a calendar time axis.
 - A single particle with more than a million logged events in one store is held in
   memory as one block when the rows are read or merged.
-- A step through an interior vertex of a line whose meeting point rounds to
-  neither piece exactly may, in rare cases, count 0 or 2 crossings instead of 1.
 - The item types and keys of a later version (`field_events`, `regions`, `sums`,
   `age_moments`; the keys `fields`, `variables`, `groups`; the `by` key `group`) are
   refused with "not available in this version".
