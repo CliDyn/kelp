@@ -703,6 +703,16 @@ class Statistic(abc.ABC):
         """Bytes of per-particle state the item keeps for ``n_particles``."""
         return 0
 
+    def window_lookback_steps(self, clock: StatsClock) -> int:
+        """Steps before a leg's first step whose windows the item may still
+        count into (0 for items without cross-leg pending events)."""
+        del clock
+        return 0
+
+    def generation_line(self) -> Optional[str]:
+        """Optional status line printed after a generation commit (None by default)."""
+        return None
+
     @abc.abstractmethod
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         """Allocate for the call; ``state_in`` is the item's restart state."""

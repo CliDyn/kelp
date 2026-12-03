@@ -615,10 +615,20 @@ class StatisticsSet:
         cfg, inputs = self.cfg, self.inputs
         three_d = bool(getattr(mode, "Fdrift3D", False))
         track_reason = getattr(state, "failure_reason", None) is not None
-        # 2. the leg's windows
+        # 2. the leg's windows (with the largest look-back of the items using each definition;
+        # an empty leg keeps no window)
         g_first, g_last = start_step_i, start_step_i + n_steps - 1
-        windows = {name: _clock.resolve_windows(spec, clock, g_first, g_last)
-                   for name, spec in inputs.window_specs.items()}
+        lookback: Dict[str, int] = {}
+        for item in self._items.values():
+            wname = item.spec.window
+            if wname is not None:
+                lb = int(item.window_lookback_steps(clock))
+                if lb > lookback.get(wname, 0):
+                    lookback[wname] = lb
+        windows = {}
+        for name, spec in inputs.window_specs.items():
+            wf = g_first if g_last < g_first else max(0, g_first - lookback.get(name, 0))
+            windows[name] = _clock.resolve_windows(spec, clock, wf, g_last)
         # 3. the sampling phases
         phases: Dict[str, int] = {}
         for i, (name, item) in enumerate(self._items.items()):
@@ -1065,8 +1075,11 @@ class StatisticsSet:
         if rule == "step_end":
             return _clock.steps_in_window([cov], ctx.clock, windows) > 0
         if rule == "event":
+            if cov.g_last < cov.g_first:
+                return np.zeros(windows.keys.size, dtype=bool)
+            lb = int(item.window_lookback_steps(ctx.clock))
             met = _clock.resolve_windows(self.inputs.window_specs[wname], ctx.clock,
-                                         cov.g_first, cov.g_last)
+                                         max(0, cov.g_first - lb), cov.g_last)
             return np.isin(windows.keys, met.keys)
         raise ValueError(f"statistics item {item.name!r}: window_rule {rule!r}; "
                          "valid: step_end, event")
@@ -1197,6 +1210,16 @@ class StatisticsSet:
         if n is not None and self.store is not None:
             self.store.retire_generation(n)
         self._to_retire = None
+
+    def generation_lines(self) -> List[str]:
+        """Status lines to print after a generation commit (e.g. pending buffer
+        occupancy and high-water mark for ``field_events`` items with holds)."""
+        out: List[str] = []
+        for item in self._items.values():
+            line = item.generation_line()
+            if line is not None:
+                out.append(line)
+        return out
 
     # -- trajectory selection (pure functions of statistics.trajectories) ---
 

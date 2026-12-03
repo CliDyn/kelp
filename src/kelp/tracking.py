@@ -3055,6 +3055,8 @@ def run_single_realization(
                     particle_offset=particle_offset, uv_vertical=uv_vertical_option)
         else:
             stats.commit(last_global_step_i)
+            for line in stats.generation_lines():
+                print(line)
             stats.retire_previous()
 
     return record
@@ -3069,6 +3071,8 @@ def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_
     stores."""
     from .writers import write_restart_file
     payload = stats.commit(step_i)
+    for line in stats.generation_lines():
+        print(line)
     write_restart_file(restart_path, state, step_i, file_idx, wet_streak=wet_streak,
                        rotation_angles=rotation_angles, release_step=state.release_step,
                        particle_offset=particle_offset, uv_vertical=uv_vertical,
