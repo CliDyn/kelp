@@ -868,3 +868,270 @@ def test_rotated_frame_matches_the_unrotated_run(tmp_path):
     for q in ("u", "v", "thetao"):
         np.testing.assert_allclose(out["fesom2"][q], out[None][q], rtol=0, atol=1e-9,
                                    err_msg=q)
+
+
+# ---------------------------------------------------------------------------
+# The NEMO C-grid path (mesh.nemo_grid: cgrid)
+# ---------------------------------------------------------------------------
+# The box of tests.test_nemo_cgrid3d: cells of D degrees, T(j, i) spans
+# lon [(i - 1) D, i D] and lat [(j - 1) D, j D]; wet cells j = 1..4,
+# i = 1..8; K levels of DZ m.
+
+def _cg_points():
+    """Points in wet cells away from every face and interface, as
+    ``(lon, lat, z, cells)`` with ``cells`` the ``(j, i, k)`` of each; the
+    second and third lie in the bump columns of :func:`cgrid3d` (3 levels, the
+    bottom one a 4 m partial cell from 20 m)."""
+    from tests.test_nemo_cgrid import D
+    lon = np.array([1.3, 3.4, 3.6, 6.5, 7.7, 2.2]) * D
+    lat = np.array([1.6, 2.7, 2.2, 3.3, 1.4, 3.8]) * D
+    z = np.array([25.0, 5.0, 22.0, 41.0, 12.0, 33.0])
+    cells = [(2, 2, 2), (3, 4, 0), (3, 4, 2), (4, 7, 4), (2, 8, 1), (4, 3, 3)]
+    return lon, lat, z, cells
+
+
+def _cg_sampler(mesh, *, three_d=True, R=None, dump=None, variables=()):
+    from types import SimpleNamespace
+    from kelp.core.config import ModeConfig
+    mode = ModeConfig(Fdrift2D=not three_d, Fdrift3D=three_d)
+    return _sampler(SimpleNamespace(mesh=mesh), _numerics(uv_interp="nemo_cgrid"), mode=mode,
+                    three_d=three_d, R=R, dump=dump, variables=variables)
+
+
+def _cg_field(mesh, u, v, w=None, **scalars):
+    from kelp.core.io import VelocityField
+    k = u.shape[0] if u.ndim == 3 else None
+    return VelocityField(
+        u=u.reshape(k, -1) if k else u.reshape(-1), v=v.reshape(k, -1) if k else v.reshape(-1),
+        w=None if w is None else w.reshape(w.shape[0], -1), eta=np.zeros(mesh.n_nodes),
+        uv_layout="nemo_cgrid", scalars=scalars or None)
+
+
+@pytest.fixture
+def cgrid3d():
+    """A closed 3-D C-grid box with a bump (3 levels, a 4 m partial bottom
+    cell) and two records of a random flow that is closed at the walls and the
+    floor (u, v zero on the closed faces, w from continuity); ``thetao`` is a
+    distinct number in every wet cell and level (NaN at and below the floor,
+    as the reader masks it), 10 more in the second record."""
+    from types import SimpleNamespace
+    from tests.test_nemo_cgrid3d import DZ, K, NX, NY, _box, _w
+    nl = np.full((NY, NX), K)
+    nl[2:4, 3:6] = 3
+    e3b = np.full((NY, NX), DZ)
+    e3b[2:4, 3:6] = 4.0
+    mesh, e2u, e1v, nl = _box(nl, e3b)
+    kk = np.arange(K)[:, None, None]
+    T = np.where(kk < nl, 100.0 * kk + np.arange(NY * NX).reshape(NY, NX) + 0.5,
+                 np.nan).reshape(K, -1)
+    snaps = []
+    for seed, dT in ((1, 0.0), (2, 10.0)):
+        rng = np.random.default_rng(seed)
+        u = 1e-2 * rng.normal(size=(K, NY, NX))
+        v = 1e-2 * rng.normal(size=(K, NY, NX))
+        u[:, :, :-1] *= kk < np.minimum(nl[:, :-1], nl[:, 1:])
+        v[:, :-1] *= kk < np.minimum(nl[:-1], nl[1:])
+        snaps.append(_cg_field(mesh, u, v, _w(mesh, u, v, e2u, e1v), thetao=T + dT))
+    return SimpleNamespace(mesh=mesh, a=snaps[0], b=snaps[1], T=T, NX=NX)
+
+
+def test_cgrid_3d_velocity_below_the_surface():
+    from tests.test_nemo_cgrid import D
+    from tests.test_nemo_cgrid3d import K, NX, NY, _box, _w
+    mesh, e2u, e1v, _nl = _box()
+    uk = np.array([0.1, -0.2, 0.3, 0.0, 0.05])
+    u = np.broadcast_to(uk[:, None, None], (K, NY, NX)).copy()
+    v = np.zeros_like(u)
+    snap = _cg_field(mesh, u, v, _w(mesh, u, v, e2u, e1v))
+    z = np.array([5.0, 15.0, 25.0, 45.0])                  # levels 0, 1, 2, 4
+    st = _state(np.full(4, 4.5 * D), np.full(4, 3.5 * D), z)
+    s = _bound(_cg_sampler(mesh), st, st, _bracket(snap))
+    got = s.sample("u", "start", st.alive_mask)
+    np.testing.assert_allclose(got, uk[[0, 1, 2, 4]], rtol=1e-9, atol=0)
+    np.testing.assert_allclose(s.sample("v", "start", st.alive_mask), 0.0, atol=1e-15)
+
+
+def test_cgrid_3d_w_equals_the_step_stamp(cgrid3d):
+    from kelp.numerics.nemo_cgrid import nemo_cgrid3d_step
+    lon, lat, z, _cells = _cg_points()
+    st = _state(lon, lat, z)
+    st = st.replace(status=np.where(np.arange(st.n_particles) == 5, NOT_RELEASED,
+                                    ALIVE).astype(st.status.dtype))
+    out = nemo_cgrid3d_step(st, cgrid3d.a, cgrid3d.mesh, 600.0, 1.0, "euler", {})
+    s = _bound(_cg_sampler(cgrid3d.mesh), st, st, _bracket(cgrid3d.a))
+    mask = st.alive_mask
+    for q, ref in (("u", out.u), ("v", out.v), ("w", out.w)):
+        got = s.sample(q, "start", mask)
+        assert np.isfinite(got[mask]).all() and np.isnan(got[~mask]).all(), q
+        assert_bitwise(got[mask], np.asarray(ref, dtype=np.float64)[mask], q)
+    w = s.sample("w", "start", mask)
+    assert np.abs(w[mask]).min() > 0.0                     # the flow has vertical motion
+    assert w[2] != 0.0                                     # in the partial bottom cell too
+
+
+def test_cgrid_2d_uses_the_surface_faces():
+    """A 2-D field on a mesh that carries the 3-D tables: the surface faces
+    without the 3-D thickness weights (next to a 3 m surface cell the sample is
+    the face value, not the value weighted by 3/10)."""
+    from kelp.numerics.nemo_cgrid import interp_nemo_cgrid
+    from kelp.statistics.sampler import find_nearest_nodes
+    from tests.test_nemo_cgrid import D
+    from tests.test_nemo_cgrid3d import NX, NY, _box, _surface_partial_case
+    nl, e3b = _surface_partial_case()
+    mesh, _e2u, _e1v, nl = _box(nl, e3b)
+    tm = (nl > 0).astype(float)
+    u = np.where((tm[:, :-1] * tm[:, 1:]) > 0, 0.5, 0.0)
+    u = np.concatenate([u, np.zeros((NY, 1))], 1)
+    T2 = np.where(nl > 0, np.arange(NY * NX).reshape(NY, NX) + 0.5, np.nan).reshape(-1)
+    snap = _cg_field(mesh, u, np.zeros((NY, NX)), thetao=T2)
+    lon = np.array([1.95, 2.5, 2.05, 4.5]) * D
+    lat = np.array([1.5, 1.5, 1.5, 3.5]) * D
+    st = _state(lon, lat)
+    s = _bound(_cg_sampler(mesh, three_d=False), st, st, _bracket(snap))
+    mask = st.alive_mask
+    U, V, ok = interp_nemo_cgrid(st, mesh, snap, find_nearest_nodes(mesh, lon, lat))
+    assert ok.all()
+    assert_bitwise(s.sample("u", "start", mask), np.asarray(U, dtype=np.float64), "u")
+    assert_bitwise(s.sample("v", "start", mask), np.asarray(V, dtype=np.float64), "v")
+    np.testing.assert_allclose(s.sample("u", "start", mask)[0], 0.5, rtol=1e-3)
+    flat = [2 * NX + 2, 2 * NX + 3, 2 * NX + 3, 4 * NX + 5]
+    np.testing.assert_array_equal(s.sample("thetao", "start", mask), T2[flat])
+
+
+def test_cgrid_scalar_is_the_cell_value(cgrid3d):
+    from tests.test_nemo_cgrid import D
+    lon, lat, z, cells = _cg_points()
+    # one more point in a bump column below its floor (24 m): land, NaN
+    lon, lat, z = (np.append(lon, 4.5 * D), np.append(lat, 2.5 * D), np.append(z, 30.0))
+    want = np.array([cgrid3d.T[k, j * cgrid3d.NX + i] for j, i, k in cells] + [np.nan])
+    st = _state(lon, lat, z)
+    mask = st.alive_mask
+    one = _bound(_cg_sampler(cgrid3d.mesh), st, st, _bracket(cgrid3d.a))
+    np.testing.assert_array_equal(one.sample("thetao", "end", mask), want)
+    two = _bound(_cg_sampler(cgrid3d.mesh), st, st, _bracket(cgrid3d.a, cgrid3d.b, 0.25))
+    np.testing.assert_allclose(two.sample("thetao", "end", mask), want + 2.5, rtol=0,
+                               atol=1e-12)
+
+
+def test_cgrid_point_outside_every_cell_is_nan(cgrid3d):
+    from tests.test_nemo_cgrid import D
+    st = _state(np.array([1.3 * D, 20.0 * D]), np.array([1.6 * D, 1.6 * D]),
+                np.array([25.0, 25.0]))
+    s = _bound(_cg_sampler(cgrid3d.mesh), st, st, _bracket(cgrid3d.a, cgrid3d.b, 0.5))
+    for q in ("u", "v", "w", "thetao"):
+        got = s.sample(q, "end", st.alive_mask)
+        assert np.isfinite(got[0]) and np.isnan(got[1]), q
+
+
+def test_cgrid_compact_call_equals_the_full_call(cgrid3d):
+    lon, lat, z, _cells = _cg_points()
+    st = _state(lon, lat, z)
+    sparse = np.array([False, True, True, False, True, False])
+    for alpha in (0.0, 0.4):
+        br = _bracket(cgrid3d.a, cgrid3d.b, alpha)
+        part = _bound(_cg_sampler(cgrid3d.mesh), st, st, br)
+        whole = _bound(_cg_sampler(cgrid3d.mesh), st, st, br)
+        for q in ("u", "v", "w", "thetao"):
+            x = part.sample(q, "end", sparse)
+            y = whole.sample(q, "end", st.alive_mask)
+            assert np.isfinite(y).all(), q
+            assert np.isnan(x[~sparse]).all(), q
+            assert_bitwise(x[sparse], y[sparse], f"{q} at alpha {alpha}")
+
+
+def test_cgrid_nan_depth_outside_the_mask_does_no_harm(cgrid3d):
+    import warnings
+    lon, lat, z, _cells = _cg_points()
+    zn = z.copy()
+    zn[3] = np.nan
+    mask = np.arange(lon.size) != 3
+    br = _bracket(cgrid3d.a, cgrid3d.b, 0.4)
+    st, stn = _state(lon, lat, z), _state(lon, lat, zn)
+    ref = _bound(_cg_sampler(cgrid3d.mesh), st, st, br)
+    got = _bound(_cg_sampler(cgrid3d.mesh), stn, stn, br)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for q in ("u", "v", "w", "thetao"):
+            assert_bitwise(got.sample(q, "end", mask), ref.sample(q, "end", mask), q)
+
+
+def test_cgrid_cells_are_searched_for_the_sampled_particles_only(cgrid3d, monkeypatch):
+    from kelp.statistics import sampler as smod
+    lon, lat, z, _cells = _cg_points()
+    st = _state(lon, lat, z)
+    sizes = {"nearest": [], "cells": []}
+    nearest, cells = smod.find_nearest_nodes, smod.find_containing_elements
+
+    def spy_nearest(mesh, lon, lat):
+        sizes["nearest"].append(np.asarray(lon).size)
+        return nearest(mesh, lon, lat)
+
+    def spy_cells(mesh, lon, lat, nn):
+        sizes["cells"].append(np.asarray(lon).size)
+        return cells(mesh, lon, lat, nn)
+
+    monkeypatch.setattr(smod, "find_nearest_nodes", spy_nearest)
+    monkeypatch.setattr(smod, "find_containing_elements", spy_cells)
+    mask = np.array([False, True, False, False, True, False])
+    s = _bound(_cg_sampler(cgrid3d.mesh), st, st, _bracket(cgrid3d.a, cgrid3d.b, 0.5))
+    for q in ("u", "w", "v"):
+        assert np.isfinite(s.sample(q, "end", mask)[mask]).all(), q
+    assert sizes == {"nearest": [2], "cells": [2]}       # once per step and end
+
+
+def test_cgrid_rotated_mesh_is_refused():
+    from kelp.core.rotation import euler_matrix
+    from tests.test_nemo_cgrid3d import _box
+    mesh, *_ = _box()
+    mesh.rotation_angles = [50.0, 15.0, -90.0]
+    with pytest.raises(NotImplementedError, match=r"rotated NEMO C-grid mesh.*mesh\.rotation"):
+        _cg_sampler(mesh, R=euler_matrix(*mesh.rotation_angles))
+
+
+def test_cgrid_3d_run_samples_both_ends_of_every_step(tmp_path):
+    """Through the step loop on files read by the NEMO reader: every sample is
+    finite, the start of step g is the end of step g - 1 bit for bit, and w is
+    the depth change of the Euler step (m/s, positive down)."""
+    from kelp.core.config import MeshConfig, ModeConfig
+    from kelp.readers import extract_time_info, get_reader
+    from tests.test_nemo_cgrid3d import DZ, K, NX, NY, _write_case
+    nl = np.full((NY, NX), K)
+    nl[0, :] = nl[:, 0] = nl[-1, :] = nl[:, -1] = 0
+    kk = np.arange(K)[:, None, None]
+    rng = np.random.default_rng(5)
+    u = 1e-2 * rng.normal(size=(K, NY, NX))
+    v = 1e-2 * rng.normal(size=(K, NY, NX))
+    u[:, :, :-1] *= kk < np.minimum(nl[:, :-1], nl[:, 1:])
+    v[:, :-1] *= kk < np.minimum(nl[:-1], nl[1:])
+    thetao = np.where(kk < nl, 10.0 + kk, 0.0) + 0.0 * u
+    gt, mm = _write_case(tmp_path, nl, np.full((NY, NX), DZ), u, v, thetao=thetao, n_time=3)
+    mode = ModeConfig(Fdrift2D=False, Fdrift3D=True, sample_vars=["thetao"])
+    reader = get_reader("nemo")
+    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"))
+    ds = reader.open_dataset(gt, mode_cfg=mode)
+    file_times, file_dt = extract_time_info(ds)
+    case = synth.Case(mesh=mesh, ds=ds, reader=reader, mode=mode,
+                      file_times=np.asarray(file_times), file_dt=float(file_dt))
+    num = _numerics(dt=float(file_dt) / 4.0, uv_interp="nemo_cgrid")
+    lon, lat, z, _cells = _cg_points()
+    needs = ("u", "v", "w", "thetao")
+    dump = []
+    stats = _set(case, tmp_path, needs + ("z",), n_particles=lon.size, planned_steps=6,
+                 numerics=num, sample_dump=dump)
+    _run(case, _state(lon, lat, z), num, n_steps=6, stats=stats, sample_vars=["thetao"])
+    ds.close()
+    calls = stats.item("probe").calls
+    assert len(calls) == 6
+    for c in calls:
+        assert c["m0"].all() and c["m1"].all()
+        for q in needs:
+            assert np.isfinite(c["start"][q]).all() and np.isfinite(c["end"][q]).all(), q
+    by = {(r["g"], r["where"], r["quantity"]): r for r in dump}
+    for g in range(1, 6):
+        for q in needs:
+            assert_bitwise(by[(g, "start", q)]["value"], by[(g - 1, "end", q)]["value"],
+                           f"{q} at {g}")
+    c = calls[0]
+    dz = (c["end"]["z"] - c["start"]["z"]) / num.dt
+    assert np.abs(dz).min() > 0.0
+    np.testing.assert_allclose(c["start"]["w"], dz, rtol=1e-9, atol=0)

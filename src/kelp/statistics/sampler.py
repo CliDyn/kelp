@@ -30,7 +30,16 @@ A sample is a function of the sampled point and the instant alone:
   linear blend of the two bracketing records;
 * **rotated meshes**: ``u``, ``v`` are turned to geographic east and north
   at the point (:func:`~kelp.statistics.grids.geographic_vectors`, after
-  the blend).
+  the blend);
+* **NEMO C-grid meshes** (``mesh.nemo_grid: cgrid``): 2-D ``u``, ``v``
+  from the surface faces (the interpolator of the run); in 3-D ``u``, ``v``
+  and ``w`` are the first stage of the 3-D C-grid step at the point — the
+  containing cell, the fractional level of the depth in it, the face
+  fluxes of that level, and ``w`` = ds/dt times the cell's own thickness
+  (m/s, positive down; a level at or below the column's floor is land,
+  zero velocity) — computed on the sampled particles alone; a scalar is
+  the value of the containing cell (and level).  A point outside every
+  cell samples NaN.  A rotated C-grid mesh is refused.
 
 The cost is one interpolation per quantity, sampled particle and snapshot
 of the bracket, never a whole-field blend.  The module imports the
@@ -47,6 +56,8 @@ from ..core.mesh import find_containing_elements, find_nearest_nodes
 from ..numerics.integrators import (UV_INTERP_USES_ELEMS, _compute_layers, _compute_w,
                                     _interp_uv_at, _scatter, _sigma_col_H, _sigma_frac_for_uv,
                                     get_interpolator)
+from ..numerics.nemo_cgrid import (_cell_thickness, _level_coord, interp_nemo_cgrid3d,
+                                   sample_field_nemo_cgrid)
 from ..numerics.sampling import sample_field
 from .base import SAMPLE_ENDS, Bracket, StepFields
 from .grids import geographic_vectors
@@ -86,17 +97,20 @@ class EndpointSampler:
     Raises
     ------
     NotImplementedError
-        A mesh of the NEMO C-grid path.
+        A rotated mesh of the NEMO C-grid path.
     """
 
     def __init__(self, *, mesh: Any, mode: Any, numerics: Any, three_d: bool,
                  R: Optional[np.ndarray] = None, dump: Optional[list] = None,
                  variables: Sequence[str] = ()) -> None:
-        if getattr(mesh, "_nemo_cgrid", False):
+        self.cgrid = bool(getattr(mesh, "_nemo_cgrid", False))
+        if self.cgrid and (R is not None
+                           or getattr(mesh, "rotation_angles", None) is not None):
             raise NotImplementedError(
-                "statistics: endpoint samples on the NEMO C-grid path (mesh.nemo_grid: cgrid) "
-                "are not available in this version; valid: statistics items that sample no "
-                "forcing quantity on this mesh")
+                "statistics: endpoint samples on a rotated NEMO C-grid mesh (mesh.nemo_grid: "
+                "cgrid with mesh.rotation) are not available in this version; valid: "
+                "mesh.rotation: null on this mesh, or statistics items that sample no forcing "
+                "quantity")
         self.mesh = mesh
         self.mode = mode
         self.numerics = numerics
@@ -148,6 +162,33 @@ class EndpointSampler:
 
     # -- anchors ---------------------------------------------------------------
 
+    def _nearest(self, where: str, st: Any, idx: np.ndarray) -> np.ndarray:
+        """The nearest nodes at the end ``where``, int32 ``(P,)``, valid at
+        ``idx`` (searched at the points of the particles not searched yet in
+        this step; -1 for particles never searched)."""
+        nn = self._nn.get(where)
+        if nn is None:
+            nn = np.full(st.n_particles, -1, dtype=np.int32)
+            self._nn[where] = nn
+        todo = idx[nn[idx] < 0]
+        if todo.size:
+            nn[todo] = find_nearest_nodes(self.mesh, st.lon[todo], st.lat[todo])
+        return nn
+
+    def _containing(self, where: str, st: Any, idx: np.ndarray, nn: np.ndarray) -> np.ndarray:
+        """The containing elements at the end ``where``, int32 ``(P,)``,
+        valid at ``idx``: -1 where no element contains the point (-2 for
+        particles never searched)."""
+        el = self._elems.get(where)
+        if el is None:
+            el = np.full(st.n_particles, -2, dtype=np.int32)      # -2: not searched yet
+            self._elems[where] = el
+        todo = idx[el[idx] == -2]
+        if todo.size:
+            e, ok = find_containing_elements(self.mesh, st.lon[todo], st.lat[todo], nn[todo])
+            el[todo] = np.where(ok, e, -1).astype(np.int32)
+        return el
+
     def _anchors(self, where: str, st: Any, idx: np.ndarray
                  ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
         """``(nn_full, elems)`` of the particles ``idx`` at the end ``where``:
@@ -157,25 +198,11 @@ class EndpointSampler:
         and where none contains the point).  Searched once per step and end
         for each particle (a pure function of the point)."""
         P = st.n_particles
-        nn = self._nn.get(where)
-        if nn is None:
-            nn = np.full(P, -1, dtype=np.int32)
-            self._nn[where] = nn
-        todo = idx[nn[idx] < 0]
-        if todo.size:
-            nn[todo] = find_nearest_nodes(self.mesh, st.lon[todo], st.lat[todo])
+        nn = self._nearest(where, st, idx)
         nn_full = _scatter(nn[idx], idx, P)
         elems = None
         if self._uses_elems and getattr(st, "elem", None) is not None:
-            el = self._elems.get(where)
-            if el is None:
-                el = np.full(P, -2, dtype=np.int32)          # -2: not searched yet
-                self._elems[where] = el
-            todo = idx[el[idx] == -2]
-            if todo.size:
-                e, ok = find_containing_elements(self.mesh, st.lon[todo], st.lat[todo],
-                                                 nn[todo])
-                el[todo] = np.where(ok, e, -1).astype(np.int32)
+            el = self._containing(where, st, idx, nn)
             elems = np.full(P, -1, dtype=np.int32)
             elems[idx] = el[idx]
         return nn_full, elems
@@ -206,6 +233,32 @@ class EndpointSampler:
         return (np.where(good, np.asarray(U, dtype=np.float64), np.nan),
                 np.where(good, np.asarray(V, dtype=np.float64), np.nan))
 
+    def _cgrid3d_one(self, snap: Any, where: str, st: Any, idx: np.ndarray
+                     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """u, v, w of one snapshot on the 3-D C-grid at the points of the
+        particles ``idx``: the first stage of the 3-D C-grid step, call for
+        call, on the compact arrays of these particles (every call is per
+        particle).  Full length, NaN elsewhere, where no cell contains the
+        point and where the depth gives no level."""
+        mesh = self.mesh
+        P = st.n_particles
+        nn_all = self._nearest(where, st, idx)
+        nn = nn_all[idx]
+        e = self._containing(where, st, idx, nn_all)[idx]
+        ok0 = e >= 0
+        s = _level_coord(mesh, e, ok0, z=st.z[idx])
+        good = ok0 & np.isfinite(s)
+        s = np.where(good, s, 0.0)                     # no NaN reaches the level index
+        U, V, W, ok = interp_nemo_cgrid3d(st.lon[idx], st.lat[idx], s, good, mesh, snap, nn,
+                                          1.0, elems=np.where(good, e, -1))
+        w = W * _cell_thickness(mesh, e, good, np.floor(s).astype(int))[1]
+        out = []
+        for x in (U, V, w):
+            full = np.full(P, np.nan)
+            full[idx] = np.where(ok, np.asarray(x, dtype=np.float64), np.nan)
+            out.append(full)
+        return out[0], out[1], out[2]
+
     def _w_one(self, snap: Any, st: Any, mask: np.ndarray, nn_full: np.ndarray) -> np.ndarray:
         num = self.numerics
         W = _compute_w(snap, self.mesh, st.z, nn_full, mask, 1.0, w_interp=num.w_interp,
@@ -226,6 +279,10 @@ class EndpointSampler:
                 "sample_vars)")
         values = scalars[name]
         num = self.numerics
+        if self.cgrid:
+            x = sample_field_nemo_cgrid(values, self.mesh, st.lon, st.lat, st.z, alive=mask,
+                                        nearest=nn_full)
+            return np.where(mask, np.asarray(x, dtype=np.float64), np.nan)
         x = sample_field(values, self.mesh, st.lon, st.lat,
                          zs=st.z if np.ndim(values) == 2 else None, nearest=nn_full,
                          alive=mask, eta=getattr(snap, "eta", None),
@@ -278,10 +335,14 @@ class EndpointSampler:
         P = st.n_particles
         if idx.size == 0:
             return np.full(P, np.nan), np.full(P, np.nan)
-        nn_full, elems = self._anchors(where, st, idx)
+        if self.cgrid and self.three_d:
+            def one(snap):
+                return list(self._cgrid3d_one(snap, where, st, idx)[:2])
+        else:
+            nn_full, elems = self._anchors(where, st, idx)
 
-        def one(snap):
-            return list(self._uv_one(snap, st, mask, nn_full, elems))
+            def one(snap):
+                return list(self._uv_one(snap, st, mask, nn_full, elems))
 
         alpha, xa, xb, (u, v) = self._in_bracket(where, one)
         if self.R is not None:
@@ -336,11 +397,17 @@ class EndpointSampler:
         P = st.n_particles
         if idx.size == 0:
             return np.full(P, np.nan)
-        nn_full, _elems = self._anchors(where, st, idx)
-        if quantity == "w":
+        if quantity == "w" and self.cgrid:
+            def one(snap):
+                return [self._cgrid3d_one(snap, where, st, idx)[2]]
+        elif quantity == "w":
+            nn_full = _scatter(self._nearest(where, st, idx)[idx], idx, P)
+
             def one(snap):
                 return [self._w_one(snap, st, mask, nn_full)]
         else:
+            nn_full = _scatter(self._nearest(where, st, idx)[idx], idx, P)
+
             def one(snap):
                 return [self._scalar_one(quantity, where, snap, st, mask, nn_full)]
         alpha, xa, xb, (x,) = self._in_bracket(where, one)
