@@ -38,7 +38,8 @@ item has ``weight_units``; the counts stay int64.  The exact int64 sums are
 ``kelp.statistics.store.read_generation(path)["dense"][item][name][0]`` (each
 entry is a pair ``(array, dims)``).
 
-The event rows (:meth:`StatisticsResult.rows`) come in canonical order with
+The event rows (:meth:`StatisticsResult.rows`, one stream of an item at a
+time: its unnamed stream or a named one) come in canonical order with
 a derived ``time`` column; the end-of-store tables
 (:meth:`StatisticsResult.table`) hold per-particle state that is open at
 the store's end, censored at the last covered step, which every table
@@ -53,6 +54,7 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from . import item_types as _registered_item_types  # noqa: F401  (registers the item types)
 from . import store as _store
 from .clock import Coverage, StatsClock, Windows, steps_in_window
 
@@ -202,9 +204,9 @@ class StatisticsResult:
 
     # -- rows ----------------------------------------------------------------
 
-    def rows(self, item: str,
+    def rows(self, item: str, stream: Optional[str] = None,
              chunk_rows: int = _store.EVENT_FLUSH_ROWS) -> Iterator[Dict[str, np.ndarray]]:
-        """The event rows of ``item`` in canonical order, in blocks.
+        """The rows of one stream of ``item`` in canonical order, in blocks.
 
         Only the row parts listed in the record of the generation read are
         read (see :func:`kelp.statistics.store.iter_canonical_rows`).  Each
@@ -217,6 +219,8 @@ class StatisticsResult:
         Parameters
         ----------
         item : str
+        stream : str, optional
+            The stream's name; None (default) for the item's unnamed stream.
         chunk_rows : int
             About how many rows a block holds (one particle's rows are never
             split).
@@ -227,7 +231,7 @@ class StatisticsResult:
             Column name -> 1-D array.
         """
         for block in _store.iter_canonical_rows(self.path, item, self.generation,
-                                                chunk_rows=chunk_rows):
+                                                stream=stream, chunk_rows=chunk_rows):
             if "g" in block and "frac" in block:
                 block["time"] = self._row_time(block)
             yield block
@@ -422,7 +426,7 @@ def open_statistics(path: str, *, generation: Optional[int] = None,
     ------
     ValueError
         No complete generation (also: no store at ``path``), generation
-        ``generation`` not complete, a store of another format, or
+        ``generation`` not complete, a store of a format this version does not read, or
         (``verify``) a checksum that differs.
     """
     path = str(path)
@@ -430,7 +434,7 @@ def open_statistics(path: str, *, generation: Optional[int] = None,
     record = gen["record"]
     root = dict(gen["root_attrs"])
     fmt = root.get("kelp_statistics_format")
-    if fmt != _store.STORE_FORMAT:
+    if not _store.is_supported_format(fmt):
         raise ValueError(f"statistics store {path}: {_store.format_refusal(fmt)}")
     n = int(record["kelp_statistics_generation"])
     clock = StatsClock.from_attrs(root)

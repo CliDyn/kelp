@@ -4,7 +4,9 @@ Layout::
 
     <store>.zarr/
       zarr.json                         root group; attributes written once, at creation
-      rows/<item>/p<seq:08d>/<column>   one 1-D array per column, one chunk; never rewritten
+      rows/<stream>/p<seq:08d>/<column> one 1-D array per column, one chunk; never rewritten
+                                        (``<stream>``: the item name for its unnamed
+                                        stream, ``<item>__<name>`` for a named one)
       gen_<N:06d>/dense/<item>/<array>  the dense snapshot of generation N with the
                                         coordinate arrays of the item
       gen_<N:06d>/tables/<item>/<array> the end-of-store tables of N (``_set``: the
@@ -22,10 +24,15 @@ only through one complete generation, and row parts that its record does not
 list are ignored.  :meth:`StatisticsStore.retire_generation` removes the
 record of an older generation first, then its tree.
 
-Row parts are sorted by the canonical key ``(particle, subkey, g, ordinal)``
+Row parts are sorted by the canonical key ``(particle, *subkey, g, ordinal)``
 (a jobs-merged store: by job first, each part holding the rows of one job);
+the subkey of a stream is zero, one or more columns.
 :func:`iter_canonical_rows` merges the parts of a generation in that order,
 one particle range at a time.
+
+The root attribute ``kelp_statistics_format`` is 1 or 2
+(:data:`SUPPORTED_FORMATS`; ``config.store_format`` decides which a run
+writes); the layout above is the same in both.
 
 ``_fault(point)`` is called at the kill points of the commit protocol
 (``"rows"``, ``"snapshot"``, ``"tables"``, ``"record"``, ``"retire"``; the
@@ -40,22 +47,28 @@ import math
 import os
 import uuid as _uuid
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, \
-    Tuple
+    Tuple, Union
 
 import numpy as np
 
 from .base import DenseArray, StateArray
 
-__all__ = ["EVENT_FLUSH_ROWS", "CANONICAL_KEY", "STORE_FORMAT", "EventStream",
+__all__ = ["EVENT_FLUSH_ROWS", "CANONICAL_KEY", "STORE_FORMAT", "SUPPORTED_FORMATS",
+           "EventStream", "stream_id",
            "StatisticsStore", "complete_generations", "read_record", "read_generation",
            "iter_canonical_rows", "merge_sorted_parts"]
 
 #: Rows a stream buffers before it writes them as one part (the most rows of a part).
 EVENT_FLUSH_ROWS = 1_000_000
-#: The canonical order of event rows; ``job`` only in a jobs-merged store.
+#: The canonical order of event rows; ``job`` only in a jobs-merged store,
+#: ``subkey`` stands for the stream's subkey columns (zero or more).
 CANONICAL_KEY = ("job", "particle", "subkey", "g", "ordinal")
-#: The value of the root attribute ``kelp_statistics_format``.
+#: The ``kelp_statistics_format`` of a store whose section needs nothing of
+#: format 2 (the default of :meth:`StatisticsStore.create`).
 STORE_FORMAT = 1
+#: The values of the root attribute ``kelp_statistics_format`` this version
+#: writes and reads.
+SUPPORTED_FORMATS = (1, 2)
 #: Largest Zarr chunk of a dense or table array, in bytes.
 DENSE_CHUNK_BYTES = 16 * 1024 * 1024
 
@@ -68,9 +81,23 @@ def _fault(point: str) -> None:
     return None
 
 
+def is_supported_format(fmt: object) -> bool:
+    """Whether ``fmt`` (a root attribute ``kelp_statistics_format``) is one of
+    :data:`SUPPORTED_FORMATS` (a whole number, never a boolean)."""
+    return isinstance(fmt, int) and not isinstance(fmt, bool) and fmt in SUPPORTED_FORMATS
+
+
+def _formats_text() -> str:
+    """``"format 1"`` or ``"formats 1 and 2"``: what this version reads."""
+    f = [str(v) for v in SUPPORTED_FORMATS]
+    if len(f) == 1:
+        return f"format {f[0]}"
+    return "formats " + ", ".join(f[:-1]) + " and " + f[-1]
+
+
 def format_refusal(fmt: object) -> str:
     """The text of the refusal of a store whose ``kelp_statistics_format`` is
-    not :data:`STORE_FORMAT`.
+    not one of :data:`SUPPORTED_FORMATS`.
 
     Parameters
     ----------
@@ -80,17 +107,23 @@ def format_refusal(fmt: object) -> str:
     Returns
     -------
     str
-        For a whole number above :data:`STORE_FORMAT`: the store was written
-        by a newer KELP version, which one reads it and which format this
-        version reads; for anything else: not a format of the statistics
-        store, and the format this version reads.
+        For a whole number above the largest of :data:`SUPPORTED_FORMATS`:
+        the store was written by a newer KELP version, which one reads it and
+        which formats this version reads; for anything else: not a format of
+        the statistics store, and the formats this version reads.
     """
-    if isinstance(fmt, int) and not isinstance(fmt, bool) and fmt > STORE_FORMAT:
+    if isinstance(fmt, int) and not isinstance(fmt, bool) and fmt > max(SUPPORTED_FORMATS):
         return (f"kelp_statistics_format {fmt}: the store was written by a newer KELP version "
-                f"that reads format {fmt}; this version reads format {STORE_FORMAT}. A newer "
+                f"that reads format {fmt}; this version reads {_formats_text()}. A newer "
                 f"KELP version is needed to read it")
     return (f"kelp_statistics_format {fmt!r} is not a format of the statistics store; this "
-            f"version reads format {STORE_FORMAT}")
+            f"version reads {_formats_text()}")
+
+
+def stream_id(item: str, name: Optional[str] = None) -> str:
+    """The id of a row stream: ``item`` for the item's unnamed stream,
+    ``<item>__<name>`` for a named one (its parts live at ``rows/<id>/``)."""
+    return str(item) if name is None else f"{item}__{name}"
 
 
 # ---------------------------------------------------------------------------
@@ -247,23 +280,43 @@ def _load_record_file(path: str, n: int) -> Optional[dict]:
 # Event streams
 # ---------------------------------------------------------------------------
 
+def _sort_keys(cols: Mapping[str, np.ndarray],
+               key_columns: Sequence[str]) -> Tuple[np.ndarray, ...]:
+    """The ``np.lexsort`` keys of the canonical order ``(particle, *key_columns,
+    g, ordinal)``: least significant first, so the subkey columns reversed."""
+    return ((cols["ordinal"], cols["g"]) + tuple(cols[c] for c in reversed(tuple(key_columns)))
+            + (cols["particle"],))
+
+
 class EventStream:
-    """The event rows of one item: buffered, written as immutable sorted parts.
+    """One row stream of an item: buffered, written as immutable sorted parts.
 
     Parameters
     ----------
     store : StatisticsStore
     item : str
-        The item's name (``rows/<item>/``).
+        The item's name.
     columns : dict
         Column name -> dtype, in the order the columns are written.  Must
-        hold ``particle``, ``g``, ``ordinal`` and ``subkey``.
-    subkey : str
-        The column that orders the rows of one particle before ``g`` (``line``
-        for crossings).
+        hold ``particle``, ``g``, ``ordinal``, the subkey columns and the
+        step columns.
+    subkey : str or sequence of str
+        The columns that order the rows of one particle before ``g``, most
+        significant first (``"line"`` for crossings; ``[]`` for none).  A
+        single column given as text is recorded as text, as in the stores of
+        format 1; a sequence is recorded as a list.
+    name : str, optional
+        The stream's name; None for the item's unnamed stream.
+    step_columns : sequence of str
+        The columns that hold global steps (a jobs merge rebases them where
+        they are >= 0); default ``("g",)``.
 
     Attributes
     ----------
+    id : str
+        The stream id (:func:`stream_id`): the parts live at ``rows/<id>/``.
+    key_columns : tuple of str
+        The subkey columns.
     parts : list of tuple
         ``(part name, rows, g_min, g_max)`` of every part written so far;
         a fifth element, the job key, for the parts written after
@@ -271,18 +324,33 @@ class EventStream:
     """
 
     def __init__(self, store: "StatisticsStore", item: str, columns: Dict[str, np.dtype],
-                 subkey: str) -> None:
+                 subkey: Union[str, Sequence[str]], *, name: Optional[str] = None,
+                 step_columns: Sequence[str] = ("g",)) -> None:
         self.store = store
         self.item = str(item)
+        self.name = None if name is None else str(name)
+        self.id = stream_id(self.item, self.name)
         self.columns: Dict[str, np.dtype] = {str(k): np.dtype(v) for k, v in columns.items()}
-        self.subkey = str(subkey)
-        missing = [c for c in ("particle", self.subkey, "g", "ordinal") if c not in self.columns]
+        if isinstance(subkey, str):
+            self.subkey: Union[str, List[str]] = str(subkey)
+            self.key_columns: Tuple[str, ...] = (self.subkey,)
+        else:
+            self.subkey = [str(c) for c in subkey]
+            self.key_columns = tuple(self.subkey)
+        self.step_columns: Tuple[str, ...] = tuple(str(c) for c in step_columns)
+        key = ("particle",) + self.key_columns + ("g", "ordinal")
+        missing = [c for c in key if c not in self.columns]
         if missing:
-            raise ValueError(f"statistics store: the rows of item {self.item!r} lack the "
+            raise ValueError(f"statistics store: the rows of stream {self.id!r} lack the "
                              f"column(s) {', '.join(missing)} of the canonical key "
-                             f"(particle, {self.subkey}, g, ordinal)")
+                             f"({', '.join(key)})")
+        missing = [c for c in self.step_columns if c not in self.columns]
+        if missing or "g" not in self.step_columns:
+            raise ValueError(f"statistics store: the step columns {list(self.step_columns)} of "
+                             f"stream {self.id!r} must include 'g' and be columns of its rows "
+                             f"(missing: {', '.join(missing) or 'g'})")
         if "job" in self.columns:
-            raise ValueError(f"statistics store: the rows of item {self.item!r} may not have "
+            raise ValueError(f"statistics store: the rows of stream {self.id!r} may not have "
                              "a 'job' column; the job of a part is in the record")
         self.parts: List[Tuple[Any, ...]] = []
         self.job: Optional[int] = None
@@ -299,13 +367,13 @@ class EventStream:
         """Buffer ``rows`` (one array per column, equal lengths); every
         :data:`EVENT_FLUSH_ROWS` buffered rows are written as one part."""
         if set(rows) != set(self.columns):
-            raise ValueError(f"statistics store: rows of item {self.item!r} have the columns "
+            raise ValueError(f"statistics store: rows of stream {self.id!r} have the columns "
                              f"{sorted(rows)}; valid: {sorted(self.columns)}")
         cols = {c: np.asarray(rows[c]).astype(dt, copy=False).reshape(-1)
                 for c, dt in self.columns.items()}
         sizes = {a.size for a in cols.values()}
         if len(sizes) != 1:
-            raise ValueError(f"statistics store: rows of item {self.item!r} have columns of "
+            raise ValueError(f"statistics store: rows of stream {self.id!r} have columns of "
                              f"different lengths {sorted(sizes)}")
         n = sizes.pop()
         if n == 0:
@@ -348,13 +416,13 @@ class EventStream:
 
     def _write_part(self, cols: Dict[str, np.ndarray],
                     on_first_array: Optional[Callable[[], None]] = None) -> None:
-        """Sort ``cols`` by ``(particle, subkey, g, ordinal)`` and write them as
+        """Sort ``cols`` by ``(particle, *subkey, g, ordinal)`` and write them as
         the next part ``p<seq>``, one single-chunk array per column."""
-        order = np.lexsort((cols["ordinal"], cols["g"], cols[self.subkey], cols["particle"]))
+        order = np.lexsort(_sort_keys(cols, self.key_columns))
         n = int(order.size)
         self._seq += 1
         name = f"p{self._seq:08d}"
-        group = self.store._group(f"rows/{self.item}").create_group(name)
+        group = self.store._group(f"rows/{self.id}").create_group(name)
         for i, (col, dt) in enumerate(self.columns.items()):
             _write_array(group, col, cols[col][order].astype(dt, copy=False), ("row",),
                          one_chunk=True)
@@ -390,16 +458,21 @@ class StatisticsStore:
         self._streams: Dict[str, EventStream] = {}
 
     @classmethod
-    def create(cls, path: str, root_attrs: Dict[str, object]) -> "StatisticsStore":
+    def create(cls, path: str, root_attrs: Dict[str, object], *,
+               fmt: int = STORE_FORMAT) -> "StatisticsStore":
         """A new, empty store at ``path``; an existing tree there is removed first.
 
-        The root attributes are ``root_attrs`` with ``kelp_statistics_format``
-        and a new ``store_uuid``; they are written once, here.
+        The root attributes are ``root_attrs`` with ``kelp_statistics_format
+        = fmt`` (one of :data:`SUPPORTED_FORMATS`) and a new ``store_uuid``;
+        they are written once, here.
         """
         import shutil
 
         import zarr
 
+        if not is_supported_format(fmt):
+            raise ValueError(f"statistics store: kelp_statistics_format {fmt!r} is not written "
+                             f"by this version; valid: {', '.join(map(str, SUPPORTED_FORMATS))}")
         path = str(path)
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path)
@@ -407,7 +480,7 @@ class StatisticsStore:
             os.remove(path)
         store_uuid = str(_uuid.uuid4())
         attrs = dict(_jsonable(root_attrs))
-        attrs["kelp_statistics_format"] = STORE_FORMAT
+        attrs["kelp_statistics_format"] = int(fmt)
         attrs["store_uuid"] = store_uuid
         root = zarr.open_group(path, mode="w", zarr_format=3, attributes=attrs)
         return cls(path, store_uuid, root)
@@ -419,18 +492,28 @@ class StatisticsStore:
             g = g.require_group(part)
         return g
 
-    def stream(self, item: str, columns: Dict[str, np.dtype], subkey: str) -> EventStream:
-        """Register the event rows of ``item`` (``rows/<item>/``)."""
-        if item in self._streams:
-            raise ValueError(f"statistics store: item {item!r} already has a row stream")
-        s = EventStream(self, item, columns, subkey)
-        self._group(f"rows/{item}")
-        self._streams[item] = s
+    def stream(self, item: str, columns: Dict[str, np.dtype],
+               subkey: Union[str, Sequence[str]], *, name: Optional[str] = None,
+               step_columns: Sequence[str] = ("g",)) -> EventStream:
+        """Register a row stream of ``item`` (``rows/<id>/``, :func:`stream_id`).
+
+        See :class:`EventStream` for the arguments.  The record lists the
+        stream under its id with ``subkey`` and ``columns``; a stream with a
+        name or with a list subkey also records ``item``, ``stream`` (its
+        name) and ``step_columns``.
+        """
+        sid = stream_id(item, name)
+        if sid in self._streams:
+            what = "a row stream" if name is None else f"a row stream {name!r}"
+            raise ValueError(f"statistics store: item {item!r} already has {what} ({sid!r})")
+        s = EventStream(self, item, columns, subkey, name=name, step_columns=step_columns)
+        self._group(f"rows/{sid}")
+        self._streams[sid] = s
         return s
 
     @property
     def streams(self) -> Dict[str, EventStream]:
-        """The registered row streams by item name."""
+        """The registered row streams by stream id."""
         return dict(self._streams)
 
     def commit_generation(self, n: int, *, covered: Tuple[int, int],
@@ -556,10 +639,13 @@ class StatisticsStore:
         # 4. the record
         rows = {}
         streams = {}
-        for item, s in self._streams.items():
-            rows[item] = [[str(p[0])] + [int(x) for x in p[1:]] for p in s.parts]
-            streams[item] = {"subkey": s.subkey,
-                             "columns": [[c, dt.str] for c, dt in s.columns.items()]}
+        for sid, s in self._streams.items():
+            rows[sid] = [[str(p[0])] + [int(x) for x in p[1:]] for p in s.parts]
+            info: Dict[str, Any] = {"subkey": s.subkey,
+                                    "columns": [[c, dt.str] for c, dt in s.columns.items()]}
+            if s.name is not None or not isinstance(s.subkey, str):
+                info.update(item=s.item, stream=s.name, step_columns=list(s.step_columns))
+            streams[sid] = info
         record = {
             "kelp_statistics_generation": n,
             "covered_steps": [g_first, g_last],
@@ -725,15 +811,19 @@ def read_generation(path: str, n: Optional[int] = None, *, verify: bool = True) 
 
 
 def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
+                        stream: Optional[str] = None,
                         chunk_rows: int = EVENT_FLUSH_ROWS) -> Iterator[Dict[str, np.ndarray]]:
-    """The event rows of ``item`` in a complete generation, in canonical order.
+    """The rows of one stream of ``item`` in a complete generation, in canonical order.
+
+    ``stream`` names the stream (None: the item's unnamed stream); the rows
+    are those of the stream id :func:`stream_id` ``(item, stream)``.
 
     Only the parts listed in the generation's record are read.  For every
     part the ``particle`` column is read once; a common ascending list of
     particle boundaries is chosen so that a range holds about ``chunk_rows``
     rows in all parts together, and ``np.searchsorted`` gives each part's
     row offsets at the boundaries.  Then, range by range, the slice of every
-    part is read, concatenated and sorted by ``(particle, subkey, g,
+    part is read, concatenated and sorted by ``(particle, *subkey, g,
     ordinal)`` (``np.lexsort``).  In a jobs-merged store (part entries with a
     fifth element, the job key) the jobs are gone through in ascending key,
     each over its own parts, and every yielded block has a ``job`` column.
@@ -748,11 +838,14 @@ def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
     """
     n = _resolve_generation(path, n)
     record = read_record(path, n)
-    entries = record.get("rows", {}).get(item)
+    sid = stream_id(item, stream)
+    entries = record.get("rows", {}).get(sid)
     if entries is None:
-        raise ValueError(f"statistics store {path}: generation {n} has no rows of item "
-                         f"{item!r}; items with rows: {sorted(record.get('rows', {}))}")
-    info = record["streams"][item]
+        what = f"item {item!r}" if stream is None else f"stream {stream!r} of item {item!r}"
+        raise ValueError(f"statistics store {path}: generation {n} has no rows of {what} "
+                         f"(stream id {sid!r}); stream ids with rows: "
+                         f"{sorted(record.get('rows', {}))}")
+    info = record["streams"][sid]
     subkey = info["subkey"]
     columns = [(c, np.dtype(dt)) for c, dt in info["columns"]]
     chunk_rows = max(1, int(chunk_rows))
@@ -761,11 +854,11 @@ def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
         job = int(e[4]) if len(e) > 4 else None
         jobs.setdefault(job, []).append((str(e[0]), int(e[1])))
     if len(jobs) > 1 and None in jobs:
-        raise ValueError(f"statistics store {path}: generation {n}: the parts of item "
-                         f"{item!r} mix entries with and without a job key")
-    base = os.path.join(path, "rows", item)
+        raise ValueError(f"statistics store {path}: generation {n}: the parts of stream "
+                         f"{sid!r} mix entries with and without a job key")
+    base = os.path.join(path, "rows", sid)
     for job in sorted(jobs, key=lambda j: -1 if j is None else j):
-        parts = [(os.path.join(base, name), nrows, f"statistics store {path}: part {item}/{name}")
+        parts = [(os.path.join(base, name), nrows, f"statistics store {path}: part {sid}/{name}")
                  for name, nrows in jobs[job]]
         for out in merge_sorted_parts(parts, columns, subkey, chunk_rows=chunk_rows):
             if job is not None:
@@ -774,9 +867,10 @@ def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
 
 
 def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
-                       columns: Sequence[Tuple[str, np.dtype]], subkey: str, *,
+                       columns: Sequence[Tuple[str, np.dtype]],
+                       subkey: Union[str, Sequence[str]], *,
                        chunk_rows: int = EVENT_FLUSH_ROWS) -> Iterator[Dict[str, np.ndarray]]:
-    """Row parts, each sorted by ``(particle, subkey, g, ordinal)``, merged
+    """Row parts, each sorted by ``(particle, *subkey, g, ordinal)``, merged
     in that order, one particle range at a time.
 
     For every part the ``particle`` column is read once; a common ascending
@@ -793,7 +887,8 @@ def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
         skipped.
     columns : sequence of (str, numpy.dtype)
         The row columns in their order.
-    subkey : str
+    subkey : str or sequence of str
+        The subkey columns, most significant first (one column as text).
     chunk_rows : int
 
     Yields
@@ -804,6 +899,7 @@ def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
     import zarr
 
     chunk_rows = max(1, int(chunk_rows))
+    key_columns = (subkey,) if isinstance(subkey, str) else tuple(subkey)
     parts = [(d, int(nrows), label) for d, nrows, label in parts if int(nrows) > 0]
     if not parts:
         return
@@ -832,5 +928,5 @@ def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
                 blocks[c].append(np.asarray(h[c][a:b]).astype(dt, copy=False))
         out = {c: (np.concatenate(v) if v else np.zeros(0, dtype=dt))
                for (c, dt), v in zip(columns, blocks.values())}
-        order = np.lexsort((out["ordinal"], out["g"], out[subkey], out["particle"]))
+        order = np.lexsort(_sort_keys(out, key_columns))
         yield {c: a[order] for c, a in out.items()}

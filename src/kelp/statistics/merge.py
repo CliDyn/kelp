@@ -56,7 +56,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from . import items as _items  # noqa: F401  (registers the item types)
+from . import item_types as _registered_item_types  # noqa: F401  (registers the item types)
 from . import store as _store
 from .base import ITEM_TYPES, DenseArray, StateArray, Statistic
 from .clock import StatsClock
@@ -113,8 +113,9 @@ class _Input:
         if fmt is None:
             raise _refusal(kind, f"the input {self.path} is not a statistics store (no "
                                  "kelp_statistics_format attribute)")
-        if fmt != _store.STORE_FORMAT:
+        if not _store.is_supported_format(fmt):
             raise _refusal(kind, f"the input {self.path}: {_store.format_refusal(fmt)}")
+        self.format = int(fmt)
         if attrs.get("merged_kind") == "jobs":
             raise _refusal(kind, f"the input {self.path} is a jobs-merged store; a jobs merge "
                                  "is the last step (legs, then shards, then jobs); valid: merge "
@@ -730,38 +731,44 @@ def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_map
     return out
 
 
-def _part_dirs(p: _Part, item: str, kind: str) -> List[Tuple[str, int, str]]:
-    entries = p.inp.record.get("rows", {}).get(item)
+def _part_dirs(p: _Part, sid: str, kind: str) -> List[Tuple[str, int, str]]:
+    entries = p.inp.record.get("rows", {}).get(sid)
     if entries is None:
-        raise _refusal(kind, f"generation {p.inp.gen} of {p.inp.path} has no rows of item "
-                               f"{item!r}")
-    base = os.path.join(p.inp.path, "rows", item)
+        raise _refusal(kind, f"generation {p.inp.gen} of {p.inp.path} has no rows of stream "
+                               f"{sid!r}")
+    base = os.path.join(p.inp.path, "rows", sid)
     return [(os.path.join(base, str(e[0])), int(e[1]),
-             f"statistics store {p.inp.path}: part {item}/{e[0]}") for e in entries]
+             f"statistics store {p.inp.path}: part {sid}/{e[0]}") for e in entries]
 
 
 def _write_rows(plan: _Plan, out_store) -> None:
-    """The event rows of every item, in canonical order (jobs: job by job,
-    in ascending key, ``g`` on the common grid, one job per part)."""
-    for item, info in plan.ref.inp.record.get("streams", {}).items():
+    """The rows of every stream, in canonical order (jobs: job by job, in
+    ascending key, one job per part, every step column on the common grid:
+    ``+ rebase`` where the value is >= 0, so a ``-1`` stays ``-1``)."""
+    for sid, info in plan.ref.inp.record.get("streams", {}).items():
         columns = [(c, np.dtype(dt)) for c, dt in info["columns"]]
         subkey = info["subkey"]
         for p in plan.parts:
-            other = p.inp.record.get("streams", {}).get(item)
+            other = p.inp.record.get("streams", {}).get(sid)
             if other != info:
-                raise _refusal(plan.kind, f"the rows of item {item!r} of {p.inp.path} have the "
-                                          f"layout {other}, those of {plan.ref.inp.path} {info}")
-        stream = out_store.stream(item, dict(columns), subkey)
+                raise _refusal(plan.kind, f"the rows of stream {sid!r} of {p.inp.path} have "
+                                          f"the layout {other}, those of {plan.ref.inp.path} "
+                                          f"{info}")
+        step_columns = tuple(info.get("step_columns", ("g",)))
+        stream = out_store.stream(info.get("item", sid), dict(columns), subkey,
+                                  name=info.get("stream"), step_columns=step_columns)
         groups = ([[p] for p in plan.parts] if plan.kind == "jobs" else [plan.parts])
         for group in groups:
             if plan.kind == "jobs":
                 stream.set_job(group[0].job)
-            dirs = [d for p in group for d in _part_dirs(p, item, plan.kind)]
-            rebase = group[0].rebase if plan.kind == "jobs" else 0
+            dirs = [d for p in group for d in _part_dirs(p, sid, plan.kind)]
+            rebase = np.int64(group[0].rebase if plan.kind == "jobs" else 0)
             for block in _store.merge_sorted_parts(dirs, columns, subkey,
                                                    chunk_rows=_store.EVENT_FLUSH_ROWS):
                 if rebase:
-                    block["g"] = block["g"] + np.int64(rebase)
+                    for c in step_columns:
+                        v = block[c]
+                        block[c] = np.where(v >= 0, v + rebase, v)
                 stream.append(block)
 
 
@@ -868,7 +875,7 @@ def _write(plan: _Plan, out: pathlib.Path) -> None:
     merged_tables = _merge_tables(plan, tables, cohort_table, cohort_maps,
                                   _item_types(plan.ref.inp))
     del tables
-    st = _store.StatisticsStore.create(str(out), _root_attrs(plan))
+    st = _store.StatisticsStore.create(str(out), _root_attrs(plan), fmt=plan.ref.inp.format)
     _write_rows(plan, st)
     st.commit_generation(
         1, covered=plan.span,
@@ -950,6 +957,11 @@ def concat_statistics(inputs: Sequence[str], out: str, *, kind: str,
             raise _refusal(kind, f"the input {inp.path} is given twice (the store_uuid of "
                                  f"{seen[inp.uuid]}); drop one")
         seen[inp.uuid] = inp.path
+    lo, hi = min(ins, key=lambda i: i.format), max(ins, key=lambda i: i.format)
+    if lo.format != hi.format:
+        raise _refusal(kind, f"the inputs {lo.path} and {hi.path} have kelp_statistics_format "
+                             f"{lo.format} and {hi.format}; the stores of one merge have one "
+                             "statistics configuration")
     if kind == "shards":
         plan = _plan_shards(ins, expected_particles, manifest)
     elif kind == "legs":

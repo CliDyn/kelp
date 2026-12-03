@@ -33,20 +33,17 @@ from .base import (ITEM_TYPES, Accumulator, DenseArray, ResolvedInputs, RunConte
                    StateArray, Statistic, StepView, check_headroom)
 from .clock import AgeBins, StatsClock
 from .config import (StatisticsConfig, TrajectorySelection, format_bytes, memory_estimate,
-                     resolve_destination)
+                     resolve_destination, store_format)
 from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
                     load_labels)
 from .lines import build_line_set, load_lines
-from .store import EVENT_FLUSH_ROWS, STORE_FORMAT, EventStream, StatisticsStore
+from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
 from .weights import ParticleWeights, record_section, resolve_weights
 
 __all__ = ["resolve_inputs", "StatisticsSet", "build_statistics_set", "compat_record"]
 
 #: Rough size of a plan's scalars and containers, added to its arrays.
 _PLAN_OVERHEAD_BYTES = 1024
-#: The row columns that can order the rows of one particle before the step
-#: (an item's ``row_subkey`` attribute wins), in this order of preference.
-_SUBKEY_COLUMNS = ("line", "field", "region")
 
 
 # ---------------------------------------------------------------------------
@@ -187,20 +184,6 @@ def _particle_keys(state, mesh, cfg: StatisticsConfig, inputs: ResolvedInputs,
             release_label = labels.at(cell)[layer]
     index, table = _clock.cohort_table(release_step, release_z, release_label, spec, clock)
     return release_step, index, table
-
-
-def _row_subkey(item: Statistic, columns: Dict[str, np.dtype]) -> str:
-    """The column that orders an item's rows of one particle before the step:
-    the item's ``row_subkey`` attribute, else the first of ``line``, ``field``,
-    ``region`` among its columns."""
-    key = getattr(item, "row_subkey", None)
-    if key is None:
-        key = next((c for c in _SUBKEY_COLUMNS if c in columns), None)
-    if key is None:
-        raise ValueError(f"statistics item {item.name!r}: its rows have no subkey column "
-                         f"(one of {', '.join(_SUBKEY_COLUMNS)}); columns: "
-                         f"{', '.join(columns)}")
-    return str(key)
 
 
 def _window_definition(w) -> Dict[str, Any]:
@@ -348,7 +331,7 @@ class StatisticsSet:
         self._items = items
         self._R: Optional[np.ndarray] = None
         self.store: Optional[StatisticsStore] = None
-        self._streams: Dict[str, EventStream] = {}
+        self._streams: Dict[Tuple[str, Optional[str]], EventStream] = {}
         self.generation = 0
         self._to_retire: Optional[int] = None
         #: The clock origin the step loop computes for the call (set by
@@ -599,9 +582,10 @@ class StatisticsSet:
         p = self.n_particles
         row_bytes = {}
         for name, item in self._items.items():
-            cols = item.stream_columns()
-            if cols is not None:
-                row_bytes[name] = sum(np.dtype(dt).itemsize for dt in cols.values())
+            specs = item.streams()
+            if specs:
+                row_bytes[name] = sum(np.dtype(dt).itemsize for spec in specs.values()
+                                      for dt in spec.columns.values())
         self._memory_kw = dict(
             n_particles=p, shapes=shapes, inputs_bytes=int(inputs.nbytes),
             state_bytes={name: int(item.state_bytes(p)) for name, item in self._items.items()},
@@ -858,12 +842,13 @@ class StatisticsSet:
         if self.store_path is not None:
             if not resumed and restart_path is not None and os.path.lexists(restart_path):
                 os.remove(restart_path)
-            self.store = StatisticsStore.create(self.store_path, self._root_attrs())
+            self.store = StatisticsStore.create(self.store_path, self._root_attrs(),
+                                                fmt=store_format(self.cfg))
             for name, item in self._items.items():
-                cols = item.stream_columns()
-                if cols is not None:
-                    self._streams[name] = self.store.stream(name, cols,
-                                                            _row_subkey(item, cols))
+                for sname, spec in item.streams().items():
+                    subkey = spec.subkey if isinstance(spec.subkey, str) else list(spec.subkey)
+                    self._streams[(name, sname)] = self.store.stream(
+                        name, spec.columns, subkey, name=sname, step_columns=spec.step_columns)
 
     def _root_attrs(self) -> Dict[str, Any]:
         """The root attributes of the store (``kelp_statistics_format`` and
@@ -926,9 +911,15 @@ class StatisticsSet:
 
     def _take_rows(self) -> None:
         """Move the items' event rows to their streams (with a store only)."""
-        for name, stream in self._streams.items():
-            rows = self._items[name].take_rows()
-            if rows is not None:
+        names = {name for name, _s in self._streams}
+        for name in [n for n in self._items if n in names]:
+            for sname, rows in self._items[name].take_stream_rows().items():
+                if rows is None:
+                    continue
+                stream = self._streams.get((name, sname))
+                if stream is None:
+                    raise ValueError(f"statistics item {name!r}: rows of stream {sname!r}, "
+                                     "which the item does not declare in streams()")
                 stream.append(rows)
 
     # -- commit ------------------------------------------------------------
@@ -1054,7 +1045,7 @@ class StatisticsSet:
         self.generation = n
         clock = ctx.clock
         meta = {
-            "format": STORE_FORMAT,
+            "format": store_format(self.cfg),
             "store_uuid": None if self.store is None else self.store.uuid,
             "generation": n,
             "step": g_end,
@@ -1305,11 +1296,24 @@ def _expected_particles(config, particle_offset: int,
 # The builder
 # ---------------------------------------------------------------------------
 
-def _config_refusals(stats: StatisticsConfig, mode, numerics, ds) -> None:
-    """The refusals that need the configuration alone (no input is read)."""
+def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
+                     mesh_type=None) -> None:
+    """The refusals that need the configuration alone (no input is read).
+
+    ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
+    decide whether the mesh has sigma coordinates: ``mesh.vertical_coord ==
+    "sigma"``, else ``mesh.type: fesomc`` (the one reader that builds a sigma
+    mesh); with neither the sigma check is skipped.
+    """
     from ..readers import time_axis_epoch
 
     three_d = bool(getattr(mode, "Fdrift3D", False))
+    if mesh is not None:
+        sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
+    elif mesh_type is not None:
+        sigma = str(mesh_type).lower() == "fesomc"
+    else:
+        sigma = False
     periodic = [k for k in ("periodic_lon", "periodic_lat")
                 if getattr(numerics, k, None) is not None]
     if not three_d and stats.cohorts is not None and "release_depth" in stats.cohorts.by:
@@ -1326,13 +1330,38 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds) -> None:
         if not three_d and it.type == "horizon_crossings":
             raise ValueError(f"{p}.type: horizon_crossings needs a 3-D run (mode.Fdrift3D: "
                              "true); this run is 2-D; valid: counts, failures, crossings, "
-                             "snapshots")
-        if it.type in ("crossings", "horizon_crossings") and periodic:
+                             "snapshots, sums, field_events")
+        if it.type in ("crossings", "horizon_crossings", "field_events") and periodic:
             raise ValueError(
                 f"{p}: a {it.type} item cannot run with numerics.{periodic[0]}: the periodic "
                 "fold moves a particle across the window without a path between the two "
                 "positions, so a crossing would be lost or invented; valid: no periodic "
                 "window, or counts, failures and snapshots items only")
+        sampled = []
+        if it.type == "sums":
+            sampled.append(("quantities", it.options["quantities"]))
+        if "log_properties" in it.options:
+            sampled.append(("log_properties", it.options["log_properties"]))
+        for key, names in sampled:
+            vertical = [n for n in names if n in ("w", "z")]
+            if not three_d and vertical:
+                raise ValueError(f"{p}.{key}: {vertical[0]} needs a 3-D run (mode.Fdrift3D: "
+                                 "true); this run is 2-D; valid: the names without w and z")
+            if sigma and "w" in names:
+                raise ValueError(
+                    f"{p}.{key}: w is refused on a sigma mesh: the vertical velocity there is "
+                    "the flux through the sigma surfaces, not the velocity of the trajectory "
+                    "output; valid: the names without w")
+    for name, ref in sorted(stats.references.items()):
+        rp = f"statistics.references.{name}.depth_bins"
+        if three_d and ref.depth_bins is None:
+            raise ValueError(
+                f"{rp}: missing: a reference of a 3-D run is bound to depth layers; valid: "
+                + (", ".join(sorted(stats.depth_bins))
+                   or "(none defined under statistics.depth_bins)"))
+        if not three_d and ref.depth_bins is not None:
+            raise ValueError(f"{rp}: depth_bins {ref.depth_bins!r} given, but this run is 2-D "
+                             "and has no depth layers; valid: a reference without depth_bins")
     calendar = [n for n, w in stats.windows.items() if w.every is not None]
     if calendar and time_axis_epoch(ds) is None:
         n = calendar[0]
@@ -1429,9 +1458,12 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     Raises
     ------
     ValueError
-        ``depth`` in ``by``, a horizon item, a line depth range or the cohort
-        key ``release_depth`` in a 2-D run; a crossings or horizon item with
-        a periodic window; a calendar window on a dataset without calendar
+        ``depth`` in ``by``, a horizon item, a line depth range, the cohort
+        key ``release_depth``, ``w`` or ``z`` as a sampled quantity, ``w`` as
+        a row property or a reference with ``depth_bins`` in a 2-D run;
+        ``w`` sampled on a sigma mesh; a reference without ``depth_bins`` in
+        a 3-D run; a crossings, horizon or field_events item with a periodic
+        window; a calendar window on a dataset without calendar
         epoch; an unknown item type; ``statistics.weights`` without
         ``particle_weights``, ``particle_weights`` without
         ``statistics.weights``, weights of another number of particles, a
@@ -1442,7 +1474,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     if stats is None:
         raise ValueError("build_statistics_set: the config has no statistics section")
     mode, numerics = config.mode, config.numerics
-    _config_refusals(stats, mode, numerics, ds)
+    _config_refusals(stats, mode, numerics, ds, mesh=mesh)
     weights = _particle_weights(stats, particle_weights, n_particles)
     if inputs is None:
         inputs = resolve_inputs(stats)
@@ -1486,4 +1518,4 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.
-from . import items as _items  # noqa: E402,F401
+from . import item_types as _registered_item_types  # noqa: E402,F401

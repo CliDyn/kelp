@@ -22,7 +22,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Mapping, NoReturn, Optional, Sequence, Tuple
 
-#: Version of the statistics store layout (root attribute ``kelp_statistics_format``).
+#: Version of the statistics store layout of a section without the sampled
+#: keys (root attribute ``kelp_statistics_format``); :func:`store_format` gives
+#: the version of a parsed section.
 STATISTICS_FORMAT = 1
 
 #: ``by:`` vocabulary per item type.  ``group`` is known and refused in this version.
@@ -32,6 +34,9 @@ BY_KEYS: Dict[str, Tuple[str, ...]] = {
     "crossings":         ("line", "line_segment", "direction", "depth", "window", "cohort", "age", "group"),
     "horizon_crossings": ("label", "direction", "window", "cohort", "age", "group"),
     "snapshots":         ("cell", "label", "depth", "window", "cohort", "group"),
+    "sums":              ("cell", "label", "depth", "window", "cohort", "age", "group"),
+    "field_events":      ("hold", "field", "level", "direction", "depth", "label", "window",
+                          "cohort", "age", "group"),
 }
 
 ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
@@ -40,11 +45,26 @@ COUNT_STATUSES: Tuple[str, ...] = ("alive", "alive_and_beached")
 #: The largest number of ages of one ``snapshots`` item (``ages_days``).
 SNAPSHOT_MAX_AGES = 256
 WINDOW_EVERY: Tuple[str, ...] = ("1D", "1M")
+#: The quantities every run can sample, besides the names of ``statistics.variables``.
+BUILTIN_QUANTITIES: Tuple[str, ...] = ("u", "v", "w", "z", "age", "u_eddy", "v_eddy")
+#: The names ``log_properties`` takes besides the names of ``statistics.variables``.
+PROPERTY_QUANTITIES: Tuple[str, ...] = ("u", "v", "w")
+#: ``statistics.beyond_max``: what a finite sample beyond the bound of its quantity does.
+BEYOND_MAX: Tuple[str, ...] = ("refuse", "count")
+#: The largest number of quantities of one ``sums`` item.
+SUMS_MAX_QUANTITIES = 16
+#: The largest numbers of levels and of holds of one ``field_events`` item.
+FIELD_EVENTS_MAX_LEVELS = 1024
+FIELD_EVENTS_MAX_HOLDS = 16
+#: ``hold`` and ``candidate`` of a ``field_events`` hold.
+HOLD_RULES: Tuple[str, ...] = ("side", "offset")
+HOLD_CANDIDATES: Tuple[str, ...] = ("first", "any")
 
 _TOP_KEYS = ("output_path", "max_memory_gb", "job", "trajectories", "grids", "labels",
-             "depth_bins", "age_bins", "headroom", "windows", "cohorts", "weights", "items")
-_PHASE2_TOP = ("fields", "variables", "groups")
-_PHASE2_TYPES = ("field_events", "regions", "sums", "age_moments")
+             "depth_bins", "age_bins", "headroom", "windows", "cohorts", "weights", "items",
+             "variables", "quantities", "beyond_max", "fields", "references")
+_PHASE2_TOP = ("groups",)
+_PHASE2_TYPES = ("regions", "age_moments")
 _PHASE2_BY = ("group",)
 _NOT_AVAILABLE = "not available in this version"
 
@@ -56,11 +76,18 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
     "failures": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "age_bins",
                                      "weighted"),
     "crossings": _COMMON_ITEM_KEYS + ("depth_bins", "window", "age_bins", "lines",
-                                      "max_piece_km", "per_particle", "log", "weighted"),
+                                      "max_piece_km", "per_particle", "log", "weighted",
+                                      "log_properties"),
     "horizon_crossings": _COMMON_ITEM_KEYS + ("window", "age_bins", "depth", "area",
-                                              "weighted"),
+                                              "weighted", "log", "log_properties"),
     "snapshots": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "status",
                                       "ages_days", "weighted"),
+    "sums": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "age_bins",
+                                 "every_steps", "every_steps_origin", "min_follow_up_days",
+                                 "quantities", "products", "reference", "weighted"),
+    "field_events": _COMMON_ITEM_KEYS + ("field", "levels", "holds", "depth_bins", "labels",
+                                         "window", "age_bins", "log", "log_properties",
+                                         "pending_capacity", "stream", "weighted"),
 }
 
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
@@ -166,6 +193,37 @@ class WeightsSpec:
 
 
 @dataclass(frozen=True)
+class QuantitySpec:
+    """One entry of ``statistics.quantities``: the fixed-point rule a section
+    sets for a quantity (``None``: the quantity's default stays)."""
+    quantum: Optional[float] = None
+    max: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    """``statistics.fields.<name>``: a static field on a grid of the section,
+    the variable ``var`` of ``file``."""
+    name: str
+    grid: str
+    file: str
+    var: str
+
+
+@dataclass(frozen=True)
+class ReferenceSpec:
+    """``statistics.references.<name>``: a mean velocity on a grid of the
+    section (in 3-D on the layers of ``depth_bins``), the components ``u``
+    (east) and ``v`` (north) of ``file``."""
+    name: str
+    grid: str
+    depth_bins: Optional[str]
+    file: str
+    u: str
+    v: str
+
+
+@dataclass(frozen=True)
 class ItemSpec:
     """One statistics item.  ``grid`` ... ``age_bins`` name definitions of the
     section; ``options`` holds the type's own keys with their defaults filled in."""
@@ -203,6 +261,12 @@ class StatisticsConfig:
     cohorts: Optional[CohortSpec] = None
     items: Tuple[ItemSpec, ...] = ()
     weights: Optional[WeightsSpec] = None
+    # the sampled keys; each default means "not set"
+    variables: Tuple[str, ...] = ()
+    quantities: Dict[str, QuantitySpec] = field(default_factory=dict)
+    beyond_max: Optional[str] = None
+    fields: Dict[str, FieldSpec] = field(default_factory=dict)
+    references: Dict[str, ReferenceSpec] = field(default_factory=dict)
 
     def _canonical(self) -> Dict[str, Any]:
         trajectories: Any = self.trajectories.kind
@@ -220,7 +284,7 @@ class StatisticsConfig:
                 "release_label": None if c.release_label is None else {
                     "labels": c.release_label.labels, "layer": c.release_label.layer},
             }
-        return {
+        out = {
             "output_path": self.output_path,
             "max_memory_gb": self.max_memory_gb,
             "job": self.job,
@@ -238,6 +302,23 @@ class StatisticsConfig:
                 "quantum": self.weights.quantum, "units": self.weights.units},
             "items": [_item_canonical(it) for it in self.items],
         }
+        # the sampled keys enter the text only when set, so the text of a section
+        # without them stays what it was
+        if self.variables:
+            out["variables"] = list(self.variables)
+        if self.quantities:
+            out["quantities"] = {n: {"quantum": q.quantum, "max": q.max}
+                                 for n, q in sorted(self.quantities.items())}
+        if self.beyond_max is not None:
+            out["beyond_max"] = self.beyond_max
+        if self.fields:
+            out["fields"] = {n: {"grid": f.grid, "file": f.file, "var": f.var}
+                             for n, f in sorted(self.fields.items())}
+        if self.references:
+            out["references"] = {n: {"grid": r.grid, "depth_bins": r.depth_bins,
+                                     "file": r.file, "u": r.u, "v": r.v}
+                                 for n, r in sorted(self.references.items())}
+        return out
 
     @property
     def text(self) -> str:
@@ -245,20 +326,29 @@ class StatisticsConfig:
 
         Mapping keys whose order carries no meaning are sorted (the keys inside
         every definition and item, the names of ``grids``, ``labels``,
-        ``depth_bins``, ``age_bins``, ``windows``); every order-sensitive
-        definition stays an ordered list: ``boxes`` as ``[name, [lon0, lon1,
-        lat0, lat1]]`` pairs in the listed order (the first box wins), inline
-        lines, the cohort ``by``, the items and every other list.
+        ``depth_bins``, ``age_bins``, ``windows``, ``quantities``, ``fields``,
+        ``references``); every order-sensitive definition stays an ordered
+        list: ``boxes`` as ``[name, [lon0, lon1, lat0, lat1]]`` pairs in the
+        listed order (the first box wins), inline lines, the cohort ``by``, the
+        items, ``variables`` and every other list.  ``variables``,
+        ``quantities``, ``beyond_max``, ``fields`` and ``references`` are in
+        the text only when the section sets them, and an item's options hold
+        ``log_properties`` (and the ``log`` of a ``horizon_crossings`` item)
+        only when the item sets the key.
         """
         return json.dumps(self._canonical(), sort_keys=True, separators=(",", ":"),
                           allow_nan=False)
 
     def compat_dict(self) -> Dict[str, Any]:
         """The canonical section minus ``output_path``, ``max_memory_gb``,
-        ``trajectories`` and ``job`` (the job key is compared on its own)."""
+        ``trajectories`` and ``job`` (the job key is compared on its own) and
+        minus the ``pending_capacity`` of every item (a memory key: a resume
+        may raise it)."""
         out = json.loads(self.text)
         for key in ("output_path", "max_memory_gb", "trajectories", "job"):
             out.pop(key, None)
+        for item in out.get("items", []):
+            item.get("options", {}).pop("pending_capacity", None)
         return out
 
 
@@ -810,8 +900,327 @@ def snapshot_steps(ages_days: Sequence[float], dt: float, path: str) -> Tuple[in
     return tuple(out)
 
 
+def _variables_text(variables: Sequence[str]) -> str:
+    return ", ".join(variables) or "none listed"
+
+
+def _parse_variables(v: Any) -> Tuple[str, ...]:
+    """``statistics.variables``: scalar names of the dataset, each once.  A
+    name becomes part of array and column names (``sum_<a>__<b>``,
+    ``prop_<name>``), so it is a name of letters, digits and single
+    underscores, and not the name of a quantity every run samples."""
+    path = "statistics.variables"
+    names = _seq(v, path, "a list of scalar variable names of the dataset")
+    out: List[str] = []
+    for k, name in enumerate(names):
+        p = f"{path}[{k}]"
+        _name(name, p)
+        if name in BUILTIN_QUANTITIES:
+            _fail(p, f"{name!r} is the name of a quantity every run samples",
+                  "a scalar variable name other than " + ", ".join(BUILTIN_QUANTITIES))
+        if name in out:
+            _fail(p, f"{name!r} is listed twice (also {path}[{out.index(name)}])",
+                  "each name once")
+        out.append(name)
+    return tuple(out)
+
+
+def _parse_quantities(v: Any, variables: Sequence[str]) -> Dict[str, QuantitySpec]:
+    """``statistics.quantities``: ``{<name>: {quantum, max}}`` for ``u``,
+    ``v``, ``w``, ``z``, ``u_eddy``, ``v_eddy`` (``max`` only: their quantum
+    is that of ``u``, ``v``) and the names of ``statistics.variables``; an
+    entry sets ``quantum``, ``max`` or both.  ``age`` takes no entry."""
+    path = "statistics.quantities"
+    raw = _mapping(v, path, "a mapping of quantity names to {quantum: q, max: m}")
+    allowed = tuple(q for q in BUILTIN_QUANTITIES if q != "age") + tuple(variables)
+    names_valid = (", ".join(q for q in BUILTIN_QUANTITIES if q != "age")
+                   + f", the names of statistics.variables ({_variables_text(variables)})")
+    out: Dict[str, QuantitySpec] = {}
+    for name, entry in raw.items():
+        p = f"{path}.{name}"
+        if name == "age":
+            _fail(p, "age is exact: quantum 1, max the scope's steps", "no entry for age")
+        if not isinstance(name, str) or name not in allowed:
+            _fail(p, f"unknown quantity {name!r}", names_valid)
+        e = _mapping(entry, p, "{quantum: q, max: m}, each a finite number > 0, either or both")
+        _check_keys(e, p, ("quantum", "max"))
+        if not e:
+            _fail(p, "the entry sets neither quantum nor max", "{quantum: q}, {max: m} or both")
+        if name in ("u_eddy", "v_eddy") and "quantum" in e:
+            comp = name[0]
+            _fail(f"{p}.quantum", f"the quantum of {name} is locked to the quantum of {comp}",
+                  f"max only; the quantum is set under {path}.{comp}")
+        quantum = _positive(e["quantum"], f"{p}.quantum") if "quantum" in e else None
+        bound = _positive(e["max"], f"{p}.max") if "max" in e else None
+        out[name] = QuantitySpec(quantum, bound)
+    return out
+
+
+def _parse_fields(raw: Mapping[str, Any], grids: Mapping[str, GridSpec],
+                  config_dir: Path) -> Dict[str, FieldSpec]:
+    out: Dict[str, FieldSpec] = {}
+    valid = "{grid: name, file: path, var: name}"
+    for name, v in _named(raw, "fields", valid).items():
+        p = f"statistics.fields.{name}"
+        e = _mapping(v, p, valid)
+        _check_keys(e, p, ("grid", "file", "var"))
+        for key in ("grid", "file", "var"):
+            if key not in e:
+                _fail(f"{p}.{key}", "missing", valid)
+        out[name] = FieldSpec(name, _ref(e["grid"], f"{p}.grid", "grid", grids, "statistics.grids"),
+                              _path(e["file"], f"{p}.file", config_dir),
+                              _text(e["var"], f"{p}.var", "a variable name"))
+    return out
+
+
+def _parse_references(raw: Mapping[str, Any], grids: Mapping[str, GridSpec],
+                      depth_bins: Mapping[str, Any],
+                      config_dir: Path) -> Dict[str, ReferenceSpec]:
+    out: Dict[str, ReferenceSpec] = {}
+    valid = "{grid: name, depth_bins: name (3-D runs), file: path, u: name, v: name}"
+    for name, v in _named(raw, "references", valid).items():
+        p = f"statistics.references.{name}"
+        e = _mapping(v, p, valid)
+        _check_keys(e, p, ("grid", "depth_bins", "file", "u", "v"))
+        for key in ("grid", "file", "u", "v"):
+            if key not in e:
+                _fail(f"{p}.{key}", "missing", valid)
+        layers = (_ref(e["depth_bins"], f"{p}.depth_bins", "depth bins", depth_bins,
+                       "statistics.depth_bins") if "depth_bins" in e else None)
+        out[name] = ReferenceSpec(
+            name, _ref(e["grid"], f"{p}.grid", "grid", grids, "statistics.grids"), layers,
+            _path(e["file"], f"{p}.file", config_dir),
+            _text(e["u"], f"{p}.u", "a variable name (the eastward component)"),
+            _text(e["v"], f"{p}.v", "a variable name (the northward component)"))
+    return out
+
+
+def _log_properties(v: Any, path: str, variables: Sequence[str]) -> Tuple[str, ...]:
+    """``log_properties``: names of ``u``, ``v``, ``w`` and
+    ``statistics.variables``, each once (may be empty)."""
+    allowed = PROPERTY_QUANTITIES + tuple(variables)
+    valid = (f"a list of names from {', '.join(PROPERTY_QUANTITIES)} and statistics.variables "
+             f"({_variables_text(variables)}), each once")
+    out: List[str] = []
+    for name in _seq(v, path, valid):
+        if not isinstance(name, str) or name not in allowed:
+            _fail(path, f"unknown property {name!r}", valid)
+        if name in out:
+            _fail(path, f"{name!r} is listed twice", valid)
+        out.append(name)
+    return tuple(out)
+
+
+def _increasing_numbers(v: Any, path: str, what: str, valid: str, *, n_min: int,
+                        n_max: Optional[int] = None, minimum: Optional[float] = None
+                        ) -> Tuple[float, ...]:
+    """A list of ``n_min`` to ``n_max`` finite numbers (each ``>= minimum``),
+    strictly increasing, as floats."""
+    vals = _seq(v, path, valid)
+    if len(vals) < n_min:
+        _fail(path, "the list is empty" if not vals else f"got {len(vals)} {what}", valid)
+    if n_max is not None and len(vals) > n_max:
+        _fail(path, f"got {len(vals)} {what}; at most {n_max}", valid)
+    for k, x in enumerate(vals):
+        if not _is_number(x) or (minimum is not None and float(x) < minimum):
+            _fail(path, f"{what}[{k}] = {x!r} is not in range", valid)
+    out = tuple(float(x) for x in vals)
+    if any(b <= a for a, b in zip(out, out[1:])):
+        _fail(path, f"{what} not strictly increasing: {list(vals)!r}", valid)
+    return out
+
+
+def _parse_holds(v: Any, path: str) -> Tuple[Dict[str, Any], ...]:
+    """``holds`` of a ``field_events`` item, the defaults filled in."""
+    valid = (f"a list of 1 to {FIELD_EVENTS_MAX_HOLDS} entries {{offset: D >= 0, days: T >= 0, "
+             "hold: side | offset, candidate: first | any, log: true | false}")
+    entries = _seq(v, path, valid)
+    if not entries:
+        _fail(path, "the list is empty", valid)
+    if len(entries) > FIELD_EVENTS_MAX_HOLDS:
+        _fail(path, f"got {len(entries)} holds; at most {FIELD_EVENTS_MAX_HOLDS}", valid)
+    out: List[Dict[str, Any]] = []
+    for k, entry in enumerate(entries):
+        p = f"{path}[{k}]"
+        e = _mapping(entry, p, valid)
+        _check_keys(e, p, ("offset", "days", "hold", "candidate", "log"))
+        for key in ("offset", "days"):
+            if key not in e:
+                _fail(f"{p}.{key}", "missing", "a finite number >= 0")
+        offset = _nonnegative(e["offset"], f"{p}.offset")
+        days = _nonnegative(e["days"], f"{p}.days")
+        rule = e.get("hold", "side")
+        if not isinstance(rule, str) or rule not in HOLD_RULES:
+            _fail(f"{p}.hold", f"got {rule!r}", ", ".join(HOLD_RULES))
+        candidate = e.get("candidate", "first")
+        if not isinstance(candidate, str) or candidate not in HOLD_CANDIDATES:
+            _fail(f"{p}.candidate", f"got {candidate!r}", ", ".join(HOLD_CANDIDATES))
+        log = _bool(e.get("log", True), f"{p}.log")
+        if rule == "offset" and offset == 0.0:
+            _fail(p, "hold: offset needs offset > 0 (with offset 0 the return is the next "
+                     "crossing of the level)", "offset > 0 with hold: offset, or hold: side")
+        if candidate == "any" and rule == "side":
+            _fail(p, "candidate: any needs hold: offset (with hold: side it equals candidate: "
+                     "first)", "hold: offset with candidate: any, or candidate: first")
+        key4 = (offset, days, rule, candidate)
+        for j, prev in enumerate(out):
+            if (prev["offset"], prev["days"], prev["hold"], prev["candidate"]) == key4:
+                _fail(p, f"the hold is equal to holds[{j}] in offset, days, hold and candidate",
+                      "holds that differ in offset, days, hold or candidate")
+        out.append({"offset": offset, "days": days, "hold": rule, "candidate": candidate,
+                    "log": log})
+    return tuple(out)
+
+
+def _parse_stream(v: Any, path: str, holds: Sequence[Mapping[str, Any]]) -> Any:
+    """``stream`` of a ``field_events`` item: ``False`` or ``{offsets,
+    sample, seed}`` (``true``: the offsets of the holds, every particle)."""
+    valid = "false, true or {offsets: [D, ...], sample: p, seed: s}"
+    default_offsets = tuple(sorted({float(h["offset"]) for h in holds}))
+    if v is False:
+        return False
+    if v is True:
+        return {"offsets": default_offsets, "sample": 1.0, "seed": None}
+    e = _mapping(v, path, valid)
+    _check_keys(e, path, ("offsets", "sample", "seed"))
+    offsets = default_offsets
+    if "offsets" in e:
+        offsets = _increasing_numbers(
+            e["offsets"], f"{path}.offsets", "offsets",
+            "a list of finite numbers >= 0, strictly increasing", n_min=0, minimum=0.0)
+    sample = e.get("sample", 1.0)
+    if not _is_number(sample) or not 0.0 < float(sample) <= 1.0:
+        _fail(f"{path}.sample", f"got {sample!r}", "a number with 0 < sample <= 1")
+    sample = float(sample)
+    if sample < 1.0 and "seed" not in e:
+        _fail(f"{path}.seed", "missing: sample below 1 needs seed (the sample is a hash of "
+                              "the particle and the seed)", "an integer >= 0")
+    if sample == 1.0 and "seed" in e:
+        _fail(f"{path}.seed", "seed goes with sample below 1 only (sample 1 keeps every "
+                              "particle)", "sample < 1 with seed, or no seed")
+    seed = _int(e["seed"], f"{path}.seed", 0) if "seed" in e else None
+    return {"offsets": offsets, "sample": sample, "seed": seed}
+
+
+def _sums_options(raw: Mapping[str, Any], p: str, variables: Sequence[str],
+                  references: Mapping[str, Any]) -> Dict[str, Any]:
+    """The options of a ``sums`` item (``weighted`` is added by the caller)."""
+    qp = f"{p}.quantities"
+    allowed = BUILTIN_QUANTITIES + tuple(variables)
+    qvalid = (f"a list of 1 to {SUMS_MAX_QUANTITIES} names from {', '.join(BUILTIN_QUANTITIES)} "
+              f"and statistics.variables ({_variables_text(variables)}), each once")
+    if "quantities" not in raw:
+        _fail(qp, "missing", qvalid)
+    qs = _seq(raw["quantities"], qp, qvalid)
+    if not 1 <= len(qs) <= SUMS_MAX_QUANTITIES:
+        _fail(qp, f"got {len(qs)} quantities", qvalid)
+    for k, q in enumerate(qs):
+        if not isinstance(q, str) or q not in allowed:
+            _fail(qp, f"unknown quantity {q!r}", qvalid)
+        if q in qs[:k]:
+            _fail(qp, f"{q!r} is listed twice", qvalid)
+    pp = f"{p}.products"
+    pvalid = ("a list of pairs [a, b] of names listed in quantities (a square is [a, a]), "
+              "each pair once")
+    products: List[Tuple[str, str]] = []
+    seen: Dict[Tuple[str, str], int] = {}
+    for k, pair in enumerate(_seq(raw.get("products", []), pp, pvalid)):
+        pk = f"{pp}[{k}]"
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            _fail(pk, f"got {pair!r}", pvalid)
+        for name in pair:
+            if not isinstance(name, str) or name not in qs:
+                _fail(pk, f"{name!r} is not in quantities", f"names of {qp}: {', '.join(qs)}")
+        key = tuple(sorted(pair))
+        if key in seen:
+            _fail(pk, f"the pair {list(pair)!r} is listed twice (also products[{seen[key]}], "
+                      "in either order)", pvalid)
+        seen[key] = k
+        products.append((pair[0], pair[1]))
+    rp = f"{p}.reference"
+    eddy = [q for q in qs if q in ("u_eddy", "v_eddy")]
+    if eddy and "reference" not in raw:
+        _fail(rp, f"{eddy[0]} needs reference (the mean velocity the eddy velocity is taken "
+                  "against)", ", ".join(sorted(references))
+              or "(none defined under statistics.references)")
+    if "reference" in raw and not eddy:
+        _fail(rp, "reference is given but neither u_eddy nor v_eddy is in quantities",
+              "add u_eddy or v_eddy to quantities, or remove reference")
+    reference = (_ref(raw["reference"], rp, "reference", references, "statistics.references")
+                 if "reference" in raw else None)
+    return {
+        "every_steps": _int(raw.get("every_steps", 1), f"{p}.every_steps", 1),
+        "every_steps_origin": (_iso(raw["every_steps_origin"], f"{p}.every_steps_origin")
+                               if "every_steps_origin" in raw else None),
+        "min_follow_up_days": (_nonnegative(raw["min_follow_up_days"], f"{p}.min_follow_up_days")
+                               if "min_follow_up_days" in raw else None),
+        "quantities": tuple(qs),
+        "products": tuple(products),
+        "reference": reference,
+    }
+
+
+def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
+                          variables: Sequence[str], fields: Mapping[str, FieldSpec],
+                          grids: Mapping[str, GridSpec]) -> Dict[str, Any]:
+    """The options of a ``field_events`` item (``weighted`` is added by the caller)."""
+    fp = f"{p}.field"
+    if "field" not in raw:
+        _fail(fp, "missing", ", ".join(sorted(fields)) or "(none defined under statistics.fields)")
+    fname = _ref(raw["field"], fp, "field", fields, "statistics.fields")
+    grid = grids[fields[fname].grid]
+    if grid.kind != "lonlat":
+        _fail(fp, f"field {fname!r} is on the {grid.kind} grid {grid.name!r}: a field on pixels "
+                  "steps from pixel to pixel, so its level crossings would follow the pixel edges",
+              "a field on a lon-lat grid (regrid the field to a lon-lat grid)")
+    levels = _increasing_numbers(
+        raw.get("levels", [0.0]), f"{p}.levels", "levels",
+        f"1 to {FIELD_EVENTS_MAX_LEVELS} finite numbers, strictly increasing, in the field's units",
+        n_min=1, n_max=FIELD_EVENTS_MAX_LEVELS)
+    holds = _parse_holds(raw["holds"], f"{p}.holds") if "holds" in raw else ()
+    stream = _parse_stream(raw.get("stream", False), f"{p}.stream", holds)
+    if not holds and stream is False:
+        _fail(p, "a field_events item needs at least one of holds, stream",
+              "holds: [{offset: D, days: T}], stream: true")
+    log = _bool(raw.get("log", False), f"{p}.log")
+    weighted = _bool(raw.get("weighted", False), f"{p}.weighted")
+    if not holds:
+        for key, used in (("by", bool(by)), ("log", log), ("weighted", weighted)):
+            if used:
+                _fail(f"{p}.{key}", f"{key} needs holds: without holds the item counts no event "
+                                    "and writes only the stream", f"holds, or remove {key}")
+    props: Tuple[str, ...] = ()
+    if "log_properties" in raw:
+        if not log and stream is False:
+            _fail(f"{p}.log_properties", "log_properties needs log: true or stream (the "
+                                         "properties are columns of the rows)",
+                  "log: true, stream: true, or remove log_properties")
+        props = _log_properties(raw["log_properties"], f"{p}.log_properties", variables)
+    return {
+        "field": fname,
+        "levels": levels,
+        "holds": holds,
+        "log": log,
+        "log_properties": props,
+        "pending_capacity": _positive(raw.get("pending_capacity", 1.0), f"{p}.pending_capacity"),
+        "stream": stream,
+    }
+
+
+def _event_log_properties(raw: Mapping[str, Any], p: str, log: bool,
+                          variables: Sequence[str]) -> Tuple[str, ...]:
+    """``log_properties`` of a ``crossings`` or ``horizon_crossings`` item
+    (the caller adds it to the options only when the key is given)."""
+    if not log:
+        _fail(f"{p}.log_properties", "log_properties needs log: true (the properties are "
+                                     "columns of the event rows)",
+              "log: true, or remove log_properties")
+    return _log_properties(raw["log_properties"], f"{p}.log_properties", variables)
+
+
 def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
-                cohorts: Optional[CohortSpec], config_dir: Path) -> ItemSpec:
+                cohorts: Optional[CohortSpec], config_dir: Path,
+                variables: Sequence[str] = ()) -> ItemSpec:
     p = f"statistics.items[{i}]"
     raw = _mapping(v, p, "a mapping with name, type, by and the references its by keys need")
     types = ", ".join(ITEM_TYPES)
@@ -828,9 +1237,9 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     name = _name(raw["name"], f"{p}.name")
 
     valid_by = [k for k in BY_KEYS[typ] if k not in _PHASE2_BY]
-    if "by" not in raw:
+    if "by" not in raw and typ != "field_events":      # by is optional for field_events only
         _fail(f"{p}.by", "missing", ", ".join(valid_by))
-    by = _known(_seq(raw["by"], f"{p}.by", "a list of " + ", ".join(valid_by)),
+    by = _known(_seq(raw.get("by", []), f"{p}.by", "a list of " + ", ".join(valid_by)),
                 valid_by, lambda k: f"{p}.by", "by key", _PHASE2_BY, f" for a {typ} item")
     if len(set(by)) != len(by):
         _fail(f"{p}.by", f"a key is listed twice in {by!r}", ", ".join(valid_by))
@@ -843,7 +1252,7 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     pairs = [("depth", "depth_bins", "depth bins", "statistics.depth_bins"),
              ("window", "window", "window", "statistics.windows"),
              ("age", "age_bins", "age bins", "statistics.age_bins")]
-    if typ in ("counts", "failures", "snapshots"):
+    if typ in ("counts", "failures", "snapshots", "sums"):
         if "grid" in raw and "labels" in raw:
             _fail(p, "an item takes grid or labels, not both",
                   "grid (with by: cell), labels (with by: label)")
@@ -852,6 +1261,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
                   "cell (with grid), label (with labels)")
         pairs = [("cell", "grid", "grid", "statistics.grids"),
                  ("label", "labels", "labels", "statistics.labels")] + pairs
+    elif typ == "field_events":
+        pairs = [("label", "labels", "labels", "statistics.labels")] + pairs
     refs: Dict[str, Optional[str]] = {}
     for by_key, ref_key, what, section in pairs:
         if ref_key not in _ITEM_KEYS[typ]:
@@ -900,6 +1311,13 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
             "per_particle": _bool(raw.get("per_particle", False), f"{p}.per_particle"),
             "log": _bool(raw.get("log", False), f"{p}.log"),
         }
+        if "log_properties" in raw:
+            options["log_properties"] = _event_log_properties(raw, p, options["log"], variables)
+    elif typ == "sums":
+        options = _sums_options(raw, p, variables, defs["statistics.references"])
+    elif typ == "field_events":
+        options = _field_events_options(raw, p, by, variables, defs["statistics.fields"],
+                                        defs["statistics.grids"])
     else:  # horizon_crossings
         if "depth" not in raw:
             _fail(f"{p}.depth", "missing (the horizon depth in metres, positive down)",
@@ -925,6 +1343,11 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         elif "label" in by:
             _fail(ap, "by: label needs area", avalid)
         options = {"depth": _positive(raw["depth"], f"{p}.depth"), "area": area}
+        if "log" in raw:
+            options["log"] = _bool(raw["log"], f"{p}.log")
+        if "log_properties" in raw:
+            options["log_properties"] = _event_log_properties(
+                raw, p, options.get("log", False), variables)
     options["weighted"] = _bool(raw.get("weighted", False), f"{p}.weighted")
 
     return ItemSpec(name=name, type=typ, by=tuple(by), grid=refs.get("grid"),
@@ -960,11 +1383,14 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     Raises
     ------
     ValueError
-        For an empty section, an unknown or phase-2 key, a wrong type or value,
-        a missing or unknown reference, a duplicate item name, a destination
-        that does not end in ``.zarr``, an item with ``weighted: true`` without
-        ``statistics.weights`` and ``statistics.weights`` without such an item.  The text starts with the dotted path of
-        the key and ends with ``valid: <list>``.
+        For an empty section, an unknown key or one not available in this
+        version, a wrong type or value, a missing or unknown reference, a
+        duplicate item name, a destination that does not end in ``.zarr``, an
+        item with ``weighted: true`` without ``statistics.weights`` and
+        ``statistics.weights`` without such an item, a scalar of
+        ``statistics.variables`` summed by a ``sums`` item without both its
+        ``quantum`` and ``max`` under ``statistics.quantities``.  The text
+        starts with the dotted path of the key and ends with ``valid: <list>``.
     """
     config_dir = Path(config_dir)
     top = ", ".join(_TOP_KEYS)
@@ -1005,16 +1431,27 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     windows = {n: _parse_window(n, w)
                for n, w in _named(raw, "windows", "windows").items()}
     cohorts = _parse_cohorts(raw["cohorts"], labels) if "cohorts" in raw else None
+    variables = _parse_variables(raw["variables"]) if "variables" in raw else ()
+    quantities = (_parse_quantities(raw["quantities"], variables) if "quantities" in raw
+                  else {})
+    beyond_max = None
+    if "beyond_max" in raw:
+        beyond_max = raw["beyond_max"]
+        if not isinstance(beyond_max, str) or beyond_max not in BEYOND_MAX:
+            _fail("statistics.beyond_max", f"got {beyond_max!r}", ", ".join(BEYOND_MAX))
+    fields = _parse_fields(raw, grids, config_dir)
+    references = _parse_references(raw, grids, depth_bins, config_dir)
 
     defs: Dict[str, Mapping[str, Any]] = {
         "statistics.grids": grids, "statistics.labels": labels,
         "statistics.depth_bins": depth_bins, "statistics.age_bins": age_bins,
-        "statistics.windows": windows,
+        "statistics.windows": windows, "statistics.fields": fields,
+        "statistics.references": references,
     }
     items: List[ItemSpec] = []
     first: Dict[str, int] = {}
     for i, item_raw in enumerate(items_raw):
-        item = _parse_item(i, item_raw, defs, cohorts, config_dir)
+        item = _parse_item(i, item_raw, defs, cohorts, config_dir, variables)
         if item.name in first:
             _fail(f"statistics.items[{i}].name",
                   f"duplicate item name {item.name!r} (also statistics.items[{first[item.name]}])",
@@ -1033,11 +1470,85 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         _fail("statistics.weights", "no item has weighted: true",
               "weighted: true on an item, or remove statistics.weights")
 
+    # a scalar enters the fixed-point sums of a sums item only with its quantum and max
+    for i, it in enumerate(items):
+        if it.type != "sums":
+            continue
+        for q in it.options["quantities"]:
+            spec = quantities.get(q)
+            if q in variables and (spec is None or spec.quantum is None or spec.max is None):
+                _fail(f"statistics.quantities.{q}",
+                      f"{q} enters the fixed-point sums of statistics.items[{i}], which need "
+                      "its quantum and max",
+                      f"statistics.quantities: {{{q}: {{quantum: q, max: m}}}} with both keys")
+
     return StatisticsConfig(
         output_path=output_path, max_memory_gb=max_memory_gb, job=job,
         trajectories=trajectories, grids=grids, labels=labels, depth_bins=depth_bins,
         age_bins=age_bins, headroom=headroom, windows=windows, cohorts=cohorts,
-        items=tuple(items), weights=weights)
+        items=tuple(items), weights=weights, variables=variables, quantities=quantities,
+        beyond_max=beyond_max, fields=fields, references=references)
+
+
+def store_format(stats: StatisticsConfig) -> int:
+    """The ``kelp_statistics_format`` of the stores of a parsed section.
+
+    2 when the section sets one of ``variables``, ``quantities``,
+    ``beyond_max``, ``fields``, ``references``, has an item of type ``sums``
+    or ``field_events``, a ``crossings`` item with ``log_properties`` or a
+    ``horizon_crossings`` item with ``log`` or ``log_properties``; else
+    :data:`STATISTICS_FORMAT` (1), so a section without these keys writes the
+    stores it always wrote.
+
+    Parameters
+    ----------
+    stats : StatisticsConfig
+        The parsed section.
+
+    Returns
+    -------
+    int
+        1 or 2.
+    """
+    if (stats.variables or stats.quantities or stats.beyond_max is not None or stats.fields
+            or stats.references):
+        return 2
+    for it in stats.items:
+        if it.type in ("sums", "field_events"):
+            return 2
+        if it.type == "crossings" and "log_properties" in it.options:
+            return 2
+        if it.type == "horizon_crossings" and ("log" in it.options
+                                               or "log_properties" in it.options):
+            return 2
+    return STATISTICS_FORMAT
+
+
+def added_read_vars(config) -> List[str]:
+    """The names of ``statistics.variables`` the run does not read already.
+
+    A run reads ``mode.sample_vars`` and, with beaching enabled, the
+    ``beaching.dry_mask_var``; the statistics add the names of
+    ``statistics.variables`` that are not among them, in their listed order.
+
+    Parameters
+    ----------
+    config : AppConfig
+        The run configuration (``statistics`` may be None).
+
+    Returns
+    -------
+    list of str
+        Empty without a statistics section or without ``variables``.
+    """
+    stats = getattr(config, "statistics", None)
+    if stats is None or not stats.variables:
+        return []
+    read = list(getattr(config.mode, "sample_vars", None) or [])
+    beach = getattr(config.numerics, "beaching", None)
+    if beach is not None and beach.enabled and beach.dry_mask_var:
+        read.append(beach.dry_mask_var)
+    return [name for name in stats.variables if name not in read]
 
 
 # ---------------------------------------------------------------------------
@@ -1504,9 +2015,13 @@ def info_lines(config, ds) -> List[str]:
     ValueError
         What the configuration and the dataset's time axis decide alone, as
         ``kelp run`` refuses it (``collection._config_refusals``): ``depth``
-        in ``by``, a horizon item or ``release_depth`` in a 2-D run, a
-        crossings or horizon item with a periodic window, a calendar window
-        on a time axis without calendar epoch; the ages of a ``snapshots``
+        in ``by``, a horizon item, ``release_depth``, ``w`` or ``z`` as a
+        sampled quantity or ``w`` as a row property, or a reference with
+        ``depth_bins`` in a 2-D run; ``w`` sampled on a sigma mesh (the
+        FESOM-C reader ``mesh.type: fesomc``); a reference without
+        ``depth_bins`` in a 3-D run; a crossings, horizon or field_events
+        item with a periodic window; a calendar window on a time axis without
+        calendar epoch; the ages of a ``snapshots``
         item that are not whole, distinct steps of ``numerics.dt``; the
         refusals of the weight column (a row without a fifth column, a
         weight that is not finite) and of ``resolve_weights``.
@@ -1520,7 +2035,8 @@ def info_lines(config, ds) -> List[str]:
     from .collection import _config_refusals
 
     stats: StatisticsConfig = config.statistics
-    _config_refusals(stats, config.mode, config.numerics, ds)
+    _config_refusals(stats, config.mode, config.numerics, ds,
+                     mesh_type=getattr(config.mesh, "type", None))
     meta = _inputs_meta(stats)
     try:
         store = resolve_destination(stats, config.data.output_path or None, 0,
@@ -1544,7 +2060,7 @@ def info_lines(config, ds) -> List[str]:
         except Exception:          # the summary only: never fail info on it
             cohorts = None
 
-    from . import items as _items  # noqa: F401  (registers the item types)
+    from . import item_types as _registered_item_types  # noqa: F401  (registers the item types)
     from .base import ITEM_TYPES
 
     for i, it in enumerate(stats.items):
@@ -1627,6 +2143,9 @@ __all__ = [
     "ITEM_TYPES",
     "COHORT_KEYS",
     "SNAPSHOT_MAX_AGES",
+    "BUILTIN_QUANTITIES",
+    "PROPERTY_QUANTITIES",
+    "BEYOND_MAX",
     "GridSpec",
     "LabelsSpec",
     "WindowSpec",
@@ -1636,11 +2155,16 @@ __all__ = [
     "ReleaseLabelSpec",
     "CohortSpec",
     "WeightsSpec",
+    "QuantitySpec",
+    "FieldSpec",
+    "ReferenceSpec",
     "ItemSpec",
     "TrajectorySelection",
     "StatisticsConfig",
     "Destinations",
     "parse_statistics",
+    "store_format",
+    "added_read_vars",
     "snapshot_steps",
     "resolve_destination",
     "check_destinations",

@@ -36,12 +36,16 @@ try:
 except ImportError:  # pragma: no cover - the environment ships numba
     _HAVE_NUMBA = False
 
-__all__ = ["DenseArray", "StateArray", "Accumulator", "ResolvedInputs", "RunPlan", "RunContext",
-           "StepView", "Statistic", "ITEM_TYPES", "register_item", "scatter_add",
+__all__ = ["DenseArray", "StateArray", "StreamSpec", "Accumulator", "ResolvedInputs", "RunPlan",
+           "RunContext", "StepView", "Statistic", "ITEM_TYPES", "register_item", "scatter_add",
            "check_headroom"]
 
 #: Every integer accumulator must stay below this bound over the declared scope.
 INT64_BOUND = 2 ** 63
+#: The row columns that can order the rows of one particle before the step in
+#: an item's unnamed stream (an item's ``row_subkey`` attribute wins), in this
+#: order of preference.
+_SUBKEY_COLUMNS = ("line", "field", "region")
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +57,30 @@ class DenseArray:
     """A dense snapshot array of an item: int64 data and its dims."""
     data: np.ndarray
     dims: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StreamSpec:
+    """One row stream of an item (:meth:`Statistic.streams`).
+
+    Attributes
+    ----------
+    columns : dict
+        Column name -> dtype, in the order the columns are written; holds
+        ``particle``, ``g``, ``ordinal``, the subkey columns and the step
+        columns.
+    subkey : tuple of str, or str
+        The columns that order the rows of one particle before ``g``, most
+        significant first (``()`` for none); recorded as a list.  A single
+        column given as text is recorded as text, the record entry of the
+        stores of format 1.
+    step_columns : tuple of str
+        The columns that hold global steps; a jobs merge adds its rebase to
+        each where the value is >= 0.  Holds ``g``.
+    """
+    columns: Mapping[str, np.dtype]
+    subkey: Union[str, Tuple[str, ...]]
+    step_columns: Tuple[str, ...] = ("g",)
 
 
 @dataclass(frozen=True)
@@ -336,7 +364,7 @@ class Statistic(abc.ABC):
     (preflight, before any allocation), ``start`` (allocation; ``state_in``
     from a restart),
     ``update`` once per executed step, then ``commit`` / ``state_out`` /
-    ``take_rows`` whenever the set writes.
+    ``take_stream_rows`` whenever the set writes.
 
     Class attributes
     ----------------
@@ -449,6 +477,39 @@ class Statistic(abc.ABC):
     def take_rows(self) -> Optional[Dict[str, np.ndarray]]:
         """The event rows since the last call."""
         return None
+
+    def streams(self) -> Dict[Optional[str], StreamSpec]:
+        """The item's row streams: stream name (None: the unnamed stream) -> spec.
+
+        Default: none for an item without :meth:`stream_columns`; else the
+        unnamed stream of those columns, its subkey the one column of
+        :func:`_row_subkey` given as text (so its record entry is that of
+        the stores of format 1), step column ``g``.
+        """
+        cols = self.stream_columns()
+        if cols is None:
+            return {}
+        return {None: StreamSpec(dict(cols), _row_subkey(self, cols), ("g",))}
+
+    def take_stream_rows(self) -> Dict[Optional[str], Optional[Dict[str, np.ndarray]]]:
+        """The rows of each stream since the last call: stream name -> rows
+        (None or a missing name: no rows).  Default: :meth:`take_rows` as
+        the unnamed stream's rows."""
+        return {None: self.take_rows()}
+
+
+def _row_subkey(item: Statistic, columns: Mapping[str, np.dtype]) -> str:
+    """The column that orders an item's rows of one particle before the step
+    in its unnamed stream: the item's ``row_subkey`` attribute, else the first
+    of ``line``, ``field``, ``region`` among its columns."""
+    key = getattr(item, "row_subkey", None)
+    if key is None:
+        key = next((c for c in _SUBKEY_COLUMNS if c in columns), None)
+    if key is None:
+        raise ValueError(f"statistics item {item.name!r}: its rows have no subkey column "
+                         f"(one of {', '.join(_SUBKEY_COLUMNS)}); columns: "
+                         f"{', '.join(columns)}")
+    return str(key)
 
 
 #: Registered item classes by type name.

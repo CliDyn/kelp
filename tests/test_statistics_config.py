@@ -140,6 +140,9 @@ def test_spec_example_parses(tmp_path):
                       "age", "group"),
         "horizon_crossings": ("label", "direction", "window", "cohort", "age", "group"),
         "snapshots": ("cell", "label", "depth", "window", "cohort", "group"),
+        "sums": ("cell", "label", "depth", "window", "cohort", "age", "group"),
+        "field_events": ("hold", "field", "level", "direction", "depth", "label", "window",
+                         "cohort", "age", "group"),
     }
 
 
@@ -199,15 +202,11 @@ def test_missing_reference_refused(tmp_path):
     _refused(raw, tmp_path, "statistics.items[0].by", "statistics.cohorts")
 
 
-@pytest.mark.parametrize("name", [
-    "fields", "variables", "groups",
-    "field_events", "regions", "sums", "age_moments",
-    "group",
-])
+@pytest.mark.parametrize("name", ["groups", "regions", "age_moments", "group"])
 def test_phase2_names_refused(tmp_path, name):
     raw = _minimal()
-    if name in ("fields", "variables", "groups"):
-        raw[name] = ["thetao"] if name == "variables" else {"x": {}}
+    if name == "groups":
+        raw[name] = {"x": {}}
         path = f"statistics.{name}"
     elif name == "group":
         raw["items"][0]["by"] = ["cell", "group"]
@@ -642,7 +641,8 @@ def test_weights_key_parses(tmp_path):
     raw["items"] = _five_items(weighted=True)
     cfg = parse_statistics(raw, tmp_path)
     assert cfg.weights == WeightsSpec(0.5, "Sv")
-    assert [it.type for it in cfg.items] == list(BY_KEYS)
+    assert [it.type for it in cfg.items] == ["counts", "failures", "crossings",
+                                             "horizon_crossings", "snapshots"]
     for it in cfg.items:
         assert it.options["weighted"] is True, it.type
     assert json.loads(cfg.text)["weights"] == {"quantum": 0.5, "units": "Sv"}

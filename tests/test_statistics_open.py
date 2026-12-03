@@ -477,14 +477,15 @@ def test_store_of_a_newer_format_refused(daily, tmp_path):
     import zarr
     store = tmp_path / "newer.zarr"
     shutil.copytree(daily["whole"], store)
-    zarr.open_group(str(store), mode="r+").attrs["kelp_statistics_format"] = 2
-    with pytest.raises(ValueError, match=r"statistics store .*newer\.zarr: kelp_statistics_format 2: the store "
-                                         r"was written by a newer KELP version that reads format 2; this "
-                                         r"version reads format 1\. A newer KELP version is needed to read it"):
+    zarr.open_group(str(store), mode="r+").attrs["kelp_statistics_format"] = 3
+    with pytest.raises(ValueError, match=r"statistics store .*newer\.zarr: kelp_statistics_format 3: the store "
+                                         r"was written by a newer KELP version that reads format 3; this "
+                                         r"version reads formats 1 and 2\. A newer KELP version is needed to "
+                                         r"read it"):
         _open(store)
     zarr.open_group(str(store), mode="r+").attrs["kelp_statistics_format"] = "x"
     with pytest.raises(ValueError, match=r"kelp_statistics_format 'x' is not a format of the statistics store; "
-                                         r"this version reads format 1"):
+                                         r"this version reads formats 1 and 2"):
         _open(store)
 
 

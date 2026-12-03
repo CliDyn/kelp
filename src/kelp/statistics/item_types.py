@@ -1,0 +1,8 @@
+"""The modules that register the statistics item types.
+
+Importing this module registers every item type of the package
+(:data:`kelp.statistics.base.ITEM_TYPES`).  Every process that runs, merges
+or reads statistics imports it, so each knows every type a store can hold.
+A module that defines item types is listed here.
+"""
+from . import items  # noqa: F401
