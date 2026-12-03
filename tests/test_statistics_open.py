@@ -472,6 +472,22 @@ def test_no_complete_generation_refused(tmp_path, monkeypatch):
         _open(tmp_path / "empty.zarr")
 
 
+def test_store_of_a_newer_format_refused(daily, tmp_path):
+    import shutil
+    import zarr
+    store = tmp_path / "newer.zarr"
+    shutil.copytree(daily["whole"], store)
+    zarr.open_group(str(store), mode="r+").attrs["kelp_statistics_format"] = 2
+    with pytest.raises(ValueError, match=r"statistics store .*newer\.zarr: kelp_statistics_format 2: the store "
+                                         r"was written by a newer KELP version that reads format 2; this "
+                                         r"version reads format 1\. A newer KELP version is needed to read it"):
+        _open(store)
+    zarr.open_group(str(store), mode="r+").attrs["kelp_statistics_format"] = "x"
+    with pytest.raises(ValueError, match=r"kelp_statistics_format 'x' is not a format of the statistics store; "
+                                         r"this version reads format 1"):
+        _open(store)
+
+
 def test_public_name():
     src = str(Path(kelp.__file__).resolve().parents[1])
     env = dict(os.environ)

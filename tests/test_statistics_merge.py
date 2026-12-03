@@ -391,6 +391,20 @@ def test_missing_shard_refused(shards2d, tmp_path):
                                manifest=shards2d["manifest"]), shards2d["whole"])
 
 
+def test_input_of_a_newer_format_refused(shards2d, tmp_path):
+    import shutil
+    import zarr
+    s, out = shards2d["shards"], tmp_path / "m.zarr"
+    newer = tmp_path / "newer.zarr"
+    shutil.copytree(s[0], newer)
+    zarr.open_group(str(newer), mode="r+").attrs["kelp_statistics_format"] = 2
+    with pytest.raises(ValueError, match=r"statistics merge \(--kind shards\): the input .*newer\.zarr: "
+                                         r"kelp_statistics_format 2: the store was written by a newer KELP "
+                                         r"version that reads format 2; this version reads format 1"):
+        _merge([newer, s[1], s[2]], out, "shards")
+    assert not out.exists()
+
+
 def test_overlapping_shards_refused(tmp_path):
     a = _hand_store(tmp_path, "a.zarr", HAND, n_particles=4, particle_offset=10)
     b = _hand_store(tmp_path, "b.zarr", HAND, n_particles=3, particle_offset=13)

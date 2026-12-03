@@ -431,8 +431,7 @@ def open_statistics(path: str, *, generation: Optional[int] = None,
     root = dict(gen["root_attrs"])
     fmt = root.get("kelp_statistics_format")
     if fmt != _store.STORE_FORMAT:
-        raise ValueError(f"statistics store {path}: kelp_statistics_format {fmt!r}; this "
-                         f"version reads {_store.STORE_FORMAT}")
+        raise ValueError(f"statistics store {path}: {_store.format_refusal(fmt)}")
     n = int(record["kelp_statistics_generation"])
     clock = StatsClock.from_attrs(root)
     jobs = _jobs(root, clock)

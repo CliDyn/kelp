@@ -114,8 +114,7 @@ class _Input:
             raise _refusal(kind, f"the input {self.path} is not a statistics store (no "
                                  "kelp_statistics_format attribute)")
         if fmt != _store.STORE_FORMAT:
-            raise _refusal(kind, f"the input {self.path} has kelp_statistics_format {fmt!r}; "
-                                 f"this version reads {_store.STORE_FORMAT}")
+            raise _refusal(kind, f"the input {self.path}: {_store.format_refusal(fmt)}")
         if attrs.get("merged_kind") == "jobs":
             raise _refusal(kind, f"the input {self.path} is a jobs-merged store; a jobs merge "
                                  "is the last step (legs, then shards, then jobs); valid: merge "

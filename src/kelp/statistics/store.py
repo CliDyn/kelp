@@ -68,6 +68,31 @@ def _fault(point: str) -> None:
     return None
 
 
+def format_refusal(fmt: object) -> str:
+    """The text of the refusal of a store whose ``kelp_statistics_format`` is
+    not :data:`STORE_FORMAT`.
+
+    Parameters
+    ----------
+    fmt : object
+        The store's root attribute ``kelp_statistics_format``.
+
+    Returns
+    -------
+    str
+        For a whole number above :data:`STORE_FORMAT`: the store was written
+        by a newer KELP version, which one reads it and which format this
+        version reads; for anything else: not a format of the statistics
+        store, and the format this version reads.
+    """
+    if isinstance(fmt, int) and not isinstance(fmt, bool) and fmt > STORE_FORMAT:
+        return (f"kelp_statistics_format {fmt}: the store was written by a newer KELP version "
+                f"that reads format {fmt}; this version reads format {STORE_FORMAT}. A newer "
+                f"KELP version is needed to read it")
+    return (f"kelp_statistics_format {fmt!r} is not a format of the statistics store; this "
+            f"version reads format {STORE_FORMAT}")
+
+
 # ---------------------------------------------------------------------------
 # Small helpers
 # ---------------------------------------------------------------------------
