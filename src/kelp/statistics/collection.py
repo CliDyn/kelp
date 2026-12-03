@@ -33,8 +33,8 @@ from . import clock as _clock
 from .base import (ITEM_TYPES, Accumulator, DenseArray, ResolvedInputs, RunContext, RunPlan,
                    StateArray, Statistic, StepView, check_headroom)
 from .clock import AgeBins, StatsClock
-from .config import (StatisticsConfig, TrajectorySelection, format_bytes, memory_estimate,
-                     resolve_destination, store_format)
+from .config import (StatisticsConfig, TrajectorySelection, added_read_vars, format_bytes,
+                     memory_estimate, resolve_destination, store_format)
 from .fields import load_field, load_reference
 from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
                     load_labels)
@@ -331,6 +331,10 @@ class StatisticsSet:
         Scalar of ``statistics.variables`` -> the ``units`` attribute of its
         variable in the run's dataset (read by :func:`build_statistics_set`;
         only the scalars that have one), for the quantities of the plan.
+    variable_bytes : mapping
+        Scalar ``statistics.variables`` adds to the run's read set -> the
+        bytes of one snapshot of it (the startup probe of ``run_tracking``;
+        empty when not given); the run holds two snapshots of each.
     """
 
     def __init__(self, cfg: StatisticsConfig, inputs: ResolvedInputs,
@@ -340,7 +344,9 @@ class StatisticsSet:
                  restart: Optional[dict], compat: Optional[dict] = None,
                  expected_particles: Optional[Tuple[int, int]] = None,
                  weights: Optional[ParticleWeights] = None,
-                 variable_units: Optional[Mapping[str, str]] = None) -> None:
+                 variable_units: Optional[Mapping[str, str]] = None,
+                 read_vars: Optional[List[str]] = None,
+                 variable_bytes: Optional[Mapping[str, int]] = None) -> None:
         self.cfg = cfg
         self.inputs = inputs
         self.store_path = store_path
@@ -372,6 +378,22 @@ class StatisticsSet:
         self.weights = weights
         self.variable_units: Mapping[str, str] = MappingProxyType(
             {str(k): str(v) for k, v in (variable_units or {}).items()})
+        self._read_vars: Tuple[str, ...] = tuple(str(n) for n in (read_vars or ()))
+        self.variable_bytes: Mapping[str, int] = MappingProxyType(
+            {str(k): int(v) for k, v in (variable_bytes or {}).items()})
+
+    def read_vars(self) -> List[str]:
+        """The scalars of ``statistics.variables`` the run does not read
+        already (``config.added_read_vars`` of the set's configuration), in
+        their listed order: a caller of ``run_single_realization`` appends
+        them to its ``sample_vars`` (never to ``output_sample_vars``), and
+        opens the dataset with them (``readers._open_run_dataset``).
+
+        Returns
+        -------
+        list of str
+        """
+        return list(self._read_vars)
 
     def _scope(self) -> Dict[str, int]:
         """The headroom scope: ``statistics.headroom``, else the expected full
@@ -1472,7 +1494,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          num_runs: int = 1, temporal_interp: Optional[bool] = None,
                          restart: Optional[dict] = None,
                          inputs: Optional[ResolvedInputs] = None,
-                         particle_weights: Union[np.ndarray, ParticleWeights, None] = None
+                         particle_weights: Union[np.ndarray, ParticleWeights, None] = None,
+                         variable_bytes: Optional[Mapping[str, int]] = None
                          ) -> StatisticsSet:
     """The statistics set of one realization.
 
@@ -1507,6 +1530,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         :class:`~kelp.statistics.weights.ParticleWeights` of the run's
         particles with the section's quantum and units (one object can serve
         every realization: its ``q`` is read-only).
+    variable_bytes : mapping, optional
+        Scalar ``statistics.variables`` adds to the run's read set -> the
+        bytes of one snapshot of it (``run_tracking`` passes what its startup
+        probe read); kept as ``StatisticsSet.variable_bytes``.
 
     The set carries the store's compatibility record (:func:`compat_record`,
     with the resolved diffusion composition and time averaging of the run,
@@ -1514,7 +1541,9 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     full particle range (``shards_meta.npz`` beside a shard's seed file),
     which is also the default headroom scope, and the ``units`` attribute of
     every scalar of ``statistics.variables`` that ``ds`` holds with one
-    (``StatisticsSet.variable_units``, for the quantities of the plan).
+    (``StatisticsSet.variable_units``, for the quantities of the plan), and
+    the scalars the statistics add to the run's read set
+    (:meth:`StatisticsSet.read_vars`).
 
     Raises
     ------
@@ -1575,7 +1604,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          temporal_interp=temporal_interp, restart=restart, compat=compat,
                          expected_particles=_expected_particles(config, particle_offset,
                                                                 n_particles),
-                         weights=weights, variable_units=_variable_units(stats, ds))
+                         weights=weights, variable_units=_variable_units(stats, ds),
+                         read_vars=added_read_vars(config), variable_bytes=variable_bytes)
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

@@ -6,6 +6,11 @@
 * :func:`case_3d` — the 3-D node case of the golden runs
   (``tests/_gen_golden_3d.py::_run_mesh`` and ``_fesom2_node_ds``, whose
   defaults are left as they are: the golden files depend on them);
+* the keywords ``scalars`` and ``node_velocity`` of the case builders add
+  the scalars ``thetao`` and ``so`` on the nodes, and replace u/v by node
+  velocities ``unod`` / ``vnod``, all linear in longitude, latitude, depth
+  and time (:data:`LINEAR`, :func:`linear_value`); with their defaults every
+  case is what it was;
 * :func:`case_2d_config` — the 2-D case on disk, as an ``AppConfig`` for
   ``run_tracking``;
 * :func:`case_2d_yaml` — the same case written as a YAML configuration (for
@@ -38,6 +43,47 @@ T0_360_DAY = "2001-01-30T00:00"
 FILE_DT = 3600.0
 #: Node coordinates of the 2-D mesh along each axis: 3, 3.5, ..., 7 degrees.
 GRID_AXIS = 3.0 + 0.5 * np.arange(9, dtype=np.float64)
+
+#: The linear fields of the cases with ``scalars=True`` / ``node_velocity=True``:
+#: ``(a0, a_lon, a_lat, a_z, a_t)`` of ``a0 + a_lon (lon - 5) + a_lat (lat - 5)
+#: + a_z z + a_t t``, with ``lon``, ``lat`` in degrees, ``z`` the depth (m,
+#: positive down; 0 in 2-D, the mid-layer depth in 3-D) and ``t`` the seconds
+#: since the first record.
+LINEAR: Dict[str, tuple] = {
+    "thetao": (10.0, 0.0, 0.5, -0.01, 2e-5),
+    "so": (35.0, 0.1, 0.0, 0.0, 1e-5),
+    "unod": (0.3, 0.02, 0.01, -1e-4, 1e-6),
+    "vnod": (0.05, 0.01, -0.02, 5e-5, 5e-7),
+}
+#: The ``units`` attribute of each scalar of :data:`LINEAR`.
+SCALAR_UNITS = {"thetao": "degC", "so": "psu"}
+
+
+def linear_value(name: str, lon, lat, z, t) -> np.ndarray:
+    """The field ``name`` of :data:`LINEAR` at ``(lon, lat, z, t)`` (broadcast)."""
+    a0, a_lon, a_lat, a_z, a_t = LINEAR[name]
+    lon, lat, z, t = (np.asarray(x, dtype=np.float64) for x in (lon, lat, z, t))
+    return a0 + a_lon * (lon - 5.0) + a_lat * (lat - 5.0) + a_z * z + a_t * t
+
+
+def _linear_vars(names, lon, lat, times, depth=None, dim: str = "nz1") -> Dict[str, Any]:
+    """``{name: (dims, values[, attrs])}`` of the :data:`LINEAR` fields ``names`` on
+    the nodes ``(lon, lat)`` at the record times ``times`` (seconds since the first
+    record): ``(time, nod2)``, or ``(time, <dim>, nod2)`` at the depths ``depth``."""
+    t = np.asarray(times, dtype=np.float64)
+    out: Dict[str, Any] = {}
+    for name in names:
+        if depth is None:
+            dims = ("time", "nod2")
+            vals = linear_value(name, lon[None, :], lat[None, :], 0.0, t[:, None])
+        else:
+            dims = ("time", dim, "nod2")
+            vals = linear_value(name, lon[None, None, :], lat[None, None, :],
+                                np.asarray(depth, dtype=np.float64)[None, :, None],
+                                t[:, None, None])
+        units = SCALAR_UNITS.get(name)
+        out[name] = (dims, vals) if units is None else (dims, vals, {"units": units})
+    return out
 
 
 @dataclass
@@ -84,7 +130,8 @@ def _grid_triangles(nx: int, ny: int) -> np.ndarray:
 
 
 def case_2d(*, n_time: int = 8, u: float = 0.3, v: float = 0.0,
-            calendar: Optional[str] = None, t0: Optional[str] = None) -> Case:
+            calendar: Optional[str] = None, t0: Optional[str] = None,
+            scalars: bool = False, node_velocity: bool = False) -> Case:
     """The flat 2-D case: constant element ``u``/``v`` (m/s), zero ``ssh``.
 
     Parameters
@@ -100,6 +147,12 @@ def case_2d(*, n_time: int = 8, u: float = 0.3, v: float = 0.0,
     t0 : str, optional
         First stamp of a calendar axis (default :data:`T0`; ``360_day``:
         :data:`T0_360_DAY`).
+    scalars : bool
+        Add ``thetao`` and ``so`` on the nodes (:data:`LINEAR`, depth 0).
+    node_velocity : bool
+        Node velocities ``unod`` / ``vnod`` of :data:`LINEAR` (depth 0) in place
+        of the element ``u`` / ``v`` (``u``, ``v`` are then not used); the mode
+        names them, and a run needs ``numerics.uv_interp: barycentric``.
     """
     import xarray as xr
     from kelp.core.config import ModeConfig
@@ -108,18 +161,25 @@ def case_2d(*, n_time: int = 8, u: float = 0.3, v: float = 0.0,
 
     mesh = _grid_mesh(GRID_AXIS, GRID_AXIS)
     ne, nn = mesh.n_elements, mesh.n_nodes
-    ds = xr.Dataset(
-        {"u": (("time", "elem"), np.full((n_time, ne), float(u))),
-         "v": (("time", "elem"), np.full((n_time, ne), float(v))),
-         "ssh": (("time", "nod2"), np.zeros((n_time, nn)))},
-        coords={"time": _time_coord(n_time, calendar, t0)})
-    return Case(mesh=mesh, ds=ds, reader=get_reader("fesom2"),
-                mode=ModeConfig(Fdrift2D=True, Fdrift3D=False),
-                file_times=np.arange(n_time, dtype=np.float64) * FILE_DT, file_dt=FILE_DT)
+    times = np.arange(n_time, dtype=np.float64) * FILE_DT
+    lon, lat = np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat)
+    if node_velocity:
+        dvars: Dict[str, Any] = _linear_vars(("unod", "vnod"), lon, lat, times)
+        mode = ModeConfig(Fdrift2D=True, Fdrift3D=False, var_u="unod", var_v="vnod")
+    else:
+        dvars = {"u": (("time", "elem"), np.full((n_time, ne), float(u))),
+                 "v": (("time", "elem"), np.full((n_time, ne), float(v)))}
+        mode = ModeConfig(Fdrift2D=True, Fdrift3D=False)
+    dvars["ssh"] = (("time", "nod2"), np.zeros((n_time, nn)))
+    if scalars:
+        dvars.update(_linear_vars(("thetao", "so"), lon, lat, times))
+    ds = xr.Dataset(dvars, coords={"time": _time_coord(n_time, calendar, t0)})
+    return Case(mesh=mesh, ds=ds, reader=get_reader("fesom2"), mode=mode,
+                file_times=times, file_dt=FILE_DT)
 
 
 def case_3d(*, n_time: int = 8, eta=None, calendar: Optional[str] = None,
-            depth=None) -> Case:
+            depth=None, scalars: bool = False, node_velocity: bool = False) -> Case:
     """The 3-D FESOM2 node case of the golden runs.
 
     Parameters
@@ -133,6 +193,12 @@ def case_3d(*, n_time: int = 8, eta=None, calendar: Optional[str] = None,
         :data:`T0_360_DAY`).
     depth : callable, optional
         ``depth(lon, lat)`` of the nodes (default 100 m everywhere).
+    scalars : bool
+        Add ``thetao`` and ``so`` on the nodes and mid-layers ``(time, nz1,
+        nod2)``, :data:`LINEAR` at the mid-layer depths.
+    node_velocity : bool
+        ``unod`` / ``vnod`` of :data:`LINEAR` at the mid-layer depths in place
+        of the golden ones (``w`` and ``ssh`` as they are).
     """
     from kelp.core.config import ModeConfig
     from kelp.readers import get_reader
@@ -144,6 +210,14 @@ def case_3d(*, n_time: int = 8, eta=None, calendar: Optional[str] = None,
     mesh = _run_mesh(depth)
     eta = np.zeros(n_time) if eta is None else np.asarray(eta, dtype=np.float64)
     ds = _fesom2_node_ds(mesh, n_time, eta)
+    if scalars or node_velocity:
+        sig = np.asarray(mesh.sigma, dtype=np.float64)
+        mid = 0.5 * (sig[:-1] + sig[1:])
+        times = np.arange(n_time, dtype=np.float64) * float(RUN_FILE_DT)
+        lon, lat = np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat)
+        names = (("unod", "vnod") if node_velocity else ()) + (("thetao", "so") if scalars else ())
+        for name, var in _linear_vars(names, lon, lat, times, depth=mid).items():
+            ds[name] = var
     if calendar is not None:
         ds = ds.assign_coords(time=_time_coord(n_time, calendar, None))
     mode = ModeConfig(Fdrift2D=False, Fdrift3D=True, var_u="unod", var_v="vnod",
@@ -165,7 +239,7 @@ def _seed_rows(n: int) -> str:
 
 def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps: int = 8,
                    statistics: Optional[dict] = None, n_time: Optional[int] = None,
-                   **overrides: Any):
+                   scalars: bool = False, node_velocity: bool = False, **overrides: Any):
     """The 2-D case on disk, as an ``AppConfig`` for ``run_tracking``.
 
     A FESOM2 mesh diagnostic (``tests/_fesom2_synth.write_meshdiag``, UGRID,
@@ -189,6 +263,13 @@ def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps:
     n_time : int, optional
         Number of hourly records of the data file (default: ``n_steps + 2``
         plus the records the later realizations start after).
+    scalars : bool
+        The data file also holds ``thetao`` and ``so`` on the nodes
+        (:data:`LINEAR`, depth 0, ``t`` from the first record).
+    node_velocity : bool
+        The data file holds ``unod`` / ``vnod`` of :data:`LINEAR` (depth 0)
+        in place of ``u`` / ``v``; ``mode.var_u`` / ``var_v`` name them and
+        ``numerics.uv_interp`` is ``barycentric`` (an override may set it).
     **overrides
         Fields of ``mode``, ``numerics``, ``mesh``, ``data`` or ``time`` by
         name (e.g. ``num_runs=2, run_interval=2``); a name must belong to
@@ -212,11 +293,18 @@ def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps:
         n_time = int(n_steps) + 2 + max(num_runs - 1, 0) * run_interval
     n_time = int(n_time)
     ne, nn = tri.shape[0], nx * nx
+    times = np.arange(n_time, dtype=np.float64) * FILE_DT
+    if node_velocity:
+        dvars: Dict[str, Any] = _linear_vars(("unod", "vnod"), gx.ravel(), gy.ravel(), times)
+    else:
+        dvars = {"u": (("time", "elem"), np.full((n_time, ne), 0.3)),
+                 "v": (("time", "elem"), np.zeros((n_time, ne)))}
+    dvars["ssh"] = (("time", "nod2"), np.zeros((n_time, nn)))
+    if scalars:
+        dvars.update(_linear_vars(("thetao", "so"), gx.ravel(), gy.ravel(), times))
     data = xr.Dataset(
-        {"u": (("time", "elem"), np.full((n_time, ne), 0.3)),
-         "v": (("time", "elem"), np.zeros((n_time, ne))),
-         "ssh": (("time", "nod2"), np.zeros((n_time, nn)))},
-        coords={"time": ("time", np.arange(n_time, dtype=np.float64) * FILE_DT,
+        dvars,
+        coords={"time": ("time", times,
                          {"units": "seconds since 2001-01-31 00:00:00",
                           "calendar": "proleptic_gregorian"})})
     nc = tmp / "vel.nc"
@@ -224,9 +312,15 @@ def case_2d_config(tmp_path, *, ext: str = ".nc", n_particles: int = 6, n_steps:
     seeds = tmp / "seeds.dat"
     seeds.write_text(_seed_rows(int(n_particles)))
 
+    mode = (ModeConfig(Fdrift2D=True, Fdrift3D=False, var_u="unod", var_v="vnod")
+            if node_velocity else ModeConfig(Fdrift2D=True, Fdrift3D=False))
+    numerics = (NumericsConfig(dt=3600.0, integrator="rk2", temporal_interp=True,
+                               uv_interp="barycentric")
+                if node_velocity else
+                NumericsConfig(dt=3600.0, integrator="rk2", temporal_interp=True))
     sections: Dict[str, Any] = {
-        "mode": ModeConfig(Fdrift2D=True, Fdrift3D=False),
-        "numerics": NumericsConfig(dt=3600.0, integrator="rk2", temporal_interp=True),
+        "mode": mode,
+        "numerics": numerics,
         "mesh": MeshConfig(type="fesom2", meshpath=str(mesh_path)),
         "data": DataConfig(ncinput=str(nc), inicloud=str(seeds),
                            output_path=str(tmp / f"out{ext}"), time_averaging="instant"),
@@ -260,7 +354,7 @@ def _yaml_value(value: Any) -> Any:
 
 
 def case_2d_yaml(tmp_path, *, name: str = "config.yaml", statistics: Optional[dict] = None,
-                 **kw: Any) -> Path:
+                 scalars: bool = False, node_velocity: bool = False, **kw: Any) -> Path:
     """:func:`case_2d_config` written as a YAML file the leg driver can load.
 
     The files of :func:`case_2d_config` are written to ``tmp_path``; the YAML
@@ -279,6 +373,8 @@ def case_2d_yaml(tmp_path, *, name: str = "config.yaml", statistics: Optional[di
     statistics : dict, optional
         A raw ``statistics:`` section (parsed once by
         :func:`case_2d_config`, so a wrong section fails here).
+    scalars, node_velocity : bool
+        As in :func:`case_2d_config`.
     **kw
         Keywords of :func:`case_2d_config` (``n_steps``, ``n_particles``,
         ``n_time``, section fields by name, ...).
@@ -291,7 +387,8 @@ def case_2d_yaml(tmp_path, *, name: str = "config.yaml", statistics: Optional[di
     import yaml
 
     tmp = Path(tmp_path)
-    cfg = case_2d_config(tmp, statistics=statistics, **kw)
+    cfg = case_2d_config(tmp, statistics=statistics, scalars=scalars,
+                         node_velocity=node_velocity, **kw)
     doc: Dict[str, Dict[str, Any]] = {}
     for section in ("mode", "numerics", "mesh", "data", "time"):
         obj = getattr(cfg, section)

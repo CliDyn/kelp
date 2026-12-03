@@ -36,7 +36,7 @@ from .core.release import (activate_released, mask_dormant_for_record,
 from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
-                      NO_EPOCH_NOTE, _apply_max_levels,
+                      NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels,
                       _describe_record_times, _open_run_dataset,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle)
@@ -844,7 +844,8 @@ def _shared_fields_tag(config) -> str:
     — both excluded here — so they land in one namespace and share
     snapshots; anything that changes what ``read_velocities`` returns
     (data stores, variable names, mode, dtype, rotation, diffusion
-    fields) changes the tag and gets its own namespace.
+    fields, the beaching dry mask, the scalars ``statistics.variables``
+    adds to the read set) changes the tag and gets its own namespace.
     """
     import hashlib
     import json
@@ -877,6 +878,12 @@ def _shared_fields_tag(config) -> str:
     if beach is not None and getattr(beach, "enabled", False):
         ident["beaching_dry_mask_var"] = getattr(beach,
                                                  "dry_mask_var", None)
+    # the scalars of statistics.variables ride the scalar payload too (the
+    # run reads them with every snapshot); only when a name is added, so a
+    # config without them keeps the tag it had before the key existed
+    added = _added_read_vars(config)
+    if added:
+        ident["statistics_variables"] = sorted(set(added))
     # Identity of what is READ, not just where: a store rewritten at the
     # same path, a changed file set in a data directory, or a new engine
     # must get a fresh namespace (review 2026-09-22, F08).  Stat-based —
@@ -3499,7 +3506,8 @@ def _realization_output_path(output_path: Optional[str], ire: int,
 
 def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, init_state,
                           particle_offset, n_steps, starts, file_times, n_time_total,
-                          on_exhausted, temporal_interp, dt, particle_weights=None):
+                          on_exhausted, temporal_interp, dt, particle_weights=None,
+                          variable_bytes=None):
     """The statistics sets of every realization of a configured run.
 
     Before the first writer of any realization exists: the destinations of
@@ -3515,7 +3523,9 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     built and preflighted with that realization's own start (a refusal names
     the realization), and the peak across realizations — the inputs once,
     the largest working set, the plans of every realization — against the
-    cap.  Prints the summary of the first set.
+    cap.  Prints the summary of the first set.  ``variable_bytes`` (the
+    bytes of one snapshot of each scalar ``statistics.variables`` adds to
+    the read set, from the startup probe) goes to every set.
 
     Returns
     -------
@@ -3578,7 +3588,7 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 particle_offset=particle_offset, planned_steps=n_steps,
                 output_path=dests[ire].store, trajectory_path=dests[ire].trajectory,
                 realization_id=ire, num_runs=num_runs, temporal_interp=temporal_interp,
-                inputs=inputs, particle_weights=weights)
+                inputs=inputs, particle_weights=weights, variable_bytes=variable_bytes)
             s.preflight(
                 state=init_state, mesh=mesh, mode=config.mode, numerics=config.numerics,
                 ds=ds, sim_time_start=starts[ire][1], start_time_idx=starts[ire][0],
@@ -4335,6 +4345,27 @@ def run_tracking(
               f"depth_min={beach_cfg.depth_min}, use_eta={beach_cfg.use_eta}, "
               f"resuspension={beach_cfg.resuspension}")
 
+    # -- statistics.variables: scalars the statistics read and the run does
+    # not read yet.  Probed one by one at the start index before any writer
+    # opens, read with every snapshot (read_vars), never written to the
+    # trajectories (not in user_sample_vars).  The bytes of one snapshot of
+    # each go to the statistics' memory estimate (the run holds two).
+    stats_added = _added_read_vars(config)
+    variable_bytes = {}
+    if stats_added:
+        probe_idx = max(0, min(int(start_idx), n_time_total - 1))
+        for name in stats_added:
+            try:
+                got = reader.read_scalar_fields(ds, probe_idx, mesh, [name],
+                                                config.mode)
+            except (ValueError, KeyError) as exc:
+                raise ValueError(
+                    f"statistics.variables: {name!r} cannot be read from the "
+                    f"run's dataset at the start record ({exc}); valid: the "
+                    "name of a scalar variable the dataset holds") from exc
+            variable_bytes[name] = int(np.asarray(got[name]).nbytes)
+            read_vars.append(name)
+
     # The start of every realization, once (the shift between realizations
     # applied operation for operation); the statistics preflight and the
     # loop read the same list.
@@ -4361,7 +4392,7 @@ def run_tracking(
             init_state=init_state, particle_offset=particle_offset, n_steps=n_steps,
             starts=starts, file_times=file_times, n_time_total=n_time_total,
             on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt,
-            particle_weights=seed_weights)
+            particle_weights=seed_weights, variable_bytes=variable_bytes)
 
     records = []
 

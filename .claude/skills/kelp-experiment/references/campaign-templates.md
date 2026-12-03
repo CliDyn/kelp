@@ -76,6 +76,7 @@ from kelp.readers import get_reader, extract_time_info, _time_option_kwargs, _op
 from kelp.tracking import run_single_realization, _shift_to_midpoints, _validate_restart_frame, _validate_restart_uv_vertical, _shared_fields_tag, _resolve_particle_offset, _resolve_start_date
 from kelp.writers import TrajectoryWriter, load_restart, write_restart_file
 from kelp.statistics import build_statistics_set
+from kelp.statistics.config import added_read_vars
 cfg = load_config(sys.argv[1]); SEG, RDIR, EVERY, BUDGET = sys.argv[2], sys.argv[3], int(sys.argv[4]), float(sys.argv[5]); T0 = time.time()
 os.makedirs(SEG, exist_ok=True); os.makedirs(RDIR, exist_ok=True)   # a missing restart dir fails AFTER the first chunk, and the next leg re-runs it
 reader = get_reader(cfg.mesh.type)
@@ -90,7 +91,7 @@ d = cfg.numerics.diffusion
 ds = _open_run_dataset(reader, mesh, cfg)   # the level cut and every open_dataset keyword of run_tracking; data.time_stamp / time_window are applied here
 _prepare_dataset(reader, mesh, ds, cfg.mode)   # the reader's dataset check with the run's mode, before the writer exists (run_single_realization repeats it)
 user_sv = list(cfg.mode.sample_vars or []); b = cfg.numerics.beaching     # sampled variables + the internal dry mask
-read_sv = user_sv + ([b.dry_mask_var] if b.enabled and b.dry_mask_var and b.dry_mask_var not in user_sv else [])
+read_sv = user_sv + ([b.dry_mask_var] if b.enabled and b.dry_mask_var and b.dry_mask_var not in user_sv else []) + added_read_vars(cfg)   # + the statistics.variables the run does not read yet
 n_time_total = ds.sizes["time"]; ft, file_dt = extract_time_info(ds)
 ft = _shift_to_midpoints(ft) if _record_time_mode(cfg) is None and cfg.data.time_averaging == "mean" else ft   # records already at their window centres when the reader or the stamp options resolved them
 shared = None
@@ -209,6 +210,9 @@ analysis reads it.
 
 **With a `statistics:` section** (`docs/statistics.md` §7) the driver needs nothing more:
 
+- The scalars of `statistics.variables` are read with every snapshot and never written to the
+  segments: `read_sv` takes them (`added_read_vars(cfg)`, the names the run does not read already),
+  `output_sample_vars` does not, and `_open_run_dataset` opens them.
 - Every chunk writes its checkpoint as a standalone restart beside its segment
   (`part_<step>.restart.nc`), holding every particle and the statistics' state; the
   segment's own embedded checkpoint holds no statistics. The numbered restart in the

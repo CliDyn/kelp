@@ -237,6 +237,7 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
     from kelp.readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                               _time_metadata, _time_option_kwargs, extract_time_info, get_reader)
     from kelp.statistics import build_statistics_set
+    from kelp.statistics.config import added_read_vars
     from kelp.tracking import (_resolve_particle_offset, _resolve_start_date,
                                _shared_fields_tag, _shift_to_midpoints, _validate_restart_frame,
                                _validate_restart_uv_vertical, run_single_realization)
@@ -262,7 +263,7 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
     user_sv = list(cfg.mode.sample_vars or [])
     b = cfg.numerics.beaching
     read_sv = user_sv + ([b.dry_mask_var] if b.enabled and b.dry_mask_var
-                         and b.dry_mask_var not in user_sv else [])
+                         and b.dry_mask_var not in user_sv else []) + added_read_vars(cfg)
     n_time_total = ds.sizes["time"]
     ft, file_dt = extract_time_info(ds)
     ft = (_shift_to_midpoints(ft) if _record_time_mode(cfg) is None

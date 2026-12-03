@@ -187,7 +187,13 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
     diffusion block for the FESOM2
     ``var_az`` field, the stamp options (:func:`_time_option_kwargs`) and
     the beaching dry mask (:func:`_dry_mask_kwargs`) — so the other
-    readers' signatures stay untouched.  For a reader that does not resolve
+    readers' signatures stay untouched.  The mode handed to ``open_dataset``
+    is ``config.mode`` itself, or — when ``statistics.variables`` names
+    scalars the run does not read already (``added_read_vars``) — a shallow
+    copy whose ``sample_vars`` is ``mode.sample_vars`` followed by those
+    names, so a reader that opens its scalars from ``mode.sample_vars``
+    opens them too; ``config.mode`` is never changed.  For a reader that
+    does not resolve
     its record times itself the stamp options are then applied to the
     opened dataset (:func:`apply_time_options`, once: a second call shifts
     again); a refusal there closes the dataset before it propagates.
@@ -243,7 +249,7 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
     ds = reader.open_dataset(config.data.ncinput,
                              v_path=config.data.ncinput_v or None,
                              w_path=config.data.ncinput_w or None,
-                             mode_cfg=config.mode, **extra)
+                             mode_cfg=_open_mode(config), **extra)
     try:
         return apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
@@ -548,8 +554,9 @@ _READER_OPENS_CONSUMED = ("fesom14",)
 
 def _scalar_names(config) -> list:
     """The names a run reads as scalars: ``mode.sample_vars``, then
-    ``beaching.dry_mask_var`` when beaching is enabled and it is set (the
-    read set of ``run_tracking``).
+    ``beaching.dry_mask_var`` when beaching is enabled and it is set, then
+    the names of ``statistics.variables`` not among them (the read set of
+    ``run_tracking``).
 
     Parameters
     ----------
@@ -565,7 +572,55 @@ def _scalar_names(config) -> list:
     if (beach is not None and getattr(beach, "enabled", False)
             and getattr(beach, "dry_mask_var", None)):
         names.append(str(beach.dry_mask_var))
+    names.extend(str(n) for n in _added_read_vars(config))
     return names
+
+
+def _added_read_vars(config) -> list:
+    """The names of ``statistics.variables`` the run does not read already
+    (``kelp.statistics.config.added_read_vars``); empty without a
+    ``statistics`` section, whose parser is then not imported.
+
+    Parameters
+    ----------
+    config : AppConfig
+
+    Returns
+    -------
+    list of str
+    """
+    if getattr(config, "statistics", None) is None:
+        return []
+    from ..statistics.config import added_read_vars
+    return list(added_read_vars(config))
+
+
+def _open_mode(config):
+    """The mode a run's dataset is opened with.
+
+    ``config.mode`` itself when ``statistics.variables`` adds no name to
+    the scalars the run reads; else a shallow copy whose ``sample_vars`` is
+    ``mode.sample_vars`` followed by the added names (``added_read_vars``),
+    so a reader that opens or discovers its scalars from
+    ``mode.sample_vars`` opens them too.  ``config.mode`` is never changed:
+    trajectory output and the compatibility record read it.
+
+    Parameters
+    ----------
+    config : AppConfig
+
+    Returns
+    -------
+    ModeConfig
+    """
+    added = _added_read_vars(config)
+    if not added:
+        return config.mode
+    import dataclasses
+    return dataclasses.replace(
+        config.mode,
+        sample_vars=list(getattr(config.mode, "sample_vars", None) or [])
+        + list(added))
 
 
 def _dry_mask_kwargs(config) -> Dict[str, str]:
