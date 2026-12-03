@@ -45,14 +45,14 @@ per-particle summary and the event rows carry no weight.
 from __future__ import annotations
 
 import math
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
 from ..core.particles import FailureReason, ParticleStatus
 from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, register_item, scatter_add)
+                   StepView, StreamSpec, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, snapshot_steps
 from .grids import boxes_label, label_layer
@@ -761,8 +761,75 @@ ROW_COLUMNS: Tuple[Tuple[str, type], ...] = (
     ("lon", np.float64), ("lat", np.float64), ("z", np.float64),
 )
 
+#: The event rows of a ``horizon_crossings`` item with ``log: true``.
+HORIZON_ROW_COLUMNS: Tuple[Tuple[str, type], ...] = (
+    ("particle", np.int64),
+    ("g", np.int64), ("frac", np.float64), ("ordinal", np.int32), ("direction", np.int8),
+    ("lon", np.float64), ("lat", np.float64), ("z", np.float64),
+)
+
+#: Units of the velocity components in ``log_properties``.
+_VELOCITY_UNITS: Mapping[str, str] = {"u": "m s-1", "v": "m s-1", "w": "m s-1"}
+
 __all__ += ["LINES_DIRECTION_CONVENTION", "HORIZON_DIRECTION_CONVENTION", "FIRST_LAST_ORDER",
-            "SUMMARY_COLUMNS", "ROW_COLUMNS"]
+            "SUMMARY_COLUMNS", "ROW_COLUMNS", "HORIZON_ROW_COLUMNS", "event_property"]
+
+
+def event_property(x0: np.ndarray, x1: np.ndarray, frac: np.ndarray) -> np.ndarray:
+    """Interpolate a sampled property linearly to an event's step fraction.
+
+    Returns ``x0`` where ``frac == 0.0``, ``x1`` where ``frac == 1.0``, and
+    ``x0 + frac * (x1 - x0)`` elsewhere (a NaN at either end yields NaN).
+
+    Parameters
+    ----------
+    x0, x1, frac : array_like
+        Step-start sample, step-end sample and event fraction in ``[0, 1]``.
+
+    Returns
+    -------
+    numpy.ndarray
+        float64 array of interpolated property values.
+    """
+    a = np.asarray(x0, dtype=np.float64)
+    b = np.asarray(x1, dtype=np.float64)
+    f = np.asarray(frac, dtype=np.float64)
+    with np.errstate(invalid="ignore"):
+        mid = a + f * (b - a)
+    return np.where(f == 0.0, a, np.where(f == 1.0, b, mid))
+
+
+def _row_columns_with_props(base_columns: Sequence[Tuple[str, type]],
+                            properties: Sequence[str]) -> Dict[str, np.dtype]:
+    """``base_columns`` followed by ``prop_<name>`` (float64) for each property."""
+    cols = {col: np.dtype(dtype) for col, dtype in base_columns}
+    for name in properties:
+        cols[f"prop_{name}"] = np.dtype(np.float64)
+    return cols
+
+
+def _add_row_properties(row: Dict[str, np.ndarray], view: StepView, particle: np.ndarray,
+                        frac: np.ndarray, properties: Sequence[str]) -> None:
+    """Sample ``properties`` at step start and end for ``particle`` alone and
+    attach ``prop_<name>`` to ``row``."""
+    mask = np.zeros(view.status0.shape[0], dtype=bool)
+    mask[particle] = True
+    for name in properties:
+        x0 = view.sample(name, "start", mask)
+        x1 = view.sample(name, "end", mask)
+        row[f"prop_{name}"] = event_property(x0[particle], x1[particle], frac)
+
+
+def _log_property_attrs(properties: Sequence[str],
+                        ctx: RunContext) -> List[List[Optional[str]]]:
+    """``[[name, units or None], ...]`` for the ``log_properties`` item attribute."""
+    out: List[List[Optional[str]]] = []
+    for name in properties:
+        units = _VELOCITY_UNITS.get(name)
+        if units is None:
+            units = ctx.variable_units.get(name) or None
+        out.append([str(name), units])
+    return out
 
 
 def _crossing_eligible(view: StepView) -> np.ndarray:
@@ -992,8 +1059,17 @@ class Crossings(_EventItem):
         self._ls = inputs.line_sets[spec.name]
         self._per_particle = bool(spec.options.get("per_particle", False))
         self._log = bool(spec.options.get("log", False))
+        self._has_log_properties = "log_properties" in spec.options
+        self._log_properties: Tuple[str, ...] = tuple(spec.options.get("log_properties", ()))
         self._table: Optional[Dict[str, np.ndarray]] = None
         self._rows: List[Dict[str, np.ndarray]] = []
+
+    def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
+        """The configured ``log_properties`` (start and end) when rows are
+        logged with properties, else none."""
+        if self._log and self._log_properties:
+            return frozenset(self._log_properties), True
+        return frozenset(), False
 
     def _own_key_size(self, key: str) -> int:
         if key == "line":
@@ -1075,13 +1151,16 @@ class Crossings(_EventItem):
             self._summarise(g, particle, line, frac, direction, segment)
         if self._log:
             n = int(particle.size)
-            self._rows.append({
+            row: Dict[str, np.ndarray] = {
                 "particle": particle.astype(np.int64) + np.int64(ctx.particle_offset),
                 "line": line.astype(np.int32), "segment": segment.astype(np.int32),
                 "piece": piece.astype(np.int32), "g": np.full(n, g, dtype=np.int64),
                 "frac": frac.astype(np.float64), "ordinal": ordinal.astype(np.int32),
                 "direction": direction, "lon": lon.astype(np.float64),
-                "lat": lat.astype(np.float64), "z": z.astype(np.float64)})
+                "lat": lat.astype(np.float64), "z": z.astype(np.float64)}
+            if self._log_properties:
+                _add_row_properties(row, view, particle, frac, self._log_properties)
+            self._rows.append(row)
 
     def _summarise(self, g: int, particle: np.ndarray, line: np.ndarray, frac: np.ndarray,
                    direction: np.ndarray, segment: np.ndarray) -> None:
@@ -1123,10 +1202,16 @@ class Crossings(_EventItem):
         return out
 
     def attrs(self) -> Dict[str, object]:
-        """``direction_convention`` and ``first_last_order``."""
+        """``direction_convention``, ``first_last_order``, and ``log_properties``
+        when the key is set on the item."""
         self._require()
-        return {"direction_convention": LINES_DIRECTION_CONVENTION,
-                "first_last_order": FIRST_LAST_ORDER}
+        out: Dict[str, object] = {
+            "direction_convention": LINES_DIRECTION_CONVENTION,
+            "first_last_order": FIRST_LAST_ORDER,
+        }
+        if self._has_log_properties:
+            out["log_properties"] = _log_property_attrs(self._log_properties, self._ctx)
+        return out
 
     def state_out(self) -> Dict[str, StateArray]:
         """The per-particle summary (copies, dims ``(particle, line)``); empty
@@ -1145,7 +1230,7 @@ class Crossings(_EventItem):
         """The row columns with ``log``, else None."""
         if not self._log:
             return None
-        return {col: np.dtype(dtype) for col, dtype in ROW_COLUMNS}
+        return _row_columns_with_props(ROW_COLUMNS, self._log_properties)
 
     def take_rows(self) -> Optional[Dict[str, np.ndarray]]:
         """The rows since the last call, by step, then particle, then ordinal
@@ -1179,6 +1264,10 @@ class HorizonCrossings(_EventItem):
         super().__init__(spec, inputs)
         self._depth = float(spec.options["depth"])
         self._area = spec.options.get("area")
+        self._log = bool(spec.options.get("log", False))
+        self._has_log_properties = "log_properties" in spec.options
+        self._log_properties: Tuple[str, ...] = tuple(spec.options.get("log_properties", ()))
+        self._rows: List[Dict[str, np.ndarray]] = []
         self._boxes: Optional[List[Tuple[float, float, float, float]]] = None
         self._labels = None
         self._layer: Optional[int] = None
@@ -1193,6 +1282,13 @@ class HorizonCrossings(_EventItem):
             self._names = self._labels.names
             self._n_labels = int(self._labels.n_labels)
 
+    def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
+        """The configured ``log_properties`` (start and end) when rows are
+        logged with properties, else none."""
+        if self._log and self._log_properties:
+            return frozenset(self._log_properties), True
+        return frozenset(), False
+
     def _own_key_size(self, key: str) -> int:
         if key == "label" and self._area is not None:
             return self._n_labels
@@ -1201,6 +1297,7 @@ class HorizonCrossings(_EventItem):
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         """Allocate the leg's arrays (the item keeps no per-particle state)."""
         super().start(ctx, state_in)
+        self._rows = []
         if self._labels is not None:
             self._layer = label_layer(self._labels.n_layers, self._area.get("layer"),
                                       f"statistics item {self.name!r}: area.layer")
@@ -1223,14 +1320,29 @@ class HorizonCrossings(_EventItem):
                                     view.lat1, view.z1, ok)
         if ev.particle.size == 0:
             return
-        keys: Dict[str, np.ndarray] = {
-            "direction": _physical_direction(ev.step_direction, ctx.clock.direction)}
+        direction = _physical_direction(ev.step_direction, ctx.clock.direction)
+        keys: Dict[str, np.ndarray] = {"direction": direction}
         bad = None
         if self._area is not None:
             lab = self._area_label(ev.lon, ev.lat)
             bad = lab < 0
             keys["label"] = lab
         self._bin(view.g, ev.particle, ev.frac, keys, bad)
+        if self._log:
+            n = int(ev.particle.size)
+            row: Dict[str, np.ndarray] = {
+                "particle": ev.particle.astype(np.int64) + np.int64(ctx.particle_offset),
+                "g": np.full(n, view.g, dtype=np.int64),
+                "frac": ev.frac.astype(np.float64),
+                "ordinal": np.zeros(n, dtype=np.int32),
+                "direction": direction,
+                "lon": ev.lon.astype(np.float64),
+                "lat": ev.lat.astype(np.float64),
+                "z": ev.z.astype(np.float64),
+            }
+            if self._log_properties:
+                _add_row_properties(row, view, ev.particle, ev.frac, self._log_properties)
+            self._rows.append(row)
 
     def _own_coords(self) -> Dict[str, np.ndarray]:
         out: Dict[str, np.ndarray] = {}
@@ -1241,7 +1353,38 @@ class HorizonCrossings(_EventItem):
         return out
 
     def attrs(self) -> Dict[str, object]:
-        """``direction_convention`` and ``first_last_order``."""
+        """``direction_convention``, ``first_last_order``, and ``log_properties``
+        when the key is set on the item."""
         self._require()
-        return {"direction_convention": HORIZON_DIRECTION_CONVENTION,
-                "first_last_order": FIRST_LAST_ORDER}
+        out: Dict[str, object] = {
+            "direction_convention": HORIZON_DIRECTION_CONVENTION,
+            "first_last_order": FIRST_LAST_ORDER,
+        }
+        if self._has_log_properties:
+            out["log_properties"] = _log_property_attrs(self._log_properties, self._ctx)
+        return out
+
+    def stream_columns(self) -> Optional[Dict[str, np.dtype]]:
+        """The row columns with ``log``, else None."""
+        if not self._log:
+            return None
+        return _row_columns_with_props(HORIZON_ROW_COLUMNS, self._log_properties)
+
+    def streams(self) -> Dict[Optional[str], StreamSpec]:
+        """The unnamed stream (empty subkey) with ``log``, else none."""
+        cols = self.stream_columns()
+        if cols is None:
+            return {}
+        return {None: StreamSpec(cols, (), ("g",))}
+
+    def take_rows(self) -> Optional[Dict[str, np.ndarray]]:
+        """The rows since the last call, by step, then particle (empty columns
+        when there are none); None without ``log``."""
+        cols = self.stream_columns()
+        if cols is None:
+            return None
+        rows, self._rows = self._rows, []
+        if not rows:
+            return {col: np.zeros(0, dtype=dt) for col, dt in cols.items()}
+        return {col: np.concatenate([r[col] for r in rows]).astype(dt, copy=False)
+                for col, dt in cols.items()}
