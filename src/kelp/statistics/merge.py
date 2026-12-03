@@ -22,7 +22,10 @@ with a message that names the input and the field:
   ``t_g0`` and ``dt``, every job a whole number of steps after the first job
   in run order (the reference).  Every step ``g`` of a job becomes ``g +
   rebase`` on the reference's grid; rows and tables carry the job key, and
-  each table row the last covered step of its own job.
+  each table row the last covered step of its own job.  A step column of a
+  table gets the rebase where the rule its item class declares holds
+  (``count``: where the table's ``count`` is > 0; ``nonneg``: where the value
+  is >= 0, so a ``-1`` for "none" stays).
 
 Before any arithmetic the merged result must fit the headroom scope, per
 axis: the merged particles and the covered step span on the common grid
@@ -33,7 +36,10 @@ compose: ``legs`` (per shard and per job), then ``shards`` (per job), then
 ``jobs``.  Dense arrays are added on the union of their coordinate values
 (cohorts by their cohort-table row, windows by key); event rows are written
 in canonical order; the end-of-store tables follow each item's
-``table_rule``.  A merged store's record keeps a list of coverages per item
+``table_rule`` along the row dim its class declares (``table_row_dim``:
+``particle`` for the set's table and one row per particle, else e.g.
+``pending``), concatenated in the order of the inputs' particle ranges (jobs:
+of their job keys).  A merged store's record keeps a list of coverages per item
 (one per leg, or per job with its ``rebase``).  Its root attributes add
 ``merged_kind``, ``merged_from``, ``particle_ranges``,
 ``n_particles_total``, ``legs``, ``covered_span`` and ``jobs``; in a jobs
@@ -58,7 +64,7 @@ import numpy as np
 
 from . import item_types as _registered_item_types  # noqa: F401  (registers the item types)
 from . import store as _store
-from .base import ITEM_TYPES, DenseArray, StateArray, Statistic
+from .base import SET_TABLE, DenseArray, StateArray, table_class, table_step_rules
 from .clock import StatsClock
 from .weights import merged_record, record_section
 
@@ -665,23 +671,42 @@ def _item_types(inp: _Input) -> Dict[str, str]:
     return {str(it["name"]): str(it["type"]) for it in cfg.get("items", [])}
 
 
-def _table_rule(group: str, types: Dict[str, str], kind: str) -> str:
-    if group == "_set":
-        return Statistic.table_rule[kind]
-    cls = ITEM_TYPES.get(types.get(group, ""))
-    if cls is None:
-        raise ValueError(f"statistics merge: the table group {group!r} belongs to no known "
-                         "item type")
-    return cls.table_rule[kind]
+def _rebased(a: np.ndarray, rule: str, rebase: int, table: dict, name: str,
+             group: str) -> np.ndarray:
+    """The step column ``a`` of a table plus ``rebase`` where its rule holds:
+    ``count``, where the table's ``count`` is > 0; ``nonneg``, where the value
+    is >= 0."""
+    if rule == "count":
+        count = table.get("count")
+        if count is None:
+            raise ValueError(f"statistics merge: the step column {name!r} of the table "
+                             f"{group!r} is rebased where the table's count is > 0, but the "
+                             "table has no count array")
+        has = np.asarray(count[0]) > 0
+    else:
+        has = a >= 0
+    return np.where(has, a + np.asarray(rebase, dtype=a.dtype), a)
 
 
 def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_maps,
                   types: Dict[str, str]) -> Dict[str, Dict[str, StateArray]]:
+    """The merged end-of-store tables.
+
+    Per table group, the item class (``_set``: the base class) declares the
+    rule of the merge kind, the row dim and the step rules.  Under
+    ``concat`` every array with the row dim is concatenated along it in the
+    order of the parts (shards by particle range, jobs by job key); under
+    ``last`` it comes from the last part.  In a jobs merge each step column
+    gets the part's rebase where its rule holds, and the group gains ``job``
+    and ``last_covered_step`` along the row dim.  Arrays without the row dim
+    come from the last part (``_set``'s cohort table: the merged one).
+    """
     kind = plan.kind
     base = len(plan.parts) - 1 if kind == "legs" else plan.parts.index(plan.ref)
     out: Dict[str, Dict[str, StateArray]] = {}
     for group, ref_arrays in tables[base].items():
-        rule = _table_rule(group, types, kind)
+        cls = table_class(group, types.get(group), context="statistics merge")
+        rule = cls.table_rule[kind]
         if rule == "last":
             srcs = [len(plan.parts) - 1]
         elif rule == "concat":
@@ -689,44 +714,41 @@ def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_map
         else:
             raise ValueError(f"statistics merge: table rule {rule!r} of {group!r}; valid: "
                              "concat, last")
-        cls = None if group == "_set" else ITEM_TYPES.get(types.get(group, ""))
-        step_cols = set(getattr(cls, "step_columns", ()))
+        row_dim = str(cls.table_row_dim)
+        step_rules = table_step_rules(cls, group, context="statistics merge")
         arrays: Dict[str, StateArray] = {}
         rows_per: Optional[List[int]] = None
         for name, (_a, dims) in ref_arrays.items():
             dims = tuple(dims)
-            if "particle" in dims:
-                ax = dims.index("particle")
+            if row_dim in dims:
+                ax = dims.index(row_dim)
                 pieces, sizes = [], []
                 for k in srcs:
                     p = plan.parts[k]
                     t = tables[k][group]
                     a = np.asarray(t[name][0])
-                    if group == "_set" and name == "cohort" and cohort_maps[k] is not None:
+                    if group == SET_TABLE and name == "cohort" and cohort_maps[k] is not None:
                         mapped = np.full(a.shape, -1, dtype=a.dtype)
                         has = a >= 0
                         mapped[has] = cohort_maps[k][a[has]]
                         a = mapped
-                    if kind == "jobs" and name in step_cols and p.rebase:
-                        count = t.get("count")
-                        has = (np.asarray(count[0]) > 0) if count is not None \
-                            else np.ones(a.shape, dtype=bool)
-                        a = np.where(has, a + np.asarray(p.rebase, dtype=a.dtype), a)
+                    if kind == "jobs" and name in step_rules and p.rebase:
+                        a = _rebased(a, step_rules[name], p.rebase, t, name, group)
                     pieces.append(a)
                     sizes.append(a.shape[ax])
                 arrays[name] = StateArray(np.concatenate(pieces, axis=ax), dims)
                 rows_per = sizes
-            elif group == "_set" and dims == ("cohort",) and cohort_table is not None:
+            elif group == SET_TABLE and dims == ("cohort",) and cohort_table is not None:
                 arrays[name] = StateArray(cohort_table[name], dims)
             else:
                 arrays[name] = StateArray(np.asarray(tables[srcs[-1]][group][name][0]), dims)
         if kind == "jobs" and rows_per is not None:
             ps = [plan.parts[k] for k in srcs]
             arrays["job"] = StateArray(np.concatenate(
-                [np.full(n, p.job, dtype=np.int64) for p, n in zip(ps, rows_per)]), ("particle",))
+                [np.full(n, p.job, dtype=np.int64) for p, n in zip(ps, rows_per)]), (row_dim,))
             arrays["last_covered_step"] = StateArray(np.concatenate(
                 [np.full(n, p.inp.covered[1] + p.rebase, dtype=np.int64)
-                 for p, n in zip(ps, rows_per)]), ("particle",))
+                 for p, n in zip(ps, rows_per)]), (row_dim,))
         out[group] = arrays
     return out
 

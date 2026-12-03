@@ -37,7 +37,8 @@ except ImportError:  # pragma: no cover - the environment ships numba
     _HAVE_NUMBA = False
 
 __all__ = ["DenseArray", "StateArray", "StreamSpec", "Accumulator", "ResolvedInputs", "RunPlan",
-           "RunContext", "StepView", "Statistic", "ITEM_TYPES", "register_item", "scatter_add",
+           "RunContext", "StepView", "Statistic", "ITEM_TYPES", "register_item", "SET_TABLE",
+           "TABLE_STEP_RULES", "table_class", "table_step_rules", "scatter_add",
            "check_headroom"]
 
 #: Every integer accumulator must stay below this bound over the declared scope.
@@ -376,12 +377,36 @@ class Statistic(abc.ABC):
     window_rule : str
         ``"step_end"`` or ``"event"``: which windows a store keeps.
     step_columns : tuple of str
-        Table or row columns that hold global steps (rebased in a jobs merge).
+        Table columns that hold global steps (rebased in a jobs merge where
+        the table's ``count`` is > 0, unless :attr:`table_step_rules` says
+        otherwise).
+    table_row_dim : str
+        The dim along which the item's end-of-store table has its rows
+        (``"particle"``: one row per particle; ``"pending"``, ``"pair"``,
+        ...).  Under the rule ``concat`` every array of the table with this
+        dim is concatenated along it, in the order of the merge's inputs
+        (shards by particle range, jobs by job key); a jobs merge adds
+        ``job`` and ``last_covered_step`` along it.  The other arrays are
+        taken from the last input.
+    table_sort_key : tuple of str
+        The key columns by which a table whose rows are not one per particle
+        is written sorted; such a table holds global particle indices in its
+        key columns, so the concatenation of shards in particle-range order is
+        the table of the uncut run.  ``()``: rows one per particle, in
+        particle order.
+    table_step_rules : dict or None
+        Table column -> where a jobs merge adds its rebase: ``"count"``
+        (where the table's ``count`` is > 0) or ``"nonneg"`` (where the value
+        is >= 0, element by element; -1 means "none").  None: every column of
+        :attr:`step_columns` by ``"count"``.
     """
     type: ClassVar[str] = ""
     table_rule: ClassVar[Dict[str, str]] = {"shards": "concat", "legs": "last", "jobs": "concat"}
     window_rule: ClassVar[str] = "step_end"
     step_columns: ClassVar[Tuple[str, ...]] = ()
+    table_row_dim: ClassVar[str] = "particle"
+    table_sort_key: ClassVar[Tuple[str, ...]] = ()
+    table_step_rules: ClassVar[Optional[Dict[str, str]]] = None
 
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         self.spec = spec
@@ -534,6 +559,62 @@ def register_item(type_name: str):
         ITEM_TYPES[type_name] = cls
         return cls
     return deco
+
+
+#: The table group of the set's own per-particle table (particles, cohorts).
+SET_TABLE = "_set"
+#: The rules of :attr:`Statistic.table_step_rules`.
+TABLE_STEP_RULES = ("count", "nonneg")
+
+
+def table_class(group: str, item_type: Optional[str], *, context: str) -> Type[Statistic]:
+    """The class that declares how the end-of-store table ``group`` merges
+    and reads: :class:`Statistic` for the set's table ``_set``, else the
+    registered class of ``item_type``.
+
+    Parameters
+    ----------
+    group : str
+        The table group (an item name, or ``"_set"``).
+    item_type : str or None
+        The item's type in the store's configuration.
+    context : str
+        The start of the message (``"statistics merge"``, ``"statistics
+        store <path>"``).
+
+    Raises
+    ------
+    ValueError
+        ``item_type`` is not a registered item type.
+    """
+    if group == SET_TABLE:
+        return Statistic
+    cls = ITEM_TYPES.get(item_type) if isinstance(item_type, str) else None
+    if cls is None:
+        raise ValueError(f"{context}: the table group {group!r} belongs to no known item type "
+                         f"(type {item_type!r}); known: {', '.join(sorted(ITEM_TYPES))}")
+    return cls
+
+
+def table_step_rules(cls: Type[Statistic], group: str, *, context: str) -> Dict[str, str]:
+    """Table column -> step rule of ``cls`` (:attr:`Statistic.table_step_rules`,
+    or every :attr:`Statistic.step_columns` by ``"count"``).
+
+    Raises
+    ------
+    ValueError
+        A rule that is not one of :data:`TABLE_STEP_RULES`.
+    """
+    rules = cls.table_step_rules
+    if rules is None:
+        return {str(c): "count" for c in cls.step_columns}
+    out = {}
+    for col, rule in rules.items():
+        if rule not in TABLE_STEP_RULES:
+            raise ValueError(f"{context}: the step column {col!r} of the table {group!r} has "
+                             f"the rule {rule!r}; valid: {', '.join(TABLE_STEP_RULES)}")
+        out[str(col)] = str(rule)
+    return out
 
 
 # ---------------------------------------------------------------------------

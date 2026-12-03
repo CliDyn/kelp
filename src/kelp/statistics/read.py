@@ -41,9 +41,9 @@ entry is a pair ``(array, dims)``).
 The event rows (:meth:`StatisticsResult.rows`, one stream of an item at a
 time: its unnamed stream or a named one) come in canonical order with
 a derived ``time`` column; the end-of-store tables
-(:meth:`StatisticsResult.table`) hold per-particle state that is open at
-the store's end, censored at the last covered step, which every table
-carries per row.
+(:meth:`StatisticsResult.table`) hold state that is open at the store's
+end, censored at the last covered step, which every table carries per row
+along the row dim its item class declares.
 """
 from __future__ import annotations
 
@@ -56,6 +56,7 @@ import numpy as np
 
 from . import item_types as _registered_item_types  # noqa: F401  (registers the item types)
 from . import store as _store
+from .base import table_class
 from .clock import Coverage, StatsClock, Windows, steps_in_window
 
 __all__ = ["StatisticsResult", "open_statistics"]
@@ -170,33 +171,41 @@ class StatisticsResult:
         """The end-of-store table of ``item`` (``"_set"``: the particles,
         their cohorts and the cohort table) as an :class:`xarray.Dataset`.
 
-        The per-particle state in a table is the state at the store's last
-        covered step: open state is censored there.  Every table with a
-        ``particle`` dim carries ``last_covered_step`` (int64, dim
-        ``particle``): the store's last covered step, or in a jobs-merged
-        store the last covered step of the row's own job on the common grid
-        (written by the merge, with the row's ``job``).  A ``crossings``
-        summary table carries ``valid = count > 0`` (an entry is missing
-        exactly when its count is 0; no value of ``first_g`` or ``last_g``
-        marks a missing entry).
+        The state in a table is the state at the store's last covered step:
+        open state is censored there.  A table has its rows along the row
+        dim its item class declares (``table_row_dim``: ``particle`` for
+        ``_set`` and the per-particle tables; e.g. ``pending`` for a table of
+        pending entries, whose key columns hold global particle indices).
+        Every table carries ``last_covered_step`` (int64) along its row dim,
+        also when it has no rows: the store's last covered step, or in a
+        jobs-merged store the last covered step of the row's own job on the
+        common grid (written by the merge, with the row's ``job``).  A
+        ``crossings`` summary table carries ``valid = count > 0`` (an entry
+        is missing exactly when its count is 0; no value of ``first_g`` or
+        ``last_g`` marks a missing entry).
 
         Raises
         ------
         KeyError
             ``item`` has no table in this store.
+        ValueError
+            The item's type is not a registered item type.
         """
         import xarray as xr
 
         if item not in self._tables:
             raise KeyError(f"statistics store {self.path}: generation {self.generation} has no "
                            f"table {item!r}; tables: {', '.join(sorted(self._tables)) or 'none'}")
+        cls = table_class(item, self._item_config.get(item, {}).get("type"),
+                          context=f"statistics store {self.path}")
+        row_dim = str(cls.table_row_dim)
         arrays = self._tables[item]
         data: Dict[str, Any] = {name: (tuple(dims), a) for name, (a, dims) in arrays.items()}
-        n_rows = next((a.shape[tuple(dims).index("particle")]
-                       for a, dims in arrays.values() if "particle" in tuple(dims)), None)
+        n_rows = next((a.shape[tuple(dims).index(row_dim)]
+                       for a, dims in arrays.values() if row_dim in tuple(dims)), None)
         if n_rows is not None and "last_covered_step" not in arrays:
             last = int(self.record["covered_steps"][1])
-            data["last_covered_step"] = (("particle",), np.full(n_rows, last, dtype=np.int64))
+            data["last_covered_step"] = ((row_dim,), np.full(n_rows, last, dtype=np.int64))
         if self._item_config.get(item, {}).get("type") == "crossings" and "count" in arrays:
             count, dims = arrays["count"]
             data["valid"] = (tuple(dims), np.asarray(count) > 0)

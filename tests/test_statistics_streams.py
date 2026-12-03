@@ -15,6 +15,14 @@ The sorted parts of a stream are merged in canonical order in bounded
 memory: a coarse index of every part (every stride-th particle) chooses
 particle ranges, one range is read at a time, and the output equals one
 sort of all rows whatever ``chunk_rows`` is.
+
+An end-of-store table has its rows along the row dim its item class
+declares: a merge concatenates the arrays with that dim (shards in
+particle-range order, jobs by job key; legs take the last input's), a jobs
+merge adds ``job`` and ``last_covered_step`` along it and rebases each step
+column by its own rule (``count``: where the table's count is > 0;
+``nonneg``: where the value is >= 0), and a read table carries
+``last_covered_step`` along it.
 """
 from __future__ import annotations
 
@@ -31,7 +39,8 @@ import pytest
 import kelp
 from kelp.core.config import NumericsConfig
 from kelp.core.particles import make_state
-from kelp.statistics.base import Accumulator, DenseArray, Statistic, StreamSpec, register_item
+from kelp.statistics.base import (ITEM_TYPES, Accumulator, DenseArray, StateArray, Statistic,
+                                  StreamSpec, register_item)
 from kelp.statistics.config import ItemSpec, parse_statistics
 from kelp.statistics import store as store_mod
 from kelp.statistics.store import (StatisticsStore, complete_generations, iter_canonical_rows,
@@ -224,9 +233,13 @@ def _section(job=0, item=True, **top):
     return cfg
 
 
-def _hand_store(tmp, name, cfg, *, t_g0=0.0, n_steps=4, n_particles=3, particle_offset=0):
+def _hand_store(tmp, name, cfg, *, t_g0=0.0, n_steps=4, n_particles=3, particle_offset=0,
+                lon=None, planned_steps=None, start_step=0, restart=None):
     """A store written by a statistics set driven by hand (no tracker): the
-    particles stand at 5 E, 5 N; ``begin``, one ``update`` per step, ``commit``.
+    particles stand at 5 E, 5 N (``lon``: their longitudes at the step
+    boundaries, ``(n_steps + 1, n_particles)``, latitude 5 N); ``begin``, one
+    ``update`` per step, ``commit``.  ``restart`` (the payload of an earlier
+    commit) resumes at global step ``start_step`` through ``preflight``.
     Returns the store path and the restart payload of the commit."""
     import xarray as xr
     ds = xr.Dataset(coords={"time": ("time", np.arange(2, dtype=np.float64),
@@ -234,16 +247,26 @@ def _hand_store(tmp, name, cfg, *, t_g0=0.0, n_steps=4, n_particles=3, particle_
     case = dataclasses.replace(synth.case_2d(n_time=2), ds=ds)
     num = NumericsConfig(dt=3600.0, integrator="euler")
     path = Path(tmp) / name
-    stats = synth.stats_for(cfg, case, tmp, n_particles=n_particles, planned_steps=n_steps,
-                            numerics=num, output_path=str(path), particle_offset=particle_offset)
-    lon, lat = np.full(n_particles, 5.0), np.full(n_particles, 5.0)
-    stats.begin(mesh=case.mesh, state=make_state(lon, lat), mode=case.mode, numerics=num,
+    planned = n_steps if planned_steps is None else planned_steps
+    stats = synth.stats_for(cfg, case, tmp, n_particles=n_particles, planned_steps=planned,
+                            numerics=num, output_path=str(path), particle_offset=particle_offset,
+                            start_step_i=start_step, restart=restart)
+    lons = (np.full((n_steps + 1, n_particles), 5.0) if lon is None
+            else np.asarray(lon, dtype=np.float64))
+    lat = np.full(n_particles, 5.0)
+    if restart is not None:
+        stats.preflight(state=make_state(lons[0], lat), mesh=case.mesh, mode=case.mode,
+                        numerics=num, ds=ds, sim_time_start=None, start_time_idx=start_step,
+                        file_times=None, n_time_total=2, on_exhausted="stop",
+                        temporal_interp=False, dt=3600.0, direction=1, start_step_i=start_step,
+                        n_steps=n_steps, particle_offset=particle_offset, realization_id=0)
+    stats.begin(mesh=case.mesh, state=make_state(lons[0], lat), mode=case.mode, numerics=num,
                 t_g0=float(t_g0), on_axis=True, epoch=EPOCH, dt=3600.0, direction=1,
-                start_step_i=0, n_steps=n_steps, particle_offset=particle_offset,
+                start_step_i=start_step, n_steps=n_steps, particle_offset=particle_offset,
                 realization_id=0)
-    for g in range(n_steps):
-        stats.update(make_state(lon, lat), make_state(lon, lat), g)
-    return path, stats.commit(n_steps - 1)
+    for k in range(n_steps):
+        stats.update(make_state(lons[k], lat), make_state(lons[k + 1], lat), start_step + k)
+    return path, stats.commit(start_step + n_steps - 1)
 
 
 def _merge(inputs, out, kind, **kw):
@@ -669,3 +692,186 @@ def test_concat_statistics_output_does_not_depend_on_chunk_rows(tmp_path, monkey
         with pytest.raises(ValueError, match=r"chunk_rows .*; valid: a whole number >= 1"):
             _merge([b, a], tmp_path / "z.zarr", "jobs", chunk_rows=bad)
         assert not (tmp_path / "z.zarr").exists()
+
+
+# ---------------------------------------------------------------------------
+# Tables with other row dims and per-column step rules
+# ---------------------------------------------------------------------------
+
+class _PendingProbe(Statistic):
+    """An end-of-store table of pending entries along the row dim
+    ``pending``: ``particle`` (global index), ``key``, ``g`` (-1: none),
+    sorted by ``(particle, key)``; ``g`` is rebased in a jobs merge where it
+    is >= 0.  The rows of the next store built are :attr:`next_table`."""
+
+    table_row_dim = "pending"
+    table_sort_key = ("particle", "key")
+    table_step_rules = {"g": "nonneg"}
+    next_table = ((), (), ())
+
+    def shapes(self, *, windows, cohort_table, three_d, track_reason):
+        return {"count": ((), ())}
+
+    def accumulators(self, weight_term: int = 1):
+        return [Accumulator("count", 1, 1)]
+
+    def start(self, ctx, state_in):
+        p, k, g = self.next_table
+        self._table = {"particle": np.asarray(p, dtype=np.int64),
+                       "key": np.asarray(k, dtype=np.int16), "g": np.asarray(g, dtype=np.int64)}
+        self._n = np.zeros((), dtype=np.int64)
+
+    def update(self, view):
+        self._n += 1
+
+    def commit(self):
+        return {"count": DenseArray(self._n.copy(), ())}
+
+    def write_open_state(self):
+        return {c: StateArray(a.copy(), ("pending",)) for c, a in self._table.items()}
+
+
+@pytest.fixture
+def pending_probe():
+    register_item("_pending_probe")(_PendingProbe)
+    yield _PendingProbe
+    ITEM_TYPES.pop("_pending_probe", None)
+    _PendingProbe.next_table = ((), (), ())
+
+
+def _probe_store(tmp, name, table, *, job=0, run_particles=None, **kw):
+    """A store of the pending probe item whose table holds ``table`` =
+    ``(particle, key, g)`` (see :func:`_hand_store` for ``kw``);
+    ``run_particles``: the store is a shard of a run of that many particles
+    (its ``expected_particles``)."""
+    import zarr
+    cfg = parse_statistics(dict(HAND, job=job, beyond_max="count"), Path("."))
+    cfg = dataclasses.replace(cfg, items=(ItemSpec(name="probe", type="_pending_probe"),))
+    _PendingProbe.next_table = table
+    path, payload = _hand_store(tmp, name, cfg, **kw)
+    if run_particles is not None:
+        zarr.open_group(str(path), mode="r+").attrs["expected_particles"] = [0, run_particles]
+    return path, payload
+
+
+def _tables(path):
+    return store_mod.read_generation(str(path))["tables"]
+
+
+def test_pending_table_concats_over_shards(tmp_path, pending_probe):
+    s0, _ = _probe_store(tmp_path, "s0.zarr", ([0, 2], [1, 0], [3, -1]), run_particles=9)
+    s1, _ = _probe_store(tmp_path, "s1.zarr", ([], [], []), particle_offset=3, run_particles=9)
+    s2, _ = _probe_store(tmp_path, "s2.zarr", ([6, 7, 7], [2, 0, 1], [-1, 2, 0]),
+                         particle_offset=6, run_particles=9)
+    tables = _tables(_merge([s2, s0, s1], tmp_path / "m.zarr", "shards"))
+    t = tables["probe"]
+    np.testing.assert_array_equal(t["particle"][0], [0, 2, 6, 7, 7])       # sorted: the uncut run's table
+    assert t["particle"][1] == ("pending",)
+    np.testing.assert_array_equal(t["key"][0], [1, 0, 2, 0, 1])
+    np.testing.assert_array_equal(t["g"][0], [3, -1, -1, 2, 0])            # no rebase in shards
+    assert [t[c][0].dtype for c in ("particle", "key", "g")] == [I64, I16, I64]
+    assert sorted(t) == ["g", "key", "particle"]
+    np.testing.assert_array_equal(tables["_set"]["particle"][0], np.arange(9))
+
+
+def test_empty_pending_table_merges(tmp_path, pending_probe):
+    from kelp.statistics.read import open_statistics
+    none = ([], [], [])
+    shards = [_probe_store(tmp_path, f"s{k}.zarr", none, particle_offset=3 * k,
+                           run_particles=9)[0] for k in range(3)]
+    t = _tables(_merge(shards, tmp_path / "s.zarr", "shards"))["probe"]
+    assert {c: (a.shape, a.dtype, dims) for c, (a, dims) in t.items()} == {
+        "particle": ((0,), I64, ("pending",)), "key": ((0,), I16, ("pending",)),
+        "g": ((0,), I64, ("pending",))}
+    a, _ = _probe_store(tmp_path, "a.zarr", none, job=0)
+    b, _ = _probe_store(tmp_path, "b.zarr", none, job=1, t_g0=8 * 3600.0)
+    merged = _merge([b, a], tmp_path / "j.zarr", "jobs")
+    t = _tables(merged)["probe"]
+    assert sorted(t) == ["g", "job", "key", "last_covered_step", "particle"]
+    assert all(arr.shape == (0,) and dims == ("pending",) for arr, dims in t.values())
+    ds = open_statistics(str(merged)).table("probe")
+    assert ds["last_covered_step"].dims == ("pending",) and ds.sizes["pending"] == 0
+
+
+def test_legs_take_the_last_pending_table(tmp_path, pending_probe):
+    a, payload = _probe_store(tmp_path, "a.zarr", ([0, 1], [0, 0], [2, -1]), planned_steps=8)
+    b, _ = _probe_store(tmp_path, "b.zarr", ([1, 2, 2], [0, 0, 1], [5, -1, 7]), planned_steps=8,
+                        start_step=4, restart=payload)
+    assert read_record(str(b), 1)["covered_steps"] == [4, 7]
+    merged = _merge([b, a], tmp_path / "m.zarr", "legs")
+    t = _tables(merged)["probe"]
+    np.testing.assert_array_equal(t["particle"][0], [1, 2, 2])
+    np.testing.assert_array_equal(t["key"][0], [0, 0, 1])
+    np.testing.assert_array_equal(t["g"][0], [5, -1, 7])
+    assert t["g"][1] == ("pending",) and sorted(t) == ["g", "key", "particle"]
+
+
+def test_jobs_merge_rebases_nonneg_only_and_adds_job_columns(tmp_path, pending_probe):
+    a, _ = _probe_store(tmp_path, "a.zarr", ([0, 2], [0, 1], [3, -1]), job=0)
+    b, _ = _probe_store(tmp_path, "b.zarr", ([0, 2], [0, 1], [3, -1]), job=1, t_g0=8 * 3600.0)
+    tables = _tables(_merge([b, a], tmp_path / "m.zarr", "jobs"))
+    t = tables["probe"]
+    np.testing.assert_array_equal(t["g"][0], [3, -1, 11, -1])              # job 1: 3 + 8, the -1 kept
+    np.testing.assert_array_equal(t["job"][0], [0, 0, 1, 1])
+    assert t["job"][1] == ("pending",)
+    np.testing.assert_array_equal(t["last_covered_step"][0], [3, 3, 11, 11])
+    assert t["last_covered_step"][1] == ("pending",)
+    np.testing.assert_array_equal(t["particle"][0], [0, 2, 0, 2])          # job keys: (job, particle)
+    np.testing.assert_array_equal(t["key"][0], [0, 1, 0, 1])
+    s = tables["_set"]                                                     # the set's table: by particle
+    assert s["job"][0].tolist() == [0] * 3 + [1] * 3 and s["job"][1] == ("particle",)
+    assert s["last_covered_step"][0].tolist() == [3] * 3 + [11] * 3
+
+
+def test_table_attaches_last_covered_step_along_the_row_dim(tmp_path, pending_probe):
+    from kelp.statistics.read import open_statistics
+    store, _ = _probe_store(tmp_path, "a.zarr", ([1, 2], [0, 0], [0, -1]), run_particles=6)
+    res = open_statistics(str(store))
+    ds = res.table("probe")
+    assert ds["last_covered_step"].dims == ("pending",) and ds.sizes["pending"] == 2
+    assert ds["last_covered_step"].values.tolist() == [3, 3]
+    s = res.table("_set")
+    assert s["last_covered_step"].dims == ("particle",) and s.sizes["particle"] == 3
+    empty, _ = _probe_store(tmp_path, "e.zarr", ([], [], []))
+    ds = open_statistics(str(empty)).table("probe")
+    assert ds["last_covered_step"].dims == ("pending",) and ds.sizes["pending"] == 0
+    # a table group whose item type is not registered: refused, never a default
+    other, _ = _probe_store(tmp_path, "o.zarr", ([], [], []), particle_offset=3,
+                            run_particles=6)
+    ITEM_TYPES.pop("_pending_probe")
+    with pytest.raises(ValueError, match=r"statistics store .*a\.zarr: the table group 'probe' "
+                                         r"belongs to no known item type"):
+        res.table("probe")
+    out = tmp_path / "m.zarr"
+    with pytest.raises(ValueError, match=r"statistics merge: the table group 'probe' belongs to "
+                                         r"no known item type"):
+        _merge([store, other], out, "shards")
+    assert not out.exists()
+
+
+def test_crossings_summary_keeps_the_count_rule(tmp_path):
+    # a crossings summary (dims particle, line) through a jobs merge: first_g
+    # and last_g rebased where the count is > 0; a missing entry keeps its 0
+    section = {"headroom": {"particles": 100, "steps": 100},
+               "items": [{"name": "x", "type": "crossings", "by": ["line"],
+                          "per_particle": True,
+                          "lines": {"inline": [{"name": "m", "coords": [[5.0, 3.0],
+                                                                        [5.0, 7.0]]}]}}]}
+    lon = np.array([[4.9, 4.0, 4.9], [4.9, 4.0, 5.1], [4.9, 4.0, 5.1], [5.1, 4.0, 5.1],
+                    [5.1, 4.0, 4.9]])                   # crossings: p0 at step 2, p2 at 0 and 3
+    a, _ = _hand_store(tmp_path, "a.zarr", parse_statistics(dict(section, job=0), tmp_path),
+                       lon=lon)
+    b, _ = _hand_store(tmp_path, "b.zarr", parse_statistics(dict(section, job=1), tmp_path),
+                       lon=lon, t_g0=8 * 3600.0)
+    own = _tables(a)["x"]
+    assert own["count"][0][:, 0].tolist() == [1, 0, 2]
+    assert (own["first_g"][0][:, 0].tolist(), own["last_g"][0][:, 0].tolist()) == (
+        [2, 0, 0], [2, 0, 3])
+    t = _tables(_merge([b, a], tmp_path / "m.zarr", "jobs"))["x"]
+    assert t["count"][0][:, 0].tolist() == [1, 0, 2] * 2
+    assert t["first_g"][0][:, 0].tolist() == [2, 0, 0, 10, 0, 8]
+    assert t["last_g"][0][:, 0].tolist() == [2, 0, 3, 10, 0, 11]
+    assert t["first_g"][1] == ("particle", "line")
+    assert t["job"][0].tolist() == [0] * 3 + [1] * 3 and t["job"][1] == ("particle",)
+    assert t["last_covered_step"][0].tolist() == [3] * 3 + [11] * 3
+    assert t["last_covered_step"][1] == ("particle",)
