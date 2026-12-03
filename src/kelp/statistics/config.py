@@ -2445,7 +2445,8 @@ def info_lines(config, ds) -> List[str]:
                              three_d=bool(getattr(config.mode, "Fdrift3D", False)),
                              track_reason=bool(getattr(config.mode, "track_failure_reason",
                                                        False)))
-        bins = (_prod(shapes["count"][1]) if "count" in shapes
+        primary = getattr(item, "primary_array", "count")
+        bins = (_prod(shapes[primary][1]) if primary in shapes
                 else sum(_prod(s) for _d, s in shapes.values()))
         nbytes = sum(_prod(s) * 8 for _d, s in shapes.values())
         mark = "" if exact else "at most "

@@ -822,7 +822,8 @@ class StatisticsSet:
         for name, item in self._items.items():
             shapes = plan.shapes[name]
             nbytes = sum(mem[f"{name}.{arr}"] for arr in shapes)
-            bins = math.prod(int(x) for x in shapes["count"][1]) if "count" in shapes else \
+            primary = getattr(item, "primary_array", "count")
+            bins = math.prod(int(x) for x in shapes[primary][1]) if primary in shapes else \
                 sum(math.prod(int(x) for x in s) for _d, s in shapes.values())
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
                        f"{bins} bins, {format_bytes(nbytes)}")
@@ -938,6 +939,16 @@ class StatisticsSet:
                                             three_d=plan.three_d, R=self._R,
                                             dump=self.sample_dump,
                                             variables=self.cfg.variables)
+        if any(getattr(item, "needs_release_positions", False)
+               for item in self._items.values()):
+            rlon, rlat, rz = _release_positions(state, mesh, numerics)
+            rlon = np.array(rlon, dtype=np.float64, copy=True)
+            rlat = np.array(rlat, dtype=np.float64, copy=True)
+            rz = np.array(rz, dtype=np.float64, copy=True)
+            for arr in (rlon, rlat, rz):
+                arr.flags.writeable = False
+        else:
+            rlon = rlat = rz = None
         self.ctx = RunContext(
             clock=clock, n_particles=self.n_particles, particle_offset=self.particle_offset,
             start_step=plan.start_step, n_steps=plan.n_steps, planned_steps=plan.planned_steps,
@@ -945,10 +956,11 @@ class StatisticsSet:
             cohort=cohort, cohort_table=plan.cohort_table, windows=plan.windows,
             inputs=self.inputs, weight_q=None if self.weights is None else self.weights.q,
             quantities=plan.quantities, beyond_max=plan.beyond_max,
-            variable_units=plan.variable_units, job=int(self.cfg.job))
+            variable_units=plan.variable_units, job=int(self.cfg.job),
+            release_lon=rlon, release_lat=rlat, release_z=rz)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         for name, item in self._items.items():
-            item.start(self.ctx, restart_arrays.get(name) if resumed else None)
+            item.start(self.ctx, restart_arrays.get(name, {}) if resumed else None)
         self.generation = 0
         self._to_retire = None
         self._streams = {}

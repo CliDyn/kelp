@@ -434,6 +434,45 @@ def _add_sums_derived(ds, dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]],
                 ds[f"wcov_{a}__{b}"] = (dims, wmom - wmeans[a] * wmeans[b])
 
 
+def _add_age_moments_derived(ds, dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]],
+                             attrs: Dict[str, Any]) -> None:
+    """Attach float64 single-quantity means (and weighted means) to an ``age_moments`` dataset.
+
+    Weighted means are formed from the raw integer count twin before decoding
+    so that the weight quantum cancels exactly.
+    """
+    blocks = attrs.get("blocks") or {}
+    symbols = attrs.get("symbols") or {}
+    qinfo = attrs.get("quantities") or {}
+    for binfo in blocks.values():
+        cname = binfo["count"]
+        if cname not in dense:
+            continue
+        n_raw, dims = dense[cname]
+        dims = tuple(dims)
+        n_f = np.asarray(n_raw, dtype=np.float64)
+        wname_c = f"{cname}_weight"
+        nw_raw = (np.asarray(dense[wname_c][0], dtype=np.float64)
+                  if wname_c in dense else None)
+        for sname in binfo.get("sums") or ():
+            if not sname.startswith("sum_") or "__" in sname[4:]:
+                continue
+            sym = sname[4:]
+            qname = symbols.get(sym)
+            if qname is None or qname not in qinfo:
+                continue
+            qq = float(qinfo[qname]["quantum"])
+            u = qinfo[qname].get("units")
+            var_attrs = {} if u is None else {"units": str(u)}
+            if sname in dense:
+                m = _div_or_nan(np.asarray(dense[sname][0], dtype=np.float64) * qq, n_f)
+                ds[f"mean_{sym}"] = (dims, m, dict(var_attrs))
+            wsname = f"w{sname}"
+            if nw_raw is not None and wsname in dense:
+                wm = _div_or_nan(np.asarray(dense[wsname][0], dtype=np.float64) * qq, nw_raw)
+                ds[f"wmean_{sym}"] = (dims, wm, dict(var_attrs))
+
+
 def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[int, _Job]],
                   item_cfg: dict, age_bins: Dict[str, dict]):
     """The :class:`xarray.Dataset` of one item."""
@@ -458,10 +497,12 @@ def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[i
     ds = xr.Dataset(data_vars, coords=coord_vars, attrs=attrs)
     if item_cfg.get("type") == "sums" and "n" in dense:
         _add_sums_derived(ds, dense, attrs, item_cfg)
+    if item_cfg.get("type") == "age_moments":
+        _add_age_moments_derived(ds, dense, attrs)
     definition = attrs.get("window_definition")
     has_release_step = "release_step" in coords and tuple(coords["release_step"][1]) == ("cohort",)
-    # a snapshots item counts particles at an age, not particle-steps: no step denominator
-    step_counts = item_cfg.get("type") != "snapshots"
+    # snapshots and age_moments count particles at an age, not particle-steps: no step denominator
+    step_counts = item_cfg.get("type") not in ("snapshots", "age_moments")
     if step_counts and "window" in ds.dims and definition and "window" in coords:
         windows = _windows(coords, definition)
         covs = _coverages(gen["record"], item)

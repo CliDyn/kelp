@@ -100,3 +100,26 @@ def REGIONS_SECTION(**item_keys: Any) -> Dict[str, Any]:
         },
         "items": [item],
     }
+
+
+def antimeridian_case(tmp_path, n_time: int = 6):
+    """Unrotated synthetic FESOM2 2-D case centred at (180 E, 5 N).
+
+    Built from :func:`tests.test_rotated_frame._midlat_fesom2_files` with
+    constant 1 m s-1 eastward flow and hourly records.  A particle released at
+    (179.95 E, 5.0 N) crosses 180 degrees during step 1.
+    """
+    from kelp.core.config import MeshConfig, ModeConfig
+    from kelp.readers import get_reader
+    from tests import _stats_synth as synth
+    from tests.test_rotated_frame import _midlat_fesom2_files
+
+    mp, dp, _lon, _lat = _midlat_fesom2_files(
+        tmp_path, tag="am", lat_centre=5.0, lon_centre=180.0, n_time=n_time)
+    reader = get_reader("fesom2")
+    mesh = reader.load_mesh(MeshConfig(type="fesom2", meshpath=str(mp)))
+    mode = ModeConfig(Fdrift2D=True, Fdrift3D=False)
+    ds = reader.open_dataset(str(dp), mode_cfg=mode)
+    times = np.arange(n_time, dtype=np.float64) * 3600.0
+    return synth.Case(mesh=mesh, ds=ds, reader=reader, mode=mode,
+                      file_times=times, file_dt=3600.0)

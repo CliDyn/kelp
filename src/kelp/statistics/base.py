@@ -277,6 +277,10 @@ class RunContext:
         The plan's (:class:`RunPlan`).
     job : int
         The run's job key (``statistics.job``, default 0).
+    release_lon, release_lat, release_z : numpy.ndarray or None
+        float64 ``(P,)``, geographic, read-only: per-particle release
+        positions, filled by ``StatisticsSet.begin`` when an item sets
+        :attr:`Statistic.needs_release_positions`, else None.
     """
     clock: StatsClock
     n_particles: int
@@ -296,6 +300,9 @@ class RunContext:
     beyond_max: str = "refuse"
     variable_units: Mapping[str, str] = field(default_factory=_empty_mapping)
     job: int = 0
+    release_lon: Optional[np.ndarray] = None
+    release_lat: Optional[np.ndarray] = None
+    release_z: Optional[np.ndarray] = None
 
 
 # ---------------------------------------------------------------------------
@@ -611,6 +618,13 @@ class Statistic(abc.ABC):
         (where the table's ``count`` is > 0) or ``"nonneg"`` (where the value
         is >= 0, element by element; -1 means "none").  None: every column of
         :attr:`step_columns` by ``"count"``.
+    needs_release_positions : bool
+        When True, ``StatisticsSet.begin`` fills
+        ``RunContext.release_lon``/``release_lat``/``release_z`` (geographic,
+        read-only) before ``start``.
+    primary_array : str
+        Name of the dense array whose size gives the item's bin count in
+        run summaries and ``kelp info`` (default ``"count"``).
     """
     type: ClassVar[str] = ""
     table_rule: ClassVar[Dict[str, str]] = {"shards": "concat", "legs": "last", "jobs": "concat"}
@@ -619,6 +633,8 @@ class Statistic(abc.ABC):
     table_row_dim: ClassVar[str] = "particle"
     table_sort_key: ClassVar[Tuple[str, ...]] = ()
     table_step_rules: ClassVar[Optional[Dict[str, str]]] = None
+    needs_release_positions: ClassVar[bool] = False
+    primary_array: ClassVar[str] = "count"
 
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         self.spec = spec
