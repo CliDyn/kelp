@@ -40,7 +40,7 @@ import kelp
 from kelp.core.config import NumericsConfig
 from kelp.core.particles import make_state
 from kelp.statistics.base import (ITEM_TYPES, Accumulator, DenseArray, StateArray, Statistic,
-                                  StreamSpec, register_item)
+                                  StreamSpec, register_item, table_step_rules)
 from kelp.statistics.config import ItemSpec, parse_statistics
 from kelp.statistics import store as store_mod
 from kelp.statistics.store import (StatisticsStore, complete_generations, iter_canonical_rows,
@@ -911,3 +911,143 @@ def test_crossings_summary_keeps_the_count_rule(tmp_path):
     assert t["job"][0].tolist() == [0] * 3 + [1] * 3 and t["job"][1] == ("particle",)
     assert t["last_covered_step"][0].tolist() == [3] * 3 + [11] * 3
     assert t["last_covered_step"][1] == ("particle",)
+
+
+class _TableProbe(Statistic):
+    """An end-of-store table along ``particle`` given by hand: the arrays of
+    :attr:`next_table` (column -> (values, dims)) in the next store built;
+    ``None``: the item writes no table (``{}``).  The step rules are the
+    class attribute ``table_step_rules`` the test sets."""
+
+    next_table = None
+
+    def shapes(self, *, windows, cohort_table, three_d, track_reason):
+        return {"n": ((), ())}
+
+    def accumulators(self, weight_term: int = 1):
+        return [Accumulator("n", 1, 1)]
+
+    def start(self, ctx, state_in):
+        t = type(self).next_table
+        self._table = (None if t is None else
+                       {c: (np.asarray(a, dtype=np.int64), tuple(d)) for c, (a, d) in t.items()})
+        self._n = np.zeros((), dtype=np.int64)
+
+    def update(self, view):
+        self._n += 1
+
+    def commit(self):
+        return {"n": DenseArray(self._n.copy(), ())}
+
+    def write_open_state(self):
+        if self._table is None:
+            return {}
+        return {c: StateArray(a.copy(), d) for c, (a, d) in self._table.items()}
+
+
+@pytest.fixture
+def table_probe(monkeypatch):
+    register_item("_table_probe")(_TableProbe)
+    monkeypatch.setattr(_TableProbe, "table_step_rules", None)
+    yield _TableProbe
+    ITEM_TYPES.pop("_table_probe", None)
+    _TableProbe.next_table = None
+
+
+def _table_store(tmp, name, table, *, job=0, run_particles=None, **kw):
+    """A store of the table probe whose table is ``table`` (see
+    :class:`_TableProbe`; ``kw`` and ``run_particles`` as for
+    :func:`_probe_store`)."""
+    import zarr
+    cfg = parse_statistics(dict(HAND, job=job, beyond_max="count"), Path("."))
+    cfg = dataclasses.replace(cfg, items=(ItemSpec(name="probe", type="_table_probe"),))
+    _TableProbe.next_table = table
+    path, payload = _hand_store(tmp, name, cfg, **kw)
+    if run_particles is not None:
+        zarr.open_group(str(path), mode="r+").attrs["expected_particles"] = [0, run_particles]
+    return path
+
+
+P1 = ("particle",)
+PL = ("particle", "line")
+
+
+def test_a_table_that_some_inputs_lack_is_refused(tmp_path, table_probe):
+    # one shard's item wrote its table, the other's wrote none ({}): refused in
+    # either order, naming the input without it; nothing is written
+    has = _table_store(tmp_path, "s0.zarr", {"first_g": ([2, -1, 0], P1)}, run_particles=6)
+    lacks = _table_store(tmp_path, "s1.zarr", None, particle_offset=3, run_particles=6)
+    assert "probe" in _tables(has) and "probe" not in _tables(lacks)
+    for order in ([has, lacks], [lacks, has]):
+        out = tmp_path / "m.zarr"
+        with pytest.raises(ValueError, match=r"^statistics merge \(--kind shards\): generation 1 "
+                                             r"of .*s1\.zarr has no table 'probe', which other "
+                                             r"inputs have"):
+            _merge(order, out, "shards")
+        assert not out.exists()
+    a = _table_store(tmp_path, "a.zarr", {"first_g": ([2, -1, 0], P1)}, job=0)
+    b = _table_store(tmp_path, "b.zarr", None, job=1, t_g0=8 * 3600.0)
+    with pytest.raises(ValueError, match=r"^statistics merge \(--kind jobs\): generation 1 of "
+                                         r".*b\.zarr has no table 'probe'"):
+        _merge([b, a], tmp_path / "j.zarr", "jobs")
+    assert not (tmp_path / "j.zarr").exists()
+
+
+@pytest.mark.parametrize("t_g0", [0.0, 8 * 3600.0])
+def test_count_rule_needs_a_count_array_of_the_column_shape(t_g0, tmp_path, table_probe,
+                                                            monkeypatch):
+    # job 1 starts with job 0 (no rebase) or 8 steps later: refused either way
+    monkeypatch.setattr(_TableProbe, "table_step_rules", {"seen_g": "count"})
+    no_count = {"seen_g": ([3, -1, 0], P1)}
+    a = _table_store(tmp_path, "a.zarr", no_count, job=0)
+    b = _table_store(tmp_path, "b.zarr", no_count, job=1, t_g0=t_g0)
+    out = tmp_path / "m.zarr"
+    with pytest.raises(ValueError, match=r"^statistics merge: the step column 'seen_g' of the "
+                                         r"table 'probe' is rebased where the table's count is "
+                                         r"> 0, but the table has no count array$"):
+        _merge([b, a], out, "jobs")
+    assert not out.exists()
+    other_shape = {"count": ([[1, 0], [0, 0], [2, 1]], PL), "seen_g": ([3, -1, 0], P1)}
+    a = _table_store(tmp_path, "c.zarr", other_shape, job=0)
+    b = _table_store(tmp_path, "d.zarr", other_shape, job=1, t_g0=t_g0)
+    with pytest.raises(ValueError, match=r"^statistics merge: the step column 'seen_g' of the "
+                                         r"table 'probe' has the shape \(3,\), the table's count "
+                                         r"\(3, 2\); the rule count needs the same shape$"):
+        _merge([b, a], out, "jobs")
+    assert not out.exists()
+
+
+def test_an_unknown_step_rule_is_refused(tmp_path, table_probe, monkeypatch):
+    monkeypatch.setattr(_TableProbe, "table_step_rules", {"seen_g": "later"})
+    with pytest.raises(ValueError, match=r"^x: the step column 'seen_g' of the table 'probe' "
+                                         r"has the rule 'later'; valid: count, nonneg$"):
+        table_step_rules(_TableProbe, "probe", context="x")
+    a = _table_store(tmp_path, "a.zarr", {"seen_g": ([3, -1, 0], P1)}, job=0)
+    b = _table_store(tmp_path, "b.zarr", {"seen_g": ([3, -1, 0], P1)}, job=1, t_g0=8 * 3600.0)
+    out = tmp_path / "m.zarr"
+    with pytest.raises(ValueError, match=r"^statistics merge: the step column 'seen_g' of the "
+                                         r"table 'probe' has the rule 'later'"):
+        _merge([b, a], out, "jobs")
+    assert not out.exists()
+
+
+def test_one_table_with_count_nonneg_and_unruled_step_columns(tmp_path, table_probe,
+                                                             monkeypatch):
+    # first_g (particle, line): + 8 in job 1 where count > 0; seen_g
+    # (particle,): + 8 where >= 0; tag_g has no rule and stays
+    monkeypatch.setattr(_TableProbe, "table_step_rules", {"first_g": "count", "seen_g": "nonneg"})
+    a = _table_store(tmp_path, "a.zarr", {
+        "count": ([[1, 0], [0, 0], [2, 1]], PL), "first_g": ([[2, 0], [0, 0], [0, 3]], PL),
+        "seen_g": ([3, -1, 0], P1), "tag_g": ([1, 2, 3], P1)}, job=0)
+    b = _table_store(tmp_path, "b.zarr", {
+        "count": ([[0, 1], [1, 1], [0, 0]], PL), "first_g": ([[0, 1], [3, 2], [0, 0]], PL),
+        "seen_g": ([-1, 0, 2], P1), "tag_g": ([4, 5, 6], P1)}, job=1, t_g0=8 * 3600.0)
+    t = _tables(_merge([b, a], tmp_path / "m.zarr", "jobs"))["probe"]
+    want = {"count": ([[1, 0], [0, 0], [2, 1], [0, 1], [1, 1], [0, 0]], PL),
+            "first_g": ([[2, 0], [0, 0], [0, 3], [0, 9], [11, 10], [0, 0]], PL),
+            "seen_g": ([3, -1, 0, -1, 8, 10], P1), "tag_g": ([1, 2, 3, 4, 5, 6], P1),
+            "job": ([0, 0, 0, 1, 1, 1], P1), "last_covered_step": ([3, 3, 3, 11, 11, 11], P1)}
+    assert sorted(t) == sorted(want)
+    for c, (values, dims) in want.items():
+        assert t[c][0].tolist() == values and tuple(t[c][1]) == dims, c
+        assert t[c][0].dtype == I64, c

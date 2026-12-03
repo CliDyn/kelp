@@ -675,7 +675,8 @@ def _rebased(a: np.ndarray, rule: str, rebase: int, table: dict, name: str,
              group: str) -> np.ndarray:
     """The step column ``a`` of a table plus ``rebase`` where its rule holds:
     ``count``, where the table's ``count`` is > 0; ``nonneg``, where the value
-    is >= 0."""
+    is >= 0.  The ``count`` rule needs a ``count`` array of the column's
+    shape, checked also when ``rebase`` is 0."""
     if rule == "count":
         count = table.get("count")
         if count is None:
@@ -683,8 +684,14 @@ def _rebased(a: np.ndarray, rule: str, rebase: int, table: dict, name: str,
                              f"{group!r} is rebased where the table's count is > 0, but the "
                              "table has no count array")
         has = np.asarray(count[0]) > 0
+        if has.shape != a.shape:
+            raise ValueError(f"statistics merge: the step column {name!r} of the table "
+                             f"{group!r} has the shape {a.shape}, the table's count "
+                             f"{has.shape}; the rule count needs the same shape")
     else:
         has = a >= 0
+    if not rebase:
+        return a
     return np.where(has, a + np.asarray(rebase, dtype=a.dtype), a)
 
 
@@ -703,6 +710,15 @@ def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_map
     """
     kind = plan.kind
     base = len(plan.parts) - 1 if kind == "legs" else plan.parts.index(plan.ref)
+    groups = set().union(*(tables[k] for k in tables))
+    for k in sorted(tables):
+        missing = sorted(groups - set(tables[k]))
+        if missing:
+            p = plan.parts[k]
+            raise _refusal(kind, f"generation {p.inp.gen} of {p.inp.path} has no table "
+                                 f"{missing[0]!r}, which other inputs have; every input "
+                                 "must have the same tables (an empty table: zero-length "
+                                 "arrays)")
     out: Dict[str, Dict[str, StateArray]] = {}
     for group, ref_arrays in tables[base].items():
         cls = table_class(group, types.get(group), context="statistics merge")
@@ -732,7 +748,7 @@ def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_map
                         has = a >= 0
                         mapped[has] = cohort_maps[k][a[has]]
                         a = mapped
-                    if kind == "jobs" and name in step_rules and p.rebase:
+                    if kind == "jobs" and name in step_rules:
                         a = _rebased(a, step_rules[name], p.rebase, t, name, group)
                     pieces.append(a)
                     sizes.append(a.shape[ax])

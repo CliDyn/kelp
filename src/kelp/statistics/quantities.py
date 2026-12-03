@@ -111,7 +111,9 @@ def resolve_quantities(stats, *, scope_steps: int, three_d: bool,
     In this order: ``u``, ``v``, ``w`` and ``z`` (3-D runs only), ``age``
     (quantum 1, max ``scope_steps``), ``u_eddy``, ``v_eddy`` (the quantum of
     ``u``, ``v``; max twice the max of ``u``, ``v`` unless the section sets
-    it), then every scalar of ``statistics.variables`` whose entry in
+    it; left out when the section does not set it, no item lists it in its
+    ``quantities`` and its default bound would reach ``2**53``), then every
+    scalar of ``statistics.variables`` whose entry in
     ``statistics.quantities`` sets both its quantum and its max, in the
     listed order (units from ``var_units``).
 
@@ -159,10 +161,18 @@ def resolve_quantities(stats, *, scope_steps: int, three_d: bool,
             f"statistics.headroom.steps: a scope of {steps} steps; the bound of age (the "
             "scope's steps) must stay below 2**53; valid: headroom.steps < 2**53")
     out["age"] = Quantity("age", "steps", 1.0, float(steps), steps)
+    used = {str(q) for it in (getattr(stats, "items", ()) or ())
+            for q in (getattr(it, "options", None) or {}).get("quantities", ()) or ()}
     for name, comp in EDDY_COMPONENT.items():
         c = out[comp]
         e = entries.get(name)
-        put(name, c.quantum, 2.0 * c.max if e is None or e.max is None else e.max, c.units)
+        bound = 2.0 * c.max if e is None or e.max is None else e.max
+        if e is None and name not in used:
+            with np.errstate(over="ignore", invalid="ignore"):
+                r = float(np.rint(np.float64(bound) / np.float64(c.quantum)))
+            if not r < I_MAX_LIMIT:
+                continue                # unset and unused: left out, not refused for its bound
+        put(name, c.quantum, bound, c.units)
     for name in getattr(stats, "variables", ()) or ():
         e = entries.get(name)
         if e is None or e.quantum is None or e.max is None:

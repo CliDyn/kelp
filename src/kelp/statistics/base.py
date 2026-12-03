@@ -580,7 +580,13 @@ class Statistic(abc.ABC):
         return {}
 
     def write_open_state(self) -> Dict[str, StateArray]:
-        """End-of-store tables (e.g. what is open when the store closes)."""
+        """End-of-store tables (e.g. what is open when the store closes).
+
+        ``{}``: the item has no table.  An item with a table returns its
+        arrays in every store, as zero-length arrays when the table is empty
+        (never ``{}``): a merge refuses inputs whose tables differ, and a
+        table merged by ``concat`` needs every shard's and job's arrays.
+        """
         return {}
 
     def stream_columns(self) -> Optional[Dict[str, np.dtype]]:
@@ -823,9 +829,11 @@ def _quantum_advice(acc: Accumulator, factor: int,
     ``v_eddy`` (their quantum is that of the component).  Every quantity of
     ``acc`` whose quantum is set by ``<key>`` enters with its new bound
     ``rint(max / (quantum x k))``; the rest of ``max_term`` (the other
-    quantities, a weight term) stays.  None when ``quantities`` lacks a
-    needed quantity, when ``max_term`` is not a multiple of the bounds of
-    those quantities, or when no quantum with a bound of at least 1 passes.
+    quantities, a weight term) stays.  The quantum keeps the bound of every
+    quantity of ``quantities`` that ``<key>`` sets at 1 or more (``u`` and
+    ``u_eddy`` alike), so the run accepts it.  None when ``quantities``
+    lacks a needed quantity, when ``max_term`` is not a multiple of the
+    bounds of those quantities, or when no such quantum passes.
     """
     names = [n for n in acc.quantities if n != "age"]
     if not quantities or not names:
@@ -847,15 +855,37 @@ def _quantum_advice(acc: Accumulator, factor: int,
     def passes(k: int) -> bool:
         return factor * rest * math.prod(bounds(k)) < INT64_BOUND
 
+    # every quantity whose quantum <key> sets, also one that acc does not use
+    governed = [n for n in quantities if EDDY_COMPONENT.get(n, n) == key]
+
+    def least(k: int) -> int:
+        qk = q0 * k
+        return min(int(np.rint(float(quantities[n].max) / qk)) for n in governed)
+
     # the largest k at which every bound stays >= 1 (a bound of 0 is refused)
     hi = 1
-    while min(bounds(hi * 2)) >= 1:
+    while least(hi * 2) >= 1:
         hi *= 2
-    hi = _first_true(lambda k: min(bounds(k + 1)) < 1, hi, 2 * hi)
+    hi = _first_true(lambda k: least(k + 1) < 1, hi, 2 * hi)
     if not passes(hi):
         return None
     k = _first_true(passes, 1, hi)
     return f"statistics.quantities.{key}.quantum >= {q0 * k!r}"
+
+
+def _weight_factor(acc: Accumulator, quantities: Optional[Mapping[str, Quantity]]) -> int:
+    """The part of ``acc.max_term`` that the quantities of ``acc`` do not
+    explain (a weight term): ``max_term`` without quantities, else
+    ``max_term`` over the product of their bounds; 1 when that is unknown
+    (a quantity missing from ``quantities``, or not a divisor)."""
+    if not acc.quantities:
+        return int(acc.max_term)
+    if not quantities or any(n not in quantities for n in acc.quantities):
+        return 1
+    bounds = math.prod(int(quantities[n].i_max) for n in acc.quantities)
+    if bounds < 1 or int(acc.max_term) % bounds:
+        return 1
+    return int(acc.max_term) // bounds
 
 
 def check_headroom(accumulators: Sequence[Tuple[str, Accumulator]], *, run_particles: int,
@@ -895,7 +925,9 @@ def check_headroom(accumulators: Sequence[Tuple[str, Accumulator]], *, run_parti
         in this order: a quantum of its first quantity other than ``age``
         with which it passes (``statistics.quantities.<key>.quantum >=
         <value>``, the key ``u`` / ``v`` for an eddy velocity), an axis that
-        bounds the steps per bin, a smaller scope.
+        bounds the steps per bin, a smaller scope, and a larger weights
+        quantum when a weight term (a factor of the max term beyond the
+        bounds of its quantities) is > 1.
     """
     rp, rs = int(run_particles), int(run_steps)
     sp, ss = int(scope_particles), int(scope_steps)
@@ -927,6 +959,8 @@ def check_headroom(accumulators: Sequence[Tuple[str, Accumulator]], *, run_parti
                           f"{steps} steps (step bound {acc.step_bound}, scope {ss} steps)")
             advice = _quantum_advice(acc, factor, quantities)
             choices = (advice + ", " if advice else "") + _AXIS_ADVICE
+            if _weight_factor(acc, quantities) > 1:
+                choices += ", or a larger statistics.weights.quantum"
             raise ValueError(
                 f"statistics item {item!r}: the accumulator {acc.name!r} could reach "
                 f"{sp} particles x {steps_text} x {acc.multiplicity} (multiplicity) x "

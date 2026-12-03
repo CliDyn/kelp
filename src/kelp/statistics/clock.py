@@ -497,21 +497,43 @@ def sampled(g: ArrayLike, every_steps: int, phase: int, direction: int) -> BoolO
 
 
 # ---------------------------------------------------------------------------
-# Step bounds: the most step ends of one particle in one bin of an axis
+# Step bounds: the most steps of one particle with an event in one bin of an axis
 # ---------------------------------------------------------------------------
 
 def _days_step_bound(days: float, dt: float) -> int:
-    """``floor(days * 86400 / dt) + 1``: the most step ends, ``dt`` apart, in
-    a half-open time interval of ``days`` days."""
-    return int(math.floor(float(days) * _SECONDS_PER_DAY / float(dt))) + 1
+    """The most steps of one particle, ``dt`` apart, with an event in a
+    half-open time interval of ``days`` days: ``ceil(W / dt) + 1`` with ``W =
+    days * 86400``, one more when ``W`` or ``dt`` is not a whole number of
+    seconds and ``W / dt`` lies within 1e-6 of a whole number.
+
+    The steps that meet a half-open interval of length ``W`` (an event
+    anywhere in the step, its ends included) start in a half-open interval
+    of length ``W + dt``: at most ``ceil(W / dt) + 1`` of them; the step ends
+    alone are at most ``ceil(W / dt)``.  With ``W`` and ``dt`` whole seconds
+    the ages, and the times of a clock of whole seconds, are exact in
+    float64, and the bound holds as it stands.  Otherwise the rounding of the times can move an
+    event that lies on a bin edge into the bin before, so when a bin holds a
+    whole number of steps one more step can meet it.  ``2**63`` (no bound)
+    when the ratio is not finite.
+    """
+    w = float(days) * _SECONDS_PER_DAY
+    dt = float(dt)
+    ratio = w / dt
+    if not math.isfinite(ratio):
+        return 2 ** 63
+    if w.is_integer() and dt.is_integer():
+        return int(math.ceil(ratio)) + 1
+    return int(math.floor(ratio + 1e-6)) + 2
 
 
 def window_step_bound(spec: WindowSpec, dt: float) -> int:
-    """The most step ends of one run in one window of ``spec``.
+    """The most steps of one run with an event in one window of ``spec``.
 
     The bound uses the calendar upper limit of the definition, never the
     dates of a leg: 31 days for ``every: 1M``, 1 day for ``every: 1D``, N
-    days for ``every_days: N``, each as ``floor(days * 86400 / dt) + 1``.
+    days for ``every_days: N``, each as ``ceil(days * 86400 / dt) + 1``
+    (step-end and mid-step events alike; one more for times that are not
+    whole seconds when a window holds a whole number of steps).
     So every leg of a run has the same bound, whichever months it covers.
 
     Parameters
@@ -539,8 +561,10 @@ def window_step_bound(spec: WindowSpec, dt: float) -> int:
 
 
 def age_step_bound(bins: AgeBins, dt: float) -> int:
-    """The most step ends of one particle in one age bin: ``floor(every_days *
-    86400 / dt) + 1`` (every bin has the width ``every_days``).
+    """The most steps of one particle with an event in one age bin:
+    ``ceil(every_days * 86400 / dt) + 1`` (every bin has the width
+    ``every_days``; step-end and mid-step events alike; one more for times
+    that are not whole seconds when a bin holds a whole number of steps).
 
     Returns
     -------
