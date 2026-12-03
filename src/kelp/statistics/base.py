@@ -275,6 +275,8 @@ class RunContext:
         ``statistics.weights``.
     quantities, beyond_max, variable_units
         The plan's (:class:`RunPlan`).
+    job : int
+        The run's job key (``statistics.job``, default 0).
     """
     clock: StatsClock
     n_particles: int
@@ -293,6 +295,7 @@ class RunContext:
     quantities: Mapping[str, Quantity] = field(default_factory=_empty_mapping)
     beyond_max: str = "refuse"
     variable_units: Mapping[str, str] = field(default_factory=_empty_mapping)
+    job: int = 0
 
 
 # ---------------------------------------------------------------------------

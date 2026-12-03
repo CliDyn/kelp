@@ -120,7 +120,7 @@ except ImportError:  # pragma: no cover
     prange = range
 
 __all__ = ["load_lines", "LineSet", "build_line_set", "Events", "find_crossings",
-           "find_horizon_crossings"]
+           "find_horizon_crossings", "segment_points"]
 
 #: Kilometres per degree of latitude (the length of an edge when densifying).
 KM_PER_DEG = 111.12
@@ -138,7 +138,7 @@ _FLOOR = 1e-290
 _KERNELS = ("_lower_bound", "_row", "_norm_lon", "_two_sum", "_two_prod", "_grow", "_add_prod",
             "_xsign", "_orient_exact", "_orient_sign", "_side_plus", "_vertex_left", "_frac",
             "_scan", "_less", "_sort_slice", "_count_pass", "_fill_pass", "_horizon_hits",
-            "_horizon_fill")
+            "_horizon_fill", "_segment_points_kernel")
 
 _GEOJSON_VALID = ("a GeoJSON FeatureCollection of LineString features, each with "
                   "properties.name and optionally properties.depth_range [lo, hi] and "
@@ -997,6 +997,25 @@ def _horizon_fill(depth, idx, lon0, lat0, z0, lon1, lat1, z1, o_frac, o_dir, o_l
             o_z[r] = a + frac * (b - a)
 
 
+@njit(parallel=True, cache=True)
+def _segment_points_kernel(lon0, lat0, z0, lon1, lat1, z1, idx, frac, o_lon, o_lat, o_z):
+    for r in prange(idx.shape[0]):
+        i = idx[r]
+        f = frac[r]
+        if f == 0.0:
+            o_lon[r] = _norm_lon(lon0[i])
+            o_lat[r] = lat0[i]
+            o_z[r] = z0[i]
+        elif f == 1.0:
+            o_lon[r] = _norm_lon(lon1[i])
+            o_lat[r] = lat1[i]
+            o_z[r] = z1[i]
+        else:
+            o_lon[r] = _norm_lon(lon0[i] + f * wrap180(lon1[i] - lon0[i]))
+            o_lat[r] = lat0[i] + f * (lat1[i] - lat0[i])
+            o_z[r] = z0[i] + f * (z1[i] - z0[i])
+
+
 # ---------------------------------------------------------------------------
 # Public entry points
 # ---------------------------------------------------------------------------
@@ -1117,3 +1136,45 @@ def find_horizon_crossings(depth: float, lon0: ArrayLike, lat0: ArrayLike, z0: A
         _horizon_fill(float(depth), idx, x0, y0, zz0, x1, y1, zz1, out.frac,
                       out.step_direction, out.lon, out.lat, out.z)
     return out
+
+
+def segment_points(lon0: ArrayLike, lat0: ArrayLike, z0: ArrayLike,
+                   lon1: ArrayLike, lat1: ArrayLike, z1: ArrayLike,
+                   idx: ArrayLike, frac: ArrayLike
+                   ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Positions and depths on step segments ``P0[idx] -> P1[idx]`` at ``frac``.
+
+    At ``frac`` 0.0 or 1.0 the step's own start or end is returned (with its
+    longitude normalised to ``[-180, 180)``); otherwise
+    ``_norm_lon(lon0 + frac * wrap180(lon1 - lon0))``,
+    ``lat0 + frac * (lat1 - lat0)`` and ``z0 + frac * (z1 - z0)`` — the exact
+    arithmetic of :func:`find_horizon_crossings`.
+
+    Parameters
+    ----------
+    lon0, lat0, z0, lon1, lat1, z1 : array_like of float, shape (P,)
+        Step start and end in geographic degrees and depth.
+    idx : array_like of int, shape (M,)
+        Particle index of each point.
+    frac : array_like of float, shape (M,)
+        Fraction along the step in ``[0, 1]``.
+
+    Returns
+    -------
+    (ndarray, ndarray, ndarray)
+        ``(lon, lat, z)`` of float64, shape ``(M,)``.
+    """
+    x0, y0, zz0, x1, y1, zz1 = (
+        np.ascontiguousarray(a, dtype=np.float64) for a in (lon0, lat0, z0, lon1, lat1, z1))
+    ii = np.ascontiguousarray(idx, dtype=np.int64)
+    ff = np.ascontiguousarray(frac, dtype=np.float64)
+    if ii.ndim != 1 or ff.shape != ii.shape:
+        raise ValueError(f"segment_points: idx has shape {ii.shape}, frac {ff.shape}; "
+                         "valid: 1-D arrays of one length")
+    total = int(ii.shape[0])
+    o_lon = np.empty(total, dtype=np.float64)
+    o_lat = np.empty(total, dtype=np.float64)
+    o_z = np.empty(total, dtype=np.float64)
+    if total:
+        _segment_points_kernel(x0, y0, zz0, x1, y1, zz1, ii, ff, o_lon, o_lat, o_z)
+    return o_lon, o_lat, o_z

@@ -935,7 +935,7 @@ class StatisticsSet:
             cohort=cohort, cohort_table=plan.cohort_table, windows=plan.windows,
             inputs=self.inputs, weight_q=None if self.weights is None else self.weights.q,
             quantities=plan.quantities, beyond_max=plan.beyond_max,
-            variable_units=plan.variable_units)
+            variable_units=plan.variable_units, job=int(self.cfg.job))
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         for name, item in self._items.items():
             item.start(self.ctx, restart_arrays.get(name) if resumed else None)

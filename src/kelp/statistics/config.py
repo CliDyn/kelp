@@ -87,7 +87,8 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
                                  "quantities", "products", "reference", "weighted"),
     "field_events": _COMMON_ITEM_KEYS + ("field", "levels", "holds", "depth_bins", "labels",
                                          "window", "age_bins", "log", "log_properties",
-                                         "pending_capacity", "stream", "weighted"),
+                                         "pending_capacity", "stream", "weighted",
+                                         "label_per_entry"),
 }
 
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
@@ -1184,11 +1185,17 @@ def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
               "holds: [{offset: D, days: T}], stream: true")
     log = _bool(raw.get("log", False), f"{p}.log")
     weighted = _bool(raw.get("weighted", False), f"{p}.weighted")
+    label_per_entry = _bool(raw.get("label_per_entry", False), f"{p}.label_per_entry")
     if not holds:
-        for key, used in (("by", bool(by)), ("log", log), ("weighted", weighted)):
+        for key, used in (("by", bool(by)), ("log", log), ("weighted", weighted),
+                          ("label_per_entry", label_per_entry)):
             if used:
                 _fail(f"{p}.{key}", f"{key} needs holds: without holds the item counts no event "
                                     "and writes only the stream", f"holds, or remove {key}")
+    if label_per_entry and "label" not in by:
+        _fail(f"{p}.label_per_entry",
+              "label_per_entry: true needs 'label' in by (and labels)",
+              "by with 'label' and labels, or label_per_entry: false")
     props: Tuple[str, ...] = ()
     if "log_properties" in raw:
         if not log and stream is False:
@@ -1204,6 +1211,7 @@ def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
         "log_properties": props,
         "pending_capacity": _positive(raw.get("pending_capacity", 1.0), f"{p}.pending_capacity"),
         "stream": stream,
+        "label_per_entry": label_per_entry,
     }
 
 
@@ -1488,6 +1496,37 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         age_bins=age_bins, headroom=headroom, windows=windows, cohorts=cohorts,
         items=tuple(items), weights=weights, variables=variables, quantities=quantities,
         beyond_max=beyond_max, fields=fields, references=references)
+
+
+def check_label_per_entry(n_layers: int, n_entries: int, label_name: str, field_name: str,
+                          path: str) -> None:
+    """Refuse ``label_per_entry: true`` when the label layers do not match the field entries.
+
+    Parameters
+    ----------
+    n_layers : int
+        Number of layers of ``labels``.
+    n_entries : int
+        Number of entries of ``field``.
+    label_name, field_name : str
+        Names of the label and field definitions.
+    path : str
+        Dotted item path (``statistics.items[i]``).
+
+    Raises
+    ------
+    ValueError
+        ``n_layers != n_entries`` (names both numbers).
+    """
+    nl, ne = int(n_layers), int(n_entries)
+    if nl != ne:
+        l_word = "layer" if nl == 1 else "layers"
+        e_word = "entry" if ne == 1 else "entries"
+        _fail(f"{path}.label_per_entry",
+              f"labels {label_name!r} has {nl} {l_word}, but field {field_name!r} has {ne} "
+              f"{e_word}",
+              f"a label definition with {ne} layers (one per field entry), or "
+              "label_per_entry: false")
 
 
 def store_format(stats: StatisticsConfig) -> int:
@@ -2124,6 +2163,10 @@ def info_lines(config, ds) -> List[str]:
                                f"statistics.items[{i}]")
             else:
                 tail = "; ages: whole-step check known at run start"
+        if it.type == "field_events" and it.options.get("label_per_entry", False):
+            fname = it.options["field"]
+            check_label_per_entry(meta.layers[it.labels], meta.fields[fname][0],
+                                  it.labels, fname, f"statistics.items[{i}]")
         unknown = None
         exact = True
         if "label" in it.by:
@@ -2177,7 +2220,8 @@ def info_lines(config, ds) -> List[str]:
                              three_d=bool(getattr(config.mode, "Fdrift3D", False)),
                              track_reason=bool(getattr(config.mode, "track_failure_reason",
                                                        False)))
-        bins = _prod(shapes["count"][1])
+        bins = (_prod(shapes["count"][1]) if "count" in shapes
+                else sum(_prod(s) for _d, s in shapes.values()))
         nbytes = sum(_prod(s) * 8 for _d, s in shapes.values())
         mark = "" if exact else "at most "
         if "cell" in it.by and it.grid is not None and not meta.cells[it.grid][1]:
@@ -2220,6 +2264,7 @@ __all__ = [
     "StatisticsConfig",
     "Destinations",
     "parse_statistics",
+    "check_label_per_entry",
     "store_format",
     "added_read_vars",
     "snapshot_steps",
