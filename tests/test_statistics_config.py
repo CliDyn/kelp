@@ -143,6 +143,8 @@ def test_spec_example_parses(tmp_path):
         "sums": ("cell", "label", "depth", "window", "cohort", "age", "group"),
         "field_events": ("hold", "field", "level", "direction", "depth", "label", "window",
                          "cohort", "age", "group"),
+        "regions": ("cohort", "window", "age", "group"),
+        "age_moments": ("cohort", "group", "field_index"),
     }
 
 
@@ -200,21 +202,6 @@ def test_missing_reference_refused(tmp_path):
     raw = _minimal()
     raw["items"][0]["by"] = ["cell", "cohort"]  # cohort without statistics.cohorts
     _refused(raw, tmp_path, "statistics.items[0].by", "statistics.cohorts")
-
-
-@pytest.mark.parametrize("name", ["groups", "regions", "age_moments", "group"])
-def test_phase2_names_refused(tmp_path, name):
-    raw = _minimal()
-    if name == "groups":
-        raw[name] = {"x": {}}
-        path = f"statistics.{name}"
-    elif name == "group":
-        raw["items"][0]["by"] = ["cell", "group"]
-        path = "statistics.items[0].by"
-    else:
-        raw["items"][0]["type"] = name
-        path = "statistics.items[0].type"
-    _refused(raw, tmp_path, path, "not available in this version")
 
 
 @pytest.mark.parametrize("change, path", [

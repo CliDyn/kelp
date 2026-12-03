@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from kelp.statistics.config import added_read_vars, parse_statistics, store_format
+from kelp.statistics.quantities import resolve_quantities
 from tests.test_statistics_config import SPEC_SECTION
 
 #: The canonical text of the original section of tests/test_statistics_config.py
@@ -145,8 +146,62 @@ def _horizon(**kw):
     return item
 
 
+def _regions(**kw):
+    """One regions item on the box labels ``sectors``; a keyword set to None
+    removes that key of the item."""
+    item = {"name": "r", "type": "regions", "labels": "sectors"}
+    for key, value in kw.items():
+        if value is None:
+            item.pop(key, None)
+        else:
+            item[key] = value
+    labels = {
+        "sectors": {"grid": "ll", "boxes": {"west": [0, 5, 0, 10], "east": [5, 10, 0, 10]}},
+        "gates": {"grid": "ll", "file": "gates.nc", "var": "gate"},
+        "boxes1": {"grid": "ll", "boxes": {"only": [0, 10, 0, 10]}},
+    }
+    age_bins = {"days1": {"every_days": 1, "max_days": 10}}
+    return _item(item, labels=labels, age_bins=age_bins, variables=["thetao"])
+
+
+def _moments(*, quantities=None, age_bins_def=None, fields_extra=None,
+             references=None, **kw):
+    """One age_moments item; ``kw`` sets its keys (None removes a key)."""
+    item = {"name": "disp", "type": "age_moments"}
+    for key, value in kw.items():
+        if value is None:
+            item.pop(key, None)
+        else:
+            item[key] = value
+    fields = dict(FIELDS, cross={"grid": "ll", "file": "cross.nc", "var": "dist"},
+                  along={"grid": "ll", "file": "along.nc", "var": "s"})
+    if fields_extra:
+        fields.update(fields_extra)
+    age_bins = {"days10": {"every_days": 10, "max_days": 400}}
+    if age_bins_def:
+        age_bins.update(age_bins_def)
+    top = {"fields": fields, "age_bins": age_bins,
+           "references": REFERENCES if references is None else references}
+    if quantities is not None:
+        top["quantities"] = quantities
+    elif "across" in item or "along" in item:
+        q = {}
+        for key in ("across", "along"):
+            fname = item.get(key)
+            if fname in fields:
+                q[fname] = {"quantum": 50.0, "max": 2.0e6}
+        if q:
+            top["quantities"] = q
+    return _item(item, **top)
+
+
+def _by(key, **top):
+    """One counts item split by ``["cell", key]``."""
+    return _item({"name": "n", "type": "counts", "grid": "ll", "by": ["cell", key]}, **top)
+
+
 def _with(change):
-    """A section of the original keys plus the one sampled key ``change``."""
+    """A section of the original keys plus the one key ``change``."""
     if change == "variables":
         return _base(variables=["thetao"])
     if change == "beyond_max":
@@ -159,6 +214,14 @@ def _with(change):
         return _item(_crossings(log_properties=[]))
     if change == "horizon_log":
         return _item(_horizon(log=True))
+    if change == "groups":
+        return _base(groups={"file": "fates.nc", "var": "group"})
+    if change == "by_group":
+        return _by("group", groups={"file": "fates.nc", "var": "group"})
+    if change == "regions_item":
+        return _regions()
+    if change == "age_moments_item":
+        return _moments(ages_days=[1], displacement=True)
     raise AssertionError(change)
 
 
@@ -167,7 +230,7 @@ def test_format1_text_and_format_unchanged(tmp_path):
     text = cfg.text.replace(json.dumps(str(tmp_path.resolve()))[1:-1], "<dir>")
     assert text == FORMAT1_TEXT
     assert store_format(cfg) == 1
-    for key in ("variables", "quantities", "beyond_max", "fields", "references"):
+    for key in ("variables", "quantities", "beyond_max", "fields", "references", "groups"):
         assert f'"{key}"' not in cfg.text
     assert all("log_properties" not in it.options for it in cfg.items)
     assert "log" not in cfg.items[4].options            # horizon_crossings without the key
@@ -288,17 +351,6 @@ def test_variable_names(tmp_path):
              "quantity")
     assert _parse(_base(variables=["sea_water_T", "so"]), tmp_path).variables == (
         "sea_water_T", "so")
-
-
-@pytest.mark.parametrize("raw, path", [
-    (_base(groups={"file": "fates.nc", "var": "group"}), "statistics.groups"),
-    (_item({"name": "r", "type": "regions", "by": []}), "statistics.items[0].type"),
-    (_item({"name": "a", "type": "age_moments", "by": []}), "statistics.items[0].type"),
-    (_item({"name": "n", "type": "sums", "grid": "ll", "by": ["cell", "group"],
-            "quantities": ["u"]}), "statistics.items[0].by"),
-], ids=["groups", "regions", "age_moments", "by_group"])
-def test_still_not_available(raw, path, tmp_path):
-    _refused(raw, tmp_path, path, "not available in this version")
 
 
 def test_new_key_rules(tmp_path):
@@ -455,3 +507,144 @@ def test_kelp_info_refuses_w_on_a_sigma_mesh(tmp_path):
     _config_refusals(cfg.statistics, cfg.mode, cfg.numerics, c3.ds)      # no mesh: skipped
     _config_refusals(cfg.statistics, cfg.mode, cfg.numerics, c3.ds,
                      mesh=SimpleNamespace(vertical_coord="zlevel"))
+
+
+# ---------------------------------------------------------------------------
+# regions, age_moments, groups, by: group, displacement and field quantities
+# ---------------------------------------------------------------------------
+
+def test_format1_text_is_unchanged_by_the_new_keys(tmp_path):
+    cfg = _parse(yaml.safe_load(SPEC_SECTION)["statistics"], tmp_path)
+    assert '"groups"' not in cfg.text and store_format(cfg) == 1
+
+
+@pytest.mark.parametrize("change", ["groups", "by_group", "regions_item", "age_moments_item"])
+def test_a_key_of_regions_moments_or_groups_makes_format_2(change, tmp_path):
+    assert store_format(_parse(_with(change), tmp_path)) == 2
+
+
+def test_regions_options_and_defaults(tmp_path):
+    it = _parse(_regions(), tmp_path).items[0]
+    assert it.by == () and it.labels == "sectors"
+    assert it.options == {"source_labels": {"labels": "sectors", "layer": 0},
+                          "duration_bins": None, "first_entries": True,
+                          "first_entry_ages_days": None, "per_particle": False,
+                          "log": False, "weighted": False}
+    it = _parse(_regions(source_labels="gates", first_entry_ages_days=[2, 30],
+                         duration_bins="days1", log=True, log_properties=["u", "thetao"],
+                         per_particle=True), tmp_path).items[0]
+    assert it.options["source_labels"] == {"labels": "gates", "layer": None}
+    assert it.options["first_entry_ages_days"] == (2.0, 30.0)
+    assert it.options["duration_bins"] == "days1"
+    assert it.options["log_properties"] == ("u", "thetao")
+    assert it.options["per_particle"] is True
+    it = _parse(_regions(source_labels={"labels": "gates", "layer": 2}), tmp_path).items[0]
+    assert it.options["source_labels"] == {"labels": "gates", "layer": 2}
+
+
+def test_regions_refusals(tmp_path):
+    _refused(_regions(labels=None), tmp_path, "statistics.items[0].labels", "missing")
+    _refused(_regions(first_entries=False, first_entry_ages_days=[2, 30]), tmp_path,
+             "statistics.items[0].first_entry_ages_days", "needs first_entries: true")
+    _refused(_regions(first_entry_ages_days=[30, 2]), tmp_path,
+             "statistics.items[0].first_entry_ages_days", "0 <= lo < hi")
+    _refused(_regions(first_entry_ages_days=[-1, 5]), tmp_path,
+             "statistics.items[0].first_entry_ages_days", "0 <= lo < hi")
+    _refused(_regions(log_properties=["thetao"]), tmp_path,
+             "statistics.items[0].log_properties", "needs log: true")
+    _refused(_regions(by=["age"]), tmp_path,
+             "statistics.items[0].age_bins", "by: age needs age_bins")
+    _refused(_regions(by=["label"]), tmp_path, "statistics.items[0].by", "unknown by key")
+    _refused(_regions(duration_bins="nope"), tmp_path,
+             "statistics.items[0].duration_bins", "valid:")
+    _refused(_regions(source_labels={"labels": "boxes1", "layer": 1}), tmp_path,
+             "statistics.items[0].source_labels.layer", "one layer")
+
+
+def test_age_moments_options_and_refusals(tmp_path):
+    it = _parse(_moments(ages_days=[1, 2, 5], displacement=True), tmp_path).items[0]
+    assert it.age_bins is None and it.by == ()
+    assert it.options == {"ages_days": (1.0, 2.0, 5.0), "age_bins": None,
+                          "displacement": True, "across": None, "along": None,
+                          "velocity": False, "reference": None, "davis": False,
+                          "weighted": False}
+    it = _parse(_moments(age_bins="days10", displacement=True), tmp_path).items[0]
+    assert it.age_bins is None and it.options["age_bins"] == "days10"
+    assert it.options["ages_days"][:2] == (10.0, 20.0) and len(it.options["ages_days"]) == 40
+    _refused(_moments(displacement=True), tmp_path,
+             "statistics.items[0]", "exactly one of ages_days, age_bins")
+    _refused(_moments(ages_days=[1], age_bins="days10", displacement=True), tmp_path,
+             "statistics.items[0]", "exactly one of ages_days, age_bins")
+    _refused(_moments(ages_days=[1]), tmp_path,
+             "statistics.items[0]", "at least one of displacement, across, velocity")
+    _refused(_moments(ages_days=[1], along="cross"), tmp_path,
+             "statistics.items[0].along", "needs across")
+    _refused(_moments(ages_days=[1], davis=True, displacement=True), tmp_path,
+             "statistics.items[0].davis", "needs displacement and velocity")
+    _refused(_moments(ages_days=[1], displacement=True, reference="eul_mean"), tmp_path,
+             "statistics.items[0].reference", "needs velocity")
+    _refused(_moments(ages_days=[1], displacement=True, by=["field_index"]), tmp_path,
+             "statistics.items[0].by", "field_index needs across")
+    _refused(_moments(ages_days=[1], across="hp_field"), tmp_path,
+             "statistics.items[0].across", "lon-lat grid")
+    _refused(_moments(ages_days=[1], across="cross", quantities={}), tmp_path,
+             "statistics.quantities.cross", "quantum and max")
+    _refused(_moments(ages_days=[1], across="cross", quantities={"cross": {"quantum": 50.0}}),
+             tmp_path, "statistics.quantities.cross", "quantum and max")
+    _refused(_moments(ages_days=[1], across="u",
+                      fields_extra={"u": {"grid": "ll", "file": "u.nc", "var": "u"}},
+                      quantities={}),
+             tmp_path, "statistics.items[0].across", "the field name is also a quantity")
+    _refused(_moments(ages_days=list(range(1, 4098)), displacement=True), tmp_path,
+             "statistics.items[0].ages_days", "1 to 4096")
+    _refused(_moments(age_bins="hours", displacement=True,
+                      age_bins_def={"hours": {"every_days": 1 / 24, "max_days": 200}}),
+             tmp_path, "statistics.items[0].age_bins", "1 to 4096")
+
+
+def test_quantities_of_displacements_and_fields(tmp_path):
+    q = resolve_quantities(
+        _parse(_moments(ages_days=[1], displacement=True, across="cross",
+                        quantities={"cross": {"quantum": 50.0, "max": 2.0e6},
+                                    "dx": {"quantum": 200.0}}), tmp_path),
+        scope_steps=100, three_d=False)
+    assert (q["dx"].quantum, q["dx"].max, q["dx"].i_max, q["dx"].units) == (
+        200.0, 5.0e7, 250000, "m")
+    assert (q["dy"].quantum, q["dy"].max, q["dy"].i_max, q["dy"].units) == (
+        100.0, 5.0e7, 500000, "m")
+    assert q["cross"].i_max == 40000 and q["cross"].units is None
+    _refused(_base(fields=dict(FIELDS, cross={"grid": "ll", "file": "cross.nc", "var": "dist"}),
+                   quantities={"cross": {"quantum": 50.0, "max": 2.0e6}}),
+             tmp_path, "statistics.quantities.cross", "valid:")
+
+
+def test_displacement_quantities_are_not_sampled_quantities(tmp_path):
+    msg = _refused(_sums(quantities=["dx"]), tmp_path,
+                   "statistics.items[0].quantities", "valid:")
+    assert "dx" not in msg.split("valid:")[1]
+    _refused(_base(variables=["dy"]), tmp_path, "statistics.variables[0]", "valid:")
+    _refused(_item(_crossings(log=True, log_properties=["dx"])), tmp_path,
+             "statistics.items[0].log_properties", "valid:")
+
+
+def test_by_group_needs_groups(tmp_path):
+    _refused(_by("group"), tmp_path, "statistics.items[0].by",
+             "by: group needs statistics.groups")
+    cfg = _parse(_by("group", groups={"file": "fates.nc", "var": "group"}), tmp_path)
+    assert json.loads(cfg.text)["groups"] == {"file": str(tmp_path / "fates.nc"),
+                                              "var": "group"}
+    assert "groups" in cfg.compat_dict()
+    _refused(_base(groups={"file": "fates.nc"}), tmp_path, "statistics.groups.var", "missing")
+    _refused(_base(groups={"var": "group"}), tmp_path, "statistics.groups.file", "missing")
+
+
+def test_periodic_window_refuses_regions_and_age_moments(tmp_path):
+    from kelp.core.config import NumericsConfig
+    from tests import _stats_synth as synth
+    c2 = synth.case_2d()
+    for section, typ in ((_regions(), "regions"),
+                         (_moments(ages_days=[1], displacement=True), "age_moments")):
+        _run_refused(section, c2, tmp_path, "statistics.items[0]", f"a {typ} item",
+                     numerics=NumericsConfig(dt=1800.0, periodic_lon=(0.0, 10.0)))
+        _run_refused(section, c2, tmp_path, "statistics.items[0]", "periodic_lat",
+                     numerics=NumericsConfig(dt=1800.0, periodic_lat=(0.0, 10.0)))
