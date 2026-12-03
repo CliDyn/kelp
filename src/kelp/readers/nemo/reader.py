@@ -592,9 +592,11 @@ class NemoReader:
                     pt = _grid_point(ds_x[nm])
                     if g != "T" or pt != "T":
                         raise ValueError(
-                            f"NEMO reader: sample_vars {nm!r} lives on the "
-                            f"{pt if g == 'T' else g}-points; only T-point fields "
-                            "(grid_T: temperature, salinity, ...) can be sampled")
+                            f"NEMO reader: the sampled variable {nm!r} "
+                            "(mode.sample_vars or statistics.variables) lives on "
+                            f"the {pt if g == 'T' else g}-points; only T-point "
+                            "fields (grid_T: temperature, salinity, ...) can be "
+                            "sampled")
                     data[nm] = _rename_tz_da(dsT[nm])
                     break
 
@@ -760,7 +762,8 @@ class NemoReader:
             for nm in varnames:
                 if nm not in ds.variables:
                     raise ValueError(f"NEMO reader: sampled variable {nm!r} not "
-                                     "in the dataset (grid_T, mode.sample_vars).")
+                                     "in the dataset (grid_T, mode.sample_vars or "
+                                     "statistics.variables).")
                 three = getattr(mode_cfg, "Fdrift3D", False)
                 a = _read_raster(ds[nm].isel(time=timestep), mesh._nemo_cgrid_layout, "T", nm,
                                  surface=not three)
@@ -778,7 +781,8 @@ class NemoReader:
                 raise ValueError(
                     f"NEMO reader: sampled variable {nm!r} not in the dataset "
                     "(it must be a T-point field in grid_T and listed in "
-                    "mode.sample_vars at open_dataset time).")
+                    "mode.sample_vars or statistics.variables at open_dataset "
+                    "time).")
             f2d = _surface_2d(ds[nm].isel(time=timestep))
             out[nm] = field_to_nodes(f2d, node_id)
         return out

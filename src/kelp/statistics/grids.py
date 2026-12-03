@@ -38,7 +38,9 @@ particles of the call or on the thread count.  It equals ``unrotate_lonlat``
 to rounding, not bit for bit (NumPy's matrix product and a merged sin/cos
 call round differently): below 1e-11 degrees further than 10 km from a
 geographic pole, growing towards the pole as the latitude from ``arcsin``
-does in both.
+does in both.  :func:`geographic_vectors` turns the east and north
+components of a vector at a rotated-frame position into geographic ones in
+the same way (the twin of ``core.rotation.unrotate_vectors``).
 
 **Input hashes** identify every input file in the output.
 """
@@ -68,9 +70,9 @@ except ImportError:  # pragma: no cover
     prange = range
 
 __all__ = [
-    "wrap180", "geographic_positions", "ang2pix_nest", "pix2ang_nest", "LonLatGrid",
-    "HealpixGrid", "build_grid", "DepthBins", "Labels", "labels_shape", "load_labels",
-    "label_layer", "boxes_label", "input_sha256",
+    "wrap180", "geographic_positions", "geographic_vectors", "ang2pix_nest", "pix2ang_nest",
+    "LonLatGrid", "HealpixGrid", "build_grid", "DepthBins", "Labels", "labels_shape",
+    "load_labels", "label_layer", "boxes_label", "input_sha256",
 ]
 
 #: Relative tolerance of every regularity and coordinate comparison.
@@ -183,6 +185,97 @@ def geographic_positions(lon: np.ndarray, lat: np.ndarray,
     return _unrotate_kernel(np.ascontiguousarray(lon, dtype=np.float64),
                             np.ascontiguousarray(lat, dtype=np.float64),
                             np.ascontiguousarray(R, dtype=np.float64))
+
+
+@njit(parallel=True, cache=True)
+def _unrotate_vectors_kernel(u: np.ndarray, v: np.ndarray, lon: np.ndarray,
+                             lat: np.ndarray,
+                             R: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Rotated-frame east/north components at rotated positions -> geographic
+    components at the geographic images, one particle at a time.
+
+    The arithmetic of ``core.rotation.unrotate_vectors`` (the tangent vector
+    ``u e_r + v n_r`` in Cartesian form, carried to the geographic frame by
+    ``x @ R``, projected on the geographic east and north vectors), with
+    the basis taken at the rotated position itself and every matrix product
+    written out as plain sums.
+    """
+    n = u.shape[0]
+    out_u = np.empty(n, dtype=np.float64)
+    out_v = np.empty(n, dtype=np.float64)
+    r00, r01, r02 = R[0, 0], R[0, 1], R[0, 2]
+    r10, r11, r12 = R[1, 0], R[1, 1], R[1, 2]
+    r20, r21, r22 = R[2, 0], R[2, 1], R[2, 2]
+    for i in prange(n):
+        lo = np.deg2rad(lon[i])
+        la = np.deg2rad(lat[i])
+        so, co = np.sin(lo), np.cos(lo)
+        sa, ca = np.sin(la), np.cos(la)
+        # the vector in the rotated frame: u e_r + v n_r
+        vx = u[i] * (-so) + v[i] * (-sa * co)
+        vy = u[i] * co + v[i] * (-sa * so)
+        vz = v[i] * ca
+        # and the position, both carried to the geographic frame (x @ R)
+        gx = vx * r00 + vy * r10 + vz * r20
+        gy = vx * r01 + vy * r11 + vz * r21
+        gz = vx * r02 + vy * r12 + vz * r22
+        px = ca * co
+        py = ca * so
+        pz = sa
+        qx = px * r00 + py * r10 + pz * r20
+        qy = px * r01 + py * r11 + pz * r21
+        qz = px * r02 + py * r12 + pz * r22
+        if qz > 1.0:
+            qz = 1.0
+        elif qz < -1.0:
+            qz = -1.0
+        lo_g = np.arctan2(qy, qx)
+        la_g = np.arcsin(qz)
+        sg, cg = np.sin(lo_g), np.cos(lo_g)
+        sb, cb = np.sin(la_g), np.cos(la_g)
+        out_u[i] = gx * (-sg) + gy * cg
+        out_v[i] = gx * (-sb * cg) + gy * (-sb * sg) + gz * cb
+    return out_u, out_v
+
+
+def geographic_vectors(u: np.ndarray, v: np.ndarray, lon: np.ndarray, lat: np.ndarray,
+                       R: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Rotated-frame vectors at rotated positions -> geographic east and north
+    components at the same points, for the statistics.
+
+    The per-particle twin of ``core.rotation.unrotate_vectors`` (which takes
+    the geographic positions): the components ``u`` (east) and ``v`` (north)
+    of the rotated frame at ``(lon, lat)`` of the rotated frame are turned
+    to the geographic east and north at the geographic image of that point.
+    The transform keeps the magnitude; a NaN component gives NaN.
+
+    Parameters
+    ----------
+    u, v : array_like, shape (P,)
+        East and north components in the rotated frame (any units).
+    lon, lat : array_like, shape (P,)
+        The points, rotated-frame longitude and latitude in degrees.
+    R : np.ndarray
+        Shape (3, 3) Euler rotation matrix (``core.rotation.euler_matrix``).
+
+    Returns
+    -------
+    u_geo, v_geo : ndarray of float64, shape (P,)
+        New arrays.
+
+    Notes
+    -----
+    Each particle is converted on its own (all threads), so its result does
+    not depend on the other particles of the call or on the thread count.
+    Equal to ``unrotate_vectors`` at ``geographic_positions(lon, lat, R)``
+    to rounding, not bit for bit.  At a geographic pole the east and north
+    vectors are the limit at the longitude ``arctan2`` returns there.
+    """
+    return _unrotate_vectors_kernel(np.ascontiguousarray(u, dtype=np.float64),
+                                    np.ascontiguousarray(v, dtype=np.float64),
+                                    np.ascontiguousarray(lon, dtype=np.float64),
+                                    np.ascontiguousarray(lat, dtype=np.float64),
+                                    np.ascontiguousarray(R, dtype=np.float64))
 
 
 # ---------------------------------------------------------------------------

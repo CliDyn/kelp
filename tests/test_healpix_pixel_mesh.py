@@ -259,6 +259,18 @@ class TestReadVelocitiesPixel:
             HealpixReader.read_velocities(ds, 0, mesh, mode_cfg=MODE_2D,
                                           sample_vars=["avg_thetao"])
 
+    def test_sampled_scalars_message_names_the_statistics_variables(self, tmp_path):
+        """A sampled scalar comes from ``mode.sample_vars`` or from
+        ``statistics.variables``: the refusal names both keys."""
+        p = _make_uv_store(tmp_path / "3D_t_ocean.nc", with_theta=True)
+        mesh = HealpixReader.load_mesh(
+            _mesh_cfg(p, healpix_geometry="pixel"), mode_cfg=MODE_2D)
+        ds = HealpixReader.open_dataset(p, mode_cfg=MODE_2D)
+        with pytest.raises(NotImplementedError,
+                           match=r"mode\.sample_vars, statistics\.variables"):
+            HealpixReader.read_velocities(ds, 0, mesh, mode_cfg=MODE_2D,
+                                          sample_vars=["avg_thetao"])
+
     def test_rotation_uses_element_factors(self, tmp_path):
         from kelp.core.rotation import (FESOM2_ANGLES, euler_matrix,
                                             rotate_vectors)
@@ -371,6 +383,18 @@ class TestReviewFindings:
             _mesh_cfg(p, healpix_geometry="pixel"), mode_cfg=MODE_2D)
         ds = HealpixReader.open_dataset(p, mode_cfg=MODE_2D)
         with pytest.raises(NotImplementedError, match="pixel"):
+            HealpixReader.read_scalar_fields(ds, 0, mesh, ["avg_thetao"],
+                                             MODE_2D)
+
+    def test_read_scalar_fields_pixel_message_names_the_statistics_variables(
+            self, tmp_path):
+        p = _make_uv_store(tmp_path / "3D_t_ocean.nc", with_theta=True)
+        mesh = HealpixReader.load_mesh(
+            _mesh_cfg(p, healpix_geometry="pixel"), mode_cfg=MODE_2D)
+        ds = HealpixReader.open_dataset(p, mode_cfg=MODE_2D)
+        with pytest.raises(NotImplementedError,
+                           match=r"mode\.sample_vars / statistics\.variables / "
+                                 r"beaching\.dry_mask_var"):
             HealpixReader.read_scalar_fields(ds, 0, mesh, ["avg_thetao"],
                                              MODE_2D)
 

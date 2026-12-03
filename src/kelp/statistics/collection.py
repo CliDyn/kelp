@@ -25,13 +25,14 @@ import json
 import math
 import os
 from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 
 from . import clock as _clock
-from .base import (ITEM_TYPES, Accumulator, DenseArray, ResolvedInputs, RunContext, RunPlan,
-                   StateArray, Statistic, StepView, check_headroom)
+from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, ResolvedInputs,
+                   RunContext, RunPlan, StateArray, Statistic, StepFields, StepView,
+                   check_headroom)
 from .clock import AgeBins, StatsClock
 from .config import (StatisticsConfig, TrajectorySelection, added_read_vars, format_bytes,
                      memory_estimate, resolve_destination, store_format)
@@ -335,6 +336,9 @@ class StatisticsSet:
         Scalar ``statistics.variables`` adds to the run's read set -> the
         bytes of one snapshot of it (the startup probe of ``run_tracking``;
         empty when not given); the run holds two snapshots of each.
+    sample_dump : list or None
+        When given, the endpoint sampler appends one record per computed
+        quantity (:class:`~kelp.statistics.sampler.EndpointSampler`).
     """
 
     def __init__(self, cfg: StatisticsConfig, inputs: ResolvedInputs,
@@ -346,7 +350,8 @@ class StatisticsSet:
                  weights: Optional[ParticleWeights] = None,
                  variable_units: Optional[Mapping[str, str]] = None,
                  read_vars: Optional[List[str]] = None,
-                 variable_bytes: Optional[Mapping[str, int]] = None) -> None:
+                 variable_bytes: Optional[Mapping[str, int]] = None,
+                 sample_dump: Optional[list] = None) -> None:
         self.cfg = cfg
         self.inputs = inputs
         self.store_path = store_path
@@ -381,6 +386,32 @@ class StatisticsSet:
         self._read_vars: Tuple[str, ...] = tuple(str(n) for n in (read_vars or ()))
         self.variable_bytes: Mapping[str, int] = MappingProxyType(
             {str(k): int(v) for k, v in (variable_bytes or {}).items()})
+        self.sample_dump = sample_dump
+        #: The endpoint sampler of the running call (``begin``; None when the
+        #: items sample no forcing quantity).
+        self._sampler = None
+
+    @property
+    def sample_needs(self) -> FrozenSet[str]:
+        """The forcing quantities the items sample (``u``, ``v``, ``w``,
+        scalars of ``statistics.variables``): the union of every item's
+        :meth:`~kelp.statistics.base.Statistic.sample_needs`, without ``z``
+        and ``age`` (answered from the states).  Empty for every section of
+        store format 1: the step loop then builds no forcing record for the
+        set and calls ``update`` as it always did."""
+        out = set()
+        for item in self._items.values():
+            out.update(str(q) for q in item.sample_needs()[0])
+        return frozenset(out - LOCAL_QUANTITIES)
+
+    @property
+    def needs_start(self) -> bool:
+        """True when an item samples a forcing quantity at the step start."""
+        for item in self._items.values():
+            qs, start = item.sample_needs()
+            if start and (set(qs) - LOCAL_QUANTITIES):
+                return True
+        return False
 
     def read_vars(self) -> List[str]:
         """The scalars of ``statistics.variables`` the run does not read
@@ -813,7 +844,9 @@ class StatisticsSet:
         loop's origin is bit-identical to the one preflight computed for the
         call and that the cohort table of the state equals the plan's
         (``RuntimeError`` otherwise: preflight was made for another call),
-        builds the :class:`~kelp.statistics.base.RunContext`, calls every
+        builds the :class:`~kelp.statistics.base.RunContext` (and, when
+        :attr:`sample_needs` is not empty, the endpoint sampler of
+        :mod:`kelp.statistics.sampler`), calls every
         item's ``start`` and creates the store at :attr:`store_path` (an
         existing tree there is replaced; no store without a path), with one
         row stream per item that logs rows.  It makes no refusal of its own.
@@ -888,6 +921,13 @@ class StatisticsSet:
             self._R = euler_matrix(*angles)
         else:
             self._R = None
+        self._sampler = None
+        if self.sample_needs:
+            from .sampler import EndpointSampler
+            self._sampler = EndpointSampler(mesh=mesh, mode=mode, numerics=numerics,
+                                            three_d=plan.three_d, R=self._R,
+                                            dump=self.sample_dump,
+                                            variables=self.cfg.variables)
         self.ctx = RunContext(
             clock=clock, n_particles=self.n_particles, particle_offset=self.particle_offset,
             start_step=plan.start_step, n_steps=plan.n_steps, planned_steps=plan.planned_steps,
@@ -951,7 +991,7 @@ class StatisticsSet:
 
     # -- update ------------------------------------------------------------
 
-    def update(self, prev_state, state, g: int) -> None:
+    def update(self, prev_state, state, g: int, fields: Optional[StepFields] = None) -> None:
         """Hand every item the view of global step ``g``.
 
         ``prev_state`` is the state before the step (after its release
@@ -962,15 +1002,28 @@ class StatisticsSet:
         not bit for bit).  Nothing is written into either state.  With a
         store, the event rows of the step are taken from the items and
         appended to their streams.
+
+        ``fields`` is the forcing of the step (the step loop passes it only
+        when :attr:`sample_needs` is not empty): the set's sampler is bound
+        to it for the call, so the items' ``StepView.sample`` reads it, and
+        every reference to it is dropped before the call returns.
         """
         if self._R is not None:
             lon0, lat0 = geographic_positions(prev_state.lon, prev_state.lat, self._R)
             lon1, lat1 = geographic_positions(state.lon, state.lat, self._R)
         else:
             lon0, lat0, lon1, lat1 = prev_state.lon, prev_state.lat, state.lon, state.lat
-        view = StepView(g, self.ctx, prev_state, state, lon0, lat0, lon1, lat1)
-        for item in self._items.values():
-            item.update(view)
+        sampler = self._sampler if fields is not None else None
+        if sampler is not None:
+            sampler.bind(g, prev_state, state, fields)
+        try:
+            view = StepView(g, self.ctx, prev_state, state, lon0, lat0, lon1, lat1,
+                            sampler=sampler)
+            for item in self._items.values():
+                item.update(view)
+        finally:
+            if sampler is not None:
+                sampler.unbind()
         self._take_rows()
 
     def _take_rows(self) -> None:
@@ -1495,7 +1548,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          restart: Optional[dict] = None,
                          inputs: Optional[ResolvedInputs] = None,
                          particle_weights: Union[np.ndarray, ParticleWeights, None] = None,
-                         variable_bytes: Optional[Mapping[str, int]] = None
+                         variable_bytes: Optional[Mapping[str, int]] = None,
+                         sample_dump: Optional[list] = None
                          ) -> StatisticsSet:
     """The statistics set of one realization.
 
@@ -1534,6 +1588,11 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         Scalar ``statistics.variables`` adds to the run's read set -> the
         bytes of one snapshot of it (``run_tracking`` passes what its startup
         probe read); kept as ``StatisticsSet.variable_bytes``.
+    sample_dump : list, optional
+        A list the endpoint sampler appends one record to per computed
+        quantity (``StatisticsSet.sample_dump``; see
+        :class:`~kelp.statistics.sampler.EndpointSampler`), for checks of
+        the samples.
 
     The set carries the store's compatibility record (:func:`compat_record`,
     with the resolved diffusion composition and time averaging of the run,
@@ -1605,7 +1664,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          expected_particles=_expected_particles(config, particle_offset,
                                                                 n_particles),
                          weights=weights, variable_units=_variable_units(stats, ds),
-                         read_vars=added_read_vars(config), variable_bytes=variable_bytes)
+                         read_vars=added_read_vars(config), variable_bytes=variable_bytes,
+                         sample_dump=sample_dump)
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

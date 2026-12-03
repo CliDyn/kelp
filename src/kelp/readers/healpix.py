@@ -1154,7 +1154,8 @@ def _join_separate_stores(ds, v_path, w_path, scalar_paths, scalar_names,
                 elif nm not in ds.variables:
                     raise ValueError(
                         f"healpix reader: {nm!r} (mode.sample_vars / "
-                        "beaching.dry_mask_var) is in none of the stores "
+                        "statistics.variables / beaching.dry_mask_var) is in "
+                        "none of the stores "
                         f"searched: data.ncinput {str(main_path)!r}, "
                         f"data.ncinput_scalars {list(scalar_paths)!r}.")
         # the joined names must be the ones the reads resolve: an alias of
@@ -2010,8 +2011,8 @@ class HealpixReader:
         ``v_path`` / ``w_path`` (``data.ncinput_v`` / ``ncinput_w``, one
         store each) hold v / w; ``scalar_paths`` (``data.ncinput_scalars``:
         one store or a list) are searched for ``scalar_names``, the names
-        the run reads as scalars (``mode.sample_vars``, the beaching dry
-        mask).  Each separate store is checked against the main store and
+        the run reads as scalars (``mode.sample_vars`` with the names
+        ``statistics.variables`` adds, the beaching dry mask).  Each separate store is checked against the main store and
         its variable joined (:func:`_join_separate_stores`).  w is not
         opened in a 2-D run (one warning); scalar stores without names are
         not opened (one warning).  Without any of them the dataset is
@@ -2032,8 +2033,8 @@ class HealpixReader:
             _warn_once(("unused-scalars", tuple(scalar_paths)),
                        "healpix reader: data.ncinput_scalars is set, but the "
                        "run reads no scalar (no mode.sample_vars, no "
-                       "beaching.dry_mask_var) — the scalar stores are not "
-                       "opened")
+                       "statistics.variables, no beaching.dry_mask_var) — the "
+                       "scalar stores are not opened")
             scalar_paths = []
         ds, stores, eta_source = HealpixReader._open_main(path, mode_cfg,
                                                           eta_path)
@@ -2264,10 +2265,10 @@ class HealpixReader:
                     "healpix pixel geometry is 2-D only in v1")
             if sample_vars:
                 raise NotImplementedError(
-                    "healpix pixel geometry v1 does not support "
-                    "sample_vars (sampled scalars live at pixel centres; "
-                    "the corner-node sampling path is staged) — use the "
-                    "dual geometry for T/S sampling.")
+                    "healpix pixel geometry v1 does not support sampled "
+                    "scalars (mode.sample_vars, statistics.variables; they "
+                    "live at pixel centres; the corner-node sampling path is "
+                    "staged) — use the dual geometry for T/S sampling.")
             if (diffusion is not None
                     and getattr(diffusion, "enabled", False)
                     and getattr(diffusion, "scheme", "uniform")
@@ -2485,8 +2486,9 @@ class HealpixReader:
             # (sampling, beaching dry_mask) — fail fast (2026-08 review).
             raise NotImplementedError(
                 "healpix pixel geometry v1 does not support node-based "
-                "scalar reads (sample_vars / beaching.dry_mask_var) — "
-                "scalars live at pixel centres; use the dual geometry.")
+                "scalar reads (mode.sample_vars / statistics.variables / "
+                "beaching.dry_mask_var) — scalars live at pixel centres; use "
+                "the dual geometry.")
         is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D",
                                                  False)
         out = {}

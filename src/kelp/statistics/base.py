@@ -21,8 +21,8 @@ import abc
 import math
 from dataclasses import dataclass, field, fields
 from types import MappingProxyType
-from typing import (TYPE_CHECKING, Any, ClassVar, Dict, List, Mapping, Optional, Sequence,
-                    Tuple, Type, Union)
+from typing import (TYPE_CHECKING, Any, ClassVar, Dict, FrozenSet, List, Mapping, Optional,
+                    Sequence, Tuple, Type, Union)
 
 import numpy as np
 
@@ -42,9 +42,9 @@ except ImportError:  # pragma: no cover - the environment ships numba
     _HAVE_NUMBA = False
 
 __all__ = ["DenseArray", "StateArray", "StreamSpec", "Accumulator", "ResolvedInputs", "RunPlan",
-           "RunContext", "StepView", "Statistic", "ITEM_TYPES", "register_item", "SET_TABLE",
-           "TABLE_STEP_RULES", "table_class", "table_step_rules", "scatter_add",
-           "check_headroom"]
+           "RunContext", "Bracket", "StepFields", "StepView", "Statistic", "ITEM_TYPES",
+           "register_item", "SET_TABLE", "TABLE_STEP_RULES", "table_class", "table_step_rules",
+           "scatter_add", "check_headroom", "LOCAL_QUANTITIES"]
 
 #: Every integer accumulator must stay below this bound over the declared scope.
 INT64_BOUND = 2 ** 63
@@ -52,6 +52,11 @@ INT64_BOUND = 2 ** 63
 #: an item's unnamed stream (an item's ``row_subkey`` attribute wins), in this
 #: order of preference.
 _SUBKEY_COLUMNS = ("line", "field", "region")
+#: The quantities a step view answers from the particle states alone (the
+#: depth and the age in steps): they need no forcing snapshot.
+LOCAL_QUANTITIES = frozenset({"z", "age"})
+#: The ends of a step a sample can be taken at.
+SAMPLE_ENDS = ("start", "end")
 
 
 # ---------------------------------------------------------------------------
@@ -291,6 +296,46 @@ class RunContext:
 
 
 # ---------------------------------------------------------------------------
+# The forcing of a step (the hook's ``fields``)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Bracket:
+    """The forcing at one instant: two raw snapshots and the weight of ``b``.
+
+    The value at the instant is ``(1 - alpha) * x(a) + alpha * x(b)`` per
+    particle.  At an instant on a record (``alpha`` within 1e-12 of 0 or 1)
+    the bracket holds that record's snapshot alone: ``a is b`` and ``alpha
+    == 0.0``.  The snapshots are the step loop's own objects (read-only for
+    the statistics).
+    """
+    a: Any
+    b: Any
+    alpha: float
+
+
+@dataclass(frozen=True)
+class StepFields:
+    """What the step loop hands ``StatisticsSet.update`` for one step of a
+    set that samples (``StatisticsSet.sample_needs`` not empty).
+
+    Attributes
+    ----------
+    start, end : Bracket
+        The forcing at the step-start and at the step-end instant on the
+        forcing clock (temporal mode: the brackets of the two instants;
+        discrete mode: the step's record, and the next record, or the
+        step's record when there is none).
+    mesh, numerics
+        The run's mesh and ``numerics`` section, for the interpolators.
+    """
+    start: Bracket
+    end: Bracket
+    mesh: Any
+    numerics: Any
+
+
+# ---------------------------------------------------------------------------
 # The step view
 # ---------------------------------------------------------------------------
 
@@ -323,14 +368,19 @@ class StepView:
     lon0, lat0, lon1, lat1 : numpy.ndarray
         Geographic positions of ``prev`` and ``state`` (the state's own
         arrays on a geographic mesh).
+    sampler : EndpointSampler, optional
+        The set's endpoint sampler, bound to this step
+        (:mod:`kelp.statistics.sampler`); None when the step loop gave no
+        forcing (then :meth:`sample` answers ``z`` and ``age`` only).
     """
 
     __slots__ = ("g", "ctx", "status0", "status1", "reason1", "lon0", "lat0", "z0",
                  "lon1", "lat1", "z1", "_prev", "_state", "_moved", "_cells", "_labels",
-                 "_depth", "_windows", "_ages")
+                 "_depth", "_windows", "_ages", "_sampler", "_samples")
 
     def __init__(self, g: int, ctx: RunContext, prev: Any, state: Any, lon0: np.ndarray,
-                 lat0: np.ndarray, lon1: np.ndarray, lat1: np.ndarray) -> None:
+                 lat0: np.ndarray, lon1: np.ndarray, lat1: np.ndarray, *,
+                 sampler: Any = None) -> None:
         self.g = int(g)
         self.ctx = ctx
         self.status0 = _readonly_view(prev.status)
@@ -350,6 +400,86 @@ class StepView:
         self._depth: Dict[str, np.ndarray] = {}
         self._windows: Dict[str, int] = {}
         self._ages: Dict[str, np.ndarray] = {}
+        self._sampler = sampler
+        # (quantity, end) -> [covered (P,), values (P,) ...]: the samples taken so
+        # far (u and v share one entry: [covered, u, v])
+        self._samples: Dict[Tuple[str, str], List[np.ndarray]] = {}
+
+    def sample(self, quantity: str, where: str, mask: np.ndarray) -> np.ndarray:
+        """A quantity at the start or the end of the step, per particle of ``mask``.
+
+        ``z`` is the state's depth (``z0`` / ``z1``) and ``age`` the whole
+        steps since release (``g - r`` at the start, ``g + 1 - r`` at the
+        end, with ``r = max(release step, 0)``), both as float64.  Every
+        other quantity (``u``, ``v``, ``w``, a scalar of the snapshots) is
+        the endpoint sample of the set's sampler at the state's position
+        and the end's instant
+        (:meth:`kelp.statistics.sampler.EndpointSampler.sample`).  The
+        samples are kept for the step: a later call computes only the
+        particles of its ``mask`` not taken yet (``u`` and ``v`` are always
+        taken together), so the items of a set share one sample per
+        particle and quantity.
+
+        Parameters
+        ----------
+        quantity : str
+        where : str
+            ``"start"`` or ``"end"``.
+        mask : numpy.ndarray
+            bool ``(P,)``: the particles to sample.
+
+        Returns
+        -------
+        numpy.ndarray
+            float64 ``(P,)``, a new array; NaN outside ``mask`` and where the
+            sample is undefined (a point outside the mesh, a NaN value).
+
+        Raises
+        ------
+        ValueError
+            ``where`` not ``start`` or ``end``, or a mask of another shape.
+        RuntimeError
+            A forcing quantity on a step without forcing (the step loop
+            gives forcing only to a set whose items declare
+            :meth:`Statistic.sample_needs`).
+        """
+        if where not in SAMPLE_ENDS:
+            raise ValueError(f"StepView.sample: where={where!r}; valid: start, end")
+        mask = np.asarray(mask, dtype=bool)
+        n = self.status0.shape[0]
+        if mask.shape != (n,):
+            raise ValueError(f"StepView.sample: a mask of the shape {mask.shape} for {n} "
+                             "particles; valid: one bool per particle")
+        start = where == "start"
+        if quantity == "z":
+            return np.where(mask, np.asarray(self.z0 if start else self.z1, dtype=np.float64),
+                            np.nan)
+        if quantity == "age":
+            age = self.g - self.ctx.release_step + (0 if start else 1)
+            return np.where(mask, age.astype(np.float64), np.nan)
+        sampler = self._sampler
+        if sampler is None:
+            raise RuntimeError(
+                f"statistics: step {self.g} has no forcing to sample {quantity!r} from; the "
+                "step loop hands it only to a set whose items declare the quantity in "
+                "sample_needs()")
+        names = ("u", "v") if quantity in ("u", "v") else (quantity,)
+        held = self._samples.get((names[0], where))
+        if held is None:
+            held = [np.zeros(n, dtype=bool)] + [np.full(n, np.nan) for _ in names]
+            for name in names:
+                self._samples[(name, where)] = held
+        covered = held[0]
+        need = mask & ~covered
+        if need.any():
+            if len(names) == 2:
+                got = sampler.sample_uv(where, need)
+            else:
+                got = (sampler.sample(quantity, where, need),)
+            for k, x in enumerate(got):
+                held[1 + k][need] = x[need]
+            covered |= need
+        return np.where(mask, held[1 + names.index(quantity)], np.nan)
 
     @property
     def moved(self) -> np.ndarray:
@@ -469,6 +599,21 @@ class Statistic(abc.ABC):
         self.spec = spec
         self.inputs = inputs
         self.name = spec.name
+
+    def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
+        """The quantities the item samples through :meth:`StepView.sample`,
+        and whether it samples at the step start.
+
+        Default: ``(frozenset(), False)``, an item that samples nothing.
+        ``z`` and ``age`` may be listed: the view answers them from the
+        states, so a set whose items list nothing else gets no forcing from
+        the step loop.
+
+        Returns
+        -------
+        (frozenset of str, bool)
+        """
+        return frozenset(), False
 
     def sample_spec(self) -> Optional[Tuple[int, Optional[Union[float, str]]]]:
         """``(every_steps, origin)`` of an item that samples every N steps, else None.

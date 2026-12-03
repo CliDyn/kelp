@@ -685,6 +685,24 @@ def test_scalar_refusals(tmp_path):
             Fesom14Reader.read_scalar_fields(ds, 2, mesh, ["zos"], MODE_3D)
 
 
+@pytest.mark.parametrize("case", ["absent", "layout_2d", "layout_3d"])
+def test_scalar_messages_name_the_statistics_variables(tmp_path, case):
+    """A sampled variable comes from ``mode.sample_vars`` or from the names
+    ``statistics.variables`` adds: the refusals of ``read_scalar_fields``
+    name both keys (the layouts: a dataset cut to fewer cells than the
+    mesh, a 3-D variable on an unknown vertical dimension)."""
+    mesh = _hand_mesh(tmp_path)
+    d = _dataset(tmp_path / "data", zos=("ncells", 0.5 * np.ones((3, 5))))
+    with _open(d) as ds:
+        name, data = {"absent": ("thetao", ds),
+                      "layout_2d": ("zos", ds.isel(ncells=slice(0, 4))),
+                      "layout_3d": ("uo", ds.rename({"depth": "zz"}))}[case]
+        with pytest.raises(ValueError) as info:
+            Fesom14Reader.read_scalar_fields(data, 0, mesh, [name], MODE_3D)
+    msg = str(info.value)
+    assert f"'{name}'" in msg and "mode.sample_vars / statistics.variables" in msg, msg
+
+
 #: a 2-D field sampled along the trajectories, (time, node); exact in float32
 TOS = 10.0 + 0.5 * np.arange(15.0).reshape(3, 5)
 

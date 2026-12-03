@@ -717,6 +717,37 @@ def test_sampled_zos(tmp_path):
     ds.close()
 
 
+def _odd_sampled_file(d: Path) -> None:
+    """``thetao`` over a dimension FESOM 1.4 does not write, on the stamps of
+    the monthly velocities."""
+    import netCDF4
+    with netCDF4.Dataset(str(next(d.glob("uo_*.nc")))) as nc:
+        t, units = np.asarray(nc["time"][:]), nc["time"].units
+    _write_nc(d / "thetao_run_19480101.nc", {"time": None, "foo": 7},
+              [("time", ("time",), t, {"units": units, "calendar": "noleap"}),
+               ("thetao", ("time", "foo"), np.zeros((t.size, 7), np.float32), {})],
+              {"output_schedule": MONTHLY})
+
+
+@pytest.mark.parametrize("case", ["missing", "restart", "layout", "schedule"])
+def test_sampled_variable_messages_name_the_statistics_variables(tmp_path, case):
+    """A run opens ``mode.sample_vars`` together with the names
+    ``statistics.variables`` adds: the refusals about a sampled variable
+    (no file holds it, a restart holds it, a layout of no FESOM 1.4 file,
+    another output schedule) name both keys."""
+    for var in ("uo", "vo", "wo"):
+        _raw_months(tmp_path, var)
+    name = {"missing": "zos", "restart": "temp"}.get(case, "thetao")
+    if case == "restart":
+        _restart(tmp_path / "run.1948.oce.nc")
+    elif case == "layout":
+        _odd_sampled_file(tmp_path)
+    elif case == "schedule":
+        _raw_days(tmp_path, "thetao")
+    msg = _refusal(tmp_path, ModeConfig(Fdrift3D=True, sample_vars=[name]))
+    _assert_names(msg, f"'{name}'", "mode.sample_vars / statistics.variables")
+
+
 def test_missing_variable_not_blamed_on_a_restart(tmp_path):
     """A missing ``wo`` is reported as missing; a restart file that does not
     hold it is only noted as not read."""

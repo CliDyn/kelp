@@ -1942,6 +1942,11 @@ def run_single_realization(
         opened).  The loop calls ``stats.begin`` once the record clock origin
         is known and ``stats.update(prev_state, state, global_step)`` after
         every executed step (after the beaching hook and the time advance);
+        for a set that samples the forcing (``stats.sample_needs`` not
+        empty) with ``fields=StepFields(start, end, mesh, numerics)``: the
+        forcing brackets of the step's start and end instants, read through
+        the velocity cache with ``sample_vars`` (so ``sample_vars`` must
+        hold ``stats.read_vars()``; ``run_tracking`` passes them);
         after a loop that ended normally ``stats.commit(last executed step)``
         writes the final generation of the statistics store, then
         ``stats.retire_previous()``.  With ``checkpoint_freq > 0`` every
@@ -2476,6 +2481,19 @@ def run_single_realization(
     last_file_idx = start_time_idx
     # the last step a statistics checkpoint paired with a generation
     stats_paired_step = None
+    # In-run statistics that sample the forcing (StatisticsSet.sample_needs):
+    # the forcing brackets of the step's start and end go to stats.update.
+    # A set that samples nothing (every section of store format 1) gets
+    # none of it: its steps are the steps of the run without samples.
+    stat_samples = stats is not None and bool(stats.sample_needs)
+    if stat_samples:
+        from .statistics.base import Bracket as _StatBracket
+        from .statistics.base import StepFields as _StatStepFields
+
+        def _stat_get(i):
+            # the run's own reads (prefetch, shared cache); never an eviction
+            return vel_cache.get(i, reader, ds, mesh, mode, diffusion=diff_cfg,
+                                 sample_vars=sample_vars)
 
     for step_i in range(n_steps):
         _t_step_start = _time.perf_counter() if verbose else 0
@@ -2605,6 +2623,12 @@ def run_single_realization(
                 vel = vel_cache.get(file_idx, reader, ds, mesh, mode,
                                     diffusion=diff_cfg, sample_vars=sample_vars)
                 vel_cache.evict_except({file_idx})
+
+        # In-run statistics: the forcing at the step start (the step's own
+        # bracket; discrete mode: the step's record)
+        if stat_samples:
+            stat_start = (_statistics_bracket(bracket, _stat_get) if use_tinterp
+                          else _StatBracket(vel, vel, 0.0))
 
         # uv_interp x uv_layout backstop (both tinterp & discrete paths have
         # set `vel` by now).  Two cases reach this step-0 guard instead of
@@ -2779,7 +2803,31 @@ def run_single_realization(
 
         # In-run statistics: the step from prev_state to the post-hook state
         if stats is not None:
-            stats.update(prev_state, state, global_step_i)
+            if stat_samples:
+                # the forcing at the step end, resolved as the record sampling
+                # resolves it: temporal mode the bracket of the advanced clock
+                # (none on the last step of a stop run: the step's own);
+                # discrete mode the next record, else the step's record
+                if use_tinterp:
+                    end_bracket = _resolve_time_bracket(
+                        sim_time, file_times, n_time_total, on_exhausted,
+                        direction=direction, cycle=cyc, snap=_snap)
+                    stat_end = (stat_start if end_bracket is None
+                                else _statistics_bracket(end_bracket, _stat_get))
+                else:
+                    nxt = file_idx + direction
+                    if on_exhausted == "cycle":
+                        nxt %= n_time_total
+                    if 0 <= nxt < n_time_total:
+                        snap_end = _stat_get(nxt)
+                        stat_end = _StatBracket(snap_end, snap_end, 0.0)
+                    else:
+                        stat_end = stat_start
+                stats.update(prev_state, state, global_step_i,
+                             fields=_StatStepFields(stat_start, stat_end, mesh, numerics))
+                stat_start = stat_end = None    # dropped after the call
+            else:
+                stats.update(prev_state, state, global_step_i)
             prev_state = None               # no longer than a run without statistics
             _t_stat_end = _time.perf_counter() if verbose else 0.0
 
@@ -3294,6 +3342,36 @@ def _eta_at_time(t, file_times, n_time_total, on_exhausted, direction,
     eb = vel_cache.get(idx_b, reader, ds, mesh, mode, **kw).eta
     from .core.io import _blend
     return _blend(ea, eb, alpha)
+
+
+def _statistics_bracket(bracket, get):
+    """The forcing of the in-run statistics at the instant of ``bracket``.
+
+    ``bracket`` is a tuple of :func:`_resolve_time_bracket`; ``get(i)``
+    returns the run's raw snapshot of record ``i`` (the velocity cache).
+    ``alpha`` is the weight :func:`_build_vel_payload` computes, and it is
+    tested before anything is read, so only the snapshots the instant uses
+    are loaded (the rule of :func:`_eta_at_time`): on a record (``alpha``
+    within 1e-12 of 0 or 1, or a degenerate bracket) that record alone, as
+    ``Bracket(s, s, 0.0)``; else both, with ``alpha``.  The instant at the
+    end of a run's last step on a record therefore never reads the record
+    beyond it.
+
+    Returns
+    -------
+    kelp.statistics.base.Bracket
+    """
+    from .statistics.base import Bracket
+    idx_a, idx_b, ta, tb, tw = bracket
+    interval = tb - ta
+    alpha = (tw - ta) / interval if interval > 0 else 0.0
+    if idx_a == idx_b or abs(alpha) < 1e-12:
+        snap = get(idx_a)
+        return Bracket(snap, snap, 0.0)
+    if abs(alpha - 1.0) < 1e-12:
+        snap = get(idx_b)
+        return Bracket(snap, snap, 0.0)
+    return Bracket(get(idx_a), get(idx_b), float(alpha))
 
 
 def _build_vel_payload(
