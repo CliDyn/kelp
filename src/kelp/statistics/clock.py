@@ -43,7 +43,7 @@ BoolOrArray = Union[bool, np.ndarray]
 __all__ = [
     "StatsClock", "Windows", "resolve_windows", "AgeBins", "age_seconds",
     "follow_up_ok", "sample_phase", "sampled", "cohort_table", "Coverage",
-    "steps_in_window",
+    "steps_in_window", "window_step_bound", "age_step_bound", "every_steps_bound",
 ]
 
 _SECONDS_PER_DAY = 86400.0
@@ -494,6 +494,75 @@ def sampled(g: ArrayLike, every_steps: int, phase: int, direction: int) -> BoolO
         return True if np.ndim(g) == 0 else np.ones(np.shape(g), dtype=bool)
     out = (phase + direction * (np.asarray(g, dtype=np.int64) + 1)) % every_steps == 0
     return bool(out) if out.ndim == 0 else out
+
+
+# ---------------------------------------------------------------------------
+# Step bounds: the most step ends of one particle in one bin of an axis
+# ---------------------------------------------------------------------------
+
+def _days_step_bound(days: float, dt: float) -> int:
+    """``floor(days * 86400 / dt) + 1``: the most step ends, ``dt`` apart, in
+    a half-open time interval of ``days`` days."""
+    return int(math.floor(float(days) * _SECONDS_PER_DAY / float(dt))) + 1
+
+
+def window_step_bound(spec: WindowSpec, dt: float) -> int:
+    """The most step ends of one run in one window of ``spec``.
+
+    The bound uses the calendar upper limit of the definition, never the
+    dates of a leg: 31 days for ``every: 1M``, 1 day for ``every: 1D``, N
+    days for ``every_days: N``, each as ``floor(days * 86400 / dt) + 1``.
+    So every leg of a run has the same bound, whichever months it covers.
+
+    Parameters
+    ----------
+    spec : WindowSpec
+        The window definition.
+    dt : float
+        Step length in seconds (> 0).
+
+    Returns
+    -------
+    int
+        The bound (>= 1).
+    """
+    if spec.every == "1M":
+        days = 31.0
+    elif spec.every == "1D":
+        days = 1.0
+    elif spec.every_days is not None:
+        days = float(spec.every_days)
+    else:
+        raise ValueError(f"window_step_bound: window {spec.name!r} sets neither every nor "
+                         "every_days")
+    return _days_step_bound(days, dt)
+
+
+def age_step_bound(bins: AgeBins, dt: float) -> int:
+    """The most step ends of one particle in one age bin: ``floor(every_days *
+    86400 / dt) + 1`` (every bin has the width ``every_days``).
+
+    Returns
+    -------
+    int
+        The bound (>= 1).
+    """
+    return _days_step_bound(bins.every_days, dt)
+
+
+def every_steps_bound(scope_steps: int, n: int) -> int:
+    """The most sampled step ends in ``scope_steps`` steps under ``every_steps:
+    n``: ``ceil(scope_steps / n) + 1`` (integer arithmetic).
+
+    Returns
+    -------
+    int
+        The bound (>= 1).
+    """
+    n = int(n)
+    if n < 1:
+        raise ValueError(f"every_steps_bound: every_steps {n!r}; valid: an integer >= 1")
+    return -(-int(scope_steps) // n) + 1
 
 
 # ---------------------------------------------------------------------------

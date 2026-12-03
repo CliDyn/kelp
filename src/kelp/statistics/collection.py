@@ -24,7 +24,8 @@ import hashlib
 import json
 import math
 import os
-from typing import Any, Dict, List, Optional, Tuple, Union
+from types import MappingProxyType
+from typing import Any, Dict, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 
@@ -37,6 +38,7 @@ from .config import (StatisticsConfig, TrajectorySelection, format_bytes, memory
 from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
                     load_labels)
 from .lines import build_line_set, load_lines
+from .quantities import resolve_quantities
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
 from .weights import ParticleWeights, record_section, resolve_weights
 
@@ -306,6 +308,10 @@ class StatisticsSet:
         The integer weights ``q_p`` of the set's particles (``statistics.weights``;
         resolved once by :func:`build_statistics_set`), handed to the items
         through ``RunContext.weight_q``; None without weights.
+    variable_units : mapping
+        Scalar of ``statistics.variables`` -> the ``units`` attribute of its
+        variable in the run's dataset (read by :func:`build_statistics_set`;
+        only the scalars that have one), for the quantities of the plan.
     """
 
     def __init__(self, cfg: StatisticsConfig, inputs: ResolvedInputs,
@@ -314,7 +320,8 @@ class StatisticsSet:
                  realization_id: int, temporal_interp: Optional[bool],
                  restart: Optional[dict], compat: Optional[dict] = None,
                  expected_particles: Optional[Tuple[int, int]] = None,
-                 weights: Optional[ParticleWeights] = None) -> None:
+                 weights: Optional[ParticleWeights] = None,
+                 variable_units: Optional[Mapping[str, str]] = None) -> None:
         self.cfg = cfg
         self.inputs = inputs
         self.store_path = store_path
@@ -344,6 +351,8 @@ class StatisticsSet:
         self.memory: Optional[List[Tuple[str, int]]] = None
         self._memory_kw: Optional[Dict[str, Any]] = None
         self.weights = weights
+        self.variable_units: Mapping[str, str] = MappingProxyType(
+            {str(k): str(v) for k, v in (variable_units or {}).items()})
 
     def _scope(self) -> Dict[str, int]:
         """The headroom scope: ``statistics.headroom``, else the expected full
@@ -598,19 +607,28 @@ class StatisticsSet:
                        + sum(w.keys.nbytes + w.start.nbytes + w.end.nbytes
                              for w in windows.values())
                        + (sum(np.asarray(v).nbytes for v in table.values()) if table else 0))
-        # 6. headroom (the weight twins with the term max(1, max |q_p|))
+        # 6. the quantities (resolved once, only for a section of store format 2:
+        # a section of format 1 samples nothing), then the headroom (the weight
+        # twins with the term max(1, max |q_p|); step bounds and quantities from
+        # the items' accumulators_for)
+        scope = self._scope()
+        quantities = MappingProxyType(
+            resolve_quantities(cfg, scope_steps=scope["steps"], three_d=three_d,
+                               var_units=self.variable_units)
+            if store_format(cfg) == 2 else {})
         accs: List[Tuple[str, Accumulator]] = [
             (name, acc) for name, item in self._items.items()
-            for acc in (item.accumulators(weight_term)
-                        if item.spec.options.get("weighted", False) else item.accumulators())]
-        scope = self._scope()
+            for acc in item.accumulators_for(weight_term, clock, scope["steps"], quantities)]
         check_headroom(accs, run_particles=self.n_particles, run_steps=self.planned_steps,
-                       scope_particles=scope["particles"], scope_steps=scope["steps"])
+                       scope_particles=scope["particles"], scope_steps=scope["steps"],
+                       quantities=quantities)
         return RunPlan(clock=clock, start_step=start_step_i, n_steps=n_steps,
                        planned_steps=self.planned_steps, three_d=three_d,
                        track_reason=track_reason, windows=windows, phases=phases,
                        cohort_table=table, shapes=shapes, nbytes_working=int(nbytes_working),
-                       nbytes_plan=int(nbytes_plan))
+                       nbytes_plan=int(nbytes_plan), quantities=quantities,
+                       beyond_max=cfg.beyond_max or "refuse",
+                       variable_units=self.variable_units)
 
     def preflight(self, *, state, mesh, mode, numerics, ds, sim_time_start: Optional[float],
                   start_time_idx: int, file_times, n_time_total: int, on_exhausted: str,
@@ -626,10 +644,13 @@ class StatisticsSet:
         need the resolved clock (``Statistic.check_plan``: the whole-step
         ages of a ``snapshots`` item), the cohort table (from
         the state before the run; a resumed call: the restart's), the item
-        shapes and byte counts, and the int64 headroom (the weight twins of a
-        weighted item with the term ``max(1, max |q_p|)``; a set with a
-        weighted item and no weights of its particles is refused first).  The
-        result is kept
+        shapes and byte counts, the quantities of the call (a section of store
+        format 2 only: ``quantities.resolve_quantities`` on the headroom
+        scope's steps, with its refusals; kept as ``RunPlan.quantities``) and
+        the int64 headroom of every item's ``accumulators_for`` (the weight
+        twins of a weighted item with the term ``max(1, max |q_p|)``; a set
+        with a weighted item and no weights of its particles is refused
+        first).  The result is kept
         in :attr:`plan`; no array of particle length is retained.  The checks
         of the run that are not statistics checks stay in the run.
 
@@ -831,7 +852,9 @@ class StatisticsSet:
             start_step=plan.start_step, n_steps=plan.n_steps, planned_steps=plan.planned_steps,
             three_d=plan.three_d, track_reason=plan.track_reason, release_step=release_step,
             cohort=cohort, cohort_table=plan.cohort_table, windows=plan.windows,
-            inputs=self.inputs, weight_q=None if self.weights is None else self.weights.q)
+            inputs=self.inputs, weight_q=None if self.weights is None else self.weights.q,
+            quantities=plan.quantities, beyond_max=plan.beyond_max,
+            variable_units=plan.variable_units)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         for name, item in self._items.items():
             item.start(self.ctx, restart_arrays.get(name) if resumed else None)
@@ -1406,6 +1429,23 @@ def _particle_weights(stats: StatisticsConfig,
     return resolve_weights(spec, particle_weights, n_particles=n)
 
 
+def _variable_units(stats: StatisticsConfig, ds) -> Dict[str, str]:
+    """Scalar of ``statistics.variables`` -> ``str(ds[name].attrs["units"])``
+    for every scalar the dataset holds with a ``units`` attribute."""
+    out: Dict[str, str] = {}
+    if ds is None:
+        return out
+    for name in stats.variables:
+        try:
+            var = ds[name]
+        except (KeyError, TypeError, ValueError):
+            continue
+        attrs = getattr(var, "attrs", None) or {}
+        if "units" in attrs:
+            out[name] = str(attrs["units"])
+    return out
+
+
 def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset: int,
                          planned_steps: int, start_step_i: int = 0,
                          output_path: Optional[str] = None,
@@ -1451,9 +1491,11 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
 
     The set carries the store's compatibility record (:func:`compat_record`,
     with the resolved diffusion composition and time averaging of the run,
-    and the ``weights`` section of the resolved weights) and the expected
+    and the ``weights`` section of the resolved weights), the expected
     full particle range (``shards_meta.npz`` beside a shard's seed file),
-    which is also the default headroom scope.
+    which is also the default headroom scope, and the ``units`` attribute of
+    every scalar of ``statistics.variables`` that ``ds`` holds with one
+    (``StatisticsSet.variable_units``, for the quantities of the plan).
 
     Raises
     ------
@@ -1514,7 +1556,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          temporal_interp=temporal_interp, restart=restart, compat=compat,
                          expected_particles=_expected_particles(config, particle_offset,
                                                                 n_particles),
-                         weights=weights)
+                         weights=weights, variable_units=_variable_units(stats, ds))
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

@@ -11,12 +11,15 @@ never writes into them and never keeps them past the call.
 The light result of the statistics checks of a call is a :class:`RunPlan`
 (``StatisticsSet.preflight``); the working set of the running call is a
 :class:`RunContext` (``StatisticsSet.begin``).  :func:`check_headroom` is the
-int64 bound of every integer accumulator over the run's declared scope.
+int64 bound of every integer accumulator over the run's declared scope, with
+the optional step bound of an array (the most step ends at which one particle
+can add to one bin of it).
 """
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass, fields
+import math
+from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import (TYPE_CHECKING, Any, ClassVar, Dict, List, Mapping, Optional, Sequence,
                     Tuple, Type, Union)
@@ -25,6 +28,7 @@ import numpy as np
 
 from .clock import AgeBins, StatsClock, Windows, age_seconds
 from .config import ItemSpec, WindowSpec
+from .quantities import EDDY_COMPONENT, Quantity
 
 if TYPE_CHECKING:  # annotations only: the set imports the kernels' modules itself
     from .grids import DepthBins, Labels
@@ -103,11 +107,23 @@ class Accumulator:
     multiplicity : int
         Contributions one particle can make to it in one step (>= 1).
     max_term : int
-        Largest absolute integer term of one contribution (>= 1).
+        Largest absolute integer term of one contribution (>= 1).  For an
+        array of fixed-point sums it is the product of the ``i_max`` of
+        :attr:`quantities` (times the weight term of a weighted sum).
+    step_bound : int or None
+        The most step ends at which one particle can add to one bin of the
+        array (an axis that bounds the steps per bin: a window, an age bin,
+        ``every_steps``); ``None``: the scope's steps.  The bound uses the
+        smaller of the two.
+    quantities : tuple of str
+        The quantities whose integer samples form the terms (a square lists
+        one name twice); ``()`` for counts.
     """
     name: str
     multiplicity: int
     max_term: int
+    step_bound: Optional[int] = None
+    quantities: Tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for key in ("multiplicity", "max_term"):
@@ -116,10 +132,25 @@ class Accumulator:
                 raise ValueError(f"Accumulator {self.name!r}: {key} must be an integer >= 1, "
                                  f"got {v!r}")
             object.__setattr__(self, key, int(v))
+        sb = self.step_bound
+        if sb is not None:
+            if isinstance(sb, bool) or int(sb) != sb or int(sb) < 1:
+                raise ValueError(f"Accumulator {self.name!r}: step_bound must be None or an "
+                                 f"integer >= 1, got {sb!r}")
+            object.__setattr__(self, "step_bound", int(sb))
+        qs = self.quantities
+        if isinstance(qs, str) or not all(isinstance(q, str) for q in qs):
+            raise ValueError(f"Accumulator {self.name!r}: quantities must be a sequence of "
+                             f"quantity names, got {qs!r}")
+        object.__setattr__(self, "quantities", tuple(qs))
 
 
 def _frozen_mapping(d: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
     return MappingProxyType(dict(d or {}))
+
+
+def _empty_mapping() -> Mapping[str, Any]:
+    return MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -186,6 +217,15 @@ class RunPlan:
         What ``begin`` and the items allocate for the call.
     nbytes_plan : int
         The size of this plan.
+    quantities : mapping
+        Name -> :class:`~kelp.statistics.quantities.Quantity`, resolved once
+        for the call (empty for a section of store format 1, which samples
+        nothing).
+    beyond_max : str
+        ``statistics.beyond_max`` (``"refuse"`` when not set).
+    variable_units : mapping
+        Scalar of ``statistics.variables`` -> the ``units`` attribute of its
+        dataset variable (only the scalars that have one).
     """
     clock: StatsClock
     start_step: int
@@ -199,6 +239,9 @@ class RunPlan:
     shapes: Mapping[str, Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]]
     nbytes_working: int
     nbytes_plan: int
+    quantities: Mapping[str, Quantity] = field(default_factory=_empty_mapping)
+    beyond_max: str = "refuse"
+    variable_units: Mapping[str, str] = field(default_factory=_empty_mapping)
 
 
 @dataclass
@@ -216,6 +259,8 @@ class RunContext:
         int64 ``(P,)``, read-only: the integer weight ``q_p`` of every
         particle (``ParticleWeights.q``, shared, not copied); None without
         ``statistics.weights``.
+    quantities, beyond_max, variable_units
+        The plan's (:class:`RunPlan`).
     """
     clock: StatsClock
     n_particles: int
@@ -231,6 +276,9 @@ class RunContext:
     windows: Mapping[str, Windows]
     inputs: ResolvedInputs
     weight_q: Optional[np.ndarray] = None
+    quantities: Mapping[str, Quantity] = field(default_factory=_empty_mapping)
+    beyond_max: str = "refuse"
+    variable_units: Mapping[str, str] = field(default_factory=_empty_mapping)
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +409,7 @@ class StepView:
 class Statistic(abc.ABC):
     """One statistics item.
 
-    Life cycle per call: ``check_plan``, ``shapes`` and ``accumulators``
+    Life cycle per call: ``check_plan``, ``shapes`` and ``accumulators_for``
     (preflight, before any allocation), ``start`` (allocation; ``state_in``
     from a restart),
     ``update`` once per executed step, then ``commit`` / ``state_out`` /
@@ -440,6 +488,37 @@ class Statistic(abc.ABC):
             same multiplicity and ``max_term = weight_term``; other items
             ignore it.
         """
+
+    def accumulators_for(self, weight_term: int, clock: StatsClock, scope_steps: int,
+                         quantities: Mapping[str, Quantity]) -> List[Accumulator]:
+        """The integer accumulators of the call, for the headroom bound.
+
+        The set's plan calls this (not :meth:`accumulators`) once per call,
+        after the shapes and before ``start``; an item whose accumulators
+        depend on the clock (step bounds of windows and age bins), on the
+        scope or on the quantities overrides it.
+
+        Parameters
+        ----------
+        weight_term : int
+            ``max(1, max |q_p|)`` (see :meth:`accumulators`).
+        clock : StatsClock
+            The record clock of the call.
+        scope_steps : int
+            The steps of the headroom scope.
+        quantities : mapping
+            Name -> :class:`~kelp.statistics.quantities.Quantity` of the
+            call (empty for a section of store format 1).
+
+        Returns
+        -------
+        list of Accumulator
+            Default: ``accumulators(weight_term)`` for an item with
+            ``weighted: true``, else ``accumulators()``.
+        """
+        if self.spec.options.get("weighted", False):
+            return self.accumulators(weight_term)
+        return self.accumulators()
 
     def check_plan(self, clock: StatsClock, path: str) -> None:
         """Refuse what needs the resolved clock of the call (default: nothing).
@@ -707,16 +786,81 @@ def scatter_add(acc: np.ndarray, flat_index: np.ndarray,
                          f"is out of range for an accumulator of {acc.size} entries")
 
 
+#: The axes that bound the steps per bin and the scope, the last choices of
+#: every refusal of an accumulator with a step bound or quantities.
+_AXIS_ADVICE = ("an axis that bounds the steps per bin (window, age, every_steps), or a "
+                "smaller statistics.headroom scope")
+
+
+def _first_true(pred, lo: int, hi: int) -> int:
+    """The smallest ``k`` in ``[lo, hi]`` with ``pred(k)``, for a ``pred`` that
+    is false and then true; ``pred(hi)`` must be true."""
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if pred(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def _quantum_advice(acc: Accumulator, factor: int,
+                    quantities: Optional[Mapping[str, Quantity]]) -> Optional[str]:
+    """``statistics.quantities.<key>.quantum >= <value>``: the smallest quantum
+    ``quantum x k`` (``k`` an integer) of the first quantity of ``acc`` other
+    than ``age`` with which ``factor x max_term < 2**63``, or None.
+
+    ``<key>`` is the quantity's own key, ``u`` for ``u_eddy`` and ``v`` for
+    ``v_eddy`` (their quantum is that of the component).  Every quantity of
+    ``acc`` whose quantum is set by ``<key>`` enters with its new bound
+    ``rint(max / (quantum x k))``; the rest of ``max_term`` (the other
+    quantities, a weight term) stays.  None when ``quantities`` lacks a
+    needed quantity, when ``max_term`` is not a multiple of the bounds of
+    those quantities, or when no quantum with a bound of at least 1 passes.
+    """
+    names = [n for n in acc.quantities if n != "age"]
+    if not quantities or not names:
+        return None
+    key = EDDY_COMPONENT.get(names[0], names[0])
+    follow = [n for n in acc.quantities if EDDY_COMPONENT.get(n, n) == key]
+    if key not in quantities or any(n not in quantities for n in follow):
+        return None
+    q0 = float(quantities[key].quantum)
+    old = math.prod(int(quantities[n].i_max) for n in follow)
+    if old < 1 or acc.max_term % old:
+        return None
+    rest = acc.max_term // old
+
+    def bounds(k: int) -> List[int]:
+        qk = q0 * k
+        return [int(np.rint(float(quantities[n].max) / qk)) for n in follow]
+
+    def passes(k: int) -> bool:
+        return factor * rest * math.prod(bounds(k)) < INT64_BOUND
+
+    # the largest k at which every bound stays >= 1 (a bound of 0 is refused)
+    hi = 1
+    while min(bounds(hi * 2)) >= 1:
+        hi *= 2
+    hi = _first_true(lambda k: min(bounds(k + 1)) < 1, hi, 2 * hi)
+    if not passes(hi):
+        return None
+    k = _first_true(passes, 1, hi)
+    return f"statistics.quantities.{key}.quantum >= {q0 * k!r}"
+
+
 def check_headroom(accumulators: Sequence[Tuple[str, Accumulator]], *, run_particles: int,
-                   run_steps: int, scope_particles: int, scope_steps: int) -> None:
+                   run_steps: int, scope_particles: int, scope_steps: int,
+                   quantities: Optional[Mapping[str, Quantity]] = None) -> None:
     """Refuse a run whose integer accumulators could overflow int64.
 
     The scope is ``(scope_particles, scope_steps)``: the particles and steps
     every store that may be merged with this one covers together.  The run
     must fit the scope on each axis, and every accumulator must stay below
     ``2**63`` over the whole scope:
-    ``scope_particles * scope_steps * multiplicity * max_term < 2**63``
-    (Python integers).
+    ``scope_particles * steps * multiplicity * max_term < 2**63`` (Python
+    integers), where ``steps`` is ``scope_steps``, or the smaller of the
+    accumulator's ``step_bound`` and ``scope_steps``.
 
     Parameters
     ----------
@@ -725,14 +869,24 @@ def check_headroom(accumulators: Sequence[Tuple[str, Accumulator]], *, run_parti
         This run's particles and planned steps.
     scope_particles, scope_steps : int
         The declared scope (``statistics.headroom``) or the default one.
+    quantities : mapping, optional
+        Name -> :class:`~kelp.statistics.quantities.Quantity` of the run:
+        the refusal of an accumulator with quantities names a quantum that
+        passes.
 
     Raises
     ------
     ValueError
         The run exceeds the scope on an axis (the message names
         ``statistics.headroom.particles`` or ``.steps`` and both numbers),
-        or an accumulator could reach ``2**63`` (the message names the item
-        and the accumulator).
+        or an accumulator could reach ``2**63`` (the message names the item,
+        the accumulator and the factors).  For an accumulator without a step
+        bound and without quantities the choices are a smaller scope and,
+        when its max term is > 1, a larger weights quantum; for the others,
+        in this order: a quantum of its first quantity other than ``age``
+        with which it passes (``statistics.quantities.<key>.quantum >=
+        <value>``, the key ``u`` / ``v`` for an eddy velocity), an axis that
+        bounds the steps per bin, a smaller scope.
     """
     rp, rs = int(run_particles), int(run_steps)
     sp, ss = int(scope_particles), int(scope_steps)
@@ -745,11 +899,27 @@ def check_headroom(accumulators: Sequence[Tuple[str, Accumulator]], *, run_parti
             f"statistics.headroom.steps: the run plans {rs} steps, more than the scope of "
             f"{ss} steps; valid: headroom.steps >= {rs}")
     for item, acc in accumulators:
-        worst = sp * ss * int(acc.multiplicity) * int(acc.max_term)
+        if acc.step_bound is None and not acc.quantities:
+            worst = sp * ss * int(acc.multiplicity) * int(acc.max_term)
+            if worst >= INT64_BOUND:
+                raise ValueError(
+                    f"statistics item {item!r}: the accumulator {acc.name!r} could reach "
+                    f"{sp} particles x {ss} steps x {acc.multiplicity} (multiplicity) x "
+                    f"{acc.max_term} (max term) = {worst} >= 2**63, the int64 limit; valid: a "
+                    "smaller statistics.headroom scope (particles x steps)"
+                    + (", or a larger statistics.weights.quantum" if int(acc.max_term) > 1
+                       else ""))
+            continue
+        steps = ss if acc.step_bound is None else min(int(acc.step_bound), ss)
+        factor = sp * steps * int(acc.multiplicity)
+        worst = factor * int(acc.max_term)
         if worst >= INT64_BOUND:
+            steps_text = (f"{steps} steps" if acc.step_bound is None else
+                          f"{steps} steps (step bound {acc.step_bound}, scope {ss} steps)")
+            advice = _quantum_advice(acc, factor, quantities)
+            choices = (advice + ", " if advice else "") + _AXIS_ADVICE
             raise ValueError(
                 f"statistics item {item!r}: the accumulator {acc.name!r} could reach "
-                f"{sp} particles x {ss} steps x {acc.multiplicity} (multiplicity) x "
-                f"{acc.max_term} (max term) = {worst} >= 2**63, the int64 limit; valid: a "
-                "smaller statistics.headroom scope (particles x steps)"
-                + (", or a larger statistics.weights.quantum" if int(acc.max_term) > 1 else ""))
+                f"{sp} particles x {steps_text} x {acc.multiplicity} (multiplicity) x "
+                f"{acc.max_term} (max term) = {worst} >= 2**63, the int64 limit; valid: "
+                + choices)
