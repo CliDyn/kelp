@@ -1848,7 +1848,23 @@ class _InputsMeta:
     n_labels: Dict[str, Optional[int]] = field(default_factory=dict)    # None: in the file
     names: Dict[str, Optional[List[str]]] = field(default_factory=dict)
     lines: Dict[str, Tuple[int, int, int]] = field(default_factory=dict)
+    fields: Dict[str, Tuple[int, str, str]] = field(default_factory=dict)    # entries, kind, grid
+    references: Dict[str, int] = field(default_factory=dict)                 # -> layers
     parts: List[Tuple[str, int]] = field(default_factory=list)
+
+
+def _check_grid(spec: GridSpec) -> Any:
+    """The grid a field or reference file is checked against without decoding
+    anything large: a lon-lat grid is built; a HEALPix grid is described by its
+    name and ``nside`` (the file holds all ``12 * nside**2`` pixels, with or
+    without a box, so the box is not resolved here)."""
+    if spec.kind == "healpix":
+        from types import SimpleNamespace
+        npix = 12 * int(spec.nside) ** 2
+        return SimpleNamespace(kind="healpix", name=spec.name, nside=int(spec.nside),
+                               n_cells=npix, box=None)
+    from .grids import build_grid
+    return build_grid(spec)
 
 
 def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
@@ -1858,7 +1874,11 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
     coordinates; a HEALPix box: the box's share of the pixels, plus the
     pixel lookup ``12 * nside**2 * 4``); labels ``layers * cells * 4`` (the
     layers of a label file from its metadata; boxes and polygons: one); line
-    pieces ``116 * n_pieces`` after densifying.  No label value is read.
+    pieces ``116 * n_pieces`` after densifying; a field ``entries * cells *``
+    the bytes of its decoded float type; a reference ``2 * layers * cells *
+    4`` (two int32 components).  The dims and coordinates of a field or
+    reference file are checked as its loader checks them.  No label, field
+    or reference value is read.
     """
     meta = _InputsMeta()
     for name, g in stats.grids.items():
@@ -1906,12 +1926,37 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
         counts = _line_counts(it.options["lines"], float(it.options["max_piece_km"]))
         meta.lines[it.name] = counts
         meta.parts.append((f"lines.{it.name}", _PIECE_BYTES * counts[2]))
+    if stats.fields or stats.references:
+        from .fields import field_shape, reference_shape
+        from .grids import DepthBins
+
+        checked: Dict[str, Any] = {}
+
+        def grid_of(name: str) -> Any:
+            if name not in checked:
+                checked[name] = _check_grid(stats.grids[name])
+            return checked[name]
+
+        for name, f in stats.fields.items():
+            g = grid_of(f.grid)
+            n_entries, _shape, dtype = field_shape(f, g)
+            meta.fields[name] = (n_entries, g.kind, f.grid)
+            meta.parts.append((f"fields.{name}",
+                               n_entries * meta.cells[f.grid][0] * dtype.itemsize))
+        for name, r in stats.references.items():
+            g = grid_of(r.grid)
+            bins = (None if r.depth_bins is None
+                    else DepthBins(r.depth_bins, stats.depth_bins[r.depth_bins]))
+            n_layers, _shape = reference_shape(r, g, bins)
+            meta.references[name] = n_layers
+            meta.parts.append((f"references.{name}", 2 * 4 * n_layers * meta.cells[r.grid][0]))
     return meta
 
 
 def inputs_estimate(stats: StatisticsConfig) -> List[Tuple[str, int]]:
     """Stage 1 of the memory estimate: ``(input, bytes)`` of every decoded input,
-    from metadata only (see :func:`_inputs_meta`); no label value is read."""
+    from metadata only (see :func:`_inputs_meta`); no label, field or reference
+    value is read."""
     return list(_inputs_meta(stats).parts)
 
 
@@ -1995,8 +2040,12 @@ def info_lines(config, ds) -> List[str]:
     ``time.n_steps`` (or ``duration_days`` with ``numerics.dt``), release
     cohorts from the seed file, labels from ``boxes`` or ``polygons``.  An
     item with a label axis from a label file, or cohorts by
-    ``release_label``, gets ``bins: known at run start``.  No label value is
-    read, and nothing of the tracking loop is imported.
+    ``release_label``, gets ``bins: known at run start``.  An item is built
+    on a stand-in of the decoded inputs: grids, labels, depth and age bins,
+    line counts, and the fields (``n_entries``, ``kind``, ``grid``) and
+    references (``grid``, ``depth_bins``, ``n_layers``) from their files'
+    metadata.  No label, field or reference value is read, and nothing of
+    the tracking loop is imported.
 
     A ``snapshots`` item's ages are checked against ``numerics.dt``
     (:func:`snapshot_steps`) when the configuration sets it; without it the
@@ -2113,8 +2162,15 @@ def info_lines(config, ds) -> List[str]:
             exact = exact and cohorts[1]
         if "cell" in it.by and it.grid is not None:
             exact = exact and meta.cells[it.grid][1]
+        fields = {name: SimpleNamespace(name=name, n_entries=e, kind=kind, grid=g)
+                  for name, (e, kind, g) in meta.fields.items()}
+        references = {name: SimpleNamespace(name=name, grid=stats.references[name].grid,
+                                            depth_bins=stats.references[name].depth_bins,
+                                            n_layers=n)
+                      for name, n in meta.references.items()}
         stub = SimpleNamespace(grids=grids, labels=labels, depth_bins=depth_bins,
-                               age_bins=age_bins, line_sets=lines, window_specs=stats.windows)
+                               age_bins=age_bins, line_sets=lines, window_specs=stats.windows,
+                               fields=fields, references=references)
         item = ITEM_TYPES[it.type](it, stub)
         shapes = item.shapes(windows=windows, cohort_table=table,
                              three_d=bool(getattr(config.mode, "Fdrift3D", False)),

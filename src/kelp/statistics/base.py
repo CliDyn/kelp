@@ -31,6 +31,7 @@ from .config import ItemSpec, WindowSpec
 from .quantities import EDDY_COMPONENT, Quantity
 
 if TYPE_CHECKING:  # annotations only: the set imports the kernels' modules itself
+    from .fields import FieldInput, ReferenceInput
     from .grids import DepthBins, Labels
     from .lines import LineSet
 
@@ -167,10 +168,16 @@ class ResolvedInputs:
     line_sets : mapping
         Crossings item name -> its :class:`~kelp.statistics.lines.LineSet`.
     provenance : mapping
-        Input name (``"grids.<n>"``, ``"labels.<n>"``, ``"lines.<item>"``) ->
-        ``{"sha256", "grid", "path"}``.
+        Input name (``"grids.<n>"``, ``"labels.<n>"``, ``"lines.<item>"``,
+        ``"fields.<n>"``, ``"references.<n>"``) -> ``{"sha256", "grid", "path"}``.
     nbytes : int
-        Decoded size of the arrays above.
+        Decoded size of the arrays above and below.
+    fields : mapping
+        Field name -> its :class:`~kelp.statistics.fields.FieldInput` (empty
+        without ``statistics.fields``).
+    references : mapping
+        Reference name -> its :class:`~kelp.statistics.fields.ReferenceInput`
+        (empty without ``statistics.references``).
     """
     grids: Mapping[str, object]
     labels: Mapping[str, Labels]
@@ -180,6 +187,8 @@ class ResolvedInputs:
     line_sets: Mapping[str, LineSet]
     provenance: Mapping[str, dict]
     nbytes: int
+    fields: Mapping[str, FieldInput] = field(default_factory=_empty_mapping)
+    references: Mapping[str, ReferenceInput] = field(default_factory=_empty_mapping)
 
     def __post_init__(self) -> None:
         for f in fields(self):

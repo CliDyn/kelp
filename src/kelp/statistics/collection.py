@@ -35,6 +35,7 @@ from .base import (ITEM_TYPES, Accumulator, DenseArray, ResolvedInputs, RunConte
 from .clock import AgeBins, StatsClock
 from .config import (StatisticsConfig, TrajectorySelection, format_bytes, memory_estimate,
                      resolve_destination, store_format)
+from .fields import load_field, load_reference
 from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
                     load_labels)
 from .lines import build_line_set, load_lines
@@ -75,7 +76,9 @@ def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
 
     Grids, labels (read from their files or rasterised from boxes and
     polygons), depth bins, age bins, the window definitions, the line set of
-    every ``crossings`` item, and the provenance (SHA-256) of each input.
+    every ``crossings`` item, the fields and the references (decoded with the
+    quanta and bounds of ``u`` and ``v``, which depend on the section alone),
+    and the provenance (SHA-256) of each input.
 
     Parameters
     ----------
@@ -109,13 +112,29 @@ def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
         path = spec.get("file")
         sha = input_sha256(path) if path is not None else _json_sha256(spec["inline"])
         provenance[f"lines.{it.name}"] = {"sha256": sha, "grid": None, "path": path}
+    fields = {}
+    for n, s in stats.fields.items():
+        fields[n] = load_field(s, grids[s.grid])
+        provenance[f"fields.{n}"] = {"sha256": input_sha256(s.file), "grid": s.grid,
+                                     "path": s.file}
+    references = {}
+    if stats.references:
+        q = resolve_quantities(stats, scope_steps=1, three_d=False)
+        for n, s in stats.references.items():
+            bins = None if s.depth_bins is None else depth_bins[s.depth_bins]
+            references[n] = load_reference(s, grids[s.grid], bins, q["u"], q["v"])
+            provenance[f"references.{n}"] = {"sha256": input_sha256(s.file), "grid": s.grid,
+                                             "path": s.file}
     nbytes = (sum(_array_bytes(g) for g in grids.values())
               + sum(lab._ext.nbytes for lab in labels.values())
               + sum(d.edges.nbytes for d in depth_bins.values())
-              + sum(_array_bytes(ls) for ls in line_sets.values()))
+              + sum(_array_bytes(ls) for ls in line_sets.values())
+              + sum(f.nbytes for f in fields.values())
+              + sum(r.nbytes for r in references.values()))
     return ResolvedInputs(grids=grids, labels=labels, depth_bins=depth_bins, age_bins=age_bins,
                           window_specs=dict(stats.windows), line_sets=line_sets,
-                          provenance=provenance, nbytes=nbytes)
+                          provenance=provenance, nbytes=nbytes, fields=fields,
+                          references=references)
 
 
 # ---------------------------------------------------------------------------

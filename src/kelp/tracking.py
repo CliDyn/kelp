@@ -3507,7 +3507,9 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     forms it, ``_r<N>`` included), the particle weights resolved once
     (``statistics.weights``: ``particle_weights``, one float per particle of
     the run, become one read-only ``ParticleWeights`` that every
-    realization's set shares), the decoded inputs estimated from their
+    realization's set shares), the refusals of the configuration alone
+    (``collection._config_refusals``, before any statistics input file is
+    opened), the decoded inputs estimated from their
     metadata against ``statistics.max_memory_gb`` (stage 1), the inputs
     decoded once for all realizations, then for every realization its set,
     built and preflighted with that realization's own start (a refusal names
@@ -3552,6 +3554,10 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 f"{n}), and the NetCDF trajectory file {netcdf[0]} cannot hold zero "
                 "trajectories; valid: a .zarr output path (a store of zero trajectories), "
                 "a smaller every_nth, or trajectories: none")
+    # the refusals of the configuration alone come before any input file is
+    # opened, so a reference bound to depth bins in a 2-D run (or not bound in
+    # a 3-D one) gets the configuration's message, not a dims message of its file
+    _stats_collection._config_refusals(stats, config.mode, config.numerics, ds, mesh=mesh)
     cap = float(stats.max_memory_gb) * 2 ** 30
     stage1 = _stats_config.inputs_estimate(stats)
     need = sum(v for _, v in stage1)
