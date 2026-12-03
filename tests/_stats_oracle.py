@@ -10,11 +10,16 @@ steps and particles and the formulas of the design written out again here:
 * lon-lat cells from one float edge array ``start + k * step`` and
   ``searchsorted`` after whole 360-degree shifts of the longitude;
 * HEALPix NEST pixels from healpy itself;
-* line crossings in the chart of the step lifted continuously from its start
-  (``sign(0) := +1``, ownership ``0 <= s < 1`` and ``s == 1`` on the last
-  piece of an open line, exact endpoints at ``frac`` 0 and 1, the piece images
-  ``k = -1, +1``, zero-length pieces dropped), every piece tested against
-  every step (no hash);
+* line crossings with exact sides in rational arithmetic: the longitude of a
+  line carried continuously along it (zero-length pieces dropped, a piece
+  ending on the start of the next, a closed line -- last vertex = first within
+  two units in the last place, in any longitude branch -- ending on its first
+  vertex plus whole turns), every image of the step; a crossing when the step
+  ends lie on different sides of the piece's line and the piece's vertices on
+  different sides of the step's line, an exact zero decided as if both step
+  ends were moved east, then north; ``frac`` in the float chart of the piece's
+  start, exact endpoints at ``frac`` 0 and 1; every piece tested against every
+  step (no hash);
 * horizon crossings with ``frac = (depth - z0) / (z1 - z0)`` and the area at
   the interpolated point;
 * the status contract: counts at the post-hook status, events from a
@@ -42,6 +47,7 @@ release step and position (the first point of its release step).
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -392,22 +398,28 @@ def _boxes_label(lon: float, lat: float, boxes: dict) -> int:
 # ---------------------------------------------------------------------------
 
 class _Pieces:
-    """The pieces of an item's polylines (inline lines)."""
+    """The pieces of an item's polylines (inline lines); ``xa``, ``xb`` are the
+    exact lifted longitudes (``Fraction``) of each piece's two vertices."""
 
     def __init__(self, lines: List[dict], max_piece_km: float) -> None:
         self.names = [ln["name"] for ln in lines]
-        a, b, line, seg, owns = [], [], [], [], []
+        a, b, line, seg, owns, xa, xb = [], [], [], [], [], [], []
         depth_lo, depth_hi, n_seg = [], [], 0
         for li, ln in enumerate(lines):
             v = np.asarray(ln["coords"], dtype=np.float64)
             ids = ln.get("segment_ids")
             n_seg = max(n_seg, (max(ids) if ids is not None else v.shape[0] - 2) + 1)
-            closed = wrap180(v[-1, 0] - v[0, 0]) == 0.0 and v[-1, 1] == v[0, 1]
+            closed = (v[-1, 1] == v[0, 1] and abs(wrap180(float(v[-1, 0]) - float(v[0, 0])))
+                      <= 2.0 * math.ulp(max(abs(float(v[0, 0])), abs(float(v[-1, 0])), 360.0)))
             last = None
+            first = len(a)
+            turn = 0
             for e in range(v.shape[0] - 1):
                 dlon = wrap180(v[e + 1, 0] - v[e, 0])
                 dlat = v[e + 1, 1] - v[e, 1]
                 lat_mid = 0.5 * (v[e, 1] + v[e + 1, 1])
+                turn_a = turn
+                turn += _short_turns(Fraction(float(v[e + 1, 0])) - Fraction(float(v[e, 0])))
                 length = 111.12 * math.sqrt((dlon * math.cos(math.radians(lat_mid))) ** 2
                                             + dlat ** 2)
                 if length == 0.0:
@@ -417,12 +429,20 @@ class _Pieces:
                                               "above every edge length)")
                 a.append(v[e])
                 b.append(v[e + 1])
+                xa.append(Fraction(float(v[e, 0])) + 360 * turn_a)
+                xb.append(Fraction(float(v[e + 1, 0])) + 360 * turn)
                 line.append(li)
                 seg.append(int(ids[e]) if ids is not None else e)
                 owns.append(False)
                 last = len(a) - 1
             if last is not None and not closed:
                 owns[last] = True
+            if last is not None:
+                # a piece ends on the start of the next; a closed line on its first vertex plus whole turns
+                for k in range(first, last):
+                    xb[k] = xa[k + 1]
+                if closed:
+                    xb[last] = xa[first] + 360 * round((xb[last] - xa[first]) / 360)
             rng = ln.get("depth_range")
             depth_lo.append(-math.inf if rng is None else float(rng[0]))
             depth_hi.append(math.inf if rng is None else float(rng[1]))
@@ -431,6 +451,8 @@ class _Pieces:
         self.line = line
         self.segment = seg
         self.owns_end = owns
+        self.xa = xa
+        self.xb = xb
         self.n = len(a)
         self.n_segments = n_seg
         self.depth_lo = depth_lo
@@ -457,10 +479,92 @@ def _side(d: float) -> int:
     return 1 if d >= 0.0 else -1
 
 
+def _short_turns(d: Fraction) -> int:
+    """The whole turns ``n`` that bring the exact difference ``d`` into (-180, 180]."""
+    return -math.ceil((d - 180) / 360)
+
+
+def _orient(ax, ay, bx, by, px, py) -> int:
+    d = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+    return (d > 0) - (d < 0)
+
+
+def _plus(ax, ay, bx, by, px, py) -> bool:
+    """The side of a step end, moved by (+eps, +eps**2), of the piece A -> B."""
+    s = _orient(ax, ay, bx, by, px, py)
+    if s:
+        return s > 0
+    return by < ay if by != ay else bx > ax
+
+
+def _left(x0, y0, x1, y1, vx, vy) -> bool:
+    """The side of a vertex of the step moved by (+eps, +eps**2)."""
+    s = _orient(x0, y0, x1, y1, vx, vy)
+    if s:
+        return s > 0
+    return y1 > y0 if y1 != y0 else x0 > x1
+
+
 def step_crossings(pieces: _Pieces, p0: Tuple[float, float, float],
                    p1: Tuple[float, float, float]) -> List[dict]:
     """Every crossing of one step from ``p0`` to ``p1`` with every piece, in
-    the order ``(frac, piece)``; ``ordinal`` is that rank."""
+    the order ``(frac, piece)``; ``ordinal`` is that rank.  The sides are exact
+    (rational arithmetic on the lifted vertices and on every image of the
+    step, ties as if both step ends were moved east, then north); ``frac`` is
+    the float arithmetic of the chart of the piece's start."""
+    lon0, lat0, _z0 = p0
+    lon1, lat1, _z1 = p1
+    dlon = wrap180(lon1 - lon0)
+    x0, x1 = Fraction(lon0), Fraction(lon1)
+    x1 += 360 * _short_turns(x1 - x0)
+    y0, y1 = Fraction(lat0), Fraction(lat1)
+    events = []
+    for k in range(pieces.n):
+        ax, bx = pieces.xa[k], pieces.xb[k]
+        ay, by = Fraction(float(pieces.a[k, 1])), Fraction(float(pieces.b[k, 1]))
+        lon_a, lat_a = float(pieces.a[k, 0]), float(pieces.a[k, 1])
+        lon_b, lat_b = float(pieces.b[k, 0]), float(pieces.b[k, 1])
+        for image in range(math.ceil((min(ax, bx) - max(x0, x1)) / 360),
+                           math.floor((max(ax, bx) - min(x0, x1)) / 360) + 1):
+            s0, s1 = x0 + 360 * image, x1 + 360 * image
+            plus0 = _plus(ax, ay, bx, by, s0, y0)
+            if plus0 == _plus(ax, ay, bx, by, s1, y1):
+                continue
+            if _left(s0, y0, s1, y1, ax, ay) == _left(s0, y0, s1, y1, bx, by):
+                continue
+            u0 = wrap180(lon0 - lon_a)
+            v0 = lat0 - lat_a
+            ud = wrap180(lon1 - lon_a)
+            m = round((u0 + dlon - ud) / 360.0)
+            v1 = lat1 - lat_a
+            ub = wrap180(lon_b - lon_a)
+            vb = lat_b - lat_a
+            kk = round((u0 - float(s0 - ax)) / 360.0)          # the chart image of this image of the step
+            a0 = u0 if kk == 0 else u0 - 360.0 * kk
+            a1 = ud + 360.0 * m if kk == 0 else ud + 360.0 * (m - kk)
+            d0 = ub * v0 - vb * a0
+            d1 = ub * v1 - vb * a1
+            frac = d0 / (d0 - d1) if d0 != d1 else 0.0
+            frac = 0.0 if not frac > 0.0 else min(frac, 1.0)
+            lon, lat, z = _endpoint_or_interior(frac, p0, p1)
+            events.append({"piece": k, "frac": frac, "image": kk,
+                           "step_direction": 1 if plus0 else 0,
+                           "lon": lon, "lat": lat, "z": z})
+    events.sort(key=lambda e: (e["frac"], e["piece"], e.pop("image")))
+    for i, e in enumerate(events):
+        e["ordinal"] = i
+    return events
+
+
+def step_crossings_by_piece_parameter(pieces: _Pieces, p0: Tuple[float, float, float],
+                                      p1: Tuple[float, float, float]) -> List[dict]:
+    """A second formulation of the crossings of one step, in the order
+    ``(frac, piece)``: float sides in the chart of the step lifted from its
+    start (a position on a line on the ``+`` side), a crossing owned by the
+    piece whose parameter of the meeting point is ``0 <= s < 1`` (``s == 1``
+    on the last piece of an open line), the piece images ``k = -1, +1``.  It
+    gives the events of :func:`step_crossings` value for value for every step
+    with no end on a line and no vertex within rounding of the step's line."""
     lon0, lat0, _z0 = p0
     lon1, lat1, _z1 = p1
     dlon = wrap180(lon1 - lon0)

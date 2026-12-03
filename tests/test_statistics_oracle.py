@@ -805,6 +805,30 @@ def test_oracle_3d(scenario_runs, direction):
     assert_store_equals_oracle(res["store"], res["oracle"])
 
 
+@pytest.mark.parametrize("direction", DIRS)
+@pytest.mark.parametrize("three_d", DIMS)
+def test_both_formulations_give_the_events_of_the_oracle_runs(scenario_runs, three_d, direction):
+    """No step of these runs has an end on a line or passes a vertex within
+    rounding of its line, so the ownership by the piece parameter gives the
+    events of the rule, value for value; with ``test_oracle_2d`` and
+    ``test_oracle_3d`` the stores equal both."""
+    res = scenario_runs(three_d, direction)
+    steps, sc = res["steps"], res["sc"]
+    item = next(it for it in sc.section["items"] if it["type"] == "crossings")
+    pieces = O._Pieces(item["lines"]["inline"], float(item.get("max_piece_km", 5.0)))
+    n_events = 0
+    for g in range(steps["lon0"].shape[0]):
+        for p in range(steps["lon0"].shape[1]):
+            if not steps["moved"][g, p]:
+                continue
+            p0 = tuple(float(steps[k + "0"][g, p]) for k in ("lon", "lat", "z"))
+            p1 = tuple(float(steps[k + "1"][g, p]) for k in ("lon", "lat", "z"))
+            new = O.step_crossings(pieces, p0, p1)
+            assert new == O.step_crossings_by_piece_parameter(pieces, p0, p1), (g, p)
+            n_events += len(new)
+    assert n_events >= 14
+
+
 # ---------------------------------------------------------------------------
 # Particle weights against the oracle
 # ---------------------------------------------------------------------------

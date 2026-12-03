@@ -403,7 +403,9 @@ def test_net_is_direction_0_minus_direction_1(tmp_path):
 def test_net_of_a_touch_and_return(tmp_path):
     """Hand-driven (as test_per_particle_state_in_continues): a northward meridian at
     5.0 E (its + side is the west); p0 starts east (5.01), lands exactly on the line,
-    goes back east; p1 starts west (4.99), lands on the line, goes back west."""
+    goes back east; p1 starts west (4.99), lands on the line, goes back west.  A
+    particle on the line counts as east of it: p0 never crosses, p1 crosses onto the
+    line at the end of the first step and back at the start of the second."""
     case = synth.case_2d(n_time=4)
     numerics = _euler()
     section = {"items": [_crossings("sec", ["line"], [_meridian("m", 5.0)], per_particle=True)]}
@@ -414,8 +416,10 @@ def test_net_of_a_touch_and_return(tmp_path):
     stats.update(a, on, 0)
     stats.update(on, a, 1)
     t = _table(stats, "sec")
-    assert t["count"][:, 0].tolist() == [2, 0] and t["net"][:, 0].tolist() == [0, 0]
-    assert (t["first_direction"][0, 0], t["last_direction"][0, 0]) == (0, 1)
+    assert t["count"][:, 0].tolist() == [0, 2] and t["net"][:, 0].tolist() == [0, 0]
+    assert (t["first_direction"][1, 0], t["last_direction"][1, 0]) == (1, 0)
+    assert (t["first_frac"][1, 0], t["last_frac"][1, 0]) == (1.0, 0.0)
+    assert (t["first_g"][1, 0], t["last_g"][1, 0]) == (0, 1)
 
 
 def test_log_rows(tmp_path):

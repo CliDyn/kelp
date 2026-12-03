@@ -1043,3 +1043,66 @@ def test_frac_stays_in_the_step():
     assert L._frac(-1.0, -0.5) == 1.0                   # beyond it
     f = L._frac(-0.0, 1.0)
     assert f == 0.0 and not np.signbit(f)
+
+
+def _oracle_pieces(lines):
+    from tests import _stats_oracle as O
+    return O, O._Pieces([{"name": ln["name"], "coords": np.asarray(ln["coords"]).tolist(),
+                          "segment_ids": (None if ln["segment_ids"] is None
+                                          else np.asarray(ln["segment_ids"]).tolist())}
+                         for ln in lines], 1e5)
+
+
+def _rows(ev):
+    return list(zip(ev.particle.tolist(), ev.piece.tolist(), ev.frac.tolist(), ev.step_direction.tolist(),
+                    ev.lon.tolist(), ev.lat.tolist(), ev.z.tolist(), ev.ordinal.tolist()))
+
+
+def _oracle_rows(fn, pieces, lon0, lat0, z0, lon1, lat1, z1, ok):
+    return [(int(i), e["piece"], e["frac"], e["step_direction"], e["lon"], e["lat"], e["z"], e["ordinal"])
+            for i in np.flatnonzero(ok)
+            for e in fn(pieces, (lon0[i], lat0[i], z0[i]), (lon1[i], lat1[i], z1[i]))]
+
+
+def test_events_away_from_exact_hits_equal_the_piece_parameter_rule():
+    """4000 random steps over four lines (antimeridian, ring, pole): no end on a line, no vertex
+    within rounding, so the rule and the ownership by the piece parameter give the same events,
+    value for value."""
+    lines, args = _random_case(11)
+    O, pieces = _oracle_pieces(lines)
+    got = _rows(L.find_crossings(L.build_line_set(lines, max_piece_km=1e5), *args))
+    assert len(got) > 200
+    assert got == _oracle_rows(O.step_crossings, pieces, *args)
+    assert got == _oracle_rows(O.step_crossings_by_piece_parameter, pieces, *args)
+
+
+@pytest.mark.parametrize("name", ["notch", "triangle", "spike"])
+def test_oracle_rule_equals_the_kernel_on_exact_hits(name):
+    coords = {**RINGS, **OPEN}[name]
+    line = _line("r", coords)
+    O, pieces = _oracle_pieces([line])
+    a = np.asarray(PAIRS[::3], dtype=np.float64)
+    z, ok = np.zeros(len(a)), np.ones(len(a), dtype=bool)
+    args = (a[:, 0], a[:, 1], z, a[:, 2], a[:, 3], z, ok)
+    got = _rows(L.find_crossings(_set(line, max_piece_km=1e5), *args))
+    assert len(got) > 300 and got == _oracle_rows(O.step_crossings, pieces, *args)
+
+
+@pytest.mark.parametrize("coords", [
+    [(152.3, 80.0), (242.3, 80.0), (332.3, 80.0), (422.3, 80.0), (512.3, 80.0)],
+    [(-179.8, 80.0), (-269.8, 80.0), (-359.8, 80.0), (-449.8, 80.0), (-539.8, 80.0)],
+    [(152.0, 80.0), (153.0, 80.0), (513.0, 80.0)],
+    [(152.0, 80.0), (153.0, 80.0), (513.0, 80.0), (514.0, 80.0)],
+    [(152.0, 80.0), (153.0, 80.0), (153.0, 81.0), (152.0, 81.0), (152.0, 80.0), (512.0, 80.0)],
+], ids=["ring_plus_360", "ring_minus_360", "repeat_at_the_end", "repeat_inside", "closed_repeat_at_the_end"])
+def test_oracle_rule_equals_the_kernel_on_other_branches(coords):
+    line = _line("r", coords)
+    O, pieces = _oracle_pieces([line])
+    x = coords[0][0]
+    xs = [x, float(np.nextafter(x, 400.0)), float(np.nextafter(x, -400.0)), x + 0.5, x + 1.0, x + 1.5, x + 360.0]
+    a = np.asarray([(v, 79.5, v, 81.5) for v in xs] + [(v, 81.5, v, 79.5) for v in xs]
+                   + [(x - 0.5, 80.0, x + 2.5, 80.0), (x + 2.5, 80.5, x - 0.5, 80.5)], dtype=np.float64)
+    z, ok = np.zeros(len(a)), np.ones(len(a), dtype=bool)
+    args = (a[:, 0], a[:, 1], z, a[:, 2], a[:, 3], z, ok)
+    got = _rows(L.find_crossings(_set(line, max_piece_km=1e5), *args))
+    assert len(got) >= 8 and got == _oracle_rows(O.step_crossings, pieces, *args)
