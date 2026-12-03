@@ -300,3 +300,49 @@ steps (the age test only).
 - Peak memory: +0.2 GB for all five items over run (a) (2.33 against 2.12 GB in
   the geographic frame at 16 threads), +0.07 to +0.09 GB more with weights, and
   +0.04 to +0.05 GB for the `snapshots` item alone.
+
+### Run (f) with the exact crossing rule (2026-12-03, commit `1315da3`)
+
+From commit `1315da3` on, the crossing rule of a `crossings` item is exact at
+the vertices of a line and at the closure of a ring, and a step that starts
+exactly on a line takes an exact path. Runs (a), (f) and (a) again were
+measured with it and, beside it, with the source before it (commit `7690111`,
+the same source as the tables above), in one job on one exclusive node of the
+same kind (2× AMD EPYC 7763), with the settings above: zoom 8, 1,548,988
+particles, 12 steps of 6 h, every run a fresh process after a warm-up process,
+the source trees, the store, the seeds, the outputs and the Numba caches of
+both commits on the node's local storage. Each configuration ran on `7690111`
+first and on `1315da3` right after it.
+
+| frame | threads | stat= before [ms] | stat= exact [ms] | stat= / particle-step before [ns] | stat= / particle-step exact [ns] | change |
+|---|---|---|---|---|---|---|
+| rotated | 128 | 25.6 | 27.2 | 16.5 | 17.6 | +6.3 % |
+| rotated | 16 | 57.8 | 61.2 | 37.3 | 39.5 | +5.9 % |
+| geographic | 128 | 16.3 | 17.8 | 10.5 | 11.5 | +9.2 % |
+| geographic | 16 | 33.5 | 36.9 | 21.6 | 23.8 | +10.1 % |
+
+Total steady step of the three runs:
+
+| frame | threads | commit | (a) [ms] | (f) [ms] | (a) again [ms] |
+|---|---|---|---|---|---|
+| rotated | 128 | `7690111` | 748.7 | 758.3 | 758.7 |
+| rotated | 128 | `1315da3` | 764.7 | 820.9 | 756.7 |
+| rotated | 16 | `7690111` | 1537.1 | 1603.4 | 1539.1 |
+| rotated | 16 | `1315da3` | 1536.3 | 1605.6 | 1531.5 |
+| geographic | 128 | `7690111` | 466.6 | 485.4 | 519.4 |
+| geographic | 128 | `1315da3` | 464.6 | 530.1 | 501.2 |
+| geographic | 16 | `7690111` | 1274.2 | 1284.9 | 1263.2 |
+| geographic | 16 | `1315da3` | 1284.8 | 1281.8 | 1260.7 |
+
+The exact rule adds about 1.0 ns per particle-step at 128 threads and 2.2 ns at
+16 threads to the statistics phase of the section, in both frames: +6 to +10 %.
+The totals at 128 threads carry the split of `step=` described above (run (f)
+on `1315da3` had `step=` 218.6 ms in the rotated and 226.6 ms in the geographic
+frame, against 165.7 and 177.5 ms on `7690111`), so their difference is not the
+cost of the rule; `stat=` is. At 16 threads the totals of (f) on the two
+commits differ by +2.2 ms (rotated) and −3.1 ms (geographic), no more than the
+two runs (a) of one commit differ from each other (2.0 to 24.1 ms). The rows of
+`7690111` lie 2–12 % below the (f) rows of the tables above (29.1, 58.9, 17.9
+and 34.3 ms in the same order), measured in another job on the same source:
+`stat=` of a single item scatters that much from job to job, which is why the
+two commits were measured in one job.

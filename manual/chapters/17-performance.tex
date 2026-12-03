@@ -394,7 +394,9 @@ geographic and in the rotated frame at 128 and 16 threads; the share of the step
 phase of the first five items takes, and the slowdown of the total steady step they caused; \num{1548988}
 particles, two AMD EPYC 7763 processors. Repeated runs without statistics differed by $-2.0$ to $+0.2$\,\%; at
 128 threads the integrator phase of single runs alternated between two levels, so the slowdown there scatters
-and the share is the measurement.}
+and the share is the measurement. The \code{crossings} row comes from a second job with the crossing rule exact
+at the vertices of a line and at the closure of a ring, which cost 6--10\,\% more than the rule before it in the
+same job; the sets of items were measured before that change.}
 \label{tab:perf-stats}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X rrrr@{}}
 \toprule
@@ -405,7 +407,7 @@ item & 128 thr. & 16 thr. & 128 thr. & 16 thr. \\
 \code{counts} by cell, depth, window (HEALPix nside 128, six layers, days) & 28.3 & 31.9 & 30.0 & 39.9 \\
 \code{counts} by label, cohort, age (seven boxes; release time and depth; daily ages to 365 days) & 30.3 & 31.5 & 43.5 & 51.7 \\
 \code{failures} by cell, window & 2.8 & 6.1 & 7.7 & 18.3 \\
-\code{crossings} of one \SI{20000}{km} line of \num{4004} pieces by line, direction, window, per particle and log & 11.6 & 22.2 & 18.8 & 38.0 \\
+\code{crossings} of one \SI{20000}{km} line of \num{4004} pieces by line, direction, window, per particle and log & 11.5 & 23.8 & 17.6 & 39.5 \\
 \code{horizon\_crossings} at \SI{100}{m} in an area, by label, direction, window & 6.3 & 6.0 & 10.3 & 19.7 \\
 \code{snapshots} at eight ages by cohort, label & 39.8 & 41.4 & 44.6 & 60.7 \\
 \midrule

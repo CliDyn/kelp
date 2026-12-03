@@ -893,7 +893,7 @@ integers smaller.
 **Cost.** Measured on one 128-core node with 1.55 M particles
 (`benchmarks/single_node/statistics_cost.md`): in the geographic frame the
 statistics phase costs per particle-step about 3–6 ns for `failures`, 6 ns for
-`horizon_crossings`, 12–22 ns for a section line of 4,000 pieces, 28–32 ns for a
+`horizon_crossings`, 11–24 ns for a section line of 4,000 pieces, 28–32 ns for a
 `counts` map and 40–41 ns for a `snapshots` item at eight ages; five such items
 together cost 64–77 ns, added 8 % to the step at 16 threads and took 21 % of it
 at 128 threads. In a rotated frame (`mesh.rotation`) every statistics step first

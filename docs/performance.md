@@ -114,7 +114,7 @@ file on the node's local storage); the two numbers of each cell are 128 and 16 t
 | `counts` map (HEALPix nside 128 × depth × day) | 28–32 ns | 30–40 ns |
 | `counts` by label, cohort, age | 30–32 ns | 44–52 ns |
 | `failures` | 3–6 ns | 8–18 ns |
-| `crossings`, one 20,000-km line of 4,004 pieces, per particle and log | 12–22 ns | 19–38 ns |
+| `crossings`, one 20,000-km line of 4,004 pieces, per particle and log | 11–24 ns | 18–40 ns |
 | `horizon_crossings` with an area | 6 ns | 10–20 ns |
 | `snapshots` at eight ages by cohort and label | 40–41 ns | 45–61 ns |
 | the five above `snapshots` together | 64–77 ns (21 % of the step at 128 threads, +8 % at 16) | 78–99 ns (15 % of the step at 128 threads, +11 % at 16) |
@@ -126,6 +126,11 @@ At 128 threads they are the statistics phase over the step of the run without
 statistics: there the integrator phase of single runs alternated between two
 levels (about 165–180 and 213–236 ms) with or without statistics, so the
 slowdown of a single run scatters by 10–20 %.
+
+The `crossings` row comes from a second job on the same kind of node, with the
+crossing rule exact at the vertices of a line and at the closure of a ring; in
+that job the rule before it, measured beside it, cost 6–10 % less (1–2 ns per
+particle-step). The rows of the sets of items were measured before the change.
 
 In a rotated frame the conversion of the positions to geographic coordinates
 before and after each step, done once per step for all items together, adds about
