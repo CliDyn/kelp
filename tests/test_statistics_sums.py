@@ -4,12 +4,15 @@ Tests cover: exact fixed-point sums and products on constant fields, exact age
 accumulation, matched validity (a NaN quantity removes a sample from every sum),
 integer-difference eddy velocities against a reference, invalid references
 (outside grid, outside depth layers, fill cell), ``beyond_max: refuse`` and
-``count``, two-layer label items with outside-before-validity ordering,
-eddy-only items not applying the bound of ``u``, overflow-safe eddy samples
-beyond int64, ``every_steps`` and ``min_follow_up_days``, weighted integer sums
-and decoding, decoded means/moments/covariances, headroom axis bounds and
-custom-scalar preflight advice, 3-D requirements for ``w`` and ``z``, agreement
-with ``counts``, and item attributes.
+``count``, validity precedence between non-finite and beyond-max samples
+(including infinite velocities under ``refuse``), two-layer label items
+(unweighted and weighted) with outside-before-validity ordering, eddy-only items
+not applying the bound of ``u``, overflow-safe eddy samples beyond int64,
+``every_steps`` and ``min_follow_up_days``, backward runs with flow-sense
+velocities and positive age, weighted integer sums and decoding, decoded
+means/moments/covariances, headroom axis bounds and custom-scalar preflight
+advice, 3-D requirements for ``w`` and ``z``, agreement with ``counts``, and
+item attributes.
 
 All data is synthetic.
 """
@@ -376,6 +379,65 @@ def test_beyond_max_count(tmp_path):
     assert int(ds["sum_u"].sum()) == 250 * 4
 
 
+def test_non_finite_and_beyond_max_precedence(tmp_path):
+    # A single particle at the end of step 0 has both a finite velocity beyond
+    # u.max (7.5 > 6.0) and a non-finite scalar (thetao = NaN).
+    case = _case_2d_const(n_time=3, u=0.0, v=0.0, thetao=3.0)
+    u = np.zeros_like(case.ds["unod"].values)
+    t = np.full_like(case.ds["thetao"].values, 3.0)
+    u[1, :] = 7.5
+    t[1, :] = np.nan
+    case.ds["unod"] = (("time", "nod2"), u)
+    case.ds["thetao"] = (("time", "nod2"), t, {"units": "degC"})
+    init = _state([5.0], [5.0])
+    section = {
+        "variables": ["thetao"],
+        "quantities": {"thetao": {"quantum": 0.01, "max": 50.0}},
+        "grids": {"g": GRID_DEF},
+        "items": [{
+            "name": "m", "type": "sums", "by": ["cell"], "grid": "g",
+            "quantities": ["u", "thetao"],
+        }],
+    }
+    # Under beyond_max: refuse, the finite beyond-max value stops the run even
+    # when another listed quantity is non-finite.
+    with pytest.raises(ValueError, match=r"statistics item 'm'.*'u'.*7\.5.*step 0"):
+        _run_sums(case, init, _numerics(), dict(section, beyond_max="refuse"),
+                  tmp_path / "refuse", n_steps=1)
+
+    # Under beyond_max: count, non-finite takes precedence over beyond-max.
+    store, _ = _run_sums(case, init, _numerics(), dict(section, beyond_max="count"),
+                         tmp_path / "count", n_steps=1)
+    ds = open_statistics(str(store)).items["m"]
+    assert (int(ds["n"].sum()), int(ds["invalid"].sum()), int(ds["beyond"].sum())) == (0, 1, 0)
+
+
+def test_infinite_velocity_counts_as_invalid_under_refuse(tmp_path):
+    # u = +inf is non-finite, so under beyond_max: refuse it must count as
+    # invalid without stopping the run or emitting a RuntimeWarning.
+    # Place the particle strictly inside a mesh triangle (mesh nodes lie on
+    # multiples of 0.5 deg) so every barycentric weight is positive and the
+    # sampled velocity stays +inf rather than becoming 0.0 * inf = NaN.
+    case = _case_2d_const(n_time=3, u=0.0, v=0.0, thetao=None)
+    u = np.zeros_like(case.ds["unod"].values)
+    u[1, :] = np.inf
+    case.ds["unod"] = (("time", "nod2"), u)
+    init = _state([4.3], [4.4])
+    section = {
+        "beyond_max": "refuse",
+        "grids": {"g": GRID_DEF},
+        "items": [{
+            "name": "m", "type": "sums", "by": ["cell"], "grid": "g",
+            "quantities": ["u"],
+        }],
+    }
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        store, _ = _run_sums(case, init, _numerics(), section, tmp_path, n_steps=1)
+    ds = open_statistics(str(store)).items["m"]
+    assert (int(ds["n"].sum()), int(ds["invalid"].sum()), int(ds["beyond"].sum())) == (0, 1, 0)
+
+
 def test_label_item_with_two_layers(tmp_path):
     # 2x2 grid: cells (lon, lat):
     #   (0,0): [3,5)x[3,5)   (1,0): [5,7)x[3,5)
@@ -463,6 +525,67 @@ def test_label_item_with_two_layers(tmp_path):
         total_k = (int(dl["n"].isel(layer=k).sum()) + int(dl["invalid"].isel(layer=k).sum())
                    + int(dl["beyond"].isel(layer=k).sum()) + int(dl["outside"].isel(layer=k)))
         assert total_k == 5
+
+
+def test_weighted_label_item_with_two_layers(tmp_path):
+    case = _case_2d_const(n_time=3, u=0.0, v=0.0, thetao=3.0)
+    lon_n = np.asarray(case.mesh.nodes_lon)
+    lat_n = np.asarray(case.mesh.nodes_lat)
+    u_arr = np.zeros_like(case.ds["unod"].values)
+    t_arr = np.full_like(case.ds["thetao"].values, 3.0)
+    u_arr[1, (lon_n < 5.0) & (lat_n < 5.0)] = 0.5
+    u_arr[1, (lon_n >= 5.0) & (lat_n < 5.0)] = 0.5
+    u_arr[1, (lon_n < 5.0) & (lat_n >= 5.0)] = 7.5
+    u_arr[1, (lon_n >= 5.0) & (lat_n >= 5.0)] = 0.25
+    t_arr[1, (lon_n >= 5.0) & (lat_n < 5.0)] = np.nan
+    case.ds["unod"] = (("time", "nod2"), u_arr)
+    case.ds["thetao"] = (("time", "nod2"), t_arr, {"units": "degC"})
+
+    lab_data = np.array([
+        [[0, 1], [1, -1]],
+        [[-1, 0], [0, 1]],
+    ], dtype=np.int32)
+    lab_file = _write_labels(tmp_path / "lab_w.nc", [3.0, 7.0, 2.0], [3.0, 7.0, 2.0], lab_data)
+
+    init = _state([3.7, 4.1, 6.1, 3.8, 6.2], [3.7, 4.1, 3.8, 6.2, 6.2])
+    weights = np.array([1.0, 2.0, 3.0, 4.0, 5.0])  # total = 15.0
+    section = {
+        "beyond_max": "count",
+        "variables": ["thetao"],
+        "weights": {"quantum": 0.1, "units": "Sv"},
+        "quantities": {"thetao": {"quantum": 0.01, "max": 50.0}},
+        "grids": {"g": GRID_DEF},
+        "labels": {"lab": {"grid": "g", "file": lab_file, "var": "label"}},
+        "items": [{
+            "name": "wl", "type": "sums", "by": ["label"], "labels": "lab",
+            "quantities": ["u", "thetao"], "products": [["u", "u"]], "weighted": True,
+        }],
+    }
+    store, _ = _run_sums(case, init, _numerics(), section, tmp_path, n_steps=1,
+                         particle_weights=weights)
+    ds = open_statistics(str(store)).items["wl"]
+
+    # Per-layer weight conservation: n_weight + invalid_weight + beyond_weight + outside_weight
+    # equals the sum of the weights of the counted samples (15.0 in each layer).
+    per_layer_totals = [
+        float(ds["n_weight"].isel(layer=k).sum())
+        + float(ds["invalid_weight"].isel(layer=k).sum())
+        + float(ds["beyond_weight"].isel(layer=k).sum())
+        + float(ds["outside_weight"].isel(layer=k))
+        for k in range(2)
+    ]
+    np.testing.assert_allclose(per_layer_totals, [float(weights.sum())] * 2,
+                               rtol=0, atol=1e-12)
+    # Layer 0: label 0 valid (1+2=3), label 1 invalid (3) + beyond (4), outside (5).
+    # Layer 1: label 0 invalid (3) + beyond (4), label 1 valid (5), outside (1+2=3).
+    np.testing.assert_allclose(ds["n_weight"].values, [[3.0, 0.0], [0.0, 5.0]],
+                               rtol=0, atol=1e-12)
+    np.testing.assert_allclose(ds["invalid_weight"].values, [[0.0, 3.0], [3.0, 0.0]],
+                               rtol=0, atol=1e-12)
+    np.testing.assert_allclose(ds["beyond_weight"].values, [[0.0, 4.0], [4.0, 0.0]],
+                               rtol=0, atol=1e-12)
+    np.testing.assert_allclose(ds["wmean_u"].values[[0, 1], [0, 1]], [0.5, 0.25],
+                               rtol=0, atol=1e-12)
 
 
 def test_eddy_only_item_does_not_apply_the_bound_of_u(tmp_path):
@@ -557,6 +680,41 @@ def test_every_steps_and_follow_up(tmp_path):
     assert ds.attrs["last_counted_g"] == dc.attrs["last_counted_g"]
     assert int(ds["n"].sum()) > 0
     assert int(ds["n"].sum()) < 6 * 8
+
+
+def test_backward_run_keeps_flow_sense_velocities_and_positive_age(tmp_path):
+    # Backward run (time direction -1): sampled velocities stay in flow sense
+    # (u = +0.25, v = -0.1) and age is positive in the run's direction.
+    # With n_time=8 (start at record 7 -> phase = 7 % 3 = 1) and every_steps=3,
+    # backward sampling hits global steps g = 0 (age 1, bin 0) and g = 3 (age 4, bin 1).
+    case = _case_2d_const(n_time=8, u=0.25, v=-0.1, thetao=None, calendar="proleptic_gregorian")
+    init = _state([5.3, 5.5], [5.3, 5.5])
+    section = {
+        "grids": {"g": GRID_DEF},
+        "windows": {"d": {"every": "1D"}},
+        "age_bins": {"a": {"every_days": 0.1, "max_days": 1.0}},
+        "items": [
+            {
+                "name": "c", "type": "counts", "by": ["cell", "window", "age"],
+                "grid": "g", "window": "d", "age_bins": "a", "every_steps": 3,
+            },
+            {
+                "name": "s", "type": "sums", "by": ["cell", "window", "age"],
+                "grid": "g", "window": "d", "age_bins": "a", "every_steps": 3,
+                "quantities": ["u", "v", "age"], "products": [["u", "age"]],
+            },
+        ],
+    }
+    store, _ = _run_sums(case, init, _numerics(), section, tmp_path, n_steps=5, direction=-1)
+    res = open_statistics(str(store))
+    dc, ds = res.items["c"], res.items["s"]
+    assert int(ds["n"].sum()) == 4
+    np.testing.assert_array_equal(ds["n"].values, dc["count"].values)
+    mask = ds["n"].values > 0
+    np.testing.assert_allclose(ds["mean_u"].values[mask], 0.25, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(ds["mean_v"].values[mask], -0.1, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(ds["mean_age"].values[mask], [1.0, 4.0], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(ds["moment_u__age"].values[mask], [0.25, 1.0], rtol=0, atol=1e-12)
 
 
 def test_weighted_sums_stay_integers_and_decode(tmp_path):
