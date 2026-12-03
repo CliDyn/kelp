@@ -28,7 +28,8 @@ Row parts are sorted by the canonical key ``(particle, *subkey, g, ordinal)``
 (a jobs-merged store: by job first, each part holding the rows of one job);
 the subkey of a stream is zero, one or more columns.
 :func:`iter_canonical_rows` merges the parts of a generation in that order,
-one particle range at a time.
+one particle range at a time, in memory bounded by its ``chunk_rows``
+(:func:`merge_sorted_parts`).
 
 The root attribute ``kelp_statistics_format`` is 1 or 2
 (:data:`SUPPORTED_FORMATS`; ``config.store_format`` decides which a run
@@ -56,7 +57,7 @@ from .base import DenseArray, StateArray
 __all__ = ["EVENT_FLUSH_ROWS", "CANONICAL_KEY", "STORE_FORMAT", "SUPPORTED_FORMATS",
            "EventStream", "stream_id",
            "StatisticsStore", "complete_generations", "read_record", "read_generation",
-           "iter_canonical_rows", "merge_sorted_parts"]
+           "iter_canonical_rows", "merge_sorted_parts", "ROW_INDEX_MAX"]
 
 #: Rows a stream buffers before it writes them as one part (the most rows of a part).
 EVENT_FLUSH_ROWS = 1_000_000
@@ -69,6 +70,9 @@ STORE_FORMAT = 1
 #: The values of the root attribute ``kelp_statistics_format`` this version
 #: writes and reads.
 SUPPORTED_FORMATS = (1, 2)
+#: The most entries of the coarse index of a merge of row parts (every
+#: stride-th particle of every part; the stride grows with the total rows).
+ROW_INDEX_MAX = 1 << 22
 #: Largest Zarr chunk of a dense or table array, in bytes.
 DENSE_CHUNK_BYTES = 16 * 1024 * 1024
 
@@ -818,15 +822,20 @@ def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
     ``stream`` names the stream (None: the item's unnamed stream); the rows
     are those of the stream id :func:`stream_id` ``(item, stream)``.
 
-    Only the parts listed in the generation's record are read.  For every
-    part the ``particle`` column is read once; a common ascending list of
-    particle boundaries is chosen so that a range holds about ``chunk_rows``
-    rows in all parts together, and ``np.searchsorted`` gives each part's
-    row offsets at the boundaries.  Then, range by range, the slice of every
-    part is read, concatenated and sorted by ``(particle, *subkey, g,
-    ordinal)`` (``np.lexsort``).  In a jobs-merged store (part entries with a
-    fifth element, the job key) the jobs are gone through in ascending key,
-    each over its own parts, and every yielded block has a ``job`` column.
+    Only the parts listed in the generation's record are read, merged by
+    :func:`merge_sorted_parts`: a coarse index of every part (every
+    stride-th particle, read part by part) chooses particle ranges of at
+    most about ``chunk_rows`` rows in all parts together (about half of it
+    when the parts interleave); range by range, the slice of
+    every part with rows in it is read, concatenated and sorted by
+    ``(particle, *subkey, g, ordinal)`` (``np.lexsort``).  Memory is of the
+    order of ``chunk_rows`` rows plus the index, whatever the total; the
+    blocks, not the rows, depend on ``chunk_rows``.  A part is one chunk, so
+    the parts of a run (interleaved particles) are read about ``2 * total
+    rows / chunk_rows`` times, the parts of a merged store (canonical order)
+    about once.  In a jobs-merged store (part entries with a fifth element, the
+    job key) the jobs are gone through in ascending key, each over its own
+    parts, and every yielded block has a ``job`` column.
 
     One particle with more than ``chunk_rows`` rows makes its range larger
     than ``chunk_rows``.
@@ -866,19 +875,50 @@ def iter_canonical_rows(path: str, item: str, n: Optional[int] = None, *,
             yield out
 
 
+def _part_particles(zarr, directory: str, nrows: int, label: str) -> np.ndarray:
+    """The ``particle`` column of one part, checked against its record entry."""
+    pc = np.asarray(zarr.open_group(directory, mode="r")["particle"][...])
+    if pc.size != nrows:
+        raise ValueError(f"{label} holds {pc.size} rows, its record entry says {nrows}")
+    return pc
+
+
 def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
                        columns: Sequence[Tuple[str, np.dtype]],
                        subkey: Union[str, Sequence[str]], *,
                        chunk_rows: int = EVENT_FLUSH_ROWS) -> Iterator[Dict[str, np.ndarray]]:
     """Row parts, each sorted by ``(particle, *subkey, g, ordinal)``, merged
-    in that order, one particle range at a time.
+    in that order, one particle range at a time, in bounded memory.
 
-    For every part the ``particle`` column is read once; a common ascending
-    list of particle boundaries is chosen so that a range holds about
-    ``chunk_rows`` rows in all parts together, and ``np.searchsorted`` gives
-    each part's row offsets at the boundaries.  Then, range by range, the
-    slice of every part is read, concatenated and sorted (``np.lexsort``).
-    The parts may come from several stores (a merge of stores).
+    The parts may come from several stores (a merge of stores).  No part is
+    held open, and no part's ``particle`` column outlives its own pass:
+
+    1. part by part, the ``particle`` column is read and checked against the
+       part's row count; every ``stride``-th value and the last one are kept
+       (the coarse index), with ``stride = max(1, chunk_rows // (2 *
+       n_parts), ceil(total rows / ROW_INDEX_MAX))``;
+    2. from the sorted index, every ``per_range``-th value (``per_range =
+       max(1, chunk_rows // stride - n_parts)``) and the largest one are the
+       upper particles of the ranges;
+    3. part by part, the ``particle`` column is read again and
+       ``np.searchsorted(..., side="right")`` gives the part's row offsets at
+       the upper particles;
+    4. range by range, the slice of every part with rows in it is read,
+       concatenated and sorted (``np.lexsort``, stable: rows of equal key
+       keep the order of the parts).
+
+    A range holds at most about ``(per_range + n_parts) * stride`` rows,
+    that is ``chunk_rows`` while ``2 * n_parts * stride <= chunk_rows``, and
+    on average about ``per_range * stride`` (half of ``chunk_rows`` while the
+    stride is ``chunk_rows // (2 * n_parts)``); the rows of one particle are
+    never split, so a particle with more rows makes its range larger.
+    Memory: the index (at most ``ROW_INDEX_MAX`` values and one per part),
+    the offsets (``8 * n_parts`` bytes per range), one range and one decoded
+    column.  The output does not depend on
+    ``chunk_rows``; the cost does: a part is one chunk, so every range reads
+    whole every part that has rows in it.  Parts in canonical order (a
+    merged store: disjoint particle ranges) are read about once; interleaved
+    parts (the parts of a run) about ``2 * total rows / chunk_rows`` times.
 
     Parameters
     ----------
@@ -890,11 +930,18 @@ def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
     subkey : str or sequence of str
         The subkey columns, most significant first (one column as text).
     chunk_rows : int
+        About how many rows a range holds (at least 1).
 
     Yields
     ------
     dict
         Column name -> array; consecutive blocks continue the canonical order.
+
+    Raises
+    ------
+    ValueError
+        A part whose ``particle`` column does not hold the rows of its entry
+        (before any block is yielded).
     """
     import zarr
 
@@ -903,30 +950,50 @@ def merge_sorted_parts(parts: Sequence[Tuple[str, int, str]],
     parts = [(d, int(nrows), label) for d, nrows, label in parts if int(nrows) > 0]
     if not parts:
         return
-    handles = [zarr.open_group(d, mode="r") for d, _, _ in parts]
-    pcols = [np.asarray(h["particle"][...]) for h in handles]
-    for (_d, nrows, label), pc in zip(parts, pcols):
-        if pc.size != nrows:
-            raise ValueError(f"{label} holds {pc.size} rows, its record entry says {nrows}")
-    allp = np.concatenate(pcols)
-    vals, counts = np.unique(allp, return_counts=True)
-    del allp
-    before = np.cumsum(counts) - counts            # rows of the particles below each value
-    bucket = before // chunk_rows
-    head = np.ones(vals.size, dtype=bool)
-    head[1:] = bucket[1:] != bucket[:-1]
-    bounds = vals[head]
-    offsets = [np.append(np.searchsorted(pc, bounds, side="left"), pc.size) for pc in pcols]
-    del pcols, vals, counts, before, bucket
-    for r in range(bounds.size):
+    n_parts = len(parts)
+    total = sum(nrows for _d, nrows, _label in parts)
+    stride = max(1, chunk_rows // (2 * n_parts), -(-total // ROW_INDEX_MAX))
+    # pass 1: the coarse index (every stride-th particle of each part and its last)
+    kept: List[np.ndarray] = []
+    for d, nrows, label in parts:
+        pc = _part_particles(zarr, d, nrows, label)
+        sample = pc[stride - 1::stride]
+        if sample.size == 0 or sample[-1] != pc[-1]:
+            sample = np.append(sample, pc[-1])
+        kept.append(np.array(sample, copy=True))               # the column itself is dropped
+        del pc, sample
+    samples = np.sort(np.concatenate(kept))
+    del kept
+    per_range = max(1, chunk_rows // stride - n_parts)
+    uppers = np.unique(samples[per_range - 1::per_range])
+    if uppers.size == 0 or uppers[-1] != samples[-1]:
+        uppers = np.append(uppers, samples[-1])                # fewer samples than per_range: none
+    del samples
+    # pass 2: each part's row offsets at the range ends (particle <= upper)
+    offsets = np.zeros((n_parts, uppers.size + 1), dtype=np.int64)
+    for k, (d, nrows, label) in enumerate(parts):
+        pc = _part_particles(zarr, d, nrows, label)
+        offsets[k, 1:] = np.searchsorted(pc, uppers, side="right")
+        del pc
+    del uppers
+    for r in range(offsets.shape[1] - 1):
         blocks: Dict[str, List[np.ndarray]] = {c: [] for c, _ in columns}
-        for h, off in zip(handles, offsets):
-            a, b = int(off[r]), int(off[r + 1])
+        filled = False
+        for k, (d, _nrows, _label) in enumerate(parts):
+            a, b = int(offsets[k, r]), int(offsets[k, r + 1])
             if b <= a:
                 continue
+            h = zarr.open_group(d, mode="r")
             for c, dt in columns:
                 blocks[c].append(np.asarray(h[c][a:b]).astype(dt, copy=False))
-        out = {c: (np.concatenate(v) if v else np.zeros(0, dtype=dt))
-               for (c, dt), v in zip(columns, blocks.values())}
+            del h
+            filled = True
+        if not filled:
+            continue
+        out = {c: (v[0] if len(v) == 1 else np.concatenate(v)) for c, v in blocks.items()}
+        del blocks
         order = np.lexsort(_sort_keys(out, key_columns))
-        yield {c: a[order] for c, a in out.items()}
+        for c in list(out):
+            out[c] = out[c][order]
+        del order
+        yield out

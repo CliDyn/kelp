@@ -741,10 +741,12 @@ def _part_dirs(p: _Part, sid: str, kind: str) -> List[Tuple[str, int, str]]:
              f"statistics store {p.inp.path}: part {sid}/{e[0]}") for e in entries]
 
 
-def _write_rows(plan: _Plan, out_store) -> None:
+def _write_rows(plan: _Plan, out_store, chunk_rows: int) -> None:
     """The rows of every stream, in canonical order (jobs: job by job, in
     ascending key, one job per part, every step column on the common grid:
-    ``+ rebase`` where the value is >= 0, so a ``-1`` stays ``-1``)."""
+    ``+ rebase`` where the value is >= 0, so a ``-1`` stays ``-1``), read in
+    particle ranges of about ``chunk_rows`` rows (the output parts do not
+    depend on it)."""
     for sid, info in plan.ref.inp.record.get("streams", {}).items():
         columns = [(c, np.dtype(dt)) for c, dt in info["columns"]]
         subkey = info["subkey"]
@@ -764,7 +766,7 @@ def _write_rows(plan: _Plan, out_store) -> None:
             dirs = [d for p in group for d in _part_dirs(p, sid, plan.kind)]
             rebase = np.int64(group[0].rebase if plan.kind == "jobs" else 0)
             for block in _store.merge_sorted_parts(dirs, columns, subkey,
-                                                   chunk_rows=_store.EVENT_FLUSH_ROWS):
+                                                   chunk_rows=chunk_rows):
                 if rebase:
                     for c in step_columns:
                         v = block[c]
@@ -845,7 +847,7 @@ def _coverage(plan: _Plan) -> Dict[str, List[dict]]:
     return out
 
 
-def _write(plan: _Plan, out: pathlib.Path) -> None:
+def _write(plan: _Plan, out: pathlib.Path, chunk_rows: int) -> None:
     clock = StatsClock.from_attrs(plan.ref.inp.attrs)
     metas = [_generation_meta(p.inp) for p in plan.parts]
     cohort_table, cohort_maps = _cohort_union(plan, metas, clock)
@@ -876,7 +878,7 @@ def _write(plan: _Plan, out: pathlib.Path) -> None:
                                   _item_types(plan.ref.inp))
     del tables
     st = _store.StatisticsStore.create(str(out), _root_attrs(plan), fmt=plan.ref.inp.format)
-    _write_rows(plan, st)
+    _write_rows(plan, st, chunk_rows)
     st.commit_generation(
         1, covered=plan.span,
         dense={item: {name: DenseArray(arr, layout[item]["shapes"][name][0])
@@ -908,7 +910,7 @@ def _check_output(out: pathlib.Path, inputs: Sequence[str], kind: str, force: bo
 
 def concat_statistics(inputs: Sequence[str], out: str, *, kind: str,
                       expected_particles: Optional[int] = None, manifest: Optional[str] = None,
-                      force: bool = False) -> pathlib.Path:
+                      force: bool = False, chunk_rows: Optional[int] = None) -> pathlib.Path:
     """Merge statistics stores into one store of the same format.
 
     Parameters
@@ -929,6 +931,15 @@ def concat_statistics(inputs: Sequence[str], out: str, *, kind: str,
         ``shards``: the ``shards_meta.npz`` of ``utils/split_seeds.py``.
     force : bool
         Replace an existing output.
+    chunk_rows : int, optional
+        About how many rows of a stream are read and sorted at a time
+        (default None: ``4 * EVENT_FLUSH_ROWS``); the output does not depend
+        on it.  Memory grows with it (of the order of three times the bytes
+        of ``chunk_rows`` rows); the read cost falls: a part is one chunk,
+        read whole by every particle range with rows in it, so the parts of
+        a run's store (interleaved particles) are read about ``2 * rows /
+        chunk_rows`` times, the parts of a merged store (canonical order)
+        about once.
 
     Returns
     -------
@@ -943,6 +954,11 @@ def concat_statistics(inputs: Sequence[str], out: str, *, kind: str,
     """
     if kind not in KINDS:
         raise ValueError(f"statistics merge: kind {kind!r}; valid: {', '.join(KINDS)}")
+    if chunk_rows is None:
+        chunk_rows = 4 * _store.EVENT_FLUSH_ROWS
+    elif not isinstance(chunk_rows, (int, np.integer)) or isinstance(chunk_rows, bool) \
+            or chunk_rows < 1:
+        raise _refusal(kind, f"chunk_rows {chunk_rows!r}; valid: a whole number >= 1")
     paths = [str(p) for p in inputs]
     if not paths:
         raise _refusal(kind, "no input store")
@@ -969,5 +985,5 @@ def concat_statistics(inputs: Sequence[str], out: str, *, kind: str,
     else:
         plan = _plan_jobs(ins)
     _check_headroom(plan)
-    _write(plan, out_p)
+    _write(plan, out_p, int(chunk_rows))
     return out_p

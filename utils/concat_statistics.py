@@ -4,6 +4,7 @@ particle set, or independent jobs of one experiment.
 
     python utils/concat_statistics.py --kind shards|legs|jobs OUT IN [IN ...]
         [--expected-particles N] [--manifest shards_meta.npz] [--force]
+        [--chunk-rows N]
 
 The merged store has the format of its inputs and equals the store of the
 one run it stands for: dense arrays added on the union of their coordinate
@@ -33,6 +34,14 @@ the input and the field.
 The kinds compose: ``legs`` per shard and job, then ``shards`` per job,
 then ``jobs``.  The merged result must fit the headroom scope of every input
 (``statistics.headroom``: merged particles, covered step span).
+
+Event rows are merged in particle ranges of at most about ``--chunk-rows``
+rows (default 4 000 000), in memory of the order of three times the bytes of that
+many rows, whatever the total.  The output does not depend on it; the read cost
+does: a row part is one chunk, read whole by every range with rows in it,
+so the parts of a run's store are read about ``2 * rows / chunk-rows`` times
+and those of a merged store about once.  Raise it for a store of many rows
+when memory allows.
 """
 from __future__ import annotations
 
@@ -58,10 +67,14 @@ def main(argv=None) -> int:
     ap.add_argument("--manifest", default=None,
                     help="shards: the shards_meta.npz written by split_seeds.py")
     ap.add_argument("--force", action="store_true", help="replace an existing output")
+    ap.add_argument("--chunk-rows", type=int, default=None,
+                    help="event rows read and sorted at a time (default 4 x the rows of a "
+                         "part, 4000000); the output does not depend on it")
     args = ap.parse_args(argv)
     out = concat_statistics(args.inputs, args.output, kind=args.kind,
                             expected_particles=args.expected_particles,
-                            manifest=args.manifest, force=args.force)
+                            manifest=args.manifest, force=args.force,
+                            chunk_rows=args.chunk_rows)
     print(out)
     return 0
 

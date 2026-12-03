@@ -10,6 +10,11 @@ the step columns a jobs merge rebases (only where a value is >= 0).  Stores
 of format 1 and 2 are read and merged; the inputs of one merge have one
 format.  Every process that runs, merges or reads statistics knows every item
 type.
+
+The sorted parts of a stream are merged in canonical order in bounded
+memory: a coarse index of every part (every stride-th particle) chooses
+particle ranges, one range is read at a time, and the output equals one
+sort of all rows whatever ``chunk_rows`` is.
 """
 from __future__ import annotations
 
@@ -28,9 +33,14 @@ from kelp.core.config import NumericsConfig
 from kelp.core.particles import make_state
 from kelp.statistics.base import Accumulator, DenseArray, Statistic, StreamSpec, register_item
 from kelp.statistics.config import ItemSpec, parse_statistics
+from kelp.statistics import store as store_mod
 from kelp.statistics.store import (StatisticsStore, complete_generations, iter_canonical_rows,
-                                   read_record)
+                                   merge_sorted_parts, read_record)
 from tests import _stats_synth as synth
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO / "utils") not in sys.path:
+    sys.path.insert(0, str(REPO / "utils"))
 
 I8, I16, I32, I64, F64 = (np.dtype(t) for t in (np.int8, np.int16, np.int32, np.int64,
                                                 np.float64))
@@ -375,3 +385,287 @@ def test_every_item_type_of_the_configuration_has_a_class():
             "from kelp.statistics.config import ITEM_TYPES as N\n"
             "assert set(N) <= set(R), sorted(set(N) - set(R))\n")
     subprocess.run([sys.executable, "-c", code], check=True, env=env)
+
+
+# ---------------------------------------------------------------------------
+# The merge of sorted parts in bounded memory
+# ---------------------------------------------------------------------------
+
+def _write_parts(path, cols, subkey, parts_rows):
+    """A store with one part per element of ``parts_rows`` (columns of the
+    exact dtypes); returns the ``(parts, columns)`` arguments of
+    :func:`merge_sorted_parts`."""
+    st = StatisticsStore.create(str(path), {})
+    s = st.stream("x", cols, subkey)
+    for rows in parts_rows:
+        s.append(rows)
+        s.flush()
+    parts = [(os.path.join(str(path), "rows", "x", e[0]), e[1], f"part {e[0]}") for e in s.parts]
+    return parts, [(c, np.dtype(d)) for c, d in cols.items()]
+
+
+def _one_lexsort(parts_rows, subkey):
+    """All rows in part order, sorted once by ``(particle, *subkey, g, ordinal)``
+    (stable: equal keys keep the part order)."""
+    cat = {c: np.concatenate([r[c] for r in parts_rows]) for c in parts_rows[0]}
+    keys = [cat["ordinal"], cat["g"]] + [cat[k] for k in reversed(subkey)] + [cat["particle"]]
+    order = np.lexsort(tuple(keys))
+    return {c: v[order] for c, v in cat.items()}
+
+
+def _line_rows(rng, particles, g):
+    """Rows of the ``LINE_COLS`` layout for the given particles at step ``g``."""
+    n = len(particles)
+    return {"particle": np.asarray(particles, dtype=I64),
+            "line": rng.integers(0, 3, n).astype(I32), "g": np.full(n, g, dtype=I64),
+            "frac": rng.random(n), "ordinal": np.arange(n, dtype=I32)}
+
+
+def _stride(total, n_parts, chunk_rows):
+    """The rows between two entries of a part's coarse index."""
+    return max(1, chunk_rows // (2 * n_parts), -(-total // store_mod.ROW_INDEX_MAX))
+
+
+#: The merge of the parts listed in the JSON file ``argv[1]``, measured with
+#: ``tracemalloc`` in a fresh interpreter after the first block of a merge of
+#: one part has loaded the modules the merge uses; prints the peak and every
+#: block's size and end keys.  It stops at the first block whose peak reaches
+#: the limit.
+_MEASURE_MERGE = """
+import json, sys, tracemalloc
+import numpy as np
+from kelp.statistics.store import merge_sorted_parts
+spec = json.load(open(sys.argv[1]))
+parts = [tuple(p) for p in spec["parts"]]
+columns = [(c, np.dtype(d)) for c, d in spec["columns"]]
+warm = merge_sorted_parts(parts[:1], columns, "line", chunk_rows=10 ** 9)
+next(warm)
+warm.close()
+del warm
+key = ("particle", "line", "g", "ordinal")
+out = {"sizes": [], "first": [], "last": [], "peak": 0}
+tracemalloc.start()
+for block in merge_sorted_parts(parts, columns, "line", chunk_rows=spec["chunk_rows"]):
+    out["peak"] = tracemalloc.get_traced_memory()[1]
+    out["sizes"].append(int(block["particle"].size))
+    out["first"].append([int(block[c][0]) for c in key])
+    out["last"].append([int(block[c][-1]) for c in key])
+    del block
+    if out["peak"] >= spec["limit"]:
+        break
+out["peak"] = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+print(json.dumps(out))
+"""
+
+
+def test_merge_under_a_memory_limit(tmp_path):
+    # 12 parts of 50 000 rows, 20 000 particles interleaved over all parts:
+    # an index of every particle value of every part (8 B per row, held
+    # together, concatenated and sorted) alone takes about 14 MB.  Measured
+    # in a fresh interpreter, so that what other tests allocated, freed or
+    # interned is not part of the peak.
+    import json
+    rng = np.random.default_rng(3)
+    n_parts, n_rows, n_particles, chunk = 12, 50_000, 20_000, 20_000
+    parts_rows = [_line_rows(rng, rng.integers(0, n_particles, n_rows), k)
+                  for k in range(n_parts)]
+    parts, columns = _write_parts(tmp_path / "s.zarr", LINE_COLS, "line", parts_rows)
+    del parts_rows
+    limit = 10 * 2 ** 20
+    spec = tmp_path / "merge.json"
+    spec.write_text(json.dumps({"parts": parts, "columns": [[c, d.str] for c, d in columns],
+                                "chunk_rows": chunk, "limit": limit}))
+    src = str(Path(kelp.__file__).resolve().parents[1])
+    env = dict(os.environ)
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    done = subprocess.run([sys.executable, "-c", _MEASURE_MERGE, str(spec)], env=env,
+                          cwd=str(tmp_path), check=True, capture_output=True, text=True)
+    got = json.loads(done.stdout.splitlines()[-1])
+    peak = got["peak"]
+    assert peak < limit, f"peak {peak / 2 ** 20:.1f} MiB in the first {len(got['sizes'])} blocks"
+    bound = chunk + n_parts * _stride(n_parts * n_rows, n_parts, chunk)
+    assert sum(got["sizes"]) == n_parts * n_rows and len(got["sizes"]) > 1
+    assert all(0 < n <= bound for n in got["sizes"]), (max(got["sizes"]), bound)
+    for last, first in zip(got["last"][:-1], got["first"][1:]):
+        assert last < first                                  # the canonical order continues
+
+
+def test_bounded_merge_equals_one_lexsort(tmp_path):
+    # 30 parts of 4 000 rows, each part holding 10 of 60 particles; the
+    # subkey is a list; equal keys are told apart by frac (the row's number)
+    rng = np.random.default_rng(8)
+    cols = {"particle": I64, "field": I16, "level": I16, "g": I64, "frac": F64, "ordinal": I32}
+    subkey = ["field", "level"]
+    parts_rows = []
+    for k in range(30):
+        own = rng.choice(60, size=10, replace=False)
+        n = 4000
+        parts_rows.append({"particle": rng.choice(own, n).astype(I64),
+                           "field": rng.integers(0, 4, n).astype(I16),
+                           "level": rng.integers(0, 5, n).astype(I16),
+                           "g": rng.integers(0, 10, n).astype(I64),
+                           "frac": k * n + np.arange(n, dtype=F64),
+                           "ordinal": rng.integers(0, 2, n).astype(I32)})
+    parts, columns = _write_parts(tmp_path / "s.zarr", cols, subkey, parts_rows)
+    want = _one_lexsort(parts_rows, subkey)
+    n_particles = np.unique(want["particle"]).size
+    n_blocks = {}
+    for chunk_rows in (1, 12_000, 10 ** 9):
+        blocks = list(merge_sorted_parts(parts, columns, subkey, chunk_rows=chunk_rows))
+        got = _concat(blocks)
+        for c in cols:
+            np.testing.assert_array_equal(got[c], want[c], err_msg=f"{c}, chunk_rows {chunk_rows}")
+            assert got[c].dtype == cols[c]
+        for a, b in zip(blocks[:-1], blocks[1:]):
+            assert a["particle"][-1] < b["particle"][0]      # no particle split
+        n_blocks[chunk_rows] = len(blocks)
+    assert n_blocks[1] == n_particles                        # one range per particle
+    assert 1 < n_blocks[12_000] < n_particles
+    assert n_blocks[10 ** 9] == 1
+
+
+def test_one_particle_larger_than_chunk_rows_is_not_split(tmp_path):
+    rng = np.random.default_rng(4)
+    parts_rows = [_line_rows(rng, np.concatenate([np.full(10, 5), rng.integers(0, 10, 6)]), k)
+                  for k in range(3)]                         # particle 5: ten rows per part
+    parts, columns = _write_parts(tmp_path / "s.zarr", LINE_COLS, "line", parts_rows)
+    want = _one_lexsort(parts_rows, ["line"])
+    rows5 = int((want["particle"] == 5).sum())
+    for chunk_rows in (1, 4, 12):
+        blocks = list(merge_sorted_parts(parts, columns, "line", chunk_rows=chunk_rows))
+        assert len(blocks) > 1
+        for p in np.unique(want["particle"]):
+            holding = [b for b in blocks if (b["particle"] == p).any()]
+            assert len(holding) == 1, (p, chunk_rows)
+        (block5,) = [b for b in blocks if (b["particle"] == 5).any()]
+        assert int((block5["particle"] == 5).sum()) == rows5 > chunk_rows
+        got = _concat(blocks)
+        for c in LINE_COLS:
+            np.testing.assert_array_equal(got[c], want[c], err_msg=f"{c}, chunk_rows {chunk_rows}")
+
+
+@pytest.mark.parametrize("part_rows, chunk_rows", [([1], 3), ([1, 1], 7), ([2], 3),
+                                                   ([1, 2, 3, 4, 5], 7), ([1], 1)])
+def test_fewer_rows_than_a_range(part_rows, chunk_rows, tmp_path):
+    rng = np.random.default_rng(sum(part_rows) + chunk_rows)
+    parts_rows = [_line_rows(rng, rng.integers(0, 3, n), k) for k, n in enumerate(part_rows)]
+    parts, columns = _write_parts(tmp_path / "s.zarr", LINE_COLS, "line", parts_rows)
+    parts.append((str(tmp_path / "no_such_part"), 0, "a part without rows"))   # skipped
+    got = _concat(merge_sorted_parts(parts, columns, "line", chunk_rows=chunk_rows))
+    want = _one_lexsort(parts_rows, ["line"])
+    for c in LINE_COLS:
+        np.testing.assert_array_equal(got[c], want[c], err_msg=c)
+    assert list(merge_sorted_parts(parts[-1:], columns, "line", chunk_rows=chunk_rows)) == []
+
+
+def test_part_length_mismatch_is_refused(tmp_path):
+    import json
+    rng = np.random.default_rng(6)
+    parts_rows = [_line_rows(rng, rng.integers(0, 4, 5), k) for k in range(2)]
+    parts, columns = _write_parts(tmp_path / "s.zarr", LINE_COLS, "line", parts_rows)
+    bad = parts[:1] + [(parts[1][0], 6, "the second part")]
+    blocks = merge_sorted_parts(bad, columns, "line", chunk_rows=1)
+    with pytest.raises(ValueError, match=r"^the second part holds 5 rows, its record entry "
+                                         r"says 6$"):
+        next(blocks)                                         # before any block
+    # through the record of a generation
+    path = tmp_path / "g.zarr"
+    st = StatisticsStore.create(str(path), {})
+    s = st.stream("x", LINE_COLS, "line")
+    for rows in parts_rows:
+        s.append(rows)
+        s.flush()
+    st.commit_generation(1, covered=(0, 1), **_EMPTY)
+    rec = path / "gen_000001" / "record" / "zarr.json"
+    doc = json.loads(rec.read_text())
+    doc["attributes"]["rows"]["x"][1][1] = 4
+    rec.write_text(json.dumps(doc))
+    with pytest.raises(ValueError, match=r"statistics store .*g\.zarr: part x/p00000002 holds "
+                                         r"5 rows, its record entry says 4"):
+        next(iter_canonical_rows(str(path), "x"))
+
+
+class _CountingArray:
+    def __init__(self, arr, key, reads):
+        self._arr, self._key, self._reads = arr, key, reads
+
+    def __getitem__(self, sel):
+        self._reads[self._key] = self._reads.get(self._key, 0) + 1
+        return self._arr[sel]
+
+
+class _CountingGroup:
+    def __init__(self, group, path, reads):
+        self._group, self._path, self._reads = group, path, reads
+
+    def __getitem__(self, name):
+        return _CountingArray(self._group[name], (os.path.basename(self._path), name),
+                              self._reads)
+
+
+def test_parts_in_canonical_order_are_each_read_once(tmp_path, monkeypatch):
+    # the shape of a merged store: parts of EVENT_FLUSH_ROWS rows in
+    # canonical order (disjoint particle ranges), read in ranges of
+    # 4 x EVENT_FLUSH_ROWS rows
+    import zarr
+    monkeypatch.setattr(store_mod, "EVENT_FLUSH_ROWS", 1000)
+    rng = np.random.default_rng(9)
+    path = tmp_path / "s.zarr"
+    st = StatisticsStore.create(str(path), {})
+    s = st.stream("x", LINE_COLS, "line")
+    particles = np.repeat(np.arange(750, dtype=np.int64), 10)       # 7.5 parts
+    s.append(_line_rows(rng, particles, 0))
+    st.commit_generation(1, covered=(0, 0), **_EMPTY)
+    entries = read_record(str(path), 1)["rows"]["x"]
+    assert [e[1] for e in entries] == [1000] * 7 + [500]
+    reads = {}
+    real = zarr.open_group
+
+    def counting(store=None, *args, **kw):
+        return _CountingGroup(real(store, *args, **kw), str(store), reads)
+
+    with monkeypatch.context() as m:
+        m.setattr(zarr, "open_group", counting)
+        got = _concat(iter_canonical_rows(str(path), "x", chunk_rows=4 * 1000))
+    assert got["particle"].size == 7500
+    np.testing.assert_array_equal(got["particle"], particles)
+    names = [e[0] for e in entries]
+    for name in names:
+        assert reads[(name, "particle")] <= 3, name                # two passes and one range
+        for c in LINE_COLS:
+            if c != "particle":
+                assert reads[(name, c)] == 1, (name, c)             # one range
+    assert set(n for n, _c in reads) == set(names)
+
+
+def test_concat_statistics_output_does_not_depend_on_chunk_rows(tmp_path, monkeypatch):
+    from concat_statistics import main
+    from tests._gen_statistics_golden import manifest_of
+    monkeypatch.setattr(store_mod, "EVENT_FLUSH_ROWS", 5)
+    a, _ = _hand_store(tmp_path, "a.zarr", _section(job=0), n_particles=4, n_steps=6)
+    b, _ = _hand_store(tmp_path, "b.zarr", _section(job=1), n_particles=4, n_steps=6,
+                       t_g0=6 * 3600.0)
+    assert len(read_record(str(a), 1)["rows"]["r__holds"]) > 2      # rows in several parts
+    seen = []
+    real = store_mod.merge_sorted_parts
+
+    def spy(*args, **kw):
+        seen.append(kw["chunk_rows"])
+        return real(*args, **kw)
+
+    monkeypatch.setattr(store_mod, "merge_sorted_parts", spy)
+    default = _merge([b, a], tmp_path / "d.zarr", "jobs")
+    small = _merge([b, a], tmp_path / "s.zarr", "jobs", chunk_rows=7)
+    assert seen == [4 * 5] * 2 + [7] * 2                     # default: 4 x EVENT_FLUSH_ROWS
+    assert len(read_record(str(default), 1)["rows"]["r__holds"]) > 2
+    want = manifest_of(default)
+    assert manifest_of(small) == want
+    tool = tmp_path / "t.zarr"
+    assert main(["--kind", "jobs", str(tool), str(a), str(b), "--chunk-rows", "7"]) == 0
+    assert seen[-1] == 7
+    assert manifest_of(tool) == want
+    for bad in (0, -3, True, 2.5):
+        with pytest.raises(ValueError, match=r"chunk_rows .*; valid: a whole number >= 1"):
+            _merge([b, a], tmp_path / "z.zarr", "jobs", chunk_rows=bad)
+        assert not (tmp_path / "z.zarr").exists()
