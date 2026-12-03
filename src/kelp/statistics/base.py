@@ -379,7 +379,7 @@ class StepView:
 
     __slots__ = ("g", "ctx", "status0", "status1", "reason1", "lon0", "lat0", "z0",
                  "lon1", "lat1", "z1", "_prev", "_state", "_moved", "_cells", "_labels",
-                 "_depth", "_windows", "_ages", "_sampler", "_samples")
+                 "_cells0", "_labels0", "_depth", "_windows", "_ages", "_sampler", "_samples")
 
     def __init__(self, g: int, ctx: RunContext, prev: Any, state: Any, lon0: np.ndarray,
                  lat0: np.ndarray, lon1: np.ndarray, lat1: np.ndarray, *,
@@ -400,6 +400,8 @@ class StepView:
         self._moved: Optional[np.ndarray] = None
         self._cells: Dict[str, np.ndarray] = {}
         self._labels: Dict[str, np.ndarray] = {}
+        self._cells0: Dict[str, np.ndarray] = {}
+        self._labels0: Dict[str, np.ndarray] = {}
         self._depth: Dict[str, np.ndarray] = {}
         self._windows: Dict[str, int] = {}
         self._ages: Dict[str, np.ndarray] = {}
@@ -512,6 +514,26 @@ class StepView:
             lab = np.ascontiguousarray(spec.at(self.cell(spec.grid)))
             lab.flags.writeable = False
             self._labels[labels] = lab
+        return lab
+
+    def cell0(self, grid: str) -> np.ndarray:
+        """int32 ``(P,)``: the cell of ``grid`` holding the pre-step position (-1: none)."""
+        c = self._cells0.get(grid)
+        if c is None:
+            c = np.asarray(self.ctx.inputs.grids[grid].cell_of(self.lon0, self.lat0),
+                           dtype=np.int32)
+            c.flags.writeable = False
+            self._cells0[grid] = c
+        return c
+
+    def label0(self, labels: str) -> np.ndarray:
+        """int32 ``(L, P)``: the labels of the pre-step position, one row per layer."""
+        lab = self._labels0.get(labels)
+        if lab is None:
+            spec = self.ctx.inputs.labels[labels]
+            lab = np.ascontiguousarray(spec.at(self.cell0(spec.grid)))
+            lab.flags.writeable = False
+            self._labels0[labels] = lab
         return lab
 
     def depth_bin(self, name: str) -> np.ndarray:

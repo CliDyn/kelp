@@ -7,4 +7,5 @@ A module that defines item types is listed here.
 """
 from . import field_events  # noqa: F401
 from . import items  # noqa: F401
+from . import regions  # noqa: F401
 from . import sums  # noqa: F401
