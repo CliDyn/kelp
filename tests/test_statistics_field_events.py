@@ -679,6 +679,57 @@ def test_holds_and_label_per_entry_validation(tmp_path):
     assert stats_ok.plan.shapes["fe"]["count"][0] == ("label",)
 
 
+def test_info_refuses_level_sets_above_limit_with_unknown_by_axes(tmp_path):
+    f1 = _write_lat_field(tmp_path / "f1.nc", n_entries=1)
+    lab2 = _write_labels_file(tmp_path / "lab2.nc", n_layers=2)
+    levels = [float(k) for k in range(1024)]
+    holds = [{"offset": 0.01 * (j + 1), "days": 1} for j in range(16)]
+    case = synth.case_2d(n_time=4)
+    num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+
+    # 1. Label file (label values not read by kelp info -> unknown is not None)
+    sec_lab = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.25], "lat": [3.0, 7.0, 0.25]}}},
+        "fields": {"f1": {"grid": "g", "file": str(f1), "var": "f"}},
+        "labels": {"lay2": {"grid": "g", "file": str(lab2), "var": "label"}},
+        "items": [
+            {"name": "fe", "type": "field_events", "field": "f1",
+             "levels": levels, "holds": holds, "by": ["label"], "labels": "lay2"},
+        ],
+    }
+    parsed_lab = parse_statistics(sec_lab, tmp_path)
+    cfg_lab = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                        statistics=parsed_lab)
+    with pytest.raises(ValueError) as exc_lab:
+        info_lines(cfg_lab, case.ds)
+    msg_lab = str(exc_lab.value)
+    assert msg_lab.startswith("statistics.items[0]: ")
+    assert "33792" in msg_lab and "32766" in msg_lab and "valid:" in msg_lab
+
+    # Message body matches the run's refusal from build_statistics_set
+    with pytest.raises(ValueError) as exc_run:
+        synth.stats_for(parsed_lab, case, tmp_path, n_particles=2, planned_steps=2, numerics=num)
+    run_body = str(exc_run.value).split(": ", 1)[1]
+    assert msg_lab == f"statistics.items[0]: {run_body}"
+
+    # 2. Window axis without time.n_steps (also unknown to kelp info) at item index 1
+    sec_win = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.25], "lat": [3.0, 7.0, 0.25]}}},
+        "fields": {"f1": {"grid": "g", "file": str(f1), "var": "f"}},
+        "windows": {"daily": {"every_days": 1}},
+        "items": [
+            {"name": "c", "type": "counts", "by": ["cell"], "grid": "g"},
+            {"name": "fe", "type": "field_events", "field": "f1",
+             "levels": levels, "holds": holds, "by": ["window"], "window": "daily"},
+        ],
+    }
+    cfg_win = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                        statistics=parse_statistics(sec_win, tmp_path))
+    with pytest.raises(ValueError) as exc_win:
+        info_lines(cfg_win, case.ds)
+    assert str(exc_win.value) == f"statistics.items[1]: {run_body}"
+
+
 # ---------------------------------------------------------------------------
 # Holds: helpers and hand scenarios
 # ---------------------------------------------------------------------------

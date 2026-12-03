@@ -50,7 +50,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -288,7 +288,8 @@ class LevelSets:
     level_value: np.ndarray
 
 
-def build_level_sets(levels: Sequence[float], offsets: Sequence[float]) -> LevelSets:
+def build_level_sets(levels: Sequence[float], offsets: Sequence[float], *,
+                     path: str = "field_events") -> LevelSets:
     """Build the sorted distinct level-set values and pair table in exact decimal arithmetic.
 
     Each threshold is ``float(Decimal(repr(level)) + s * Decimal(repr(D)))``
@@ -302,6 +303,8 @@ def build_level_sets(levels: Sequence[float], offsets: Sequence[float]) -> Level
     offsets : sequence of float
         Finite non-negative offsets; distinct offsets ``> 0`` generate
         ``level +- D`` thresholds (``0.0`` is ignored).
+    path : str, optional
+        Prefix for the int16-limit refusal message (default ``"field_events"``).
 
     Returns
     -------
@@ -348,7 +351,7 @@ def build_level_sets(levels: Sequence[float], offsets: Sequence[float]) -> Level
     sorted_vals = sorted(distinct_vals)
     if len(sorted_vals) > MAX_LEVEL_SET_VALUES:
         raise ValueError(
-            f"field_events: {len(sorted_vals)} distinct level-set values exceed the int16 limit "
+            f"{path}: {len(sorted_vals)} distinct level-set values exceed the int16 limit "
             f"of {MAX_LEVEL_SET_VALUES}; valid: fewer levels or offsets")
 
     val_to_idx = {v: i for i, v in enumerate(sorted_vals)}
@@ -375,6 +378,22 @@ def build_level_sets(levels: Sequence[float], offsets: Sequence[float]) -> Level
         pair_offset=_readonly(pair_offset),
         level_value=_readonly(level_value),
     )
+
+
+def _item_offsets(options: Mapping[str, Any]) -> List[float]:
+    """Positive offsets configured on ``holds`` and ``stream`` of a ``field_events`` item."""
+    offsets: List[float] = []
+    for h in options.get("holds", ()):
+        d = float(h["offset"])
+        if d > 0.0:
+            offsets.append(d)
+    stream = options.get("stream", False)
+    if stream:
+        for d in stream["offsets"]:
+            df = float(d)
+            if df > 0.0:
+                offsets.append(df)
+    return offsets
 
 
 def band_of(values: ArrayLike, F: ArrayLike) -> np.ndarray:
@@ -981,17 +1000,7 @@ class FieldEvents(Statistic):
         self._hold_props: Tuple[str, ...] = (
             self._log_properties if self._has_logged_hold else ())
 
-        offsets: List[float] = []
-        for h in self._holds:
-            d = float(h["offset"])
-            if d > 0.0:
-                offsets.append(d)
-        if self._stream:
-            for d in self._stream["offsets"]:
-                df = float(d)
-                if df > 0.0:
-                    offsets.append(df)
-        self._ls: LevelSets = build_level_sets(self._levels, offsets)
+        self._ls: LevelSets = build_level_sets(self._levels, _item_offsets(opts))
 
         # Precompute value -> pair CSR and pair -> hold CSR
         n_vals = int(self._ls.values.size)
@@ -1746,7 +1755,8 @@ class FieldEvents(Statistic):
                     need_end[sp[sfr == 1.0]] = True
                 has_ns = bool(need_start.any())
                 has_ne = bool(need_end.any())
-                empty_nan = np.full(n_particles, np.nan, dtype=np.float64)
+                empty_nan = (None if (has_ns and has_ne)
+                             else np.full(n_particles, np.nan, dtype=np.float64))
                 for name in self._log_properties:
                     x0 = view.sample(name, "start", need_start) if has_ns else empty_nan
                     x1 = view.sample(name, "end", need_end) if has_ne else empty_nan
@@ -2191,7 +2201,8 @@ class FieldEvents(Statistic):
             has_ns = bool(need_start.any())
             has_ne = bool(need_end.any())
             if has_ns or has_ne:
-                empty_nan = np.full(n_particles, np.nan, dtype=np.float64)
+                empty_nan = (None if (has_ns and has_ne)
+                             else np.full(n_particles, np.nan, dtype=np.float64))
                 shared_x0 = {}
                 shared_x1 = {}
                 for name in need_prop_names:

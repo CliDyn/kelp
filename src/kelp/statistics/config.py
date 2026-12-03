@@ -2329,7 +2329,10 @@ def info_lines(config, ds) -> List[str]:
         or ``v`` is ``2**31 - 1`` or more; a crossings, horizon or field_events
         item with a periodic window; a calendar window on a time axis without
         calendar epoch; the ages of a ``snapshots``
-        item that are not whole, distinct steps of ``numerics.dt``; the
+        item that are not whole, distinct steps of ``numerics.dt``; a
+        ``field_events`` item whose levels and offsets produce more than
+        32766 distinct level-set values or whose ``label_per_entry: true``
+        layer count disagrees with its field entries; the
         refusals of the weight column (a row without a fifth column, a
         weight that is not finite) and of ``resolve_weights``.
     """
@@ -2381,10 +2384,14 @@ def info_lines(config, ds) -> List[str]:
                                f"statistics.items[{i}]")
             else:
                 tail = "; ages: whole-step check known at run start"
-        if it.type == "field_events" and it.options.get("label_per_entry", False):
-            fname = it.options["field"]
-            check_label_per_entry(meta.layers[it.labels], meta.fields[fname][0],
-                                  it.labels, fname, f"statistics.items[{i}]")
+        if it.type == "field_events":
+            from .field_events import _item_offsets, build_level_sets
+            build_level_sets(it.options["levels"], _item_offsets(it.options),
+                             path=f"statistics.items[{i}]")
+            if it.options.get("label_per_entry", False):
+                fname = it.options["field"]
+                check_label_per_entry(meta.layers[it.labels], meta.fields[fname][0],
+                                      it.labels, fname, f"statistics.items[{i}]")
         unknown = None
         exact = True
         if "label" in it.by:
