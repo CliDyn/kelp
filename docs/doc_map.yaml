@@ -31,7 +31,7 @@ configuration:
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/statistics/config.py:parse_statistics
   doc: docs/configuration.md
-  verified_at: bf25690
+  verified_at: b1e3622
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
