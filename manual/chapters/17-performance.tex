@@ -442,6 +442,12 @@ per-step numbers leave out the decoding of the inputs at the start and the final
 configuration wrote no checkpoints, and with checkpoints each statistics checkpoint falls into the \code{rec=}
 phase of its step.
 
+% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured rows of runs (p), (q), (r)
+% and (v) of statistics_cost.py: along_path, positions at ages, an item by class, budget and the end record.
+\textbf{[The cost of the per-particle tables (\code{along\_path}, positions at ages, the end record), of
+\code{budget} and of an item split by hash classes is not yet measured on this node; its rows will be added
+here from the same benchmark.]}
+
 \codeanchor{\raggedright \srcfile{benchmarks/single\_node/statistics\_cost.py} and its rows in
 \srcfile{benchmarks/single\_node/statistics\_cost.md}; the phase timing is the verbose branch of
 \fn{run\_single\_realization} (\srcfile{tracking.py}).}

@@ -67,8 +67,9 @@
 \item[In-run statistics] Counts made inside the run, at every step and for every particle, from the states
   before and after the step, and written into a statistics store beside the trajectory output (\cref{ch:stats}).
 \item[Statistics item] One configured statistic of a run, of the type \code{counts}, \code{failures},
-  \code{crossings}, \code{horizon\_crossings}, \code{snapshots}, \code{sums}, \code{field\_events}, \code{regions}
-  or \code{age\_moments}, with the dimensions named by its \conf{by} keys.
+  \code{crossings}, \code{horizon\_crossings}, \code{snapshots}, \code{sums}, \code{field\_events}, \code{regions},
+  \code{age\_moments} or \code{budget}, with the dimensions named by its \conf{by} keys, or of the type
+  \code{along\_path}, which keeps only a table with one row per particle.
 \item[Endpoint sample] A forcing velocity ($u, v, \Wvel$) or scalar of \conf{statistics.variables} interpolated
   per particle at the start or end of a step from freshly searched anchors, linearly blended between the
   bracket's two snapshots, and returned in geographic flow sense (\cref{sec:stats-sampler}).
@@ -110,8 +111,36 @@
   file (together with per-job particle counts, clock origins and release fingerprints) so a second pass verifies
   it replays the exact trajectories of the first pass (\cref{sec:stats-groups}).
 \item[Censoring] The reading of per-particle state that is still open at the end of a store --- a crossing
-  summary, a \code{field\_events} pending pass or an open \code{regions} stay --- as the state at the store's
+  summary, a \code{field\_events} pending pass, an open \code{regions} stay, the end record or an
+  \code{along\_path} table --- as the state at the store's
   last covered step (per job in a jobs-merged store), after which the particle may still change.
+\item[Hash class] One of $K_{\mathrm{c}}$ random subsets of the particles, chosen by a hash of the particle's
+  global index, the job key and a seed (\conf{statistics.classes}); by \code{by: class} an item is split into
+  classes whose spread estimates the sampling error (\cref{sec:stats-classes}).
+\item[Class spread] The standard error of a total or ratio from its values in the hash classes:
+  $\sqrt{K_{\mathrm{c}}\,s^2}$ for a sum, the delete-one-class jackknife for a ratio. It measures the sampling of
+  release points and times by the particles, not the variability of the flow.
+\item[Trajectory sample] The hash subset of particles whose trajectories a run with statistics still writes
+  (\conf{trajectories: \{sample: p, seed: s\}}); unlike \conf{every\_nth} it does not depend on the layout of the
+  seed file (\cref{sec:stats-traj}).
+\item[End record] The per-particle outcome standing at the end of a store --- none, beached or outside, with its
+  step end, reason and position, and the number of resuspensions --- kept in \code{tables/\_set} with
+  \conf{statistics.end\_record} (\cref{sec:stats-end-record}).
+\item[Particle budget] The count of every particle of the run by its status at sampled step ends, in a
+  \code{budget} item; its row sum per window is the number of particles times the sampled step ends
+  (\cref{sec:stats-budget}).
+\item[Exposure time] The total time a particle spends inside a region, every return included, as opposed to
+  the residence time, which ends at the first exit; in \code{along\_path} optionally weighted by an exponential
+  decay with age (\cref{sec:stats-along-path}).
+\item[Contact episode] A run of consecutive samples of a particle within the contact depth or the mixed layer;
+  \code{contact\_entries} counts the episodes (\cref{sec:stats-along-path}).
+\item[Positions at ages] The table of a \code{snapshots} item with \conf{per\_particle: true}: the position and
+  status of every particle at each of the item's ages (\cref{sec:stats-positions}).
+\item[Seed lattice] The declared layout of the seed rows as a grid of rows and columns (and levels),
+  \conf{statistics.seed\_grid}, from which the flow-map gradient is formed (\cref{sec:stats-positions}).
+\item[FTLE] The finite-time Lyapunov exponent: the logarithmic rate of the largest stretching of a small patch of
+  water over a finite time, $\ln\sqrt{\mu_{\max}}/|\tau|$; its ridges indicate attracting or repelling material
+  lines (\cref{sec:stats-analysis}).
 \item[Follow-up cutoff] The rule \conf{min\_follow\_up\_days} of a \code{counts} item: only the step ends that
   leave at least that many days to the planned end of the run are counted, so every counted step has the same
   follow-up after it.

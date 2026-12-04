@@ -47,5 +47,14 @@ $k_0$ & Release field entry index minimizing $|F_k(\pos_r)|$ in \code{age\_momen
 $K_k$ & Finite-difference Lagrangian diffusivity at listed age $t_k$ (\cref{eq:stats-diffusivity}). \\
 $K^{\text{end}}_{ij},\ K^{\text{release}}_{ij}$ & Davis (1991) Lagrangian diffusivity tensors (\cref{eq:stats-davis}). \\
 $R_{ab},\ \rho_{ab},\ T_{L,a}$ & Lagged velocity autocovariance, autocorrelation and integral time scale (\cref{eq:stats-velac}). \\
+$K_{\mathrm{c}},\ c_p$ & Number of hash classes (\conf{statistics.classes.count}) and the class of particle $p$ (\cref{eq:stats-class}). \\
+$\operatorname{SE},\ R_{(k)}$ & Standard error across hash classes and the delete-one-class ratio of the jackknife (\cref{eq:stats-class-sum,eq:stats-class-ratio}). \\
+$S_w$ & Sampled step ends of window $w$ covered by a store, \code{steps\_in\_window} (\cref{eq:stats-budget}). \\
+$n$ & Instant of a per-particle sample: $n=r$ at the release, $n=g+1$ at the end of step $g$ (\cref{sec:stats-along-path}). \\
+$\ell,\ \operatorname{w}$ & Tangent-plane length of a step segment at its mean latitude, and the longitude difference wrapped into $(-180^\circ,180^\circ]$ (\cref{eq:stats-path}). \\
+$E_{\rho,d},\ \gamma_d,\ a_n$ & Exposure time in region $\rho$ at decay rate $\gamma_d$ (per day), and the age in days at instant $n$ (\cref{eq:stats-exposure}). \\
+$z_c,\ h$ & Contact depth and sampled mixed-layer depth of \conf{surface\_contact} (\cref{eq:stats-contact}). \\
+$\mathsf{F},\ \mathsf{C},\ \mu_{\max}$ & Flow-map gradient on the seed lattice, the Cauchy--Green tensor $\mathsf{F}^{\mathsf{T}}\mathsf{F}$ and its largest eigenvalue (\cref{eq:stats-ftle}). \\
+$\Lambda,\ \tau$ & Finite-time Lyapunov exponent (s$^{-1}$) and its integration time, the age (\cref{eq:stats-ftle}). \\
 \bottomrule
 \end{longtable}
