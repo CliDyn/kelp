@@ -1,4 +1,5 @@
-"""The table-only ``along_path`` statistics item: per-particle path length and extrema.
+"""The table-only ``along_path`` statistics item: per-particle path length,
+extrema, exposure with decay, surface and mixed-layer contact.
 
 An ``along_path`` item has no dense arrays (``primary_array = None``,
 ``shapes() = {}``, ``commit() = {}``) and writes one end-of-store table with a
@@ -19,6 +20,18 @@ layouts and leg cuts.
   are taken at the release instant (``g == r`` and pre-step ALIVE, instant
   ``n = r``) first, then at the step end (post-hook ALIVE, instant
   ``n = g + 1``); ties keep the first occurrence and NaN samples are skipped.
+- ``exposure: {labels, [layer], decay_per_day}`` accumulates ``exposure_s``
+  (float64, dims ``(particle, region, decay)``): ``exp(-(lam * a)) * dt`` over
+  post-hook ALIVE step ends inside each region of the configured label layer,
+  with age ``a = float(n - r) * dt / 86400.0`` in days at the step end.
+  Static coordinate arrays ``region``, optional ``region_name`` and
+  ``decay_per_day`` are written in the table only, never in the checkpoint.
+- ``surface_contact: {depth}`` or ``{mld}`` tracks contact where
+  ``z <= limit`` (a NaN limit is no contact) at the release instant and at
+  every post-hook ALIVE step end: ``first_contact_n``, ``last_contact_n``
+  (int64, -1 without contact), ``contact_entries`` (int32, incremented when
+  ``last_contact_n < 0`` or ``last_contact_n != n_s - 1``) and
+  ``steps_in_layer`` (int64, step ends only).
 
 This module imports neither the endpoint sampler nor ``kelp.tracking``.
 """
@@ -35,7 +48,7 @@ from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArr
                    StepView, register_item)
 from .clock import Windows
 from .config import ALONG_PATH_EXTREMA_BUILTINS, ItemSpec
-from .grids import wrap180
+from .grids import label_layer, wrap180
 from .items import FIRST_LAST_ORDER
 
 try:
@@ -102,27 +115,74 @@ def _extremum_kernel(val: np.ndarray, mask: np.ndarray, step_n: int,
                     max_n[i] = step_n
 
 
+@njit(parallel=True, cache=True)
+def _exposure_kernel(label1: np.ndarray, post: np.ndarray,
+                     release_step: np.ndarray, step_n: int, dt: float,
+                     decays: np.ndarray, exposure_s: np.ndarray) -> None:
+    """Accumulate decayed exposure time (seconds) per particle, region and
+    decay rate at step end ``step_n`` for post-hook ALIVE particles inside a
+    region."""
+    n = label1.shape[0]
+    nd = decays.shape[0]
+    for i in prange(n):
+        if post[i]:
+            reg = label1[i]
+            if reg >= 0:
+                a = float(step_n - release_step[i]) * dt / 86400.0
+                for d in range(nd):
+                    exposure_s[i, reg, d] = (
+                        exposure_s[i, reg, d] + math.exp(-(decays[d] * a)) * dt
+                    )
+
+
+@njit(parallel=True, cache=True)
+def _contact_kernel(z: np.ndarray, mask: np.ndarray, step_n: int,
+                    is_step_end: bool, limit_val: float,
+                    limit_arr: np.ndarray, use_array: bool,
+                    first_contact_n: np.ndarray, last_contact_n: np.ndarray,
+                    contact_entries: np.ndarray,
+                    steps_in_layer: np.ndarray) -> None:
+    """Update surface or mixed-layer contact columns per masked particle."""
+    n = z.shape[0]
+    for i in prange(n):
+        if mask[i]:
+            lim = limit_arr[i] if use_array else limit_val
+            if z[i] <= lim:
+                last_n = last_contact_n[i]
+                if last_n < 0 or last_n != step_n - 1:
+                    contact_entries[i] = contact_entries[i] + 1
+                if first_contact_n[i] < 0:
+                    first_contact_n[i] = step_n
+                last_contact_n[i] = step_n
+                if is_step_end:
+                    steps_in_layer[i] = steps_in_layer[i] + 1
+
+
 # ---------------------------------------------------------------------------
 # The item
 # ---------------------------------------------------------------------------
 
 @register_item("along_path")
 class AlongPath(Statistic):
-    """Per-particle path-length and extremum accumulators (table-only item).
+    """Per-particle path-length, extremum, exposure and surface-contact
+    accumulators (table-only item).
 
     No dense arrays are allocated or written (``primary_array = None``,
-    ``shapes() = {}``, ``commit() = {}``).  The per-particle state arrays form
-    both the checkpoint payload (:meth:`state_out`) and the end-of-store table
-    (:meth:`write_open_state`).
+    ``shapes() = {}``, ``commit() = {}``).  The numeric per-particle state
+    arrays form the checkpoint payload (:meth:`state_out`); the end-of-store
+    table (:meth:`write_open_state`) adds the static exposure coordinate
+    arrays when ``exposure`` is configured.
     """
 
     primary_array: ClassVar[Optional[str]] = None
 
     @classmethod
     def table_step_rule(cls, column: str) -> Optional[str]:
-        """Step rebase rule for jobs merges: ``"nonneg"`` for ``min_n_*`` and
-        ``max_n_*``, else ``None``."""
-        if column.startswith("min_n_") or column.startswith("max_n_"):
+        """Step rebase rule for jobs merges: ``"nonneg"`` for ``min_n_*``,
+        ``max_n_*``, ``first_contact_n`` and ``last_contact_n``, else
+        ``None``."""
+        if (column.startswith("min_n_") or column.startswith("max_n_")
+                or column in ("first_contact_n", "last_contact_n")):
             return "nonneg"
         return None
 
@@ -145,6 +205,46 @@ class AlongPath(Statistic):
         self._sampled_extrema: FrozenSet[str] = frozenset(
             q for q in self._extrema if q != "z" and q not in self._field_extrema
         )
+
+        exp = opts.get("exposure")
+        self._exposure: bool = exp is not None
+        if exp is not None:
+            lname = str(exp["labels"])
+            lab = inputs.labels[lname]
+            self._exp_labels_name: Optional[str] = lname
+            self._exp_layer: int = label_layer(
+                lab.n_layers, exp.get("layer"),
+                f"statistics item {self.name!r}: exposure.layer",
+            )
+            self._exp_n_regions: int = int(lab.n_labels)
+            self._exp_names: Optional[List[str]] = (
+                None if lab.names is None else list(lab.names)
+            )
+            decays = np.array(exp["decay_per_day"], dtype=np.float64)
+            decays.flags.writeable = False
+            self._exp_decays: np.ndarray = decays
+            self._exp_n_decays: int = int(decays.size)
+        else:
+            self._exp_labels_name = None
+            self._exp_layer = 0
+            self._exp_n_regions = 0
+            self._exp_names = None
+            self._exp_decays = _EMPTY_F64
+            self._exp_n_decays = 0
+
+        sc = opts.get("surface_contact")
+        self._surface_contact: bool = sc is not None
+        self._contact_depth: Optional[float] = (
+            float(sc["depth"]) if (sc is not None and "depth" in sc) else None
+        )
+        self._contact_mld: Optional[str] = (
+            str(sc["mld"]) if (sc is not None and "mld" in sc) else None
+        )
+        sampled = set(self._sampled_extrema)
+        if self._contact_mld is not None:
+            sampled.add(self._contact_mld)
+        self._sampled_quantities: FrozenSet[str] = frozenset(sampled)
+
         self._ctx: Optional[RunContext] = None
         self._three_d: bool = False
         self._path_m: Optional[np.ndarray] = None
@@ -153,13 +253,18 @@ class AlongPath(Statistic):
         self._max: Dict[str, np.ndarray] = {}
         self._min_n: Dict[str, np.ndarray] = {}
         self._max_n: Dict[str, np.ndarray] = {}
+        self._exposure_s: Optional[np.ndarray] = None
+        self._first_contact_n: Optional[np.ndarray] = None
+        self._last_contact_n: Optional[np.ndarray] = None
+        self._contact_entries: Optional[np.ndarray] = None
+        self._steps_in_layer: Optional[np.ndarray] = None
 
     def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
         """The forcing quantities sampled for ``extrema`` (``u``, ``v``, ``w``
-        and ``statistics.variables``), at both step ends; empty when ``extrema``
-        has only ``z`` and static fields."""
-        if self._sampled_extrema:
-            return self._sampled_extrema, True
+        and ``statistics.variables``) and ``surface_contact.mld``, at both step
+        ends; empty when none are configured."""
+        if self._sampled_quantities:
+            return self._sampled_quantities, True
         return frozenset(), False
 
     def shapes(self, *, windows: Mapping[str, Windows],
@@ -176,26 +281,44 @@ class AlongPath(Statistic):
 
     def state_bytes_for(self, n_particles: int, *, three_d: bool) -> int:
         """Bytes of per-particle state: 16 B (3-D) or 8 B (2-D) for path
-        length plus 32 B per extremum."""
+        length, 32 B per extremum, ``8 * R * D`` B for exposure and 28 B for
+        surface contact."""
         per_p = ((16 if three_d else 8) if self._path_length else 0) + 32 * len(self._extrema)
+        if self._exposure:
+            per_p += 8 * self._exp_n_regions * self._exp_n_decays
+        if self._surface_contact:
+            per_p += 28
         return int(n_particles) * per_p
 
     def state_bytes(self, n_particles: int) -> int:
         """Per-particle state bytes assuming a 3-D run."""
         return self.state_bytes_for(n_particles, three_d=True)
 
-    def _state_specs(self, three_d: bool) -> List[Tuple[str, object, object]]:
-        """Ordered ``(column_name, dtype, fill_value)`` of numeric per-particle state."""
-        specs: List[Tuple[str, object, object]] = []
+    def _state_specs(
+        self, three_d: bool, n_particles: int,
+    ) -> List[Tuple[str, Tuple[int, ...], object, object]]:
+        """Ordered ``(column_name, shape, dtype, fill_value)`` of numeric
+        per-particle state."""
+        n = int(n_particles)
+        specs: List[Tuple[str, Tuple[int, ...], object, object]] = []
         if self._path_length:
-            specs.append(("path_m", np.float64, 0.0))
+            specs.append(("path_m", (n,), np.float64, 0.0))
             if three_d:
-                specs.append(("path_vertical_m", np.float64, 0.0))
+                specs.append(("path_vertical_m", (n,), np.float64, 0.0))
         for q in self._extrema:
-            specs.append((f"min_{q}", np.float64, np.nan))
-            specs.append((f"max_{q}", np.float64, np.nan))
-            specs.append((f"min_n_{q}", np.int64, -1))
-            specs.append((f"max_n_{q}", np.int64, -1))
+            specs.append((f"min_{q}", (n,), np.float64, np.nan))
+            specs.append((f"max_{q}", (n,), np.float64, np.nan))
+            specs.append((f"min_n_{q}", (n,), np.int64, -1))
+            specs.append((f"max_n_{q}", (n,), np.int64, -1))
+        if self._exposure:
+            specs.append((
+                "exposure_s", (n, self._exp_n_regions, self._exp_n_decays), np.float64, 0.0,
+            ))
+        if self._surface_contact:
+            specs.append(("first_contact_n", (n,), np.int64, -1))
+            specs.append(("last_contact_n", (n,), np.int64, -1))
+            specs.append(("contact_entries", (n,), np.int32, 0))
+            specs.append(("steps_in_layer", (n,), np.int64, 0))
         return specs
 
     def _require(self) -> RunContext:
@@ -214,12 +337,12 @@ class AlongPath(Statistic):
         """
         n = int(ctx.n_particles)
         three_d = bool(ctx.three_d)
-        specs = self._state_specs(three_d)
-        expected_names = [col for col, _, _ in specs]
+        specs = self._state_specs(three_d, n)
+        expected_names = [col for col, _, _, _ in specs]
         loaded: Dict[str, np.ndarray] = {}
-        for col, dtype, fill in specs:
+        for col, shape, dtype, fill in specs:
             if state_in is None:
-                loaded[col] = np.full(n, fill, dtype=dtype)
+                loaded[col] = np.full(shape, fill, dtype=dtype)
                 continue
             if col not in state_in:
                 raise ValueError(
@@ -227,10 +350,10 @@ class AlongPath(Statistic):
                     f"valid: {', '.join(expected_names)}"
                 )
             arr = np.asarray(state_in[col])
-            if arr.shape != (n,):
+            if arr.shape != shape:
                 raise ValueError(
                     f"statistics item {self.name!r}: the restart state's {col!r} has the "
-                    f"shape {arr.shape}; valid: ({n},) (the call's particles)"
+                    f"shape {arr.shape}; valid: {shape}"
                 )
             loaded[col] = np.array(arr, dtype=dtype, order="C", copy=True)
 
@@ -242,9 +365,15 @@ class AlongPath(Statistic):
         self._max = {q: loaded[f"max_{q}"] for q in self._extrema}
         self._min_n = {q: loaded[f"min_n_{q}"] for q in self._extrema}
         self._max_n = {q: loaded[f"max_n_{q}"] for q in self._extrema}
+        self._exposure_s = loaded["exposure_s"] if self._exposure else None
+        self._first_contact_n = loaded["first_contact_n"] if self._surface_contact else None
+        self._last_contact_n = loaded["last_contact_n"] if self._surface_contact else None
+        self._contact_entries = loaded["contact_entries"] if self._surface_contact else None
+        self._steps_in_layer = loaded["steps_in_layer"] if self._surface_contact else None
 
     def update(self, view: StepView) -> None:
-        """Update path length and extrema for one executed step."""
+        """Update path length, extrema, exposure and surface contact for one
+        executed step."""
         self._require()
         g = int(view.g)
         r = view.ctx.release_step
@@ -260,32 +389,60 @@ class AlongPath(Statistic):
                     active, self._path_m, pv, self._three_d,
                 )
 
-        if self._extrema:
-            released = (g == r) & (s0 == _ALIVE)
-            post = s1 == _ALIVE
-            has_rel = bool(released.any())
-            has_post = bool(post.any())
-            if has_rel or has_post:
-                fields = self.inputs.fields
-                for q in self._extrema:
-                    mn, mx = self._min[q], self._max[q]
-                    mn_n, mx_n = self._min_n[q], self._max_n[q]
-                    if has_rel:
-                        if q == "z":
-                            x0 = view.z0
-                        elif q in self._field_extrema:
-                            x0 = fields[q].at(0, view.lon0, view.lat0, released)
-                        else:
-                            x0 = view.sample(q, "start", released)
-                        _extremum_kernel(x0, released, g, mn, mx, mn_n, mx_n)
-                    if has_post:
-                        if q == "z":
-                            x1 = view.z1
-                        elif q in self._field_extrema:
-                            x1 = fields[q].at(0, view.lon1, view.lat1, post)
-                        else:
-                            x1 = view.sample(q, "end", post)
-                        _extremum_kernel(x1, post, g + 1, mn, mx, mn_n, mx_n)
+        need_rel = bool(self._extrema) or self._surface_contact
+        need_post = need_rel or self._exposure
+        released = ((g == r) & (s0 == _ALIVE)) if need_rel else None
+        post = (s1 == _ALIVE) if need_post else None
+        has_rel = bool(released.any()) if released is not None else False
+        has_post = bool(post.any()) if post is not None else False
+
+        if self._extrema and (has_rel or has_post):
+            fields = self.inputs.fields
+            for q in self._extrema:
+                mn, mx = self._min[q], self._max[q]
+                mn_n, mx_n = self._min_n[q], self._max_n[q]
+                if has_rel:
+                    if q == "z":
+                        x0 = view.z0
+                    elif q in self._field_extrema:
+                        x0 = fields[q].at(0, view.lon0, view.lat0, released)
+                    else:
+                        x0 = view.sample(q, "start", released)
+                    _extremum_kernel(x0, released, g, mn, mx, mn_n, mx_n)
+                if has_post:
+                    if q == "z":
+                        x1 = view.z1
+                    elif q in self._field_extrema:
+                        x1 = fields[q].at(0, view.lon1, view.lat1, post)
+                    else:
+                        x1 = view.sample(q, "end", post)
+                    _extremum_kernel(x1, post, g + 1, mn, mx, mn_n, mx_n)
+
+        if self._exposure and has_post:
+            label1 = view.label(self._exp_labels_name)[self._exp_layer]
+            _exposure_kernel(
+                label1, post, r, g + 1, float(view.ctx.clock.dt),
+                self._exp_decays, self._exposure_s,
+            )
+
+        if self._surface_contact and (has_rel or has_post):
+            mld = self._contact_mld
+            use_arr = mld is not None
+            lim_val = 0.0 if use_arr else float(self._contact_depth)
+            if has_rel:
+                lim0 = view.sample(mld, "start", released) if use_arr else _EMPTY_F64
+                _contact_kernel(
+                    view.z0, released, g, False, lim_val, lim0, use_arr,
+                    self._first_contact_n, self._last_contact_n,
+                    self._contact_entries, self._steps_in_layer,
+                )
+            if has_post:
+                lim1 = view.sample(mld, "end", post) if use_arr else _EMPTY_F64
+                _contact_kernel(
+                    view.z1, post, g + 1, True, lim_val, lim1, use_arr,
+                    self._first_contact_n, self._last_contact_n,
+                    self._contact_entries, self._steps_in_layer,
+                )
 
     def commit(self) -> Dict[str, DenseArray]:
         """Table-only item: no dense arrays."""
@@ -305,15 +462,35 @@ class AlongPath(Statistic):
             out[f"max_{q}"] = StateArray(self._max[q].copy(), ("particle",))
             out[f"min_n_{q}"] = StateArray(self._min_n[q].copy(), ("particle",))
             out[f"max_n_{q}"] = StateArray(self._max_n[q].copy(), ("particle",))
+        if self._exposure:
+            out["exposure_s"] = StateArray(
+                self._exposure_s.copy(), ("particle", "region", "decay"),
+            )
+        if self._surface_contact:
+            out["first_contact_n"] = StateArray(self._first_contact_n.copy(), ("particle",))
+            out["last_contact_n"] = StateArray(self._last_contact_n.copy(), ("particle",))
+            out["contact_entries"] = StateArray(self._contact_entries.copy(), ("particle",))
+            out["steps_in_layer"] = StateArray(self._steps_in_layer.copy(), ("particle",))
         return out
 
     def write_open_state(self) -> Dict[str, StateArray]:
-        """End-of-store table (the numeric per-particle state arrays)."""
-        return self.state_out()
+        """End-of-store table: numeric per-particle state arrays plus the
+        static exposure coordinate arrays (never in the checkpoint)."""
+        out = self.state_out()
+        if self._exposure:
+            out["region"] = StateArray(
+                np.arange(self._exp_n_regions, dtype=np.int32), ("region",),
+            )
+            if self._exp_names is not None:
+                out["region_name"] = StateArray(
+                    np.array(self._exp_names, dtype=str), ("region",),
+                )
+            out["decay_per_day"] = StateArray(self._exp_decays.copy(), ("decay",))
+        return out
 
     def attrs(self) -> Dict[str, object]:
-        """Item attributes: ``measure``, ``first_last_order``, configured keys
-        and the units of each extremum."""
+        """Item attributes: ``measure``, ``first_last_order``, configured keys,
+        extremum units and contact threshold."""
         ctx = self._require()
         out: Dict[str, object] = {
             "measure": "per-particle accumulators",
@@ -333,4 +510,8 @@ class AlongPath(Statistic):
                 else:
                     units[q] = ctx.variable_units.get(q) or None
             out["extrema_units"] = units
+        if self._contact_depth is not None:
+            out["contact_depth_m"] = float(self._contact_depth)
+        elif self._contact_mld is not None:
+            out["contact_variable"] = str(self._contact_mld)
         return out

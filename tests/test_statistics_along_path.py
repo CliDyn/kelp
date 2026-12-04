@@ -1,12 +1,17 @@
-"""Tests for the table-only ``along_path`` item (path length and extrema).
+"""Tests for the table-only ``along_path`` item (path length, extrema,
+exposure with decay, surface and mixed-layer contact).
 
 ``along_path`` has no dense arrays (``primary_array = None``, ``shapes() = {}``,
 ``commit() = {}``) and writes one end-of-store table with a row per particle:
 ``path_m`` (and ``path_vertical_m`` in 3-D runs only) for ``path_length: true``,
-and ``min_<q>``, ``max_<q>``, ``min_n_<q>``, ``max_n_<q>`` per entry of
-``extrema``.  Samples are taken at the release instant (``g == r`` and pre-step
-ALIVE) and at every step end with post-hook status ALIVE; ties keep the first
-occurrence; NaN samples are skipped.
+``min_<q>``, ``max_<q>``, ``min_n_<q>``, ``max_n_<q>`` per entry of ``extrema``,
+``exposure_s`` on ``(particle, region, decay)`` (with table coordinates
+``region``, optional ``region_name`` and ``decay_per_day``) for ``exposure``,
+and ``first_contact_n``, ``last_contact_n``, ``contact_entries``,
+``steps_in_layer`` for ``surface_contact``.  Samples are taken at the release
+instant (``g == r`` and pre-step ALIVE) and at every step end with post-hook
+status ALIVE; ties keep the first occurrence; NaN samples and NaN limits are
+skipped.
 """
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ import xarray as xr
 from kelp.core.config import ModeConfig, NumericsConfig
 from kelp.core.geometry import METERS_PER_DEG_LAT
 from kelp.core.particles import ParticleStatus, make_state
-from kelp.statistics.config import info_lines
+from kelp.statistics.config import info_lines, parse_statistics
 from kelp.statistics.grids import ang2pix_nest, wrap180
 from kelp.statistics.merge import concat_statistics
 from kelp.statistics.read import open_statistics
@@ -604,9 +609,15 @@ def test_never_released_particle_keeps_none_values(tmp_path):
     fpath, _, _ = _write_lonlat_field(tmp_path / "f.nc", lon_spec, lat_spec, np.full((4, 4), 5.0))
     section = {
         "grids": {"g": {"lonlat": {"lon": list(lon_spec), "lat": list(lat_spec)}}},
+        "labels": {"regs": {"grid": "g", "boxes": {"box0": [3.0, 7.0, 3.0, 7.0]}}},
         "fields": {"f": {"grid": "g", "file": fpath, "var": "val"}},
-        "items": [{"name": "path", "type": "along_path", "path_length": True,
-                   "extrema": ["z", "f"]}],
+        "items": [{
+            "name": "path", "type": "along_path",
+            "path_length": True,
+            "extrema": ["z", "f"],
+            "exposure": {"labels": "regs", "decay_per_day": [0.0, 0.5]},
+            "surface_contact": {"depth": 15.0},
+        }],
     }
     init = make_state(
         np.array([4.5, 4.5]), np.array([4.5, 4.5]), z=np.array([10.0, 10.0]),
@@ -629,6 +640,10 @@ def test_never_released_particle_keeps_none_values(tmp_path):
         assert np.isnan(float(t[col][1])), col
     for col in ("min_n_z", "max_n_z", "min_n_f", "max_n_f"):
         assert int(t[col][1]) == -1, col
+    np.testing.assert_array_equal(t["exposure_s"][1].values, np.zeros((1, 2), dtype=np.float64))
+    assert [int(t[c][1]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [-1, -1, 0, 0]
 
 
 # ---------------------------------------------------------------------------
@@ -646,9 +661,18 @@ def test_values_do_not_depend_on_threads_or_batch(tmp_path):
     fpath, _, _ = _write_lonlat_field(tmp_path / "f.nc", lon_spec, lat_spec, 1.7 * LON - 0.9 * LAT)
     section = {
         "grids": {"g": {"lonlat": {"lon": list(lon_spec), "lat": list(lat_spec)}}},
+        "labels": {"regs": {"grid": "g", "boxes": {
+            "west": [3.0, 5.0, 3.0, 7.0],
+            "east": [5.0, 7.0, 3.0, 7.0],
+        }}},
         "fields": {"f": {"grid": "g", "file": fpath, "var": "val"}},
-        "items": [{"name": "path", "type": "along_path", "path_length": True,
-                   "extrema": ["z", "f"]}],
+        "items": [{
+            "name": "path", "type": "along_path",
+            "path_length": True,
+            "extrema": ["z", "f"],
+            "exposure": {"labels": "regs", "decay_per_day": [0.0, 0.3, 1.2]},
+            "surface_contact": {"depth": 35.0},
+        }],
     }
 
     rng = np.random.default_rng(42)
@@ -661,7 +685,8 @@ def test_values_do_not_depend_on_threads_or_batch(tmp_path):
     # Place the 7 tracked particles at scattered indices inside the 1000-particle batch
     pick = np.array([0, 3, 17, 128, 511, 777, 999], dtype=np.int64)
     cols = ("path_m", "path_vertical_m", "min_z", "max_z", "min_n_z", "max_n_z",
-            "min_f", "max_f", "min_n_f", "max_n_f")
+            "min_f", "max_f", "min_n_f", "max_n_f", "exposure_s",
+            "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer")
 
     def _run_batch(indices, tag):
         idx = np.asarray(indices, dtype=np.int64)
@@ -699,21 +724,31 @@ def test_values_do_not_depend_on_threads_or_batch(tmp_path):
 
 def test_release_instant_sample_is_taken_once_across_a_leg_cut(tmp_path):
     section = {
-        "items": [{"name": "path", "type": "along_path", "path_length": True, "extrema": ["z"]}],
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "labels": {"regs": {"grid": "g", "boxes": {"all": [3.0, 7.0, 3.0, 7.0]}}},
+        "items": [{
+            "name": "path", "type": "along_path",
+            "path_length": True,
+            "extrema": ["z"],
+            "exposure": {"labels": "regs", "decay_per_day": [0.0, 0.5]},
+            "surface_contact": {"depth": 5.0},
+        }],
     }
-    # 3 particles:
-    # 0: released at step 5 with z=2.0 (extreme at release), then z=10..14 at n=6..10
-    # 1: released at step 7 (in leg 2) with z=1.0 (extreme at release), then z=8..10 at n=8..10
+    # 4 particles:
+    # 0: released at step 5 with z=2.0 (extreme + contact at release), then z=10..14 at n=6..10
+    # 1: released at step 7 (in leg 2) with z=1.0 (extreme + contact at release), then z=8..10 at n=8..10
     # 2: released at step 0 with z=10.0, beaches at step 5 with z=0.5 (post BEACHED: not sampled),
     #    stays BEACHED for steps 6..9
+    # 3: released at step 0 with z=10.0, enters contact at n=5 (z=3.0) and stays in contact across
+    #    both leg cuts (n=5, 6, 7), then leaves (z=12.0) -> single contact episode (entries=1)
     n_steps = 10
     init = make_state(
-        np.array([4.0, 4.2, 4.4]),
-        np.array([4.0, 4.0, 4.0]),
-        z=np.array([2.0, 1.0, 10.0]),
+        np.array([4.0, 4.2, 4.4, 4.6]),
+        np.array([4.0, 4.0, 4.0, 4.0]),
+        z=np.array([2.0, 1.0, 10.0, 10.0]),
     ).replace(
-        status=np.array([_NOT_RELEASED, _NOT_RELEASED, _ALIVE], dtype=np.int32),
-        release_step=np.array([5, 7, 0], dtype=np.int32),
+        status=np.array([_NOT_RELEASED, _NOT_RELEASED, _ALIVE, _ALIVE], dtype=np.int32),
+        release_step=np.array([5, 7, 0, 0], dtype=np.int32),
     )
 
     track = []
@@ -723,17 +758,20 @@ def test_release_instant_sample_is_taken_once_across_a_leg_cut(tmp_path):
             4.0 + (0.01 * (g - 4) if g >= 5 else 0.0),
             4.2 + (0.01 * (g - 6) if g >= 7 else 0.0),
             4.4 + 0.01 * min(g + 1, 6),
+            4.6 + 0.01 * (g + 1),
         ]
-        lat = [4.0, 4.0, 4.0]
+        lat = [4.0, 4.0, 4.0, 4.0]
         st = [
             _ALIVE if g >= 5 else _NOT_RELEASED,
             _ALIVE if g >= 7 else _NOT_RELEASED,
             _ALIVE if g < 5 else _BEACHED,
+            _ALIVE,
         ]
         z_step = [
             10.0 + (g - 5) if g >= 5 else 2.0,
             8.0 + (g - 7) if g >= 7 else 1.0,
             10.0 if g < 5 else 0.5,
+            3.0 if 4 <= g <= 6 else 12.0,
         ]
         track.append((lon, lat, st))
         zs.append(z_step)
@@ -749,8 +787,22 @@ def test_release_instant_sample_is_taken_once_across_a_leg_cut(tmp_path):
     assert float(want["min_z"][0]) == 2.0 and int(want["min_n_z"][0]) == 5
     assert float(want["min_z"][1]) == 1.0 and int(want["min_n_z"][1]) == 7
     assert float(want["min_z"][2]) == 10.0 and int(want["min_n_z"][2]) == 0
+    assert [int(want[c][0]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [5, 5, 1, 0]
+    assert [int(want[c][1]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [7, 7, 1, 0]
+    assert [int(want[c][2]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [-1, -1, 0, 0]
+    assert [int(want[c][3]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [5, 7, 1, 3]
 
-    cols = ("path_m", "path_vertical_m", "min_z", "max_z", "min_n_z", "max_n_z")
+    cols = ("path_m", "path_vertical_m", "min_z", "max_z", "min_n_z", "max_n_z",
+            "exposure_s", "first_contact_n", "last_contact_n",
+            "contact_entries", "steps_in_layer")
 
     # Legs cut at 5 (leg 2 starts at r=5) and cut at 6 (leg 2 starts at r+1=6)
     for cut in (5, 6):
@@ -945,3 +997,754 @@ def test_restart_round_trip_and_resume_without_a_column_is_refused(tmp_path):
     with pytest.raises(ValueError, match="path.*path_m.*shape"):
         _hand_set(tmp_path, section, mid_state, three_d=True, n_steps=2, planned_steps=4,
                   store_path=tmp_path / "bad_shape.zarr", start_step_i=2, restart=bad_shape)
+
+
+# ---------------------------------------------------------------------------
+# Exposure with decay
+# ---------------------------------------------------------------------------
+
+def _write_two_layer_labels(path, lon_spec, lat_spec, data, *, var="lab"):
+    """Write a two-layer integer label NetCDF file on a lon-lat grid."""
+    lon0, lon1, dlon = lon_spec
+    lat0, lat1, dlat = lat_spec
+    lon_c = np.arange(lon0 + 0.5 * dlon, lon1, dlon, dtype=np.float64)
+    lat_c = np.arange(lat0 + 0.5 * dlat, lat1, dlat, dtype=np.float64)
+    xr.Dataset(
+        {var: (("layer", "lat", "lon"), np.asarray(data, dtype=np.int32))},
+        coords={"lon": ("lon", lon_c), "lat": ("lat", lat_c)},
+    ).to_netcdf(path)
+    return str(path)
+
+
+def test_exposure_without_decay_is_the_time_inside(tmp_path):
+    case = synth.case_3d(n_time=10, node_velocity=True)
+    numerics = NumericsConfig(
+        dt=3600.0, integrator="rk2", temporal_interp=True, uv_interp="barycentric",
+    )
+    boxes = {
+        "west": [3.5, 4.7, 3.5, 6.5],
+        "mid": [4.7, 5.4, 3.5, 6.5],
+        "east": [5.4, 6.5, 3.5, 6.5],
+    }
+    section = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.25], "lat": [3.0, 7.0, 0.25]}}},
+        "labels": {"regs": {"grid": "g", "boxes": boxes}},
+        "items": [
+            {"name": "cnt", "type": "counts", "labels": "regs", "by": ["label"]},
+            {
+                "name": "exp", "type": "along_path",
+                "exposure": {"labels": "regs", "decay_per_day": [0.0]},
+            },
+        ],
+    }
+    init = make_state(
+        np.array([4.0, 4.6, 5.1, 5.7, 3.2]),
+        np.array([4.5, 5.0, 5.2, 4.8, 4.5]),
+        z=np.array([15.0, 25.0, 35.0, 45.0, 20.0]),
+    )
+    store = tmp_path / "exp_nodecay.zarr"
+    stats = synth.stats_for(
+        section, case, tmp_path, n_particles=5, planned_steps=6,
+        numerics=numerics, output_path=str(store),
+    )
+    item = stats.item("exp")
+    assert item.state_bytes_for(5, three_d=True) == 5 * 8 * 3 * 1
+    assert item.state_bytes_for(5, three_d=False) == 5 * 8 * 3 * 1
+    synth.run(case, init, numerics, n_steps=6, stats=stats)
+
+    res = open_statistics(str(store))
+    t = res.table("exp")
+    counts = res.items["cnt"]
+    np.testing.assert_array_equal(
+        t["exposure_s"].isel(decay=0).sum("particle").values / 3600.0,
+        counts["count"].isel(layer=0).values,
+    )
+    np.testing.assert_array_equal(t["region"].values, np.array([0, 1, 2], dtype=np.int32))
+    np.testing.assert_array_equal(t["region_name"].values, np.array(["west", "mid", "east"]))
+    np.testing.assert_array_equal(t["decay_per_day"].values, np.array([0.0], dtype=np.float64))
+
+
+def test_exposure_with_decay_uses_the_age_at_the_step_end(tmp_path):
+    # One particle released at step 3 (so release instant is inside box 0 at n=3,
+    # which must add nothing), then inside box 0 ONLY at step ends of age 17
+    # (n=20) and 24 (n=27) steps; dt = 3600 s, decays [0.0, 0.5] per day.
+    section = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "labels": {"regs": {"grid": "g", "boxes": {"box0": [4.0, 5.0, 4.0, 5.0]}}},
+        "items": [{
+            "name": "exp", "type": "along_path",
+            "exposure": {"labels": "regs", "decay_per_day": [0.0, 0.5]},
+        }],
+    }
+    rel_step = 3
+    n_steps = 28
+    init = make_state(np.array([4.5]), np.array([4.5]), z=np.array([10.0])).replace(
+        status=np.array([_NOT_RELEASED], dtype=np.int32),
+        release_step=np.array([rel_step], dtype=np.int32),
+    )
+    store = tmp_path / "exp_decay.zarr"
+    stats = _hand_set(tmp_path, section, init, three_d=True, n_steps=n_steps, store_path=store)
+
+    track = []
+    zs = []
+    for g in range(n_steps):
+        if g < rel_step:
+            track.append(([4.5], [4.5], [_NOT_RELEASED]))
+        else:
+            age_end = (g + 1) - rel_step
+            lon_end = 4.5 if age_end in (17, 24) else 5.5
+            track.append(([lon_end], [4.5], [_ALIVE]))
+        zs.append([10.0])
+    tracks.drive(stats, init, track, z=zs)
+    stats.commit(n_steps - 1)
+
+    t = open_statistics(str(store)).table("exp")
+    want = (
+        math.exp(-(0.5 * (17.0 * 3600.0 / 86400.0))) * 3600.0
+        + math.exp(-(0.5 * (24.0 * 3600.0 / 86400.0))) * 3600.0
+    )
+    assert float(t["exposure_s"][0, 0, 1]) == want == 4709.839167556284
+    assert float(t["exposure_s"][0, 0, 0]) == 7200.0
+    # Verify that the two age product forms differ in the last bits at age 17
+    alt = (
+        math.exp(-(0.5 * (17.0 * (3600.0 / 86400.0)))) * 3600.0
+        + math.exp(-(0.5 * (24.0 * (3600.0 / 86400.0)))) * 3600.0
+    )
+    assert alt != want
+
+
+def test_exposure_uses_the_configured_layer(tmp_path):
+    lon_spec = (3.0, 7.0, 1.0)
+    lat_spec = (3.0, 7.0, 1.0)
+    # 2 layers on a 4 x 4 grid; layer 0 puts west half = 0, east half = 1,
+    # while layer 1 puts south half = 1, north half = 0 (distinct counts).
+    layer0 = np.array([
+        [0, 0, 1, 1],
+        [0, 0, 1, 1],
+        [0, 0, 1, 1],
+        [0, 0, 1, 1],
+    ], dtype=np.int32)
+    layer1 = np.array([
+        [1, 1, 1, 1],
+        [1, 1, 1, 1],
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+    ], dtype=np.int32)
+    lpath = _write_two_layer_labels(
+        tmp_path / "labels2.nc", lon_spec, lat_spec, np.stack([layer0, layer1], axis=0),
+    )
+
+    section = {
+        "grids": {"g": {"lonlat": {"lon": list(lon_spec), "lat": list(lat_spec)}}},
+        "labels": {"regs": {"grid": "g", "file": lpath, "var": "lab"}},
+        "items": [
+            {"name": "cnt", "type": "counts", "labels": "regs", "by": ["label"]},
+            {
+                "name": "exp", "type": "along_path",
+                "exposure": {"labels": "regs", "layer": 1, "decay_per_day": [0.0]},
+            },
+        ],
+    }
+    # Particles stay in the southwest quadrant (lon 3.5..4.5, lat 3.5..4.5):
+    # layer 0 -> all in label 0; layer 1 -> all in label 1.
+    init = make_state(np.array([3.5, 4.2]), np.array([3.5, 4.1]), z=np.array([10.0, 10.0]))
+    store = tmp_path / "exp_layer.zarr"
+    stats = _hand_set(tmp_path, section, init, three_d=True, n_steps=4, store_path=store)
+
+    track = [([3.6 + 0.05 * k, 4.3 + 0.05 * k], [3.6, 4.2], [_ALIVE, _ALIVE]) for k in range(4)]
+    zs = [[10.0, 10.0] for _ in range(4)]
+    tracks.drive(stats, init, track, z=zs)
+    stats.commit(3)
+
+    res = open_statistics(str(store))
+    t = res.table("exp")
+    cnt = res.items["cnt"]["count"]
+    got = t["exposure_s"].isel(decay=0).sum("particle").values / 3600.0
+    np.testing.assert_array_equal(got, cnt.isel(layer=1).values)
+    assert not np.array_equal(got, cnt.isel(layer=0).values)
+    assert "region_name" not in t
+
+    # Omitted or out-of-range layer on multi-layer labels is refused before any output
+    for bad_exp in (
+        {"labels": "regs", "decay_per_day": [0.0]},
+        {"labels": "regs", "layer": 2, "decay_per_day": [0.0]},
+    ):
+        bad_sec = {
+            "grids": {"g": {"lonlat": {"lon": list(lon_spec), "lat": list(lat_spec)}}},
+            "labels": {"regs": {"grid": "g", "file": lpath, "var": "lab"}},
+            "items": [{"name": "exp", "type": "along_path", "exposure": bad_exp}],
+        }
+        cfg = synth.case_2d_config(tmp_path / f"bad_{bad_exp.get('layer')}",
+                                   statistics=bad_sec, n_steps=2)
+        with pytest.raises(ValueError, match="exposure\\.layer"):
+            run_tracking(cfg)
+        assert not (tmp_path / f"bad_{bad_exp.get('layer')}" / "out.nc").exists()
+        with xr.open_dataset(cfg.data.ncinput) as ds:
+            with pytest.raises(ValueError, match="exposure\\.layer"):
+                info_lines(cfg, ds)
+
+
+def test_checkpoint_with_named_regions(tmp_path):
+    case = synth.case_3d(n_time=10, node_velocity=True)
+    numerics = NumericsConfig(
+        dt=3600.0, integrator="euler", temporal_interp=True, uv_interp="barycentric",
+    )
+    boxes = {
+        "alpha": [3.5, 4.9, 3.5, 6.5],
+        "beta": [4.9, 6.5, 3.5, 6.5],
+    }
+    section = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.25], "lat": [3.0, 7.0, 0.25]}}},
+        "labels": {"regs": {"grid": "g", "boxes": boxes}},
+        "items": [{
+            "name": "exp", "type": "along_path",
+            "exposure": {"labels": "regs", "decay_per_day": [0.0, 0.5]},
+        }],
+    }
+    init = make_state(
+        np.array([4.3, 4.8, 5.2]),
+        np.array([4.5, 5.0, 4.7]),
+        z=np.array([15.0, 25.0, 35.0]),
+    )
+
+    # Uncut reference
+    s_full = tmp_path / "full.zarr"
+    st_full = synth.stats_for(
+        section, case, tmp_path, n_particles=3, planned_steps=6,
+        numerics=numerics, output_path=str(s_full),
+    )
+    synth.run(case, init, numerics, n_steps=6, stats=st_full)
+    t_full = open_statistics(str(s_full)).table("exp")
+    assert "region_name" in t_full
+    np.testing.assert_array_equal(t_full["region_name"].values, np.array(["alpha", "beta"]))
+
+    # Leg 1 with checkpoint_freq > 0 -> restart file -> Leg 2 -> merge
+    s_l1, s_l2, s_lm = tmp_path / "l1.zarr", tmp_path / "l2.zarr", tmp_path / "lm.zarr"
+    rst = tmp_path / "named_rst.nc"
+    st_l1 = synth.stats_for(
+        section, case, tmp_path, n_particles=3, planned_steps=6,
+        numerics=numerics, output_path=str(s_l1),
+    )
+    synth.run(case, init, numerics, n_steps=3, stats=st_l1, checkpoint_freq=3, restart_path=rst)
+    r1 = load_restart(str(rst))
+    arrs = r1["statistics"]["arrays"]["exp"]
+    assert "exposure_s" in arrs
+    assert "region_name" not in arrs
+    assert "region" not in arrs
+    assert "decay_per_day" not in arrs
+
+    st_l2 = synth.stats_for(
+        section, case, tmp_path, n_particles=3, planned_steps=6,
+        numerics=numerics, output_path=str(s_l2), start_step_i=3,
+        restart=r1["statistics"],
+    )
+    synth.run(case, r1["state"], numerics, n_steps=3, stats=st_l2, start_step_i=3,
+              sim_time_start=3.0 * numerics.dt)
+    concat_statistics([str(s_l1), str(s_l2)], str(s_lm), kind="legs")
+
+    t_merged = open_statistics(str(s_lm)).table("exp")
+    assert t_merged["exposure_s"].values.tobytes() == t_full["exposure_s"].values.tobytes()
+    np.testing.assert_array_equal(t_merged["region"].values, t_full["region"].values)
+    np.testing.assert_array_equal(t_merged["region_name"].values, t_full["region_name"].values)
+    np.testing.assert_array_equal(t_merged["decay_per_day"].values, t_full["decay_per_day"].values)
+
+
+def test_beached_and_outside_particles_are_in_no_region(tmp_path):
+    section = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "labels": {"regs": {"grid": "g", "boxes": {"box0": [3.0, 7.0, 3.0, 7.0]}}},
+        "items": [{
+            "name": "exp", "type": "along_path",
+            "exposure": {"labels": "regs", "decay_per_day": [0.0]},
+        }],
+    }
+    # 0: ALIVE at n=1, BEACHED at n=2, 3 (still inside box coordinates) -> 3600 s
+    # 1: ALIVE at n=1, OUTSIDE at n=2, 3 (still inside box coordinates) -> 3600 s
+    # 2: BEACHED at start and throughout -> 0 s
+    init = make_state(
+        np.array([4.5, 4.5, 4.5]),
+        np.array([4.5, 4.5, 4.5]),
+        z=np.array([10.0, 10.0, 10.0]),
+    ).replace(status=np.array([_ALIVE, _ALIVE, _BEACHED], dtype=np.int32))
+    store = tmp_path / "exp_ended.zarr"
+    stats = _hand_set(tmp_path, section, init, three_d=True, n_steps=3, store_path=store)
+
+    track = [
+        ([4.5, 4.5, 4.5], [4.5, 4.5, 4.5], [_ALIVE, _ALIVE, _BEACHED]),
+        ([4.5, 4.5, 4.5], [4.5, 4.5, 4.5], [_BEACHED, _OUTSIDE, _BEACHED]),
+        ([4.5, 4.5, 4.5], [4.5, 4.5, 4.5], [_BEACHED, _OUTSIDE, _BEACHED]),
+    ]
+    zs = [[10.0, 10.0, 10.0]] * 3
+    tracks.drive(stats, init, track, z=zs)
+    stats.commit(2)
+
+    t = open_statistics(str(store)).table("exp")
+    np.testing.assert_array_equal(
+        t["exposure_s"].values[:, 0, 0], np.array([3600.0, 3600.0, 0.0]),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Surface and mixed-layer contact
+# ---------------------------------------------------------------------------
+
+def test_contact_at_the_release_instant(tmp_path):
+    section = {
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"depth": 10.0}}],
+    }
+    # Release step 2; z at release instant and after steps: 5 | 5, 15, 10, 10, 30
+    init = make_state(np.array([4.5]), np.array([4.5]), z=np.array([5.0])).replace(
+        status=np.array([_NOT_RELEASED], dtype=np.int32),
+        release_step=np.array([2], dtype=np.int32),
+    )
+    store = tmp_path / "sc_rel.zarr"
+    stats = _hand_set(tmp_path, section, init, three_d=True, n_steps=7, store_path=store)
+    assert stats.item("sc").state_bytes_for(10, three_d=True) == 280
+    assert stats.item("sc").sample_needs() == (frozenset(), False)
+
+    track = [([4.5], [4.5], [_NOT_RELEASED])] * 2 + [([4.5], [4.5], [_ALIVE])] * 5
+    zs = [[5.0], [5.0], [5.0], [15.0], [10.0], [10.0], [30.0]]
+    tracks.drive(stats, init, track, z=zs)
+    stats.commit(6)
+
+    res = open_statistics(str(store))
+    t = res.table("sc")
+    assert [int(t[c][0]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [2, 6, 2, 3]
+    assert res.items["sc"].attrs["contact_depth_m"] == 10.0
+    assert "contact_variable" not in res.items["sc"].attrs
+
+
+def test_contact_at_the_release_instant_of_step_0_counts_one_entry(tmp_path):
+    section = {
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"depth": 10.0}}],
+    }
+    # Particle 0: released at step 0 with z=5, leaves layer at n=1 (z=20) -> [0, 0, 1, 0]
+    # Particle 1: released at step 0 with z=5, stays in layer at n=1 (z=5) -> [0, 1, 1, 1]
+    init = make_state(
+        np.array([4.5, 4.5]), np.array([4.5, 4.5]), z=np.array([5.0, 5.0]),
+    )
+    store = tmp_path / "sc_step0.zarr"
+    stats = _hand_set(tmp_path, section, init, three_d=True, n_steps=2, store_path=store)
+
+    track = [
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),
+    ]
+    zs = [[20.0, 5.0], [20.0, 20.0]]
+    tracks.drive(stats, init, track, z=zs)
+    stats.commit(1)
+
+    t = open_statistics(str(store)).table("sc")
+    assert [int(t[c][0]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [0, 0, 1, 0]
+    assert [int(t[c][1]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [0, 1, 1, 1]
+
+
+def test_contact_exactly_at_the_limit_counts(tmp_path):
+    section = {
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"depth": 10.0}}],
+    }
+    # Particle 0: z=20 at release, hits z=10.0 exactly at n=1, then z=20 at n=2 -> [1, 1, 1, 1]
+    # Particle 1: z=10.0 exactly at release, z=20 at n=1 and n=2 -> [0, 0, 1, 0]
+    init = make_state(
+        np.array([4.5, 4.5]), np.array([4.5, 4.5]), z=np.array([20.0, 10.0]),
+    )
+    store = tmp_path / "sc_exact.zarr"
+    stats = _hand_set(tmp_path, section, init, three_d=True, n_steps=2, store_path=store)
+
+    track = [
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),
+    ]
+    zs = [[10.0, 20.0], [20.0, 20.0]]
+    tracks.drive(stats, init, track, z=zs)
+    stats.commit(1)
+
+    t = open_statistics(str(store)).table("sc")
+    assert [int(t[c][0]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [1, 1, 1, 1]
+    assert [int(t[c][1]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [0, 0, 1, 0]
+
+
+def test_beaching_ends_an_episode_and_resuspension_inside_begins_one(tmp_path):
+    section = {
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"depth": 10.0}}],
+    }
+    # Particle 0: deep n=0..4, in contact at n=5, BEACHED at n=6, 7 (z=5), ALIVE in contact at n=8
+    #             -> first=5, last=8, contact_entries=2, steps_in_layer=2
+    # Particle 1: deep n=0..4, in contact at n=5, BEACHED at n=6 (z=5), ALIVE in contact at n=7, 8
+    #             -> first=5, last=8, contact_entries=2, steps_in_layer=3
+    init = make_state(
+        np.array([4.5, 4.5]), np.array([4.5, 4.5]), z=np.array([20.0, 20.0]),
+    )
+    store = tmp_path / "sc_beach.zarr"
+    stats = _hand_set(tmp_path, section, init, three_d=True, n_steps=8, store_path=store)
+
+    # g=0..7 -> step ends n=1..8
+    track = [
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),       # n=1
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),       # n=2
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),       # n=3
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),       # n=4
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),       # n=5 (in contact)
+        ([4.5, 4.5], [4.5, 4.5], [_BEACHED, _BEACHED]),   # n=6 (beached at z=5)
+        ([4.5, 4.5], [4.5, 4.5], [_BEACHED, _ALIVE]),     # n=7 (p0 beached, p1 resuspended)
+        ([4.5, 4.5], [4.5, 4.5], [_ALIVE, _ALIVE]),       # n=8 (p0 resuspended, p1 in contact)
+    ]
+    zs = [
+        [20.0, 20.0],
+        [20.0, 20.0],
+        [20.0, 20.0],
+        [20.0, 20.0],
+        [5.0, 5.0],
+        [5.0, 5.0],
+        [5.0, 5.0],
+        [5.0, 5.0],
+    ]
+    tracks.drive(stats, init, track, z=zs)
+    stats.commit(7)
+
+    t = open_statistics(str(store)).table("sc")
+    assert [int(t[c][0]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [5, 8, 2, 2]
+    assert [int(t[c][1]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [5, 8, 2, 3]
+
+
+def test_mixed_layer_from_a_variable(tmp_path):
+    case = synth.case_3d(n_time=10, scalars=True, node_velocity=True)
+    numerics = NumericsConfig(
+        dt=3600.0, integrator="rk2", temporal_interp=True, uv_interp="barycentric",
+        output_freq=1,
+    )
+    # thetao ~ 10 + 0.5*(lat - 5) - 0.01*z + 2e-5*t (~9.5..11.0); place particles
+    # below, near and above the threshold so contact transitions occur.
+    init = make_state(
+        np.array([4.2, 4.6, 5.0, 5.4]),
+        np.array([4.3, 4.8, 5.2, 5.5]),
+        z=np.array([7.0, 10.1, 10.4, 25.0]),
+    )
+    section = {
+        "variables": ["thetao"],
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"mld": "thetao"}}],
+    }
+    store = tmp_path / "sc_mld.zarr"
+    dump = []
+    stats = synth.stats_for(
+        section, case, tmp_path, n_particles=4, planned_steps=6,
+        numerics=numerics, output_path=str(store), sample_dump=dump,
+    )
+    assert stats.item("sc").sample_needs() == (frozenset({"thetao"}), True)
+    n_time = int(case.ds.sizes["time"])
+    stats.preflight(
+        state=init, mesh=case.mesh, mode=case.mode, numerics=numerics, ds=case.ds,
+        sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+        n_time_total=n_time, on_exhausted="stop", temporal_interp=True,
+        dt=float(numerics.dt), direction=1, start_step_i=0, n_steps=6,
+        particle_offset=0, realization_id=0,
+    )
+    rec = run_single_realization(
+        case.mesh, case.ds, case.reader, init, case.mode, numerics,
+        start_time_idx=0, n_steps=6, n_time_total=n_time, on_exhausted="stop",
+        temporal_interp=True, file_times=case.file_times, file_dt=case.file_dt,
+        sample_vars=stats.read_vars(), stats=stats,
+    )
+
+    res = open_statistics(str(store))
+    t = res.table("sc")
+    assert res.items["sc"].attrs["contact_variable"] == "thetao"
+    assert "contact_depth_m" not in res.items["sc"].attrs
+
+    # Independent reconstruction from the initial/recorded depths and the sampler dump
+    z_at = [init.z] + list(rec.zs)
+    assert len(z_at) == 7
+    mld_at = [{} for _ in range(4)]
+    for entry in dump:
+        if entry["quantity"] != "thetao":
+            continue
+        inst = int(entry["g"]) if entry["where"] == "start" else int(entry["g"]) + 1
+        for p, v in zip(np.asarray(entry["index"], dtype=np.int64).tolist(),
+                        np.asarray(entry["value"], dtype=np.float64).tolist()):
+            mld_at[p][inst] = float(v)
+
+    # Confirm the case actually exercises both contact and non-contact
+    saw_in, saw_out = False, False
+    for p in range(4):
+        assert len(mld_at[p]) == 7          # release instant + 6 ALIVE step ends
+        first_n, last_n, entries, steps = -1, -1, 0, 0
+        for inst in sorted(mld_at[p]):
+            z_p = float(z_at[inst][p])
+            lim = mld_at[p][inst]
+            if not math.isnan(lim) and z_p <= lim:
+                saw_in = True
+                if last_n < 0 or last_n != inst - 1:
+                    entries += 1
+                if first_n < 0:
+                    first_n = inst
+                last_n = inst
+                if inst > 0:
+                    steps += 1
+            else:
+                saw_out = True
+        assert [int(t[c][p]) for c in (
+            "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+        )] == [first_n, last_n, entries, steps], f"particle {p}"
+    assert saw_in and saw_out
+
+
+def test_nan_limit_is_no_contact(tmp_path):
+    case = synth.case_3d(n_time=8, scalars=True, node_velocity=True)
+    # Put NaN in thetao on the west half (lon < 5.0) and a finite limit (20.0) on the east half
+    lon = np.asarray(case.mesh.nodes_lon)
+    arr = np.full_like(case.ds["thetao"].values, 20.0, dtype=np.float64)
+    arr[:, :, lon < 5.0] = np.nan
+    ds = case.ds.assign(thetao=(case.ds["thetao"].dims, arr, {"units": "m"}))
+    case = dataclasses.replace(case, ds=ds)
+
+    numerics = NumericsConfig(
+        dt=3600.0, integrator="euler", temporal_interp=True, uv_interp="barycentric",
+    )
+    # Particle 0 stays in the west half (lon=3.6, NaN limit) at z=1.0 -> no contact
+    # Particle 1 starts at lon=5.6 (east half, limit=20.0) at z=5.0 -> in contact every instant
+    init = make_state(
+        np.array([3.6, 5.6]), np.array([4.5, 4.5]), z=np.array([1.0, 5.0]),
+    )
+    section = {
+        "variables": ["thetao"],
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"mld": "thetao"}}],
+    }
+    store = tmp_path / "sc_nan.zarr"
+    stats = synth.stats_for(
+        section, case, tmp_path, n_particles=2, planned_steps=4,
+        numerics=numerics, output_path=str(store),
+    )
+    n_time = int(case.ds.sizes["time"])
+    stats.preflight(
+        state=init, mesh=case.mesh, mode=case.mode, numerics=numerics, ds=case.ds,
+        sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+        n_time_total=n_time, on_exhausted="stop", temporal_interp=True,
+        dt=float(numerics.dt), direction=1, start_step_i=0, n_steps=4,
+        particle_offset=0, realization_id=0,
+    )
+    run_single_realization(
+        case.mesh, case.ds, case.reader, init, case.mode, numerics,
+        start_time_idx=0, n_steps=4, n_time_total=n_time, on_exhausted="stop",
+        temporal_interp=True, file_times=case.file_times, file_dt=case.file_dt,
+        sample_vars=stats.read_vars(), stats=stats,
+    )
+
+    t = open_statistics(str(store)).table("sc")
+    assert [int(t[c][0]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [-1, -1, 0, 0]
+    assert [int(t[c][1]) for c in (
+        "first_contact_n", "last_contact_n", "contact_entries", "steps_in_layer"
+    )] == [0, 4, 1, 4]
+
+
+def test_surface_contact_needs_3d_and_the_variable_in_the_read_set(tmp_path):
+    # 1. surface_contact in a 2-D run is refused before any output
+    sec_2d = {
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"depth": 10.0}}],
+    }
+    cfg_2d = synth.case_2d_config(tmp_path / "run_2d", statistics=sec_2d, n_steps=3)
+    with pytest.raises(ValueError, match="surface_contact.*3-D"):
+        run_tracking(cfg_2d)
+    assert not (tmp_path / "run_2d" / "out.nc").exists()
+    assert not (tmp_path / "run_2d" / "out_stats.zarr").exists()
+
+    # 2. mld variable not listed in statistics.variables is refused by the parser
+    sec_no_var = {
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"mld": "mld_var"}}],
+    }
+    with pytest.raises(ValueError, match="surface_contact\\.mld.*statistics\\.variables"):
+        parse_statistics(sec_no_var, str(tmp_path))
+
+    # 3. mld variable is in stats.read_vars() and stats.sample_needs(); missing from ds fails
+    case = synth.case_3d(n_time=6, scalars=False)
+    numerics = NumericsConfig(
+        dt=3600.0, integrator="euler", temporal_interp=True, uv_interp="barycentric",
+    )
+    sec_missing_ds = {
+        "variables": ["mld_var"],
+        "items": [{"name": "sc", "type": "along_path", "surface_contact": {"mld": "mld_var"}}],
+    }
+    init = make_state(np.array([4.5]), np.array([4.5]), z=np.array([10.0]))
+    store = tmp_path / "missing_ds.zarr"
+    stats = synth.stats_for(
+        sec_missing_ds, case, tmp_path, n_particles=1, planned_steps=3,
+        numerics=numerics, output_path=str(store),
+    )
+    assert stats.read_vars() == ["mld_var"]
+    assert stats.sample_needs == frozenset({"mld_var"})
+    assert stats.needs_start is True
+    n_time = int(case.ds.sizes["time"])
+    with pytest.raises((KeyError, ValueError), match="mld_var"):
+        run_single_realization(
+            case.mesh, case.ds, case.reader, init, case.mode, numerics,
+            start_time_idx=0, n_steps=3, n_time_total=n_time, on_exhausted="stop",
+            temporal_interp=True, file_times=case.file_times, file_dt=case.file_dt,
+            sample_vars=stats.read_vars(), stats=stats,
+        )
+
+
+def test_backward_run_keeps_the_runs_order(tmp_path):
+    case = synth.case_3d(n_time=10, node_velocity=True)
+    # Upward vertical velocity in forward time -> downward in backward time,
+    # or vice versa, so particle 0 visits the layer at release (n=0) and stays in it,
+    # while particle 1 enters the layer later in the backward run.
+    case = dataclasses.replace(
+        case,
+        mode=dataclasses.replace(case.mode, time_dir=-1.0),
+    )
+    numerics = NumericsConfig(
+        dt=3600.0, integrator="euler", temporal_interp=True, uv_interp="barycentric",
+    )
+    section = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "labels": {"regs": {"grid": "g", "boxes": {"box0": [3.0, 7.0, 3.0, 7.0]}}},
+        "items": [{
+            "name": "bwd", "type": "along_path",
+            "exposure": {"labels": "regs", "decay_per_day": [0.0, 0.5]},
+            "surface_contact": {"depth": 15.0},
+        }],
+    }
+    init = make_state(
+        np.array([5.5, 5.5]), np.array([5.0, 5.2]), z=np.array([5.0, 10.0]),
+    )
+    store = tmp_path / "bwd_contact.zarr"
+    stats = synth.stats_for(
+        section, case, tmp_path, n_particles=2, planned_steps=5,
+        numerics=numerics, output_path=str(store),
+    )
+    synth.run(case, init, numerics, n_steps=5, direction=-1, stats=stats)
+
+    res = open_statistics(str(store))
+    t = res.table("bwd")
+    assert res.items["bwd"].attrs["first_last_order"] == "the run's order of steps"
+    for p in range(2):
+        fn = int(t["first_contact_n"][p])
+        ln = int(t["last_contact_n"][p])
+        assert 0 <= fn <= ln <= 5
+        assert int(t["contact_entries"][p]) >= 1
+        assert int(t["steps_in_layer"][p]) >= 1
+        # Exposure decays with positive run-order age (so decayed < undecayed)
+        assert float(t["exposure_s"][p, 0, 0]) == 5 * 3600.0
+        assert 0.0 < float(t["exposure_s"][p, 0, 1]) < float(t["exposure_s"][p, 0, 0])
+
+
+def test_exposure_and_contact_through_merges_and_restart_checks(tmp_path):
+    case = synth.case_3d(n_time=14, calendar="proleptic_gregorian")
+    numerics = NumericsConfig(
+        dt=3600.0, integrator="euler", temporal_interp=True, uv_interp="barycentric",
+    )
+    section = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "labels": {"regs": {"grid": "g", "boxes": {
+            "west": [3.0, 5.0, 3.0, 7.0],
+            "east": [5.0, 7.0, 3.0, 7.0],
+        }}},
+        "items": [{
+            "name": "ap", "type": "along_path",
+            "exposure": {"labels": "regs", "decay_per_day": [0.0, 0.5]},
+            "surface_contact": {"depth": 20.0},
+        }],
+    }
+    # Particle 0, 1 in contact (z=10, 15); particle 2 deep (z=60, no contact -> -1);
+    # particle 3 never released (release_step 100 -> -1)
+    init = make_state(
+        np.array([4.4, 5.2, 4.6, 5.0]),
+        np.array([4.5, 4.7, 4.9, 5.1]),
+        z=np.array([10.0, 15.0, 60.0, 10.0]),
+    ).replace(
+        status=np.array([_ALIVE, _ALIVE, _ALIVE, _NOT_RELEASED], dtype=np.int32),
+        release_step=np.array([0, 0, 0, 100], dtype=np.int32),
+    )
+
+    # Shards merge
+    s_full = tmp_path / "full.zarr"
+    st_full = synth.stats_for(section, case, tmp_path, n_particles=4, planned_steps=5,
+                              numerics=numerics, output_path=str(s_full))
+    synth.run(case, init, numerics, n_steps=5, stats=st_full)
+    t_full = open_statistics(str(s_full)).table("ap")
+
+    s_sh0, s_sh1, s_shm = tmp_path / "sh0.zarr", tmp_path / "sh1.zarr", tmp_path / "shm.zarr"
+    for offset, sub, sp in ((0, init.subset(np.array([0, 1])), s_sh0),
+                            (2, init.subset(np.array([2, 3])), s_sh1)):
+        st_sh = synth.stats_for(section, case, tmp_path, n_particles=2, planned_steps=5,
+                                numerics=numerics, output_path=str(sp), particle_offset=offset)
+        st_sh.expected_particles = (0, 4)
+        synth.run(case, sub, numerics, n_steps=5, stats=st_sh, particle_offset=offset)
+    concat_statistics([str(s_sh0), str(s_sh1)], str(s_shm), kind="shards", expected_particles=4)
+    t_sh = open_statistics(str(s_shm)).table("ap")
+    for col in ("exposure_s", "first_contact_n", "last_contact_n",
+                "contact_entries", "steps_in_layer"):
+        assert t_sh[col].values.tobytes() == t_full[col].values.tobytes(), f"shards {col}"
+
+    # Jobs merge: rebase = +4 for job 1 on first_contact_n and last_contact_n where >= 0; -1 stays
+    sec_j0 = copy.deepcopy(section)
+    sec_j0["job"] = 0
+    sec_j0["headroom"] = {"particles": 100, "steps": 100}
+    sec_j1 = copy.deepcopy(section)
+    sec_j1["job"] = 1
+    sec_j1["headroom"] = {"particles": 100, "steps": 100}
+    s_j0, s_j1, s_jm = tmp_path / "j0.zarr", tmp_path / "j1.zarr", tmp_path / "jm.zarr"
+    st_j0 = synth.stats_for(sec_j0, case, tmp_path, n_particles=4, planned_steps=5,
+                            numerics=numerics, output_path=str(s_j0))
+    synth.run(case, init, numerics, n_steps=5, stats=st_j0)
+    st_j1 = synth.stats_for(sec_j1, case, tmp_path, n_particles=4, planned_steps=5,
+                            numerics=numerics, output_path=str(s_j1))
+    synth.run(case, init, numerics, n_steps=5, stats=st_j1, sim_time_start=4.0 * 3600.0)
+    t_j0 = open_statistics(str(s_j0)).table("ap")
+    t_j1 = open_statistics(str(s_j1)).table("ap")
+    concat_statistics([str(s_j0), str(s_j1)], str(s_jm), kind="jobs")
+    t_jobs = open_statistics(str(s_jm)).table("ap")
+
+    want_exp = np.concatenate([t_j0["exposure_s"].values, t_j1["exposure_s"].values], axis=0)
+    assert t_jobs["exposure_s"].values.tobytes() == want_exp.tobytes()
+    for col in ("first_contact_n", "last_contact_n"):
+        v0 = t_j0[col].values
+        v1 = t_j1[col].values
+        v1_rebased = np.where(v1 >= 0, v1 + 4, v1)
+        np.testing.assert_array_equal(t_jobs[col].values, np.concatenate([v0, v1_rebased]))
+        assert int(t_jobs[col].values[6]) == -1     # job 1 particle 2 (deep)
+        assert int(t_jobs[col].values[7]) == -1     # job 1 particle 3 (never released)
+
+    # Restart checks: missing exposure_s or first_contact_n, and wrong exposure_s shape refused
+    rst = tmp_path / "chk.nc"
+    s_chk = tmp_path / "chk.zarr"
+    st_chk = synth.stats_for(section, case, tmp_path, n_particles=4, planned_steps=5,
+                             numerics=numerics, output_path=str(s_chk))
+    synth.run(case, init, numerics, n_steps=2, stats=st_chk, checkpoint_freq=2, restart_path=rst)
+    r_chk = load_restart(str(rst))
+    for drop_col in ("exposure_s", "first_contact_n"):
+        broken = copy.deepcopy(r_chk["statistics"])
+        del broken["arrays"]["ap"][drop_col]
+        st_bad = synth.stats_for(
+            section, case, tmp_path, n_particles=4, planned_steps=5,
+            numerics=numerics, output_path=str(tmp_path / f"bad_{drop_col}.zarr"),
+            start_step_i=2, restart=broken,
+        )
+        with pytest.raises(ValueError, match=f"ap.*{drop_col}"):
+            synth.run(case, r_chk["state"], numerics, n_steps=3, stats=st_bad,
+                      start_step_i=2, sim_time_start=2.0 * numerics.dt)
+    bad_shape = copy.deepcopy(r_chk["statistics"])
+    bad_shape["arrays"]["ap"]["exposure_s"] = np.zeros((4, 1, 2), dtype=np.float64)
+    st_shape = synth.stats_for(
+        section, case, tmp_path, n_particles=4, planned_steps=5,
+        numerics=numerics, output_path=str(tmp_path / "bad_exp_shape.zarr"),
+        start_step_i=2, restart=bad_shape,
+    )
+    with pytest.raises(ValueError, match="ap.*exposure_s.*shape"):
+        synth.run(case, r_chk["state"], numerics, n_steps=3, stats=st_shape,
+                  start_step_i=2, sim_time_start=2.0 * numerics.dt)
