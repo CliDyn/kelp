@@ -173,8 +173,9 @@ a periodic window are folded back, and if beaching is enabled a post-step hook e
 resuspension criteria (\cref{ch:lifecycle}). In the interpolated mode the clock advances by $\tdir\,\dt$; in the
 discrete mode the snapshot index advances by $\tdir$, one record forward or backward. With a \conf{statistics}
 section the statistics then receive the state before the step --- taken after the release activation --- and the
-state after the fold and the beaching hook, together with the global step index, and count from them without
-changing either (\cref{ch:stats}). The state is recorded, and checkpointed, after every step
+state after the fold and the beaching hook, together with the global step index (and, when any item samples
+forcing quantities, a read-only record of the step's start and end forcing brackets), and accumulate from them
+without changing either (\cref{ch:stats}). The state is recorded, and checkpointed, after every step
 whose global index $g$ satisfies that $g+1$ is a multiple of \conf{output\_freq}, respectively
 \conf{checkpoint\_freq}, so that a resumed run records the same steps as an uninterrupted one
 (\cref{ch:output}); one more checkpoint follows the last executed step. A record is labelled with the time at

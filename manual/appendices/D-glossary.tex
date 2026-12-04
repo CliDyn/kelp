@@ -67,8 +67,17 @@
 \item[In-run statistics] Counts made inside the run, at every step and for every particle, from the states
   before and after the step, and written into a statistics store beside the trajectory output (\cref{ch:stats}).
 \item[Statistics item] One configured statistic of a run, of the type \code{counts}, \code{failures},
-  \code{crossings}, \code{horizon\_crossings} or \code{snapshots}, with the dimensions named by its \conf{by}
-  keys.
+  \code{crossings}, \code{horizon\_crossings}, \code{snapshots}, \code{sums} or \code{field\_events}, with the
+  dimensions named by its \conf{by} keys.
+\item[Endpoint sample] A forcing velocity ($u, v, \Wvel$) or scalar of \conf{statistics.variables} interpolated
+  per particle at the start or end of a step from freshly searched anchors, linearly blended between the
+  bracket's two snapshots, and returned in geographic flow sense (\cref{sec:stats-sampler}).
+\item[Fixed-point sum] An exact \code{int64} sum of rounded integer samples $I(x)=\operatorname{rint}(x/q)$ (or
+  products $I(a)\,I(b)$) in a \code{sums} item, bounded by $|I(x)| \le I_{\max} < 2^{53}$ so that sums and
+  products merge identically across threads, shards and legs (\cref{sec:stats-quantities,sec:stats-sums}).
+\item[Pending pass] A candidate offset crossing in a \code{field\_events} item with hold duration $T>0$ that is
+  waiting in the fixed-capacity pending buffer to confirm, fail or close unresolved; passes still pending at the
+  end of a store are written to its \code{pending} table and read as right-censored (\cref{sec:stats-field-events}).
 \item[Particle-step] The unit of a \code{counts} item: one particle counted at the end of one step. Divided by
   the number of covered step ends in a window, a count of particle-steps is the mean number of particles.
 \item[Particle-sample] The unit of a \code{counts} item with \conf{every\_steps} $>1$: one particle counted at a
