@@ -2673,8 +2673,12 @@ def inputs_estimate(stats: StatisticsConfig) -> List[Tuple[str, int]]:
 
 def _info_steps(config, ds) -> Tuple[Optional[int], Optional[float]]:
     """``(n_steps, dt)`` of a configured run as far as the configuration and the
-    time axis tell them (``None`` when unknown)."""
+    time axis tell them (``None`` when unknown).  The step length follows
+    ``run_tracking``: ``numerics.dt``, else ``numerics.file_dt``, else the step
+    detected from the time axis."""
     dt = config.numerics.dt
+    if dt is None:
+        dt = config.numerics.file_dt
     if dt is None and ds is not None:          # the run's auto-detection, roughly
         try:
             import numpy as np
@@ -2696,15 +2700,22 @@ def _info_steps(config, ds) -> Tuple[Optional[int], Optional[float]]:
     return None, dt
 
 
-def _info_cohorts(config, stats: StatisticsConfig, dt: float) -> Tuple[int, bool]:
+def _info_cohorts(config, stats: StatisticsConfig, dt: float, ds=None) -> Tuple[int, bool]:
     """``(number of cohorts, exact)`` from the seed file (an upper bound when
-    release bins have an ISO origin: one cohort per release step then)."""
+    release bins have an ISO origin: one cohort per release step then).  With
+    ``time.release_dates`` the pulses are placed at the dates, resolved against
+    the run clock's start on ``ds`` (:func:`kelp.readers.info_release_offsets`)."""
     from ..core.release import build_release_state, read_seeds_with_release
     from .clock import StatsClock, cohort_table
 
     lon, lat, z, sec = read_seeds_with_release(config.data.inicloud)
+    offsets = None
+    if config.time.release_dates is not None:
+        from ..readers import info_release_offsets
+        offsets = info_release_offsets(config, ds, dt=dt)
     st = build_release_state(lon, lat, z, sec, n_pulses=config.time.n_pulses,
-                             pulse_interval=config.time.pulse_interval, dt=dt, start_step_i=0)
+                             pulse_interval=config.time.pulse_interval, dt=dt, start_step_i=0,
+                             release_offsets=offsets)
     spec, exact = stats.cohorts, True
     if spec.release_time is not None and spec.release_time.origin is not None:
         spec = CohortSpec(spec.by, None, spec.release_depth, spec.release_label)
@@ -2955,7 +2966,7 @@ def info_lines(config, ds) -> List[str]:
     cohorts: Optional[Tuple[int, bool]] = None
     if stats.cohorts is not None and "release_label" not in stats.cohorts.by and dt:
         try:
-            cohorts = _info_cohorts(config, stats, float(dt))
+            cohorts = _info_cohorts(config, stats, float(dt), ds)
         except Exception:          # the summary only: never fail info on it
             cohorts = None
 

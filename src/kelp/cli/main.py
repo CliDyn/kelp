@@ -53,6 +53,132 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+#: Pulse rows printed in full by ``kelp info``; a longer table prints the
+#: first ``_PULSE_HEAD`` rows, ``...`` and the last row.
+_PULSE_ROWS_MAX = 12
+_PULSE_HEAD = 10
+
+
+def _num(x: float) -> str:
+    """A number of days or seconds for ``kelp info``: whole values as integers."""
+    x = float(x)
+    if x.is_integer() and abs(x) < 1e15:
+        return str(int(x))
+    return f"{x:.10g}"
+
+
+def _release_lines(config, ds) -> list:
+    """The ``Max age`` and ``Release pulses`` lines of ``kelp info``.
+
+    Empty without ``time.max_age_days``, ``time.release_dates`` and a pulsed
+    release (``time.n_pulses > 1``).  The step length is the one of
+    :func:`kelp.statistics.config._info_steps` (``numerics.dt``, else
+    ``numerics.file_dt``, else the time axis); when none is known the steps are
+    left to the run.  The release dates are resolved against the run clock's
+    start (:func:`kelp.readers.info_release_offsets`).
+
+    Raises
+    ------
+    ValueError
+        The refusals of :func:`kelp.core.release.resolve_max_age_steps`, of the
+        release dates and of the run clock start.
+    """
+    t = config.time
+    dates = t.release_dates
+    n_pulses = int(t.n_pulses)
+    pulsed = dates is not None or n_pulses > 1
+    if t.max_age_days is None and not pulsed:
+        return []
+    from ..core.release import release_schedule_rows, resolve_max_age_steps
+    from ..readers import info_release_offsets
+    from ..statistics.config import _info_steps
+
+    _n_steps, dt = _info_steps(config, ds)
+    dt = float(dt) if dt else None
+    unknown = "steps known at run start: numerics.dt not set"
+    lines = []
+    n_max = None
+    if t.max_age_days is not None:
+        days = _num(t.max_age_days)
+        if dt is None:
+            lines.append(f"  {'Max age:':<19}{days} d ({unknown})")
+        else:
+            n_max = resolve_max_age_steps(t.max_age_days, dt)
+            lines.append(f"  {'Max age:':<19}{days} d = {n_max} steps of "
+                         f"{_num(abs(dt))} s")
+    if not pulsed:
+        return lines
+
+    if dt is None:
+        offsets = (None if dates is not None
+                   else [p * float(t.pulse_interval) for p in range(n_pulses)])
+        rows = [(p, None if offsets is None else offsets[p], None, None)
+                for p in range(n_pulses)]
+        cols = f"({unknown})"
+    else:
+        offsets = info_release_offsets(config, ds, dt=dt)
+        rows = release_schedule_rows(
+            n_pulses=n_pulses, pulse_interval=float(t.pulse_interval),
+            release_offsets=offsets, dt=dt, max_age_steps=n_max)
+        cols = ("(release step, last step of motion)" if n_max is not None
+                else "(release step)")
+    head = (f"{n_pulses} at dates" if dates is not None
+            else f"{n_pulses} every {_num(t.pulse_interval)} s")
+    lines.append(f"  {'Release pulses:':<19}{head} {cols}:")
+
+    def _row(p, off, step, last):
+        text = f"    pulse {p}  " + (dates[p] if dates is not None
+                                     else f"+{_num(off)} s")
+        if step is not None:
+            text += f"  step {step}"
+        if last is not None:
+            text += f"  last step {last}"
+        return text
+
+    if len(rows) > _PULSE_ROWS_MAX:
+        lines.extend(_row(*r) for r in rows[:_PULSE_HEAD])
+        lines.append("    ...")
+        lines.append(_row(*rows[-1]))
+    else:
+        lines.extend(_row(*r) for r in rows)
+    if _seed_release_column(config):
+        lines.append("    (each seed adds its own release_sec from the seed file)")
+    return lines
+
+
+def _seed_release_column(config) -> bool:
+    """Whether the seed file's fourth column delays any seed (``False`` when the
+    file is missing or unreadable: the summary only)."""
+    import os
+
+    import numpy as np
+
+    path = config.data.inicloud
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        from ..core.release import read_seeds_with_release
+        _lon, _lat, _z, sec = read_seeds_with_release(path)
+    except Exception:
+        return False
+    return bool(np.any(sec != 0.0))
+
+
+def _check_particle_offset(config) -> None:
+    """The run's ``particle_offset`` rules (a sharded pulsed release is refused),
+    when a seed file exists or ``data.particle_offset`` is set."""
+    import os
+
+    inicloud = config.data.inicloud
+    cfg_offset = getattr(config.data, "particle_offset", None)
+    has_file = bool(inicloud) and os.path.isfile(inicloud)
+    if not has_file and cfg_offset is None:
+        return
+    from ..core.release import resolve_particle_offset
+    resolve_particle_offset(inicloud if has_file else None, cfg_offset,
+                            n_pulses=int(config.time.n_pulses))
+
+
 def _cmd_info(args: argparse.Namespace) -> int:
     """Execute ``kelp info config.yaml``."""
     from ..core.config import load_config
@@ -161,6 +287,16 @@ def _cmd_info(args: argparse.Namespace) -> int:
             record_times = _describe_record_times(ds, config.data)
             if record_times is not None:
                 print(f"    record times {record_times}")
+        # the maximum age and the release pulses as the run resolves them
+        # (refused here as the run refuses them)
+        try:
+            _check_particle_offset(config)
+            lines = _release_lines(config, ds)
+        except ValueError as exc:
+            print(f"error: time: {exc}", file=sys.stderr)
+            return 1
+        for line in lines:
+            print(line)
         if config.statistics is not None:
             # the section's items and the inputs' estimate from metadata (no
             # label value read, nothing of the tracking loop imported)
