@@ -759,9 +759,34 @@ def test_info_runs_on_the_example_config(tmp_path):
     """The statistics lines of kelp info for examples/config_statistics.yaml,
     with a seed file (so the release cohorts and every item's bins are known)
     and a time axis with a calendar (its monthly windows)."""
+    import xarray as xr
+    import yaml
+
     from kelp.core.config import load_config
     from kelp.statistics.config import info_lines
-    cfg = load_config(str(REPO / "examples" / "config_statistics.yaml"))
+    # kelp info reads the shape of every static field and reference: give the
+    # example's three input files synthetic stand-ins on its grids
+    raw = yaml.safe_load((REPO / "examples" / "config_statistics.yaml").read_text())
+    st = raw["statistics"]
+    (lon0, lon1, dlon), (lat0, lat1, dlat) = (st["grids"]["ll25"]["lonlat"]["lon"],
+                                              st["grids"]["ll25"]["lonlat"]["lat"])
+    lon_c = lon0 + (np.arange(round((lon1 - lon0) / dlon)) + 0.5) * dlon
+    lat_c = lat0 + (np.arange(round((lat1 - lat0) / dlat)) + 0.5) * dlat
+    for name, f in st["fields"].items():
+        da = xr.DataArray(np.zeros((lat_c.size, lon_c.size), np.float32), dims=("lat", "lon"),
+                          coords={"lat": lat_c, "lon": lon_c})
+        f["file"] = str(tmp_path / f"{name}.nc")
+        xr.Dataset({f["var"]: da}).to_netcdf(f["file"])
+    for name, r in st["references"].items():
+        n_layers = len(st["depth_bins"][r["depth_bins"]]) - 1
+        n_cells = 12 * int(st["grids"][r["grid"]]["healpix"]) ** 2
+        zero = np.zeros((n_layers, n_cells), np.float32)
+        r["file"] = str(tmp_path / f"{name}.nc")
+        xr.Dataset({r["u"]: (("layer", "cell"), zero),
+                    r["v"]: (("layer", "cell"), zero)}).to_netcdf(r["file"])
+    example = tmp_path / "config_statistics.yaml"
+    example.write_text(yaml.safe_dump(raw, sort_keys=False))
+    cfg = load_config(str(example))
     seeds = tmp_path / "seeds_3d.dat"
     seeds.write_text("-20.0 55.0 10.0\n-5.0 60.0 300.0\n")
     cfg = dataclasses.replace(cfg, data=dataclasses.replace(cfg.data, inicloud=str(seeds)))

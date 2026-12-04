@@ -178,8 +178,8 @@ def test_valid_item_types_of_the_refusals_name_snapshots(tmp_path):
     periodic = dataclasses.replace(_numerics(), periodic_lon=(3.5, 6.5))
     cross = {"items": [{"name": "x", "type": "crossings", "by": ["line"],
                         "lines": {"inline": [{"name": "l", "coords": [[4, 4], [4, 6]]}]}}]}
-    with pytest.raises(ValueError, match="valid: no periodic window, or counts, failures and "
-                                         "snapshots items only"):
+    with pytest.raises(ValueError, match="valid: no periodic window, or counts, failures, "
+                                         "snapshots and budget items only"):
         synth.stats_for(cross, case, tmp_path, n_particles=1, planned_steps=4,
                         numerics=periodic)
     snap = {"grids": GRIDS, "items": [_snap("s", ["cell"], [0.125], grid="g")]}
