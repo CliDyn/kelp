@@ -1576,7 +1576,8 @@ writes four verification attributes into the NetCDF file:
     preflight as the SHA-256 over the contiguous little-endian \code{float64} arrays
     \code{(release\_lon,} \code{release\_lat,} \code{release\_z,} \code{release\_time)} in global particle order
     and records it in the store root attributes (and per-job entries of a jobs merge); \fn{write\_groups} copies it
-    into \code{jobs}.
+    into \code{jobs}. A legs merge keeps the job's fingerprint; a shards merge carries none, because a shard's
+    fingerprint covers its own particles only, and a second pass over the whole job is then not checked against it.
 \end{itemize}
 At build and preflight of pass~2, before any output exists, the engine checks the groups file: a differing
 \code{trajectory\_key}, a missing entry for the run's \conf{statistics.job}, a differing \code{n\_particles}
@@ -2087,6 +2088,9 @@ or clips negative diffusivities:
     interpolation between the last positive point (including $(0, 1)$ when $\rho_{aa}(\tau_0) \le 0$) and $\tau_k$;
     if $\rho_{aa}$ remains positive through the last listed age, the integral runs to the last age with
     \code{reached\_zero\_uu} / \code{reached\_zero\_vv} $= \text{\code{False}}$.
+    The means and centred moments are formed from the integer sums before the quanta are applied, so a bin with
+    $n_\mathrm{vel} \le 1$ or with zero variance has $R = 0$ and $\rho = \mathrm{NaN}$, and its integral time is
+    NaN with \code{reached\_zero} $= \text{\code{False}}$.
 \end{itemize}
 \fn{write\_groups}\code{(path, result, values, var="group")} writes the per-particle NetCDF groups file for a
 two-pass run (\cref{sec:stats-groups}).

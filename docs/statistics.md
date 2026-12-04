@@ -1441,7 +1441,10 @@ four global attributes to the NetCDF file:
 - `jobs`: JSON list of per-job entries `{job, n_particles, t_g0_hex}` plus
   `release_fingerprint` (on format-2 stores: SHA-256 of the job's geographic
   release `lon`, `lat`, `z` and `release_time` as little-endian float64 arrays
-  in global particle order).
+  in global particle order). A legs merge keeps the job's fingerprint, a jobs
+  merge keeps each job's own in its entry, and a shards merge carries none (a
+  shard's fingerprint covers its own particles only), so a second pass over the
+  whole job is checked against the fingerprint only where one is recorded.
 
 At start, pass 2 checks every attribute before opening any output: a differing
 `trajectory_key`, a missing `job` entry, a differing `n_particles`, a differing
@@ -1695,7 +1698,9 @@ an interrupted merge leaves a store with no complete generation, which readers
 refuse; `--force` replaces an existing output. A merged store keeps a list of
 coverages per item (one per leg, or per job with its `rebase`) and the root
 attributes `merged_kind`, `merged_from`, `particle_ranges`, `n_particles_total`,
-`legs`, `covered_span` and `jobs`.
+`legs`, `covered_span` and `jobs`. The root `release_fingerprint` stays after a
+legs merge and is dropped by a shards or jobs merge; a jobs merge records each
+job's fingerprint in its `jobs` entry.
 
 ## §9 Reading the results
 
@@ -1872,7 +1877,10 @@ censoring, denominators and exact fixed-point quanta:
   time scales `integral_time_uu_days`, `integral_time_vv_days` with boolean
   `reached_zero_uu`, `reached_zero_vv` (trapezoidal integral of `rho` from
   `(0, 1)` over the listed ages to the linearly interpolated first zero
-  crossing `rho <= 0`, or to the last age with `reached_zero = False`).
+  crossing `rho <= 0`, or to the last age with `reached_zero = False`). The
+  means and centred moments are formed from the integer sums before the quanta
+  are applied; a bin with `n_vel <= 1` or with zero variance has `R = 0` and
+  `rho = NaN`, and its integral time is `NaN` with `reached_zero = False`.
 - `eke(result, item, about="reference" | "lagrangian_mean")` — float64
   `xarray.DataArray` (`units = "m2 s-2"`) of eddy kinetic energy from a `sums`
   item's raw integer sums using each component's own quantum (`NaN` where
