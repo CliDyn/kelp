@@ -2377,7 +2377,8 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
                     sampler_bytes: int = 0,
                     variable_bytes: int = 0,
                     set_state_bytes: int = 0,
-                    class_bytes: int = 0) -> List[Tuple[str, int]]:
+                    class_bytes: int = 0,
+                    pair_bytes: int = 0) -> List[Tuple[str, int]]:
     """The memory of one realization's statistics, part by part.
 
     Parameters
@@ -2416,6 +2417,10 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
     class_bytes : int
         Per-particle hash-class array (``1 * P`` when ``statistics.classes``
         is set); joins ``"particle state"`` only (never checkpointed).
+    pair_bytes : int
+        The pair index of ``statistics.pairs`` (the arrays ``a`` and ``b``,
+        ``16 *`` the number of pairs; formed again by every leg, never
+        checkpointed); listed as ``"pair index"`` only when non-zero.
 
     Returns
     -------
@@ -2438,7 +2443,7 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         every leg and never written to a checkpoint, and one of the dense
         snapshot);
         ``sampler scratch`` (when non-zero); ``resident snapshots`` (when
-        non-zero); ``parallel partials`` (fixed ceiling across threads when
+        non-zero); ``pair index`` (when non-zero); ``parallel partials`` (fixed ceiling across threads when
         any item can allocate per-thread partial buffers).  Then ``total``, the sum of every entry
         before it, and ``write volume`` = the dense snapshot times
         ``n_generations`` (bytes written, not memory).
@@ -2482,6 +2487,8 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         parts.append(("sampler scratch", int(sampler_bytes)))
     if int(variable_bytes):
         parts.append(("resident snapshots", int(variable_bytes)))
+    if int(pair_bytes):
+        parts.append(("pair index", int(pair_bytes)))
     from .base import PARTIAL_MAX_TOTAL_BYTES, _SCATTER_PARALLEL_MIN_N
     has_direct_partials = any(it.type in ("sums", "age_moments") for it in stats.items)
     if stats.items and (p >= _SCATTER_PARALLEL_MIN_N or (p > 0 and has_direct_partials)):
@@ -2735,6 +2742,64 @@ def _info_weights(config, spec: WeightsSpec) -> str:
     return resolve_weights(spec, w, n_particles=w.size).summary_line()
 
 
+def _pair_item_body(options: Mapping[str, Any], *, bins: str, n_pairs: Optional[int],
+                   quantum: Optional[float], units: Optional[str] = "m") -> str:
+    """The body of the item line of a ``pair_separation`` item (after the
+    ``"<name> (pair_separation, by [...]): "`` head), shared by the run
+    summary and ``kelp info``.
+
+    Parameters
+    ----------
+    options : mapping
+        The item's options.
+    bins : str
+        ``"<bins> bins (<bytes>)"``, or the text of unknown bins.
+    n_pairs : int or None
+        The number of pairs when known (the run; ``kelp info`` with the seed
+        file), else ``None`` (the total reads ``needs the pair count``).
+    quantum : float or None
+        The quantum of ``separation`` (named only with ``moments: true``).
+    units : str or None
+        Its units.
+
+    Returns
+    -------
+    str
+        ``"<A> ages x <S> separation bins, moments, <K> scales x <T> exit-time
+        bins, <bins>, state 28 B per pair (<total>), rows 39 B; quantum
+        separation <q> m"``; the parts of keys that are not set are left out.
+    """
+    def _n(k: int, word: str) -> str:
+        return f"{k} {word}{'s' if k != 1 else ''}"
+
+    parts: List[str] = []
+    ages = options.get("ages_days") or ()
+    if ages:
+        txt = _n(len(ages), "age")
+        sep = options.get("separation_bins_km")
+        if sep is not None:
+            txt += " x " + _n(len(sep) - 1, "separation bin")
+        parts.append(txt)
+    if options.get("moments", False):
+        parts.append("moments")
+    scales = options.get("scales_km")
+    if scales is not None:
+        txt = _n(len(scales), "scale")
+        tau = options.get("tau_bins_days")
+        if tau is not None:
+            txt += " x " + _n(len(tau) - 1, "exit-time bin")
+        parts.append(txt)
+    parts.append(bins)
+    total = "needs the pair count" if n_pairs is None else format_bytes(28 * int(n_pairs))
+    parts.append(f"state 28 B per pair ({total})")
+    if options.get("log", False):
+        parts.append("rows 39 B")
+    body = ", ".join(parts)
+    if options.get("moments", False) and quantum is not None:
+        body += f"; quantum separation {float(quantum)!r}" + (f" {units}" if units else "")
+    return body
+
+
 def _info_pairs(config, spec: PairsSpec):
     """The ``pairs:`` line of ``kelp info`` (without the leading indent) and
     the resolved or unknown :class:`~kelp.statistics.pairs.ParticlePairs`.
@@ -2786,8 +2851,9 @@ def info_lines(config, ds) -> List[str]:
     metadata.  No label, field or reference value is read, and nothing of
     the tracking loop is imported.
 
-    A ``snapshots`` or ``age_moments`` item's ages (including the upper edges
-    of ``age_bins`` on ``age_moments``) are checked against ``numerics.dt``
+    A ``snapshots``, ``age_moments`` or ``pair_separation`` item's ages
+    (including the upper edges of ``age_bins`` on ``age_moments``) are
+    checked against ``numerics.dt``
     (:func:`snapshot_steps`) when the configuration sets it; without it the
     item line ends with "ages: whole-step check known at run start" (a
     ``dt`` detected from the time axis is never used for this check).
@@ -2818,8 +2884,8 @@ def info_lines(config, ds) -> List[str]:
         crossings, horizon, field_events,
         regions or age_moments item with a periodic window; a calendar window
         on a time axis without calendar epoch; the ages of a ``snapshots`` or
-        ``age_moments`` item that are not whole, distinct steps of
-        ``numerics.dt``; an ``age_moments`` item whose ``along`` and
+        ``age_moments`` (or ``pair_separation``) item that are not whole,
+        distinct steps of ``numerics.dt``; an ``age_moments`` item whose ``along`` and
         ``across`` fields have different entry counts; a ``regions`` item
         whose ``source_labels.layer`` is missing or out of range; a
         ``field_events`` item whose levels and offsets produce more than
@@ -2899,7 +2965,9 @@ def info_lines(config, ds) -> List[str]:
     three_d = bool(getattr(config.mode, "Fdrift3D", False))
     track_reason = bool(getattr(config.mode, "track_failure_reason", False))
     quants = None
-    if any(it.type in ("sums", "age_moments") for it in stats.items):
+    if any(it.type in ("sums", "age_moments")
+           or (it.type == "pair_separation" and it.options.get("moments", False))
+           for it in stats.items):
         from .quantities import resolve_quantities
         quants = resolve_quantities(stats, scope_steps=max(int(n_steps or 1), 1),
                                     three_d=three_d)
@@ -2931,7 +2999,8 @@ def info_lines(config, ds) -> List[str]:
     for i, it in enumerate(stats.items):
         head = f"    item {it.name} ({it.type}, by [{', '.join(it.by)}]): "
         tail = ""
-        if it.type in ("snapshots", "age_moments"):
+        if it.type in ("snapshots", "age_moments") or (
+                it.type == "pair_separation" and it.options.get("ages_days")):
             # the ages need the run's dt: the configured one only, never a dt detected
             # from the time axis (a refusal from a guessed dt would be worse than none)
             if config.numerics.dt is not None:
@@ -3008,7 +3077,7 @@ def info_lines(config, ds) -> List[str]:
             unknown = "bins: known at run start (no group_values attribute)"
         is_table_only = getattr(ITEM_TYPES[it.type], "primary_array", "count") is None
         if unknown is not None and not is_table_only and it.type not in (
-                "field_events", "regions", "age_moments"):
+                "field_events", "regions", "age_moments", "pair_separation"):
             out.append(head + unknown + tail)
             continue
 
@@ -3128,6 +3197,15 @@ def info_lines(config, ds) -> List[str]:
                 + f"{body}, "
                 + f"state {sp} B per particle{tail}"
             )
+        elif it.type == "pair_separation":
+            q = quants.get("separation") if quants is not None else None
+            body = _pair_item_body(
+                it.options,
+                bins=(unknown if unknown is not None
+                      else f"{mark}{bins} bins ({mark}{format_bytes(nbytes)})"),
+                n_pairs=int(pairs_obj.n) if pairs_obj is not None and pairs_obj.known else None,
+                quantum=None if q is None else q.quantum, units=None if q is None else q.units)
+            out.append(head + body + tail)
         elif it.type == "sums":
             n_arr = len(shapes)
             out.append(

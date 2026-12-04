@@ -36,8 +36,8 @@ from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, Resolv
                    check_headroom)
 from .clock import AgeBins, StatsClock
 from .config import (StatisticsConfig, TrajectorySelection, _check_along_path_extrema_names,
-                     added_read_vars, format_bytes, memory_estimate, resolve_destination,
-                     store_format)
+                     _pair_item_body, added_read_vars, format_bytes, memory_estimate,
+                     resolve_destination, store_format)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
                     load_labels)
@@ -755,7 +755,8 @@ class StatisticsSet:
             sampler_bytes=sampler_bytes,
             variable_bytes=var_bytes,
             set_state_bytes=set_state_bytes,
-            class_bytes=class_bytes)
+            class_bytes=class_bytes,
+            pair_bytes=16 * int(self.pairs.n) if self.pairs is not None else 0)
         self.memory = memory_estimate(cfg, n_generations=1, **self._memory_kw)
         mem = dict(self.memory)
         nbytes_working = mem["total"] - mem["inputs"]           # Python ints: no wrap
@@ -893,7 +894,12 @@ class StatisticsSet:
         snapshot times the generations: one per checkpoint of the call and
         the final one).  With particle weights a ``weights:`` line follows the
         item lines: the quantum and the units, ``max |q_p|`` and the largest
-        relative rounding error.
+        relative rounding error.  A ``pair_separation`` item's line names its
+        ages, separation bins, moments, scales and exit-time bins, the bins and
+        bytes, its state of 28 B per pair with the total, its rows of 39 B and
+        the quantum of ``separation``; with ``statistics.pairs`` a ``pairs:``
+        line follows the ``weights:`` line, and the shared parts name the pair
+        index (16 B per pair) when there is a pair.
         """
         plan = self.plan
         if plan is None or self._memory_kw is None:
@@ -922,6 +928,15 @@ class StatisticsSet:
             nbytes = sum(mem[f"{name}.{arr}"] for arr in shapes)
             bins = (math.prod(int(x) for x in shapes[primary][1]) if primary in shapes
                     else sum(math.prod(int(x) for x in s) for _d, s in shapes.values()))
+            if item.type == "pair_separation":
+                q = plan.quantities.get("separation")
+                body = _pair_item_body(
+                    item.spec.options, bins=f"{bins} bins ({format_bytes(nbytes)})",
+                    n_pairs=int(self.pairs.n) if self.pairs is not None else 0,
+                    quantum=None if q is None else q.quantum,
+                    units=None if q is None else q.units)
+                out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): {body}")
+                continue
             suffix = ""
             if item.type == "snapshots" and item.spec.options.get("per_particle", False):
                 bp = 25 if plan.three_d else 17
@@ -956,6 +971,8 @@ class StatisticsSet:
             shared_parts.append(f"sampler scratch {format_bytes(mem['sampler scratch'])}")
         if "resident snapshots" in mem:
             shared_parts.append(f"resident snapshots {format_bytes(mem['resident snapshots'])}")
+        if "pair index" in mem:
+            shared_parts.append(f"pair index {format_bytes(mem['pair index'])}")
         if "parallel partials" in mem:
             shared_parts.append(f"parallel partials {format_bytes(mem['parallel partials'])}")
         out.append("    shared: " + ", ".join(shared_parts))
