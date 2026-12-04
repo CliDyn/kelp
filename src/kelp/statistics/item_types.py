@@ -7,6 +7,7 @@ A module that defines item types is listed here.
 """
 from . import age_moments  # noqa: F401
 from . import along_path  # noqa: F401
+from . import budget  # noqa: F401
 from . import field_events  # noqa: F401
 from . import items  # noqa: F401
 from . import pair_separation  # noqa: F401
