@@ -14,6 +14,7 @@ backward run decrements ``sim_time`` but increments ``step_i``).
 """
 from __future__ import annotations
 
+import math
 import re
 import warnings
 from typing import Optional, Tuple
@@ -360,12 +361,79 @@ def read_seed_weights(path: str) -> np.ndarray:
     return np.asarray(out, dtype=np.float64)
 
 
+#: upper exclusive limit for exact integer representation in float64 (2**53)
+_PAIR_ID_LIMIT = float(1 << 53)
+
+
+def read_seed_pairs(path: str) -> np.ndarray:
+    """Read the cluster identifiers of a seed file: the sixth column of every row.
+
+    The cluster id is the sixth whitespace-separated field of each data row
+    (``lon lat depth release_sec weight cluster``; depth, release_sec and weight
+    must be written, 0 allowed).  ``#`` starts a comment, on its own line or
+    after the fields; blank lines are skipped, matching
+    :func:`read_seeds_with_release` and :func:`read_seed_weights`.  The fifth
+    field must parse as a float (ignored when weights are not configured); the
+    sixth must parse as a finite whole number in ``[0, 2**53)`` (so ``3`` and
+    ``3.0000000`` both give ``3``).  Further columns are ignored.
+
+    Parameters
+    ----------
+    path : str
+        The seed file.
+
+    Returns
+    -------
+    numpy.ndarray
+        int64, one cluster id per data row, in the file's order.
+
+    Raises
+    ------
+    ValueError
+        For the first row with fewer than six fields, a non-numeric fifth
+        field, or a sixth field that is not a finite whole number in
+        ``[0, 2**53)``; the message names the file and 1-based line (comment
+        lines counted).
+    """
+    out = []
+    with open(path, encoding="utf-8-sig") as fh:
+        for n, line in enumerate(fh, start=1):
+            fields = line.split("#", 1)[0].split()
+            if not fields:
+                continue
+            if len(fields) < 6:
+                raise ValueError(
+                    f"seed file {path!r}: line {n} has no sixth column (the cluster id); "
+                    "statistics.pairs needs 'lon lat depth release_sec weight cluster' on "
+                    "every row (depth, release_sec and weight may be 0)")
+            try:
+                float(fields[4])
+            except ValueError:
+                raise ValueError(
+                    f"seed file {path!r}: line {n}: the fifth column {fields[4]!r} is not "
+                    "a number; valid: a number in the fifth column") from None
+            try:
+                v = float(fields[5])
+            except ValueError:
+                raise ValueError(
+                    f"seed file {path!r}: line {n}: the cluster id {fields[5]!r} is not a "
+                    "number; valid: a whole number >= 0 and < 2**53 in the sixth column"
+                ) from None
+            if not (math.isfinite(v) and v.is_integer() and 0.0 <= v < _PAIR_ID_LIMIT):
+                raise ValueError(
+                    f"seed file {path!r}: line {n}: the cluster id {fields[5]!r} is "
+                    "invalid; valid: a whole number >= 0 and < 2**53 in the sixth column")
+            out.append(int(v))
+    return np.asarray(out, dtype=np.int64)
+
+
 __all__ = [
     "build_release_state",
     "activate_released",
     "mask_dormant_for_record",
     "read_seeds_with_release",
     "read_seed_weights",
+    "read_seed_pairs",
     "read_particle_offset",
     "check_particle_offset",
     "PARTICLE_OFFSET_TAG",
