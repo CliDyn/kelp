@@ -42,7 +42,9 @@ only" included).
    `stat=` (only with a `statistics:` section) dominant → the statistics items, not the
    tracker: their cost per particle-step is in `docs/statistics.md` §11 (most of the phase
    runs on one thread, so its share grows with the thread count; a rotated frame adds the
-   conversion to geographic positions). Nothing printed at all → 8.
+   conversion to geographic positions; `sums` and `log_properties` add endpoint sampling
+   of velocities and `statistics.variables`, with `every_steps` as the main cost lever for
+   `sums`, and `field_events` adds bilinear field evaluation). Nothing printed at all → 8.
 2. **Normalise, then classify the SYMPTOM before the number.** `step_ms /
    n_alive`. References (docs/performance.md §1–2), per particle per step: 2-D
    at 16 threads euler ≈ 1.1, rk2 ≈ 6.6, rk4 ≈ 22 wall-µs; fused 3-D RK2 at 128

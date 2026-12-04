@@ -31,6 +31,7 @@ Read when a run continues after it finished, or a restart is reused on another m
   statistics restart (`<store without .zarr>_restart.nc`, or a chain's numbered restart) and
   only as the same run: the resume
   compares the compatibility record, so `time.n_steps`, the mesh, the input files and the kelp
-  version stay as they were (only output, checkpoint and cache settings may change). A
+  version stay as they were (only output, checkpoint, cache settings, and `pending_capacity`
+  on a `field_events` item may change). A
   continuation past the planned end or on another mesh carries no counts over: run it without
   the section, or as a new run from an `inicloud` of the last record with its own store.

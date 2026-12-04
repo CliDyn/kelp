@@ -62,9 +62,13 @@ choice: balance on #d9d9d9, 0.4 pt`).
   the mesh ELEMENTS themselves, not a uniform grid — plot it with `plot_field`;
   `normalize="per_area"` for a per-m² density); montage = one unit per fresh
   process, one shared norm. When the run had a `statistics:` section with a gridded
-  `counts` or `snapshots` item, take the map from its store instead (`open_statistics`:
-  `count` on `cell_lon`/`cell_lat` or `pixel`; every step, no trajectory read) — its
-  denominators are in kelp-analysis `references/in-run-statistics.md`.
+  `counts`, `snapshots` or `sums` item, take the map from its store instead
+  (`open_statistics`: `count` for presence/snapshots, or `mean_<q>` / `wmean_<q>`,
+  `cov_<a>__<b>` / `wcov_<a>__<b>`, and `kelp.statistics.analysis.eke(res, item,
+  about="reference" | "lagrangian_mean")` for `sums` on `cell_lon`/`cell_lat` or
+  `pixel`; every step, no trajectory read; `sums` means/EKE are `NaN` where `n == 0`
+  or `n_weight == 0` — quote or mask low-`n` cells) — all denominators are in
+  kelp-analysis `references/in-run-statistics.md`.
 - **Any node/element scalar as coloured mesh faces**: `plot_field(mesh, values)`.
 - **Where similar periods differ** (decades, seasons, runs that look alike as
   absolute maps): by default an ANOMALY montage — each period minus the mean over the periods,

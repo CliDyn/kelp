@@ -188,11 +188,25 @@ Each step exists because skipping it cost a rerun at least once.
    whatever the input file size, so do not tune `--mem` on an exclusive
    partition. (The "MaxRSS double-counts mmap'd pages" caveat applies only to
    multi-process shared-cache legs.) With a `statistics:` section `kelp run` prints the
-   statistics' own memory estimate at start (the dense arrays, the per-particle state,
-   e.g. 58 B per particle and line of a crossing summary), and every run — the leg
-   driver's `preflight` too — refuses it above `statistics.max_memory_gb` (8 GiB by
-   default): put that line in the memory table, and raise the cap in the generator only
-   when the node has the room.
+   statistics' own memory estimate at start (the dense arrays, the per-particle state —
+   e.g. 58 B per particle and line of a crossing summary, or `field_events` bands, done
+   bits and pending buffer — item scratch, sampler scratch, and resident snapshots of
+   `statistics.variables`, two per added scalar), and every run — the leg driver's
+   `preflight` too — refuses it above `statistics.max_memory_gb` (8 GiB by default): put
+   that line in the memory table, and raise the cap in the generator only when the node
+   has the room.
+   **Row-volume and `pending_capacity` probe before a production run:** when any item
+   writes event rows (`log: true`, `log_properties`, or `field_events` `holds` /
+   `stream`), check the probe's store size / row count and per-generation pending-buffer
+   line (`<item>: pending passes N, high-water H of C`) before submitting a campaign.
+   A particle can wait on several levels and offsets at once: on the 17-level × 3-offset
+   benchmark with a 1-day hold, step 7 already needed 1.17 records per particle and the
+   default `pending_capacity: 1.0` stopped the run with the resume hint — that benchmark
+   uses `4.0`. Size `pending_capacity` above the probe's high-water mark per particle,
+   keep `log: false` on `days: 0` sensitivity holds, and use `stream: {sample: p,
+   seed: s}` for exploratory streams. If a production leg stops on pending capacity, the
+   last generation and its restart are intact: raise `pending_capacity` on that item and
+   resume — it is excluded from the compatibility record.
    **Processes per node and the node-shared snapshot cache** (`shared_fields_dir`): decide from the
    table in [references/performance-and-sharding.md](references/performance-and-sharding.md) before the probe.
    **Huge releases (≥ 10⁸ particles per process) and showcases without output:** the memory
@@ -244,11 +258,14 @@ Each step exists because skipping it cost a rerun at least once.
    `output_freq: 20`). At millions of particles a fine `output_freq`
    is **hundreds of GB to terabytes** — choose it against your storage. The `vel_*`
    diagnostics are ≈ 40 % of the volume but there is NO config key to drop
-   them — the levers are `output_freq` and post-processing. When the questions are counts
-   the run can make itself (maps, section or horizon crossings, strandings, positions at
-   given ages), a third lever is a `statistics:` section with `trajectories: {every_nth: N}`
-   or `none`: the counts see every particle at every step, the file keeps 1/N of the
-   particles or nothing (`kelp-config`, In-run statistics).
+   them — the levers are `output_freq` and post-processing. When the questions are
+   statistics the run can accumulate itself (maps, section or horizon crossings,
+   strandings, positions at given ages, binned means/covariances/EKE with `sums`,
+   static-field level sets with `field_events`, properties at events with
+   `log_properties`), a third lever is a `statistics:` section with
+   `trajectories: {every_nth: N}` or `none`: the statistics see every particle at every
+   step, the file keeps 1/N of the particles or nothing (`kelp-config`, In-run
+   statistics).
 
 ## Traps we have actually hit (so you don't)
 

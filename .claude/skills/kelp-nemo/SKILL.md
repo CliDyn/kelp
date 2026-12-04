@@ -69,9 +69,9 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 | `tmask`, `bottom_level`, `top_level` | wet mask | mesh file (`mesh_mask` / `domain_cfg`) |
 | `time_counter` | time axis | automatic; record times via `data.time_averaging` or `time_stamp`/`time_window`/`time_offset` |
 
-`sample_vars` accept T-point fields only (U/V/W/F-point variables refuse) and
-return the T-cell value, NaN on land (3-D: also at or below the column's floor,
-where the velocity is zero).
+`sample_vars` and `statistics.variables` accept T-point fields only (U/V/W/F-point
+variables refuse) and return the T-cell value, NaN on land (3-D: also at or below the
+column's floor, where the velocity is zero).
 
 ## Pitfalls
 

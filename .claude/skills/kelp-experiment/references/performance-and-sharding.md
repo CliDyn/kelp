@@ -117,7 +117,11 @@ only queue. The scaling lever is SHARDING (particles are independent):
    the shard trajectories already differ at round-off). With `shards_meta.npz`
    beside the shard seed files every shard takes the whole release as its
    headroom scope; a shard built another way needs `statistics.headroom:
-   {particles, steps}` of the merged run in every config. Thinned trajectory
+   {particles, steps}` of the merged run in every config. For stores with many event
+   rows, raise `--chunk-rows` on `concat_statistics.py` when memory allows to cut
+   re-read passes (default `4_000_000`; output is unchanged). `field_events`
+   `stream: {sample, seed}` hashes the global index (`particle_offset + i`), so sharded
+   streams select the same particles as the unsharded run. Thinned trajectory
    shards (`trajectories: {every_nth: N}`) merge with step 3 as they are.
 
 Seeds: keep `diffusion.seed` and `beaching.seed` EQUAL across shards. Each

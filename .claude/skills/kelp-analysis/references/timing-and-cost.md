@@ -25,8 +25,10 @@ Read when quoting a range or a speed number, splitting a phase per event, or ans
   `t_write / t_reread`, and the answer quotes that line, never a ratio from this skill.
   Re-running saves the writing and the storage: it pays for large releases asked few
   questions; small releases, or several analyses of one archive, favour storing.
-- **A third option when the questions are known before the run** and are counts the in-run
-  statistics make (maps, section or horizon crossings, strandings, positions at given ages):
+- **A third option when the questions are known before the run** and are statistics the
+  in-run statistics make (maps, section or horizon crossings, strandings, positions at
+  given ages, binned means/covariances/EKE with `sums`, static-field level sets with
+  `field_events`, properties at events with `log_properties`):
   a `statistics:` section answers them in the first run for a `stat=` phase per step (cost
   per item in `docs/statistics.md` §11), and `statistics.trajectories: none` or
   `{every_nth: N}` removes the write term or cuts it to 1/N. A question decided after the
