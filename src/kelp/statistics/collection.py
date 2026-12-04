@@ -275,7 +275,7 @@ def _not_this_run(path: str, restart_value: Any, own_value: Any) -> ValueError:
 # ---------------------------------------------------------------------------
 
 def select_trajectories(trajectories: TrajectorySelection, particle_offset: int,
-                        n_particles: int) -> Optional[np.ndarray]:
+                        n_particles: int, job: int = 0) -> Optional[np.ndarray]:
     """The particles whose trajectories a run writes, as local indices.
 
     Parameters
@@ -286,20 +286,32 @@ def select_trajectories(trajectories: TrajectorySelection, particle_offset: int,
         The global index of the call's first particle.
     n_particles : int
         The call's particles.
+    job : int, default 0
+        Job key (``statistics.job``), mixed into the hash for ``sample``.
 
     Returns
     -------
     numpy.ndarray or None
         ``None`` for ``all``; for ``every_nth: N`` the local indices ``i``
-        with ``(particle_offset + i) % N == 0`` (int64, ascending), so the
-        selection of a shard is the selection of the whole run; an empty
-        array for ``none``.
+        with ``(particle_offset + i) % N == 0`` (int64, ascending); for
+        ``sample: p`` the local indices selected by the particle hash below
+        the exact threshold for ``p`` (all indices without hashing when
+        ``p == 1.0``), so the selection of a shard is the selection of the
+        whole run; an empty array for ``none``.
     """
     kind = trajectories.kind
     if kind == "all":
         return None
     if kind == "none":
         return np.empty(0, dtype=np.int64)
+    if kind == "sample":
+        p = float(trajectories.p)
+        if p == 1.0:
+            return np.arange(int(n_particles), dtype=np.int64)
+        from .hashing import PURPOSE_TRAJECTORIES, hash_sampled
+        ids = int(particle_offset) + np.arange(int(n_particles), dtype=np.int64)
+        mask = hash_sampled(PURPOSE_TRAJECTORIES, trajectories.seed, int(job), ids, p)
+        return np.flatnonzero(mask).astype(np.int64, copy=False)
     n = int(trajectories.n)
     first = (-int(particle_offset)) % n
     return np.arange(first, int(n_particles), n, dtype=np.int64)
@@ -1320,17 +1332,18 @@ class StatisticsSet:
         Returns
         -------
         numpy.ndarray or None
-            ``None`` for ``all``; for ``every_nth: N`` the local indices ``i``
-            with ``(particle_offset + i) % N == 0`` (int64, ascending), so the
-            selection of a shard is the selection of the whole run; an empty
-            array for ``none``.
+            ``None`` for ``all``; for ``every_nth: N`` and ``sample: p`` the
+            selected local indices (int64, ascending), so the selection of a
+            shard is the selection of the whole run; an empty array for
+            ``none``.
         """
-        return select_trajectories(self.trajectories, particle_offset, n_particles)
+        return select_trajectories(self.trajectories, particle_offset, n_particles,
+                                   job=self.cfg.job)
 
     def n_trajectories(self, particle_offset: int, n_particles: int) -> Optional[int]:
         """The number of trajectories the run writes: ``n_particles`` for
-        ``all``, the size of :meth:`selection` for ``every_nth``, ``None``
-        for ``none`` (no trajectory file)."""
+        ``all``, the size of :meth:`selection` for ``every_nth`` and
+        ``sample``, ``None`` for ``none`` (no trajectory file)."""
         kind = self.trajectories.kind
         if kind == "all":
             return int(n_particles)
@@ -1342,13 +1355,22 @@ class StatisticsSet:
         """The attributes a thinned trajectory file carries: ``{}`` for
         ``all`` and ``none``; for ``every_nth: N``
         ``{"statistics_trajectories": "every_nth:<N>", "n_particles_run":
-        n_particles}`` (``particle_offset`` is not used: the selection's ids
-        are global)."""
+        n_particles}``; for ``sample: p``
+        ``{"statistics_trajectories": "sample:<p>:<seed>" (or "sample:1.0"),
+        "n_particles_run": n_particles}`` (``particle_offset`` is not used:
+        the selection's ids are global)."""
         del particle_offset
-        if self.trajectories.kind != "every_nth":
-            return {}
-        return {"statistics_trajectories": f"every_nth:{int(self.trajectories.n)}",
-                "n_particles_run": int(n_particles)}
+        kind = self.trajectories.kind
+        if kind == "every_nth":
+            return {"statistics_trajectories": f"every_nth:{int(self.trajectories.n)}",
+                    "n_particles_run": int(n_particles)}
+        if kind == "sample":
+            p = float(self.trajectories.p)
+            seed = self.trajectories.seed
+            tag = f"sample:{p!r}" if seed is None else f"sample:{p!r}:{int(seed)}"
+            return {"statistics_trajectories": tag,
+                    "n_particles_run": int(n_particles)}
+        return {}
 
 
 # ---------------------------------------------------------------------------

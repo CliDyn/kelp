@@ -40,9 +40,9 @@ THIN_ATTRS = ("statistics_trajectories", "n_particles_run")
 VARS = ("time", "lon", "lat", "z", "status")
 
 
-def _section(trajectories="all"):
+def _section(trajectories="all", *, job=None):
     """Counts, failures and logged crossings with a per-particle summary."""
-    return {
+    out = {
         "trajectories": trajectories,
         "grids": GRID,
         "items": [
@@ -52,6 +52,9 @@ def _section(trajectories="all"):
              "log": True, "lines": {"inline": [{"name": "cap", "coords": CAP}]}},
         ],
     }
+    if job is not None:
+        out["job"] = job
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -80,10 +83,10 @@ def _restart(cfg) -> Path:
     return p.with_name(f"{p.stem}_stats_restart.nc")
 
 
-def _cfg(tmp, trajectories=None, **kw):
+def _cfg(tmp, trajectories=None, *, job=None, **kw):
     """The 2-D case in its own directory; ``trajectories`` None: no
     ``statistics:`` section."""
-    section = None if trajectories is None else _section(trajectories)
+    section = None if trajectories is None else _section(trajectories, job=job)
     return synth.case_2d_config(tmp, statistics=section, **kw)
 
 
@@ -395,6 +398,236 @@ def test_driver_block_with_thinned_segments(trajectories, tmp_path):
     for p in restarts:
         r = load_restart(str(p))
         assert r["state"].n_particles == 10 and r["statistics"] is not None, p.name
+    stores = [seg / "stats_00000000.zarr", seg / "stats_00000004.zarr"]
+    (c1, g1), (c2, _g2) = _covered(stores[0]), _covered(stores[1])
+    assert (c1, c2) == ([0, 3], [4, 7])
+    assert _zattrs(stores[1])["resumed_from"] == {
+        "store_uuid": _zattrs(stores[0])["store_uuid"], "generation": g1, "step": 3}
+
+
+# ---------------------------------------------------------------------------
+# Hash-based trajectory subsample (statistics.trajectories: {sample, seed})
+# ---------------------------------------------------------------------------
+
+def test_sample_selection_is_the_hash_below_the_threshold():
+    from kelp.statistics.collection import select_trajectories
+    from kelp.statistics.config import TrajectorySelection
+
+    sel = select_trajectories(TrajectorySelection("sample", p=0.02, seed=7), 0, 200000, job=0)
+    assert sel.dtype == np.int64
+    assert sel.size == 3993 and sel[:8].tolist() == [44, 46, 56, 122, 124, 207, 296, 320]
+    assert np.all(np.diff(sel) > 0)
+    full = select_trajectories(TrajectorySelection("sample", p=1.0), 5, 10)
+    assert full.dtype == np.int64 and full.tolist() == list(range(10))
+
+
+def test_sample_uses_the_global_index_and_the_job():
+    from kelp.statistics.collection import select_trajectories
+    from kelp.statistics.config import TrajectorySelection
+
+    spec = TrajectorySelection("sample", p=0.1, seed=7)
+    whole = select_trajectories(spec, 0, 1000, job=0)
+    parts = np.concatenate([
+        0 + select_trajectories(spec, 0, 400, job=0),
+        400 + select_trajectories(spec, 400, 600, job=0),
+    ])
+    assert whole.tolist() == parts.tolist()
+    assert select_trajectories(spec, 0, 1000, job=3).tolist() != whole.tolist()
+
+
+@pytest.mark.parametrize("ext", [".nc", ".zarr"])
+def test_sampled_tracks_equal_the_full_run(ext, tmp_path):
+    kw = dict(n_particles=20, n_steps=6, ext=ext, checkpoint_freq=4,
+              sample_vars=["ssh"], track_failure_reason=True)
+    full_cfg = _cfg(tmp_path / "plain", None, **kw)
+    _run(full_cfg)
+    thin_cfg = _cfg(tmp_path / "sample", {"sample": 0.3, "seed": 7}, **kw)
+    _run(thin_cfg)
+    want = [5, 9, 10, 12, 13, 19]
+    a, b = _assert_rows_equal(_out(thin_cfg), _out(full_cfg), want)
+    assert a["vars"]["trajectory"]["data"].tolist() == want
+    for name in ("release_lon", "release_lat", "release_z", "release_time",
+                 "ssh", "failure_reason", "vel_u", "vel_v"):
+        assert name in a["vars"], name
+    assert not [n for n in a["vars"] if n.startswith("restart_")]
+    attrs = {k: v for k, v in a["attrs"].items() if k not in THIN_ATTRS}
+    assert json.dumps(attrs, sort_keys=True) == json.dumps(
+        {k: v for k, v in b["attrs"].items() if not k.startswith("restart_")}, sort_keys=True)
+    assert a["attrs"]["statistics_trajectories"] == "sample:0.3:7"
+    assert int(a["attrs"]["n_particles_run"]) == 20
+
+
+def test_sample_file_has_no_embedded_restart_block(tmp_path):
+    from kelp.writers import load_restart
+
+    kw = dict(n_particles=20, n_steps=6, ext=".zarr", checkpoint_freq=4,
+              track_failure_reason=True)
+    all_cfg = _cfg(tmp_path / "all", "all", **kw)
+    _run(all_cfg)
+    smp_cfg = _cfg(tmp_path / "sample", {"sample": 0.3, "seed": 7}, **kw)
+    _run(smp_cfg)
+    a = gen.read_file(str(_out(smp_cfg)))
+    b = gen.read_file(str(_out(all_cfg)))
+    assert any(n.startswith("restart_") for n in b["vars"])
+    assert not [n for n in a["vars"] if n.startswith("restart_")]
+    assert not [k for k in a["attrs"] if k.startswith("restart_")]
+    # the standalone restart holds every particle, identical to trajectories: all
+    r_smp = load_restart(str(_restart(smp_cfg)))
+    r_all = load_restart(str(_restart(all_cfg)))
+    assert r_smp["state"].n_particles == 20 and r_smp["step_i"] == 5
+    assert r_smp["statistics"] is not None and r_smp["statistics"]["meta"]["step"] == 5
+    for field in ("lon", "lat", "z", "status", "nearest_node", "release_step",
+                  "failure_reason", "release_lon", "release_lat", "release_z"):
+        assert_bitwise(getattr(r_smp["state"], field), getattr(r_all["state"], field), field)
+
+
+def test_sample_of_one_writes_every_particle_through_the_thinned_path(tmp_path):
+    kw = dict(n_particles=10, n_steps=4, ext=".zarr", checkpoint_freq=2)
+    full_cfg = _cfg(tmp_path / "plain", None, **kw)
+    _run(full_cfg)
+    thin_cfg = _cfg(tmp_path / "sample1", {"sample": 1}, **kw)
+    _run(thin_cfg)
+    a, _b = _assert_rows_equal(_out(thin_cfg), _out(full_cfg), slice(None))
+    assert a["vars"]["trajectory"]["data"].tolist() == list(range(10))
+    assert not [n for n in a["vars"] if n.startswith("restart_")]
+    assert a["attrs"]["statistics_trajectories"] == "sample:1.0"
+    assert int(a["attrs"]["n_particles_run"]) == 10
+
+
+def test_empty_sample_writes_a_zarr_store_of_zero_trajectories(tmp_path):
+    kw = dict(n_particles=20, n_steps=4, ext=".zarr")
+    full_cfg = _cfg(tmp_path / "plain", None, **kw)
+    _run(full_cfg)
+    empty_cfg = _cfg(tmp_path / "empty", {"sample": 0.05, "seed": 7}, **kw)
+    _run(empty_cfg)
+    a = gen.read_file(str(_out(empty_cfg)))
+    b = gen.read_file(str(_out(full_cfg)))
+    assert a["vars"]["trajectory"]["data"].tolist() == []
+    assert a["vars"]["lon"]["data"].shape == (0, 4)
+    assert a["vars"]["time"]["data"].tolist() == b["vars"]["time"]["data"].tolist()
+    assert a["attrs"]["statistics_trajectories"] == "sample:0.05:7"
+    assert int(a["attrs"]["n_particles_run"]) == 20
+    covered, _g = _covered(_store(empty_cfg))
+    assert covered == [0, 3]
+
+
+def test_empty_sample_is_refused_for_netcdf(tmp_path):
+    cfg = _cfg(tmp_path, {"sample": 0.05, "seed": 7}, n_particles=20, n_steps=4,
+               ext=".nc", checkpoint_freq=2)
+    with pytest.raises(ValueError, match=r"sample: .* selects no particle.*trajectories: none"):
+        _run(cfg)
+    assert not _out(cfg).exists()
+    assert not _store(cfg).exists()
+    assert not _restart(cfg).exists()
+
+
+def test_empty_selection_check_uses_the_job_key(tmp_path):
+    kw = dict(n_particles=20, n_steps=4, ext=".nc")
+    full_cfg = _cfg(tmp_path / "plain", None, **kw)
+    _run(full_cfg)
+    # seed 7: job 0 selects nothing, job 3 selects particle 17
+    ok_cfg = _cfg(tmp_path / "ok", {"sample": 0.05, "seed": 7}, job=3, **kw)
+    _run(ok_cfg)
+    a, _b = _assert_rows_equal(_out(ok_cfg), _out(full_cfg), [17])
+    assert a["vars"]["trajectory"]["data"].tolist() == [17]
+    assert a["attrs"]["statistics_trajectories"] == "sample:0.05:7"
+    assert int(a["attrs"]["n_particles_run"]) == 20
+    # seed 3: job 0 selects particle 8, job 3 selects nothing -> refused before any output
+    bad_cfg = _cfg(tmp_path / "bad", {"sample": 0.05, "seed": 3}, job=3,
+                   checkpoint_freq=2, **kw)
+    with pytest.raises(ValueError, match=r"sample: .* selects no particle.*trajectories: none"):
+        _run(bad_cfg)
+    assert not _out(bad_cfg).exists()
+    assert not _store(bad_cfg).exists()
+    assert not _restart(bad_cfg).exists()
+
+
+def test_thinned_shards_with_a_sample_merge(tmp_path):
+    whole, shards = _shards(tmp_path, 18, 3, {"sample": 0.2, "seed": 14}, n_steps=4)
+    rows = [gen.read_file(str(s))["vars"] for s in shards]
+    assert [r["trajectory"]["data"].tolist() for r in rows] == [[4, 5], [], [12, 14, 16, 17]]
+    assert rows[1]["lon"]["data"].shape == (0, 4)
+    merged = _concat(shards, tmp_path / "m.zarr")
+    a, _b = _assert_rows_equal(merged, whole, slice(None))
+    assert a["vars"]["trajectory"]["data"].tolist() == [4, 5, 12, 14, 16, 17]
+    attrs = _zattrs(merged)
+    assert attrs["n_particles_run"] == 18
+    assert attrs["statistics_trajectories"] == "sample:0.2:14"
+    # shards with differing sample definitions are refused
+    other = _cfg(tmp_path / "other", {"sample": 0.2, "seed": 15}, n_particles=6,
+                 n_steps=4, ext=".zarr", particle_offset=6)
+    _run(other)
+    with pytest.raises(ValueError, match="statistics_trajectories"):
+        _concat([shards[0], _out(other)], tmp_path / "bad.zarr", check_order=False)
+
+
+def test_two_realizations_select_the_same_particles(tmp_path):
+    cfg = _cfg(tmp_path, {"sample": 0.3, "seed": 7}, n_particles=20, n_steps=4,
+               ext=".zarr", num_runs=2, run_interval=2)
+    _run(cfg)
+    out = _out(cfg)
+    want = [5, 9, 10, 12, 13, 19]
+    for ire in range(2):
+        rpath = out.with_name(f"{out.stem}_r{ire}{out.suffix}")
+        data = gen.read_file(str(rpath))
+        assert data["vars"]["trajectory"]["data"].tolist() == want
+        assert data["attrs"]["statistics_trajectories"] == "sample:0.3:7"
+        assert int(data["attrs"]["n_particles_run"]) == 20
+
+
+def test_statistics_store_does_not_depend_on_the_sample(tmp_path):
+    from kelp.statistics.config import parse_statistics
+    from tests.test_statistics_merge import assert_stores_equal
+
+    base = _cfg(tmp_path, "all", n_particles=20, n_steps=6, ext=".zarr")
+    all_cfg = dataclasses.replace(base, data=dataclasses.replace(
+        base.data, output_path=str(tmp_path / "all.zarr")))
+    smp_cfg = dataclasses.replace(
+        base,
+        data=dataclasses.replace(base.data, output_path=str(tmp_path / "sample.zarr")),
+        statistics=parse_statistics(_section({"sample": 0.3, "seed": 7}), tmp_path),
+    )
+    _run(all_cfg)
+    _run(smp_cfg)
+    assert_stores_equal(_store(smp_cfg), _store(all_cfg))
+    a_attrs = _zattrs(_store(smp_cfg))
+    b_attrs = _zattrs(_store(all_cfg))
+    assert a_attrs["kelp_statistics_format"] == 2
+    assert b_attrs["kelp_statistics_format"] == 1
+    assert a_attrs["statistics_config"] != b_attrs["statistics_config"]
+    assert "release_fingerprint" in a_attrs and "release_fingerprint" not in b_attrs
+    skip = {"store_uuid", "kelp_statistics_format", "statistics_config", "release_fingerprint"}
+    assert {k: v for k, v in a_attrs.items() if k not in skip} == {
+        k: v for k, v in b_attrs.items() if k not in skip}
+
+
+def test_leg_driver_writes_sampled_segments(tmp_path):
+    from kelp.core.config import load_config
+    from kelp.writers import load_restart
+
+    cfg_yaml = synth.case_2d_yaml(tmp_path, n_steps=8, n_particles=20,
+                                  statistics=_section({"sample": 0.3, "seed": 7}))
+    seg, rdir = tmp_path / "seg", tmp_path / "rst"
+    chain.exec_driver(cfg_yaml, seg, rdir, every=4)
+    parts = [seg / "part_00000000.zarr", seg / "part_00000004.zarr"]
+    want = [5, 9, 10, 12, 13, 19]
+    for p in parts:
+        attrs = _zattrs(p)
+        assert attrs["statistics_trajectories"] == "sample:0.3:7", p.name
+        assert attrs["n_particles_run"] == 20, p.name
+        assert gen.read_file(str(p))["vars"]["trajectory"]["data"].tolist() == want
+    ref = load_config(str(cfg_yaml))
+    _run(ref)
+    a = [gen.read_file(str(p))["vars"] for p in parts]
+    b = gen.read_file(str(_out(ref)))["vars"]
+    for v in VARS:
+        got = np.concatenate([x[v]["data"] for x in a], axis=a[0][v]["data"].ndim - 1)
+        assert_bitwise(got, b[v]["data"], v)
+    restarts = sorted(rdir.iterdir())
+    assert [p.name for p in restarts] == ["restart_step00000003.nc", "restart_step00000007.nc"]
+    for p in restarts:
+        r = load_restart(str(p))
+        assert r["state"].n_particles == 20 and r["statistics"] is not None, p.name
     stores = [seg / "stats_00000000.zarr", seg / "stats_00000004.zarr"]
     (c1, g1), (c2, _g2) = _covered(stores[0]), _covered(stores[1])
     assert (c1, c2) == ([0, 3], [4, 7])

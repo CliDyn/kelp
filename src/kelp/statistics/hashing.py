@@ -34,11 +34,13 @@ except ImportError:  # pragma: no cover
 
     prange = range
 
-__all__ = ["PURPOSE_STREAM", "splitmix64", "particle_hash", "sample_threshold", "below",
-           "hash_sampled"]
+__all__ = ["PURPOSE_STREAM", "PURPOSE_TRAJECTORIES", "splitmix64", "particle_hash",
+           "sample_threshold", "below", "hash_sampled"]
 
 #: Purpose constant for the exploratory stream subsample of ``field_events``.
 PURPOSE_STREAM = 0x6B656C705F737472
+#: Purpose constant for the trajectory subsample (``statistics.trajectories``).
+PURPOSE_TRAJECTORIES = 0x6B656C705F74726A
 
 _MASK64 = 0xFFFFFFFFFFFFFFFF
 _C0 = 0x9E3779B97F4A7C15

@@ -1959,8 +1959,8 @@ def run_single_realization(
         generation.  The trajectories are not changed, and the writer's own
         checkpoints never hold statistics.  Its ``trajectories`` selection
         decides what is recorded: ``all`` every particle, as without
-        statistics; ``every_nth: N`` only the particles whose global index
-        ``particle_offset + i`` is a multiple of N (the writer, of
+        statistics; ``every_nth: N`` or ``sample: p`` only the selected
+        particles (by global index ``particle_offset + i``; the writer, of
         ``stats.n_trajectories(...)`` trajectories, gets their global ids,
         release values and records, and no embedded restart block: the
         standalone restart holds every particle); ``none`` nothing (no
@@ -2016,13 +2016,14 @@ def run_single_realization(
             "(run_tracking uses <store without .zarr>_restart.nc), or checkpoint_freq = 0")
     # the trajectory selection of a statistics run (statistics.trajectories):
     # traj_sel None = every particle (all, and every run without statistics);
-    # every_nth = the local indices of the selected particles; none = no
-    # records at all.  A writer must hold exactly the selected particles.
+    # thinned (every_nth / sample) = the local indices of the selected
+    # particles; none = no records at all.  A writer must hold exactly the
+    # selected particles.
     traj_sel = None
     no_records = False
     if stats is not None:
         no_records = stats.trajectories.kind == "none"
-        if stats.trajectories.kind == "every_nth":
+        if stats.trajectories.thinned:
             traj_sel = stats.selection(particle_offset, init_state.n_particles)
         if writer is not None:
             n_traj = stats.n_trajectories(particle_offset, init_state.n_particles)
@@ -2432,7 +2433,7 @@ def run_single_realization(
             writer.set_time_units("seconds", origin_note=NO_EPOCH_NOTE,
                                   cycle_period=cycle_period)
         if traj_sel is not None:
-            # every_nth: the selected particles under their global ids
+            # thinned selection (every_nth / sample): the selected particles under their global ids
             writer.set_trajectory_ids(int(particle_offset) + traj_sel)
             writer.write_release(*(a[traj_sel] for a in release))
         else:
@@ -2930,7 +2931,7 @@ def run_single_realization(
                     v=None if rec_state.v is None else -rec_state.v,
                     w=None if rec_state.w is None else -rec_state.w)
             if traj_sel is not None:
-                # every_nth: the selected rows, the sampled values alike
+                # thinned selection (every_nth / sample): the selected rows, the sampled values alike
                 rec_state = rec_state.subset(traj_sel)
                 if sampled:
                     sampled = {k: np.asarray(v)[traj_sel] for k, v in sampled.items()}
@@ -2941,7 +2942,7 @@ def run_single_realization(
 
         # Checkpoint — store the GLOBAL step index so that resuming
         # callers can pass ``step_i + 1`` as the next ``start_step_i``.
-        # Not in a thinned file (every_nth): it holds only the selected
+        # Not in a thinned file (every_nth / sample): it holds only the selected
         # particles; the standalone statistics restart holds every particle.
         if (checkpoint_freq > 0 and writer is not None and traj_sel is None
                 and (global_step_i + 1) % checkpoint_freq == 0):
@@ -3030,7 +3031,7 @@ def run_single_realization(
     # Final checkpoint — stamped with the LAST FULLY-EXECUTED step (not the
     # nominal end), so a resume after an early break (exhausted forcing) picks
     # up at the right global step.  Skipped if no step ran, and in a thinned
-    # file (every_nth).
+    # file (every_nth / sample).
     if (writer is not None and checkpoint_freq > 0 and traj_sel is None
             and last_global_step_i is not None):
         writer.write_checkpoint(
@@ -3630,22 +3631,31 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     paths = [_realization_output_path(output_path, ire, num_runs) for ire in range(num_runs)]
     dests = _stats_config.check_destinations(
         stats, paths, checkpointing=bool(checkpoint_freq) and checkpoint_freq > 0)
-    if stats.trajectories.kind == "every_nth":
+    if stats.trajectories.thinned:
         # a selection without a particle: a Zarr store of zero trajectories
         # is written, a NetCDF file cannot hold one
         from .writers import _detect_format
         n_sel = _stats_collection.select_trajectories(
-            stats.trajectories, particle_offset, init_state.n_particles).size
+            stats.trajectories, particle_offset, init_state.n_particles,
+            job=stats.job).size
         netcdf = [p for p in paths if p is not None and _detect_format(p) != "zarr"]
         if n_sel == 0 and netcdf:
-            n = int(stats.trajectories.n)
+            lo = int(particle_offset)
+            hi = lo + init_state.n_particles - 1
+            if stats.trajectories.kind == "every_nth":
+                n = int(stats.trajectories.n)
+                raise ValueError(
+                    f"statistics.trajectories: every_nth: {n} selects no particle of this run "
+                    f"(global indices {lo} to {hi} hold no multiple of "
+                    f"{n}), and the NetCDF trajectory file {netcdf[0]} cannot hold zero "
+                    "trajectories; valid: a .zarr output path (a store of zero trajectories), "
+                    "a smaller every_nth, or trajectories: none")
+            p = float(stats.trajectories.p)
             raise ValueError(
-                f"statistics.trajectories: every_nth: {n} selects no particle of this run "
-                f"(global indices {int(particle_offset)} to "
-                f"{int(particle_offset) + init_state.n_particles - 1} hold no multiple of "
-                f"{n}), and the NetCDF trajectory file {netcdf[0]} cannot hold zero "
-                "trajectories; valid: a .zarr output path (a store of zero trajectories), "
-                "a smaller every_nth, or trajectories: none")
+                f"statistics.trajectories: sample: {p!r} selects no particle of this run "
+                f"(global indices {lo} to {hi}), and the NetCDF trajectory file "
+                f"{netcdf[0]} cannot hold zero trajectories; valid: a .zarr output path "
+                "(a store of zero trajectories), a larger sample, or trajectories: none")
     # the refusals of the configuration alone come before any input file is
     # opened, so a reference bound to depth bins in a 2-D run (or not bound in
     # a 3-D one) gets the configuration's message, not a dims message of its file
@@ -3726,7 +3736,7 @@ def run_tracking(
         ``statistics:`` section the file holds the particles of
         ``statistics.trajectories``: every particle (``all``), the selected
         ones with the attributes ``statistics_trajectories`` and
-        ``n_particles_run`` (``every_nth``; none selected: a Zarr store of
+        ``n_particles_run`` (``every_nth`` or ``sample``; none selected: a Zarr store of
         zero trajectories, a NetCDF path is refused before any output), or
         no file at all (``none``: the path still names the default
         statistics store).
@@ -4624,7 +4634,7 @@ def run_tracking(
             if angles is not None:
                 meta["rotation_angles"] = list(angles)
             if stat_sets is not None:
-                # every_nth only: statistics_trajectories and n_particles_run
+                # thinned selections (every_nth / sample) only: statistics_trajectories and n_particles_run
                 meta.update(stat_sets[ire].trajectory_attrs(particle_offset,
                                                             init_state.n_particles))
             writer = TrajectoryWriter(
