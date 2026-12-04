@@ -928,34 +928,10 @@ def _shared_fields_tag(config) -> str:
     return hashlib.sha1(payload.encode()).hexdigest()[:16]
 
 
-def _path_fingerprint(path) -> list:
-    """(name, size, mtime_ns) of a file, or of each top-level entry of a
-    directory (a Zarr store, a multi-year directory); 'missing' otherwise."""
-    import glob
-    import os
-    if isinstance(path, (list, tuple)):          # a YAML list: each entry in turn
-        return [f for p in path for f in _path_fingerprint(p)]
-    if any(c in str(path) for c in "*?["):      # a glob: its files, each stat'ed
-        return [[os.path.basename(f), os.stat(f).st_size, os.stat(f).st_mtime_ns]
-                for f in sorted(glob.glob(str(path)))] or ["missing"]
-    try:
-        st = os.stat(path)
-    except OSError:
-        return ["missing"]
-    if not os.path.isdir(path):
-        return [[os.path.basename(str(path)), st.st_size, st.st_mtime_ns]]
-    out = []            # the directory's own mtime churns while it is written
-    try:
-        with os.scandir(path) as it:
-            for e in sorted(it, key=lambda e: e.name):
-                try:
-                    es = e.stat()
-                    out.append([e.name, es.st_size, es.st_mtime_ns])
-                except OSError:
-                    out.append([e.name, "unreadable"])
-    except OSError:
-        pass
-    return out
+# The stat-based identity of an input path lives in kelp.resume (light, no
+# tracking import: `kelp info` and the statistics compatibility record use it);
+# the old name stays for callers of this module.
+from .resume import path_fingerprint as _path_fingerprint  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -1709,6 +1685,9 @@ def run_single_realization(
     stats=None,
     restart_path: Optional[str] = None,
     max_age_steps: Optional[int] = None,
+    run_record: Optional[str] = None,
+    budget=None,
+    record_t_g0: Optional[float] = None,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
 
@@ -1837,7 +1816,8 @@ def run_single_realization(
         the file the next leg resumes from, ``load_restart(path)`` with its
         ``"statistics"`` state).  Required with ``stats`` and
         ``checkpoint_freq > 0``, refused without ``stats`` (``ValueError``
-        before anything is read or written).  A fresh call (``stats``
+        before anything is read or written) unless ``run_record`` is given
+        (resume mode: the checkpoint of the run, with or without ``stats``).  A fresh call (``stats``
         without a restart) removes a file an earlier run left there just
         before its statistics store is replaced (``stats.begin``).
     max_age_steps : int or None
@@ -1858,6 +1838,38 @@ def run_single_realization(
         Initial beaching consecutive-wet-step counter (int32 ``(P,)``).
         Used by ``load_restart`` to resume the resuspension state bit-for-bit.
         ``None`` → all-zeros.
+    run_record : str or None
+        Resume mode (:func:`kelp.resume.run_record`, the canonical JSON that
+        identifies the run): ``restart_path`` is then required, with or
+        without ``stats``.  Every checkpoint (each ``checkpoint_freq`` step,
+        the budget stop, the end of the loop) goes through
+        :func:`_resume_checkpoint`: the writer flushed, the statistics
+        generation committed, the standalone restart at ``restart_path``
+        renamed into place with the resume attributes (``run_record``, the
+        record count, the exact ``sim_time`` in interpolated mode, the record
+        clock origin ``t_g0``), then the previous generation retired.  The
+        writer's own checkpoint block is not written.  A loop that ends
+        normally (its steps done, or the forcing exhausted under ``stop``)
+        removes the base generation of a continued statistics set and marks
+        the restart complete (``writers.mark_restart_complete``); when no
+        step ran in a resumed call (``start_step_i > 0``) the existing
+        restart is marked.  ``None`` (default): none of this.
+    budget : kelp.resume.WallBudget or None
+        The wall budget of the job (needs ``run_record``).  Checked after
+        every step but the last of the call, after the record and the
+        periodic checkpoint; when ``budget.should_stop(global step)`` the
+        loop stops there, writes the checkpoint of that step (unless the
+        periodic one just did), removes the base generation of a continued
+        statistics set, prints one line, and the returned record has
+        ``stopped_by_budget = True``.  The step durations (without the time
+        of a checkpoint in that step) go to ``budget.note_step``, the
+        checkpoint durations to ``budget.note_checkpoint``.
+    record_t_g0 : float or None
+        The exact record clock origin ``T_g0`` a resume-mode restart stores
+        (``load_restart(path)["t_g0"]``): used in place of the value
+        recomputed from the call's start, so the labels and release times of
+        a resumed call are those of the uncut run for any ``dt``.  ``None``
+        (default): recomputed.
 
     Returns
     -------
@@ -1900,7 +1912,17 @@ def run_single_realization(
             "restart")
     # the standalone statistics restart: refused or required before the
     # statistics store exists and before any step
-    if restart_path is not None and stats is None:
+    if budget is not None and run_record is None:
+        raise ValueError(
+            "budget (a wall budget) needs run_record: the stop writes a resume-mode "
+            "checkpoint; valid: run_record=kelp.resume.run_record(...) and a restart_path, "
+            "or budget=None")
+    if run_record is not None and restart_path is None:
+        raise ValueError(
+            "run_record (resume mode) needs restart_path, the standalone restart every "
+            "checkpoint is written to; valid: a restart_path (run_tracking uses "
+            "kelp.resume.run_destinations(...).restart)")
+    if restart_path is not None and stats is None and run_record is None:
         raise ValueError(
             "restart_path is the standalone restart of the statistics checkpoints and "
             "needs stats; valid: restart_path=None without stats (the writer's checkpoints "
@@ -2310,6 +2332,10 @@ def run_single_realization(
         start_time_idx=start_time_idx, axis=_axis, n_time_total=n_time_total,
         on_exhausted=on_exhausted, dt=dt, direction=direction,
         start_step_i=start_step_i)
+    if record_t_g0 is not None:
+        # a resumed call: the exact origin the restart stores, not the one
+        # recomputed from the call's start (bit for bit for any dt)
+        t_g0 = float(record_t_g0)
     release = _release_arrays(state, mesh, t_g0, dt, direction)
     if stats is not None:
         stats.begin(mesh=mesh, state=state, mode=mode, numerics=numerics, t_g0=t_g0,
@@ -2402,8 +2428,29 @@ def run_single_realization(
             return vel_cache.get(i, reader, ds, mesh, mode, diffusion=diff_cfg,
                                  sample_vars=sample_vars)
 
+    # resume mode: the last step a checkpoint was written for, the budget
+    # stop, and the record count rule of the restart
+    resume_ckpt_step = None
+    stopped_by_budget = False
+    _rec_every = max(int(output_freq), 1)
+    _ckpt_kw = None
+    if run_record is not None:
+        def _ckpt_kw(step, fidx):
+            n_rec = (0 if (no_records or writer is None or step < 0)
+                     else (int(step) + 1) // _rec_every)
+            return dict(writer=writer, stats=stats, restart_path=restart_path,
+                        state=state, step_i=int(step), file_idx=int(fidx),
+                        wet_streak=wet_streak if beach_enabled else None,
+                        rotation_angles=getattr(mesh, "rotation_angles", None),
+                        particle_offset=particle_offset, uv_vertical=uv_vertical_option,
+                        max_age_steps=max_age_steps, run_record=run_record,
+                        n_records=n_rec, sim_time=(float(sim_time) if use_tinterp else None),
+                        t_g0=float(t_g0))
+
     for step_i in range(n_steps):
         _t_step_start = _time.perf_counter() if verbose else 0
+        _t_budget0 = _time.perf_counter() if budget is not None else 0.0
+        _t_ckpt_step = 0.0
         # Global step index — drives the diffusion RNG and checkpoint
         # bookkeeping so a checkpoint→resume run reproduces the
         # continuous run bit-for-bit (the counter-RNG keying rule).
@@ -2866,7 +2913,17 @@ def run_single_realization(
         # callers can pass ``step_i + 1`` as the next ``start_step_i``.
         # Not in a thinned file (every_nth / sample): it holds only the selected
         # particles; the standalone statistics restart holds every particle.
-        if (checkpoint_freq > 0 and writer is not None and traj_sel is None
+        if (run_record is not None and checkpoint_freq > 0
+                and (global_step_i + 1) % checkpoint_freq == 0):
+            # resume mode: the one standalone restart, in the order of
+            # _resume_checkpoint; no writer checkpoint block
+            _t_ckpt_step = _resume_checkpoint(**_ckpt_kw(
+                global_step_i, file_idx if use_tinterp else ckpt_file_idx))
+            if budget is not None:
+                budget.note_checkpoint(_t_ckpt_step)
+            resume_ckpt_step = global_step_i
+        if (run_record is None and checkpoint_freq > 0 and writer is not None
+                and traj_sel is None
                 and (global_step_i + 1) % checkpoint_freq == 0):
             writer.write_checkpoint(
                 state, global_step_i,
@@ -2876,7 +2933,7 @@ def run_single_realization(
                 release_step=state.release_step)
         # In-run statistics checkpoint (with or without a writer): generation
         # N complete, then the standalone restart naming N, then N-1 retired
-        if (stats is not None and checkpoint_freq > 0
+        if (run_record is None and stats is not None and checkpoint_freq > 0
                 and (global_step_i + 1) % checkpoint_freq == 0):
             _statistics_checkpoint(
                 stats, restart_path, state, global_step_i,
@@ -2933,6 +2990,15 @@ def run_single_realization(
         last_global_step_i = global_step_i
         last_file_idx = file_idx if use_tinterp else ckpt_file_idx
 
+        # The wall budget, at a step boundary: never after the last step of
+        # the call (it completes the run).  The step's duration leaves out
+        # the checkpoint written in it (noted on its own).
+        if budget is not None:
+            budget.note_step(_time.perf_counter() - _t_budget0 - _t_ckpt_step)
+            if step_i < n_steps - 1 and budget.should_stop(global_step_i):
+                stopped_by_budget = True
+                break
+
     # Time-aware downgrade summary
     if _downgrade_count > 0 and verbose and _is_multistage:
         print(f"  [time-aware] {_downgrade_count}/{n_steps} step(s) "
@@ -2957,6 +3023,14 @@ def run_single_realization(
     # nominal end), so a resume after an early break (exhausted forcing) picks
     # up at the right global step.  Skipped if no step ran, and in a thinned
     # file (every_nth / sample).
+    if run_record is not None:
+        _resume_end(record=record, stats=stats, budget=budget,
+                    restart_path=restart_path, ckpt_kw=_ckpt_kw,
+                    last_global_step_i=last_global_step_i, last_file_idx=last_file_idx,
+                    resume_ckpt_step=resume_ckpt_step, stopped_by_budget=stopped_by_budget,
+                    start_step_i=start_step_i, n_steps=n_steps)
+        return record
+
     if (writer is not None and checkpoint_freq > 0 and traj_sel is None
             and last_global_step_i is not None):
         writer.write_checkpoint(
@@ -3007,6 +3081,82 @@ def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_
                        particle_offset=particle_offset, uv_vertical=uv_vertical,
                        statistics=payload, max_age_steps=max_age_steps)
     stats.retire_previous()
+
+
+def _resume_checkpoint(*, writer, stats, restart_path, state, step_i, file_idx, wet_streak,
+                       rotation_angles, particle_offset, uv_vertical, max_age_steps,
+                       run_record, n_records, sim_time, t_g0) -> float:
+    """One checkpoint of a run in resume mode, in this order:
+
+    1. ``writer.flush()``: every record through ``step_i`` is in the store;
+    2. ``stats.commit(step_i)``: the statistics generation complete;
+    3. ``write_restart_file(restart_path, ...)`` with the statistics payload
+       and the resume attributes (``run_record``, ``n_records``,
+       ``sim_time``, ``t_g0``): a temporary sibling, fsynced, renamed into
+       place, the commit point of the checkpoint;
+    4. ``stats.retire_previous()`` (never the base generation of a continued
+       set).
+
+    ``step_i = -1`` is the checkpoint of a fresh call in which no step ran
+    (the statistics commit covers no step).  ``writer`` and ``stats`` may be
+    ``None``.  Returns the seconds it took.
+    """
+    from .writers import write_restart_file
+    t0 = _time.perf_counter()
+    if writer is not None:
+        writer.flush()
+    payload = None
+    if stats is not None:
+        payload = stats.commit(int(step_i) if step_i >= 0 else None)
+        for line in stats.generation_lines():
+            print(line)
+    write_restart_file(restart_path, state, int(step_i), int(file_idx), wet_streak=wet_streak,
+                       rotation_angles=rotation_angles, release_step=state.release_step,
+                       particle_offset=particle_offset, uv_vertical=uv_vertical,
+                       statistics=payload, max_age_steps=max_age_steps,
+                       run_record=run_record, n_records=int(n_records),
+                       sim_time=sim_time, t_g0=t_g0)
+    if stats is not None:
+        stats.retire_previous()
+    return _time.perf_counter() - t0
+
+
+def _resume_end(*, record, stats, budget, restart_path, ckpt_kw, last_global_step_i,
+                last_file_idx, resume_ckpt_step, stopped_by_budget, start_step_i,
+                n_steps) -> None:
+    """The end of a call in resume mode.
+
+    The checkpoint of the last executed step, unless the periodic one wrote
+    it (a fresh call in which no step ran: the checkpoint of step -1; a
+    resumed call in which no step ran keeps the restart it started from),
+    then the base generation of a continued statistics set removed (the
+    restart names a later one).  A budget stop prints its line and sets
+    ``record.stopped_by_budget``; any other end marks the restart complete,
+    last, so a kill before the mark leaves a checkpoint the next call marks.
+    """
+    from . import writers as _writers
+    if last_global_step_i is not None:
+        if resume_ckpt_step != last_global_step_i:
+            secs = _resume_checkpoint(**ckpt_kw(last_global_step_i, last_file_idx))
+            if budget is not None:
+                budget.note_checkpoint(secs)
+    elif int(start_step_i) == 0:
+        _resume_checkpoint(**ckpt_kw(-1, last_file_idx))
+    if stats is not None:
+        stats.retire_base()
+    if stopped_by_budget:
+        c = int(last_global_step_i)
+        k = c + 1 - int(start_step_i)
+        line = (f"resume: wall budget reached after global step {c} (steps done {c + 1} "
+                f"of {int(start_step_i) + int(n_steps)}, {k} this job); checkpoint "
+                f"{restart_path}; run again to continue (exit 75)")
+        if k < 10:
+            line += (f"; warning: {k} step(s) in this job, the wall budget is too small "
+                     "for this run")
+        print(line)
+        record.stopped_by_budget = True
+    else:
+        _writers.mark_restart_complete(restart_path)
 
 
 def _index_to_sim_time(
@@ -3508,7 +3658,8 @@ def _realization_output_path(output_path: Optional[str], ire: int,
 def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, init_state,
                           particle_offset, n_steps, starts, file_times, n_time_total,
                           on_exhausted, temporal_interp, dt, particle_weights=None,
-                          particle_pairs=None, variable_bytes=None):
+                          particle_pairs=None, variable_bytes=None,
+                          resume_from: Optional[dict] = None):
     """The statistics sets of every realization of a configured run.
 
     Before the first writer of any realization exists: the destinations of
@@ -3527,6 +3678,16 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     cap.  Prints the summary of the first set.  ``variable_bytes`` (the
     bytes of one snapshot of each scalar ``statistics.variables`` adds to
     the read set, from the startup probe) goes to every set.
+
+    The destinations are checked with a standalone restart when
+    ``checkpoint_freq > 0`` or the run is in resume mode
+    (``kelp.resume.resume_mode``).  ``resume_from`` (resume mode, one
+    realization) continues the store a restart names: ``{"restart":
+    load_restart(path), "start_step_i": S, "start": (start_time_idx,
+    sim_time_start), "t_g0": float}`` builds the set with the restart's
+    statistics state and ``continue_store=True`` and preflights it for the
+    steps ``S .. n_steps - 1`` from the restart's particle state, with that
+    start and the stored record clock origin.
 
     Returns
     -------
@@ -3555,8 +3716,22 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 n_pulses=int(config.time.n_pulses), particle_offset=int(particle_offset))
     num_runs = int(config.time.num_runs)
     paths = [_realization_output_path(output_path, ire, num_runs) for ire in range(num_runs)]
+    from .resume import resume_mode
     dests = _stats_config.check_destinations(
-        stats, paths, checkpointing=bool(checkpoint_freq) and checkpoint_freq > 0)
+        stats, paths, checkpointing=((bool(checkpoint_freq) and checkpoint_freq > 0)
+                                     or resume_mode(config.numerics)))
+    # a resumed call (resume mode): the set continues the store its restart
+    # names, preflighted for the remaining steps from the restart's state
+    start_step = 0
+    restart_stats = None
+    rec_t_g0 = None
+    pre_state = init_state
+    if resume_from is not None:
+        start_step = int(resume_from["start_step_i"])
+        restart_stats = resume_from["restart"]["statistics"]
+        rec_t_g0 = float(resume_from["t_g0"])
+        pre_state = resume_from["restart"]["state"]
+        starts = [tuple(resume_from["start"])]
     if stats.trajectories.thinned:
         # a selection without a particle: a Zarr store of zero trajectories
         # is written, a NetCDF file cannot hold one
@@ -3608,16 +3783,19 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 output_path=dests[ire].store, trajectory_path=dests[ire].trajectory,
                 realization_id=ire, num_runs=num_runs, temporal_interp=temporal_interp,
                 inputs=inputs, particle_weights=weights, particle_pairs=pairs,
-                particle_groups=particle_groups, variable_bytes=variable_bytes)
+                particle_groups=particle_groups, variable_bytes=variable_bytes,
+                **({"start_step_i": start_step, "restart": restart_stats,
+                    "continue_store": True} if resume_from is not None else {}))
             if particle_groups is None and s.groups is not None:
                 particle_groups = s.groups
             s.preflight(
-                state=init_state, mesh=mesh, mode=config.mode, numerics=config.numerics,
+                state=pre_state, mesh=mesh, mode=config.mode, numerics=config.numerics,
                 ds=ds, sim_time_start=starts[ire][1], start_time_idx=starts[ire][0],
                 file_times=file_times, n_time_total=n_time_total, on_exhausted=on_exhausted,
                 temporal_interp=temporal_interp, dt=dt, direction=direction,
-                start_step_i=0, n_steps=n_steps, particle_offset=particle_offset,
-                realization_id=ire)
+                start_step_i=start_step, n_steps=n_steps - start_step,
+                particle_offset=particle_offset, realization_id=ire,
+                **({"record_t_g0": rec_t_g0} if rec_t_g0 is not None else {}))
         except ValueError as exc:
             if num_runs > 1:
                 raise ValueError(f"realization {ire} of time.num_runs = {num_runs}: "
@@ -3640,12 +3818,122 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     return sets, dests
 
 
+def _short(value, n: int = 160) -> str:
+    """``repr(value)``, cut to ``n`` characters."""
+    text = repr(value)
+    return text if len(text) <= n else text[:n - 3] + "..."
+
+
+def _resume_prepare(config, mesh, *, dests, output_path, temporal_interp, time_avg,
+                    configured_dt, init_state, particle_offset, max_age_steps, n_steps,
+                    starts, dt):
+    """The run record of a run in resume mode and the checkpoint it continues.
+
+    Returns ``(run_record, resume_from)``: ``resume_from`` is ``None`` for a
+    fresh start (no checkpoint, or ``numerics.resume: never``), ``"done"``
+    when the run is complete (a checkpoint marked complete, or one at the
+    last step, which is marked here: the statistics store is first reduced
+    to the generation it names), else the dict
+    :func:`_build_run_statistics` and the realization take: ``{"restart":
+    load_restart(path), "start_step_i": S, "start": (start_time_idx,
+    sim_time_start), "t_g0": float}``.
+
+    Every refusal comes before any output: an incomplete restart, stores
+    that do not agree with it (``kelp.resume.verify_checkpoint``), the first
+    key where the run records differ, the frame, ``uv_vertical``, the
+    maximum age, the particle count, ``particle_offset``, an interpolated
+    resume without the stored ``sim_time``, a discrete start index that is
+    not the one after the restart's, and a record clock origin that differs
+    from the statistics clock of the restart.
+    """
+    from . import resume as _resume
+    from .writers import load_restart
+
+    composition = (_resolve_composition(config.numerics.diffusion, config.numerics.integrator)
+                   if config.numerics.diffusion.enabled else None)
+    outputs = _resume.outputs_section(config, output_path=output_path,
+                                      particle_offset=particle_offset,
+                                      temporal_interp=bool(temporal_interp))
+    record = _resume.run_record(
+        config, mesh, temporal_interp=bool(temporal_interp), composition=composition,
+        time_averaging=None if time_avg is None else str(time_avg),
+        selection={"n_particles": int(init_state.n_particles)}, outputs=outputs,
+        configured_dt=configured_dt)
+    if config.numerics.resume != "auto":
+        return record, None
+    ref = _resume.find_checkpoint([dests.restart])
+    if ref is None:
+        return record, None
+    path = ref.path
+    tail = f"; valid: the run that wrote it, or remove {path} and the stores to start fresh"
+    _resume.verify_checkpoint(ref, dests)
+    r = load_restart(path)
+    diff = _resume.first_difference(r["run_record"], record)
+    if diff is not None:
+        raise ValueError(
+            f"resume: this run differs from the checkpoint {path} at {diff[0]}: "
+            f"{_short(diff[1])} in the checkpoint, {_short(diff[2])} now{tail}")
+    _validate_restart_frame(r["rotation_angles"], mesh)
+    _validate_restart_uv_vertical(r["uv_vertical"], config.mode)
+    _validate_restart_max_age(r["max_age_steps"], max_age_steps)
+    n_r = int(r["state"].n_particles)
+    if n_r != int(init_state.n_particles):
+        raise ValueError(f"resume: the checkpoint {path} holds {n_r} particles, the run "
+                         f"{init_state.n_particles}{tail}")
+    off_r = 0 if r["particle_offset"] is None else int(r["particle_offset"])
+    if off_r != int(particle_offset):
+        raise ValueError(f"resume: the checkpoint {path} was written with particle_offset "
+                         f"{off_r}, the run has {particle_offset}{tail}")
+    step = int(r["step_i"])
+    if r["run_complete"]:
+        print(f"resume: the run is complete (checkpoint {path}, last step {step}); "
+              "nothing to do")
+        return record, "done"
+    S = step + 1
+    if S >= int(n_steps):
+        # the final checkpoint of a job killed before its mark: the statistics
+        # store keeps only the generation it names, then the mark
+        if dests.statistics is not None:
+            from .statistics.store import StatisticsStore
+            StatisticsStore.reopen(dests.statistics, store_uuid=ref.store_uuid,
+                                   generation=int(ref.generation))
+        from . import writers as _writers
+        _writers.mark_restart_complete(path)
+        print(f"resume: the run is complete (checkpoint {path}, last step {step}, now "
+              "marked complete); nothing to do")
+        return record, "done"
+    direction = 1 if config.mode.time_dir >= 0 else -1
+    start0 = int(starts[0][0])
+    if temporal_interp:
+        if r["sim_time"] is None:
+            raise ValueError(f"resume: the checkpoint {path} holds no restart_sim_time, the "
+                             f"exact clock of an interpolated run{tail}")
+        start = (start0, float(r["sim_time"]))
+    else:
+        si = start0 + S * direction
+        if si != int(r["file_idx"]) + direction:
+            raise ValueError(
+                f"resume: the checkpoint {path} ends on record {r['file_idx']}, but step {S} "
+                f"of this run starts on record {si}{tail}")
+        start = (si, None)
+    t_g0 = float(r["t_g0"])
+    st = r.get("statistics")
+    if st is not None:
+        c = ((st.get("meta") or {}).get("clock") or {})
+        if "t_g0_hex" in c and float.hex(t_g0) != float.hex(float.fromhex(str(c["t_g0_hex"]))):
+            raise ValueError(
+                f"resume: the checkpoint {path} stores the record clock origin "
+                f"{float.hex(t_g0)} and its statistics the origin {c['t_g0_hex']}{tail}")
+    return record, {"restart": r, "start_step_i": S, "start": start, "t_g0": t_g0}
+
+
 def run_tracking(
     config: AppConfig,
     verbose: bool = False,
     output_path: Optional[str] = None,
     checkpoint_freq: Optional[int] = None,
     temporal_interp: Optional[bool] = None,
+    budget=None,
 ) -> List[TrajectoryRecord]:
     """Run the full tracking simulation from an AppConfig.
 
@@ -3672,11 +3960,48 @@ def run_tracking(
     temporal_interp : bool or None
         If True, linearly interpolate velocity fields between adjacent
         file time steps.  Overrides ``config.numerics.temporal_interp``.
+    budget : kelp.resume.WallBudget or None
+        The wall budget of the job (resume mode only).  ``None`` with
+        ``numerics.max_wall_minutes`` set: a budget of that many minutes,
+        counted from this call's entry.
 
     Returns
     -------
     list of TrajectoryRecord
-        One record per realization.
+        One record per realization; ``[]`` in resume mode when the run is
+        already complete.
+
+    Notes
+    -----
+    **Resume mode** (``numerics.resume: auto`` or
+    ``numerics.max_wall_minutes`` set, ``kelp.resume.resume_mode``) runs one
+    realization (``time.num_runs > 1`` and a run without any destination are
+    refused first) and writes one standalone restart file as its checkpoint
+    (``kelp.resume.run_destinations``), written last at each checkpoint
+    (:func:`_resume_checkpoint`).  The trajectory store carries the run
+    record (``kelp_run_record``) and no restart block.  With
+    ``resume: auto``:
+
+    - a complete checkpoint marked ``run complete`` whose ``run``,
+      ``data_stat`` and ``outputs`` sections equal this run's is found before
+      the mesh is read: one line, ``[]``, nothing touched;
+    - after the setup, the latest complete checkpoint
+      (``kelp.resume.find_checkpoint``; a file that is not complete is
+      refused) is checked against the stores
+      (``kelp.resume.verify_checkpoint``) and the run record (any differing
+      key refused), the frame, ``uv_vertical``, the maximum age, the
+      particle count and ``particle_offset``; a checkpoint at the last step
+      is marked complete without running; else the call continues at global
+      step ``S = step_i + 1`` with the restart's state, the stored
+      ``sim_time`` (interpolated) or the start index ``start + S*direction``
+      (discrete), the stored record clock origin, the statistics store
+      continued (``continue_store``) and the trajectory store reopened at
+      the restart's record count (``TrajectoryWriter.reopen``).
+
+    No checkpoint (or ``resume: never``): partly written ``<restart>.tmp*``
+    files and an old restart are removed after the statistics preflight,
+    right before the stores are created, and the run starts at step 0.
+    Every refusal comes before any byte of output changes.
     """
     # Resolve parameters: kwargs override config values
     if output_path is None and config.data.output_path:
@@ -3685,6 +4010,51 @@ def run_tracking(
         checkpoint_freq = config.numerics.checkpoint_freq
     if temporal_interp is None:
         temporal_interp = config.numerics.temporal_interp
+
+    # -- Resume mode (kelp.resume): one realization, a destination, the
+    # budget clock from here, and a complete run found before the mesh --
+    from . import resume as _resume
+    resume_on = _resume.resume_mode(config.numerics)
+    resume_dests = None
+    # the CONFIGURED dt (None when unset): the run record keeps it, the
+    # resolved value goes to its "resolved" section
+    configured_dt = config.numerics.dt
+    if budget is not None and not resume_on:
+        raise ValueError(
+            "a wall budget needs resume mode: valid: numerics.max_wall_minutes (or "
+            "kelp run --max-wall), or no budget")
+    if resume_on:
+        if int(config.time.num_runs) > 1:
+            raise ValueError(
+                "resume mode (numerics.resume / numerics.max_wall_minutes) runs one "
+                f"realization per command, time.num_runs is {config.time.num_runs}; "
+                "valid: time.num_runs: 1")
+        writes_traj = (config.statistics is None
+                       or config.statistics.trajectories.kind != "none")
+        resume_dests = _resume.run_destinations(config, output_path,
+                                                trajectories=writes_traj)
+        if budget is None and config.numerics.max_wall_minutes is not None:
+            budget = _resume.WallBudget(config.numerics.max_wall_minutes)
+        if config.numerics.resume == "auto":
+            ref0 = _resume.find_checkpoint([resume_dests.restart])
+            if ref0 is not None and ref0.run_complete:
+                try:
+                    _resume.verify_checkpoint(ref0, resume_dests)
+                    quick = _resume.run_record(
+                        config, None, selection={}, configured_dt=configured_dt,
+                        outputs=_resume.outputs_section(
+                            config, output_path=output_path,
+                            particle_offset=_resolve_particle_offset(config),
+                            temporal_interp=bool(temporal_interp)))
+                    same = _resume.first_difference(
+                        ref0.run_record, quick,
+                        sections=("run", "data_stat", "outputs")) is None
+                except ValueError:
+                    same = False        # refused below, with the full record
+                if same:
+                    print(f"resume: the run is complete (checkpoint {ref0.path}, last step "
+                          f"{ref0.step_i}); nothing to do")
+                    return []
 
     # PCHIP temporal reconstruction is inert without temporal interpolation
     # (it selects HOW snapshots are blended in time); warn rather than error.
@@ -3978,6 +4348,11 @@ def run_tracking(
         start_idx, n_steps = resolve_time_params(config.time)
 
     on_exhausted = config.time.on_exhausted
+
+    if resume_on and int(n_steps) < 1:
+        raise ValueError(
+            f"resume mode: the run makes {n_steps} step(s) (time.n_steps, or "
+            "time.duration_days / numerics.dt); valid: a run of at least one step")
 
     # Legacy backward compat: if using end_time_idx with backward tracking,
     # start from end_time_idx (old behavior started the loop there)
@@ -4431,6 +4806,21 @@ def run_tracking(
         run_interval=config.time.run_interval, file_times=file_times,
         n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
 
+    # -- Resume mode: the run record, then the checkpoint (resume: auto),
+    # checked before any output --
+    run_rec = None
+    resume_from = None
+    if resume_on:
+        run_rec, resume_from = _resume_prepare(
+            config, mesh, dests=resume_dests, output_path=output_path,
+            temporal_interp=bool(temporal_interp), time_avg=time_avg,
+            configured_dt=configured_dt, init_state=init_state,
+            particle_offset=particle_offset, max_age_steps=max_age_steps,
+            n_steps=n_steps, starts=starts, dt=dt)
+        if resume_from == "done":
+            ds.close()
+            return []
+
     # -- In-run statistics (the statistics: section): the set of every
     # realization built and preflighted before the first writer of any
     # realization exists, so a refusal leaves no output.
@@ -4455,7 +4845,24 @@ def run_tracking(
             starts=starts, file_times=file_times, n_time_total=n_time_total,
             on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt,
             particle_weights=seed_weights, particle_pairs=seed_pairs,
-            variable_bytes=variable_bytes)
+            variable_bytes=variable_bytes, resume_from=resume_from)
+
+    if resume_on:
+        if resume_from is None:
+            # a fresh start: the partly written restarts and an old restart
+            # go now, after every refusal and right before the stores exist
+            import os as _os
+            _resume.remove_partial_files(resume_dests.restart)
+            if _os.path.lexists(resume_dests.restart):
+                _os.remove(resume_dests.restart)
+                print(f"resume: numerics.resume {config.numerics.resume}; the old "
+                      f"checkpoint {resume_dests.restart} was removed; starting at step 0")
+            else:
+                print(f"resume: no checkpoint at {resume_dests.restart}; starting at step 0")
+        else:
+            print(f"resume: continuing from {resume_dests.restart} at step "
+                  f"{resume_from['start_step_i']} (steps done "
+                  f"{resume_from['start_step_i']} of {n_steps})")
 
     records = []
 
@@ -4611,12 +5018,31 @@ def run_tracking(
                 # thinned selections (every_nth / sample) only: statistics_trajectories and n_particles_run
                 meta.update(stat_sets[ire].trajectory_attrs(particle_offset,
                                                             init_state.n_particles))
+            if run_rec is not None:
+                # resume mode: the run the store belongs to (a resumed job
+                # reopens only a store of the same run)
+                meta["kelp_run_record"] = run_rec
             writer = TrajectoryWriter(
                 out_file, n_traj, metadata=meta,
                 sample_var_attrs=sample_var_attrs,
                 flush_every=getattr(config.numerics, "output_flush_every", 0),
             )
-            writer.open()
+            if resume_from is not None:
+                # continue the store at the checkpoint's record count; the
+                # last record's label is checked bit for bit (the loop's
+                # expression: T_g0 + (n*output_freq)*dt*direction)
+                n_rec = int(resume_from["restart"]["n_records"] or 0)
+                last_time = None
+                if n_rec > 0:
+                    last_time = (resume_from["t_g0"]
+                                 + (n_rec * max(int(config.numerics.output_freq), 1))
+                                 * dt * (1 if config.mode.time_dir >= 0 else -1))
+                writer.reopen(n_rec, run_record=run_rec, last_time=last_time)
+            else:
+                writer.open()
+        if resume_from is not None:
+            # every check passed: partly written restarts are dropped
+            _resume.remove_partial_files(resume_dests.restart)
 
         shared_cache = None
         shared_dir = getattr(config.numerics, "shared_fields_dir", None)
@@ -4629,16 +5055,24 @@ def run_tracking(
                 warnings.warn(
                     f"shared_fields disabled: {exc!r} — local reads.",
                     RuntimeWarning)
+        call_state, call_start, call_steps, call_g0 = init_state, start_idx, n_steps, 0
+        call_wet = None
+        if resume_from is not None:
+            call_state = resume_from["restart"]["state"]
+            call_start, sim_time_start = resume_from["start"]
+            call_g0 = int(resume_from["start_step_i"])
+            call_steps = n_steps - call_g0
+            call_wet = resume_from["restart"]["wet_streak"]
         try:
             rec = run_single_realization(
                 mesh=mesh,
                 ds=ds,
                 reader=reader,
-                init_state=init_state,
+                init_state=call_state,
                 mode=config.mode,
                 numerics=config.numerics,
-                start_time_idx=start_idx,
-                n_steps=n_steps,
+                start_time_idx=call_start,
+                n_steps=call_steps,
                 n_time_total=n_time_total,
                 on_exhausted=on_exhausted,
                 verbose=verbose,
@@ -4655,8 +5089,12 @@ def run_tracking(
                 output_sample_vars=user_sample_vars,
                 particle_offset=particle_offset,
                 stats=(stat_sets[ire] if stat_sets is not None else None),
-                restart_path=(stat_dests[ire].restart if stat_dests is not None else None),
+                restart_path=(resume_dests.restart if resume_on else
+                              stat_dests[ire].restart if stat_dests is not None else None),
                 max_age_steps=max_age_steps,
+                **({"start_step_i": call_g0, "start_wet_streak": call_wet,
+                    "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
+                **({"run_record": run_rec, "budget": budget} if resume_on else {}),
             )
         finally:
             if writer is not None:
