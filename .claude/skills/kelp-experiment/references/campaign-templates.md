@@ -72,8 +72,9 @@ import glob, inspect, os, re, sys, time, warnings
 import numpy as np
 from kelp.core.config import load_config
 from kelp.core.mesh import set_grid_hash_cell, set_exact_nearest, apply_grid_hash_cell_rule
-from kelp.readers import get_reader, extract_time_info, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
-from kelp.tracking import run_single_realization, _shift_to_midpoints, _validate_restart_frame, _validate_restart_uv_vertical, _shared_fields_tag, _resolve_particle_offset, _resolve_start_date
+from kelp.readers import get_reader, extract_time_info, time_axis_epoch, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
+from kelp.tracking import run_single_realization, _shift_to_midpoints, _validate_restart_frame, _validate_restart_uv_vertical, _validate_restart_max_age, _shared_fields_tag, _resolve_particle_offset, _resolve_start_date
+from kelp.core.release import resolve_max_age_steps, release_clock_origin, release_date_offsets
 from kelp.writers import TrajectoryWriter, load_restart, write_restart_file
 from kelp.statistics import build_statistics_set
 from kelp.statistics.config import added_read_vars
@@ -101,6 +102,7 @@ if cfg.numerics.shared_fields_dir:                      # the node-local cache, 
     except Exception as exc: warnings.warn(f"shared_fields disabled: {exc!r}", RuntimeWarning)
 dt = float(cfg.numerics.dt)   # must be explicit (the generator writes it; the config check asserts it)
 start_idx, t_start = _resolve_start_date(ds, cfg.time.start_date, ft, cfg.numerics.temporal_interp)   # START_DATE exactly as run_tracking (and `kelp run` on this config) resolves it
+NMAX = resolve_max_age_steps(cfg.time.max_age_days, dt)   # time.max_age_days in whole steps of dt (None = no maximum age); refused off the step grid
 assert cfg.mode.time_dir == 1.0, "this driver is forward-only: resume_point does not walk the axis backward"
 assert cfg.time.on_exhausted == "stop", "this driver does not resume cycled forcing: resume_point clamps at the last record"
 def resume_point(gstep):
@@ -122,14 +124,18 @@ if files:                                    # RESUME: state from the newest num
     r = load_restart(max(files, key=lambda f: int(re.search(r"step(\d+)", os.path.basename(f)).group(1))))
     _validate_restart_frame(r["rotation_angles"], mesh)
     _validate_restart_uv_vertical(r["uv_vertical"], cfg.mode)   # one mode.uv_vertical rule per trajectory
+    _validate_restart_max_age(r["max_age_steps"], NMAX)   # one maximum age per trajectory: another time.max_age_days or dt is refused
     if (r["particle_offset"] or 0) != poff: sys.exit(f"restart keyed with particle_offset {r['particle_offset']}, config gives {poff}")   # None = an older driver, keyed from 0
     state, gstep, wet = r["state"], r["step_i"] + 1, r["wet_streak"]
 else:                                        # FRESH START: the three calls run_tracking makes, verbatim
     from kelp.core.release import read_seeds_with_release, build_release_state
     from kelp.tracking import _maybe_rotate_seeds
     lon, lat, z, rel = read_seeds_with_release(cfg.data.inicloud)
+    offs = None if not cfg.time.release_dates else release_date_offsets(   # time.release_dates: one pulse per date, whole steps from the start of global step 0
+        cfg.time.release_dates, t_g0=release_clock_origin(temporal_interp=cfg.numerics.temporal_interp, sim_time_start=t_start,
+        start_idx=start_idx, file_times=ft, n_time_total=n_time_total, dt=dt), epoch=time_axis_epoch(ds), dt=dt, direction=1, n_steps=cfg.time.n_steps)
     state = build_release_state(lon, lat, z, rel, n_pulses=cfg.time.n_pulses,
-                                pulse_interval=cfg.time.pulse_interval, dt=dt, start_step_i=0)
+                                pulse_interval=cfg.time.pulse_interval, dt=dt, start_step_i=0, release_offsets=offs)
     state, gstep, wet = _maybe_rotate_seeds(state, mesh), 0, None
     if cfg.mode.track_failure_reason:                  # run_tracking allocates it; without it no failure_reason is written
         state = state.replace(failure_reason=np.zeros(state.n_particles, dtype=np.int8))
@@ -142,6 +148,8 @@ while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall 
             **_time_metadata(cfg, cfg.data.time_averaging), "exact_nearest": int(bool(cfg.mesh.exact_nearest)),
             "grid_hash_cell": float(mesh._gh_cell_size), "grid_hash_cell_rule": CELL_RULE,
             **({"n_pulses": int(cfg.time.n_pulses)} if cfg.time.n_pulses > 1 else {}),   # lets the merge refuse pulsed shards
+            **({"max_age_days": float(cfg.time.max_age_days)} if cfg.time.max_age_days is not None else {}),   # max_age_steps: run_single_realization
+            **({"release_dates": ",".join(cfg.time.release_dates)} if cfg.time.release_dates else {}),
             **({"diffusion_enabled": 1, "diffusion_seed": int(d.seed)} if d.enabled else {}),   # lets the merge check seeds
             **({"beaching_enabled": 1, "beaching_criteria": ",".join(b.criteria), "beaching_resuspension": b.resuspension,
                 "beaching_seed": int(b.seed if b.seed is not None else d.seed)} if b.enabled else {}),
@@ -169,7 +177,7 @@ while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall 
                                shared_cache=shared, checkpoint_freq=chunk, temporal_interp=cfg.numerics.temporal_interp,
                                file_times=ft, file_dt=file_dt, sim_time_start=sim_t, start_step_i=gstep, start_wet_streak=wet,
                                sample_vars=read_sv, sample_interp=cfg.numerics.sample_interp, output_sample_vars=user_sv,
-                               particle_offset=poff, stats=stats, restart_path=rpath)
+                               particle_offset=poff, stats=stats, restart_path=rpath, max_age_steps=NMAX)
     finally:
         if w is not None: w.close()
     try: rr = load_restart(rpath or seg)
@@ -178,7 +186,7 @@ while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall 
     rfile = os.path.join(RDIR, f"restart_step{rr['step_i']:08d}.nc")           # numbered, never overwritten
     write_restart_file(rfile + ".tmp", state, rr["step_i"], rr["file_idx"], wet_streak=wet, rotation_angles=angles,
                        release_step=state.release_step, particle_offset=poff, uv_vertical=cfg.mode.uv_vertical,
-                       statistics=rr["statistics"]); os.replace(rfile + ".tmp", rfile)
+                       statistics=rr["statistics"], max_age_steps=NMAX); os.replace(rfile + ".tmp", rfile)
     st_restart = rr["statistics"]
     exhausted = rr["step_i"] + 1 < gstep + chunk                                   # the forcing ended inside this chunk
     gstep = rr["step_i"] + 1
@@ -186,7 +194,16 @@ while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall 
 print("LEG COMPLETE" if gstep >= cfg.time.n_steps else "LEG STOPPED", gstep, flush=True)
 ```
 The fresh-start branch is the seed loader + pulse replication + `_maybe_rotate_seeds` exactly as
-`run_tracking` calls them — never re-implement the seed rotation by hand. Output format 2 needs no
+`run_tracking` calls them — never re-implement the seed rotation by hand. With `time.release_dates`
+it resolves the dates as `run_tracking` does, against the start of global step 0 on the forcing
+calendar (`release_clock_origin` + `release_date_offsets`); a resumed leg reads every particle's
+release step from the restart, so pulses still in flight cross the restarts unchanged. With
+`time.max_age_days` the driver resolves the age once in whole steps of `dt` (`NMAX`), passes it
+to every chunk and to every numbered restart (attribute `restart_max_age_steps`), and refuses a
+resume whose restart was written under another maximum age or another `dt`, or without the key
+(`_validate_restart_max_age`): a particle's expiry step must not change mid-run. A leg driver
+copied from an older template passes no maximum age: a run with a `statistics:` section is then
+refused at its first chunk, one without it tracks every particle past its age — copy this block. Output format 2 needs no
 line here: the release positions ride in the state through `load_restart` → `write_restart_file`,
 so every segment writes the same `release_*`, and the `time` labels equal the uncut run's because
 every leg passes the same `ft` (midpoint-shifted under `time_averaging: mean`, resolved at the open

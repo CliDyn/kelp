@@ -25,6 +25,12 @@ steps and particles and the formulas of the design written out again here:
 * the status contract: counts at the post-hook status, events from a
   pre-step ALIVE particle that moved and ends ALIVE or BEACHED, failures as
   the transitions ALIVE->BEACHED, ALIVE->OUTSIDE, BEACHED->ALIVE;
+* with ``time.max_age_days`` (``expiry``) status 5 (EXPIRED) as an end
+  state of its own: the transitions ALIVE->EXPIRED and BEACHED->EXPIRED,
+  ``end_state`` / cause ``expired`` in snapshots, age_moments, regions,
+  field_events (closing the pending passes of an ALIVE particle, a status
+  row ``expired``), pair_separation (outside > expired > beached) and the
+  end record, a crossing step may end EXPIRED;
 * half-open bins everywhere, one ``outside`` count for a contribution with
   any key outside its bins; a missing per-particle summary entry is
   ``count == 0``;
@@ -60,10 +66,17 @@ ALIVE = int(ParticleStatus.ALIVE)
 BEACHED = int(ParticleStatus.BEACHED)
 OUTSIDE = int(ParticleStatus.OUTSIDE)
 NOT_RELEASED = int(ParticleStatus.NOT_RELEASED)
+EXPIRED = int(ParticleStatus.EXPIRED)
 
 #: The observable transitions of the ``failures`` item, in the order of its axis.
 TRANSITIONS = (("alive_to_beached", ALIVE, BEACHED), ("alive_to_outside", ALIVE, OUTSIDE),
                ("beached_to_alive", BEACHED, ALIVE))
+#: The transitions of a run with ``time.max_age_days`` (``expiry``): two more, into status 5.
+TRANSITIONS_EXPIRY = TRANSITIONS + (("alive_to_expired", ALIVE, EXPIRED),
+                                    ("beached_to_expired", BEACHED, EXPIRED))
+#: The ``end_state`` axis of ``snapshots`` and ``age_moments``; with ``expiry`` index 2 is expired.
+END_STATES = ("beached", "outside")
+END_STATES_EXPIRY = END_STATES + ("expired",)
 #: The failure reason codes of the ``reason`` axis.
 N_REASONS = 5
 #: Columns of a logged crossings item and their dtypes, in order.
@@ -106,16 +119,20 @@ STATUS_AFTER_GAP = 2
 STATUS_RESUSPENDED = 3
 STATUS_BEACHED = 4
 STATUS_OUTSIDE = 5
+STATUS_EXPIRED = 6
 
 CAUSE_GAP = 0
 CAUSE_BEACHED = 1
 CAUSE_OUTSIDE = 2
 UNRESOLVED_CAUSES = ("gap", "beached", "outside")
+CAUSE_EXPIRED = 3
+UNRESOLVED_CAUSES_EXPIRY = UNRESOLVED_CAUSES + ("expired",)
 
 HOLD_KIND_CONFIRMED = 0
 HOLD_KIND_GAP = 1
 HOLD_KIND_BEACHED = 2
 HOLD_KIND_OUTSIDE = 3
+HOLD_KIND_EXPIRED = 4
 
 PURPOSE_STREAM = 0x6B656C705F737472
 PURPOSE_CLASS = 0x6B656C705F636C73
@@ -168,13 +185,26 @@ def steps_from_records(traj: dict, *, t_g0: float, dt: float, direction: int) ->
         Step ``g`` of a particle released at step ``r`` starts at the release
         position with status ALIVE when ``g == r``, at the record of
         ``g - 1`` when ``g > r``; before ``r`` the particle sits at its
-        release position, NOT_RELEASED.
+        release position, NOT_RELEASED.  An EXPIRED particle (status 5)
+        whose record position is NaN (every record after its first one at
+        status 5) is at the last finite position, as its live state: it
+        does not move.
     """
     lon_r = np.asarray(traj["lon"], dtype=np.float64).T
     lat_r = np.asarray(traj["lat"], dtype=np.float64).T
     z_r = np.asarray(traj["z"], dtype=np.float64).T
     st_r = np.asarray(traj["status"], dtype=np.int32).T
     n_steps, n_part = lon_r.shape
+    # an EXPIRED particle keeps its position: its records after the first one
+    # at status 5 are NaN, the live state holds the last finite position
+    hidden = (st_r == EXPIRED) & np.isnan(lon_r)
+    if hidden.any():
+        lon_r, lat_r, z_r = lon_r.copy(), lat_r.copy(), z_r.copy()
+        for g, p in zip(*np.nonzero(hidden)):
+            if g == 0:
+                raise AssertionError("steps_from_records: an expired particle without a "
+                                     "finite record")
+            lon_r[g, p], lat_r[g, p], z_r[g, p] = lon_r[g - 1, p], lat_r[g - 1, p], z_r[g - 1, p]
     want = np.array([t_g0 + (g + 1) * dt * direction for g in range(n_steps)])
     if not np.array_equal(np.asarray(traj["time"], dtype=np.float64), want):
         raise AssertionError("steps_from_records: the records are not every step from "
@@ -1138,7 +1168,7 @@ def _decide_candidate(pass_ev: dict, stop_kind: str, stop_g: int, stop_f: float,
         if g_scan < stop_g:
             return "confirmed", g_scan, 1.0
         return "unresolved_gap", stop_g, 0.0
-    if stop_kind in ("beached", "outside"):
+    if stop_kind in ("beached", "outside", "expired"):
         if g_scan <= stop_g:
             return "confirmed", g_scan, 1.0
         return f"unresolved_{stop_kind}", stop_g, 1.0
@@ -1252,8 +1282,12 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
     n_pulses : int, default 1
         Number of release pulses when resolving clusters from ``pair_ids``.
     expiry : bool, default False
-        The run sets ``time.max_age_days``: the ``budget`` status axis has the
-        fifth entry ``expired`` (status 5).
+        The run sets ``time.max_age_days``: every item carries the expired
+        status (status 5) as an end state of its own (the ``budget`` status
+        axis has the fifth entry ``expired``, ``failures`` the transitions
+        into it, ``snapshots`` / ``age_moments`` the ``end_state`` and
+        ``regions`` / ``field_events`` / ``pair_separation`` the cause
+        ``expired``).
 
     Returns
     -------
@@ -1490,7 +1524,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 particle_offset=particle_offset, pair_ids=pair_ids,
                 n_pulses=n_pulses,
                 dense=dense, coords=coords, rows=rows, tables=tables,
-                item_coords=item_coords,
+                item_coords=item_coords, expiry=expiry,
             )
             continue
 
@@ -1505,7 +1539,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 r_all=r_all, wq=wq,
                 particle_offset=particle_offset, samples=samples,
                 dense=dense, coords=coords, rows=rows, tables=tables,
-                item_coords=item_coords,
+                item_coords=item_coords, expiry=expiry,
             )
             continue
 
@@ -1518,7 +1552,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 group_idx=group_idx, group_values=group_values,
                 hash_class=hash_class, n_classes=n_classes,
                 r_all=r_all, wq=wq, samples=samples,
-                dense=dense, coords=coords, item_coords=item_coords,
+                dense=dense, coords=coords, item_coords=item_coords, expiry=expiry,
             )
             continue
 
@@ -1567,7 +1601,8 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             if by_class:
                 lead.append(("class", n_classes))
             o_sizes = lead + ([("layer", lab.n_layers)] if lab is not None else [])
-            e_sizes = lead + [("end_state", 2)]
+            end_states = END_STATES_EXPIRY if expiry else END_STATES
+            e_sizes = lead + [("end_state", len(end_states))]
             count = np.zeros(tuple(n for _, n in sizes), dtype=np.int64)
             outside = np.zeros(tuple(n for _, n in o_sizes), dtype=np.int64)
             ended = np.zeros(tuple(n for _, n in e_sizes), dtype=np.int64)
@@ -1602,6 +1637,8 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             pos_state[p, k] = 2
                         elif s1 == OUTSIDE:
                             pos_state[p, k] = 3
+                        elif s1 == EXPIRED and expiry:
+                            pos_state[p, k] = 4
                         else:
                             raise AssertionError(f"oracle: particle {p} has status {s1} at "
                                                  f"step {g}, after its release")
@@ -1621,6 +1658,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                         elif s1 == OUTSIDE:
                             ended[(k,) + cpart + (1,)] += 1
                             ended_w[(k,) + cpart + (1,)] += q
+                        elif s1 == EXPIRED and expiry:
+                            ended[(k,) + cpart + (2,)] += 1
+                            ended_w[(k,) + cpart + (2,)] += q
                         else:
                             raise AssertionError(f"oracle: particle {p} has status {s1} at "
                                                  f"step {g}, after its release")
@@ -1651,7 +1691,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             count[tuple(keys) + (k,)] += 1
                             count_w[tuple(keys) + (k,)] += q
             item_coords["ages_days"] = np.array(ages_days, dtype=np.float64)
-            item_coords["end_state"] = np.array(["beached", "outside"])
+            item_coords["end_state"] = np.array(list(end_states))
             c_dims = tuple(d for d, _ in sizes)
             o_dims = tuple(d for d, _ in o_sizes)
             e_dims = tuple(d for d, _ in e_sizes)
@@ -1706,8 +1746,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     sizes.append(("class", n_classes))
                 else:
                     raise NotImplementedError(f"oracle: by key {key!r}")
+            transitions = TRANSITIONS_EXPIRY if expiry else TRANSITIONS
             if typ == "failures":
-                sizes.append(("transition", len(TRANSITIONS)))
+                sizes.append(("transition", len(transitions)))
                 if reason is not None:
                     sizes.append(("reason", N_REASONS))
             acc = _Dense(sizes, lab.n_layers if lab is not None else None, weighted)
@@ -1722,7 +1763,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             continue
                         extra: List[int] = []
                     else:
-                        tr = [k for k, (_n, a, b) in enumerate(TRANSITIONS) if s0 == a and s1 == b]
+                        tr = [k for k, (_n, a, b) in enumerate(transitions) if s0 == a and s1 == b]
                         if not tr:
                             continue
                         extra = [tr[0]]
@@ -1752,7 +1793,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                                 keys.append(int(hash_class[p]))
                         acc.add(keys + extra, layer if lab is not None else None, q_of(p))
             if typ == "failures":
-                item_coords["transition"] = np.array([t[0] for t in TRANSITIONS])
+                item_coords["transition"] = np.array([t[0] for t in transitions])
                 if reason is not None:
                     item_coords["reason"] = np.arange(N_REASONS)
             dense[name] = acc.arrays(("layer",) if lab is not None else ())
@@ -1979,7 +2020,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     s1 = int(steps["status1"][g, p])
                     mv = bool(steps["moved"][g, p])
                     p0, p1 = pos("0", g, p), pos("1", g, p)
-                    eligible = (s0 == ALIVE and s1 in (ALIVE, BEACHED) and mv)
+                    eligible = (s0 == ALIVE and s1 in (ALIVE, BEACHED, EXPIRED) and mv)
 
                     step_val_evs: List[Tuple[int, int, int, float, int, float, float, float]] = []
                     step_stat_evs: List[Tuple[int, float, int, int, float, float, float, float]] = []
@@ -2097,6 +2138,22 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                                         "kind": "close", "cause": "outside", "g": g, "frac": 1.0,
                                     })
 
+                        # 7. expired at (g, 1.0): a status row from ALIVE or BEACHED;
+                        # an ALIVE particle's pending passes close (a BEACHED one's
+                        # closed when it stranded)
+                        if s0 in (ALIVE, BEACHED) and s1 == EXPIRED:
+                            if not expiry:
+                                raise AssertionError(f"oracle: status 5 of particle {p} in a "
+                                                     "run without expiry")
+                            if do_stream:
+                                step_stat_evs.append((e, 1.0, STATUS_EXPIRED, 0, f1,
+                                                      _lon_pm180(p1[0]), p1[1], p1[2]))
+                            if n_holds > 0 and s0 == ALIVE:
+                                for k in range(n_levels):
+                                    timelines[(p, e, k)].append({
+                                        "kind": "close", "cause": "expired", "g": g, "frac": 1.0,
+                                    })
+
                     if do_stream and step_val_evs:
                         step_val_evs.sort(key=lambda t: (t[0], t[1]))
                         for ord_i, (e, _tidx, j, frac, phys_dir, lon_e, lat_e, z_e) in enumerate(step_val_evs):
@@ -2182,7 +2239,8 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             dims = tuple(d for d, _ in sizes)
             shape = tuple(n for _, n in sizes)
             unres_dims = dims + ("cause",)
-            unres_shape = shape + (3,)
+            unres_causes = UNRESOLVED_CAUSES_EXPIRY if expiry else UNRESOLVED_CAUSES
+            unres_shape = shape + (len(unres_causes),)
             layered_out = (lab is not None) and (not label_per_entry)
             out_dims = ("layer",) if layered_out else ()
             out_shape = (lab.n_layers,) if layered_out else ()
@@ -2348,9 +2406,11 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                         elif outc.startswith("unresolved_"):
                             cname = outc.split("_", 1)[1]
                             cause_c = {"gap": CAUSE_GAP, "beached": CAUSE_BEACHED,
-                                       "outside": CAUSE_OUTSIDE}[cname]
+                                       "outside": CAUSE_OUTSIDE,
+                                       "expired": CAUSE_EXPIRED}[cname]
                             hk = {"gap": HOLD_KIND_GAP, "beached": HOLD_KIND_BEACHED,
-                                  "outside": HOLD_KIND_OUTSIDE}[cname]
+                                  "outside": HOLD_KIND_OUTSIDE,
+                                  "expired": HOLD_KIND_EXPIRED}[cname]
                             _bin_fe("unresolved", dec, p, h_i, cause_c=cause_c)
                             if log_holds_item and holds[h_i]["log"]:
                                 pvals = tuple(
@@ -2380,7 +2440,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             item_coords["hold_kind"] = np.array([h["hold"] for h in holds])
             item_coords["hold_candidate"] = np.array([h["candidate"] for h in holds])
             item_coords["hold_log"] = np.array([h["log"] for h in holds], dtype=bool)
-            item_coords["cause"] = np.array(UNRESOLVED_CAUSES)
+            item_coords["cause"] = np.array(list(unres_causes))
             if "direction" in by:
                 item_coords["direction"] = np.array([0, 1], dtype=np.int8)
 
@@ -2455,7 +2515,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         for g in range(n_steps):
             for p in range(n_part):
                 s0, s1 = int(steps["status0"][g, p]), int(steps["status1"][g, p])
-                if s0 != ALIVE or s1 not in (ALIVE, BEACHED) or not steps["moved"][g, p]:
+                if s0 != ALIVE or s1 not in (ALIVE, BEACHED, EXPIRED) or not steps["moved"][g, p]:
                     continue
                 p0, p1 = pos("0", g, p), pos("1", g, p)
                 if typ == "crossings":
@@ -2778,6 +2838,7 @@ def _oracle_regions(
     rows: dict,
     tables: dict,
     item_coords: Dict[str, np.ndarray],
+    expiry: bool = False,
 ) -> None:
     """Whole-track oracle for a ``regions`` item.
 
@@ -2834,7 +2895,8 @@ def _oracle_regions(
     src_base_names = (list(src_lab.names) if src_lab.names is not None
                       else [str(s) for s in range(n_src_labels)])
     item_coords["source_name"] = np.array(src_base_names + list(_REGION_SPECIAL_SOURCES))
-    item_coords["cause"] = np.array(list(_REGION_CAUSES))
+    causes = _REGION_CAUSES + (("expired",) if expiry else ())
+    item_coords["cause"] = np.array(list(causes))
     if dur_bins is not None:
         item_coords["duration_lo_days"] = np.arange(dur_bins.n, dtype=np.float64) * dur_bins.width_days
         item_coords["duration_hi_days"] = (np.arange(dur_bins.n, dtype=np.float64) + 1) * dur_bins.width_days
@@ -2861,7 +2923,7 @@ def _oracle_regions(
     ext_dims = ("region", "cause") + by_dims
     entries = np.zeros((n_regions, n_sources) + by_shape, dtype=np.int64)
     entries_out = np.zeros((n_regions,), dtype=np.int64)
-    exits = np.zeros((n_regions, 3) + by_shape, dtype=np.int64)
+    exits = np.zeros((n_regions, len(causes)) + by_shape, dtype=np.int64)
     exits_out = np.zeros((n_regions,), dtype=np.int64)
 
     entries_w = np.zeros_like(entries)
@@ -2876,7 +2938,7 @@ def _oracle_regions(
         first_entries_out_w = np.zeros_like(first_entries_out)
     if dur_bins is not None:
         stay_dims = ("region", "cause", "duration") + by_dims
-        stays = np.zeros((n_regions, 3, dur_bins.n) + by_shape, dtype=np.int64)
+        stays = np.zeros((n_regions, len(causes), dur_bins.n) + by_shape, dtype=np.int64)
         stays_out = np.zeros((n_regions,), dtype=np.int64)
         stays_w = np.zeros_like(stays)
         stays_out_w = np.zeros_like(stays_out)
@@ -2992,7 +3054,8 @@ def _oracle_regions(
                     g_ext, frac_ext = n_end, 1.0
                     n_exit = n_end + 1
                     st1 = int(steps["status1"][g_ext, p])
-                    cause = 0 if st1 == ALIVE else (1 if st1 == BEACHED else 2)
+                    cause = (0 if st1 == ALIVE else 1 if st1 == BEACHED
+                             else 3 if (st1 == EXPIRED and expiry) else 2)
                     pos_ext = (float(steps["lon1"][g_ext, p]), float(steps["lat1"][g_ext, p]),
                                float(steps["z1"][g_ext, p]))
 
@@ -3126,6 +3189,7 @@ def _oracle_age_moments(
     dense: dict,
     coords: dict,
     item_coords: Dict[str, np.ndarray],
+    expiry: bool = False,
 ) -> None:
     """Every-step oracle for an ``age_moments`` item."""
     name = it["name"]
@@ -3249,7 +3313,8 @@ def _oracle_age_moments(
     main_dims = ("moment_age",) + by_dims
     main_shape = (n_ages,) + by_shape
     ended_dims = ("moment_age", "end_state") + by_dims
-    ended_shape = (n_ages, 2) + by_shape
+    end_states = END_STATES_EXPIRY if expiry else END_STATES
+    ended_shape = (n_ages, len(end_states)) + by_shape
 
     count_names: List[str] = []
     sum_names: List[str] = []
@@ -3347,6 +3412,8 @@ def _oracle_age_moments(
                     es = 0
                 elif s1 == OUTSIDE:
                     es = 1
+                elif s1 == EXPIRED and expiry:
+                    es = 2
                 else:
                     raise AssertionError(f"oracle: unexpected status {s1} at age {k}, particle {p}")
                 ended[(k, es) + by_vals] += 1
@@ -3475,7 +3542,7 @@ def _oracle_age_moments(
                     add_sum("sum_davis_dy", idx, i_dy, q)
 
     item_coords["ages_days"] = np.array(ages_days, dtype=np.float64)
-    item_coords["end_state"] = np.array(["beached", "outside"])
+    item_coords["end_state"] = np.array(list(end_states))
     if by_fidx:
         item_coords["field_index"] = np.arange(n_entries, dtype=np.int32)
 
@@ -3510,6 +3577,17 @@ _PAIR_DEG2RAD = math.pi / 180.0
 _PAIR_M_PER_DEG = 111120.0
 _PAIR_R_ARC = _PAIR_M_PER_DEG * 180.0 / math.pi
 _PAIR_CLOSE_CAUSES = ("beached", "outside")
+
+
+def _pair_cause(sa: int, sb: int, expiry: bool) -> int:
+    """Closure cause of a pair from its members' deciding statuses: 1 outside,
+    else (with ``expiry``) 2 expired, else 0 beached."""
+    if sa == OUTSIDE or sb == OUTSIDE:
+        return 1
+    if expiry and (sa == EXPIRED or sb == EXPIRED):
+        return 2
+    return 0
+
 _PAIR_ROW_COLUMNS = (
     ("particle", np.int64),
     ("partner", np.int64),
@@ -3623,6 +3701,7 @@ def _oracle_pair_separation(
     rows: dict,
     tables: dict,
     item_coords: Dict[str, np.ndarray],
+    expiry: bool = False,
 ) -> None:
     """Every-step oracle for a ``pair_separation`` item.
 
@@ -3692,7 +3771,7 @@ def _oracle_pair_separation(
     # Allocate dense arrays
     if has_ages:
         invalid = np.zeros((n_ages,) + by_shape, dtype=np.int64)
-        closed = np.zeros((n_ages, 2) + by_shape, dtype=np.int64)
+        closed = np.zeros((n_ages, 3 if expiry else 2) + by_shape, dtype=np.int64)
         no_cohort = np.zeros((n_ages,), dtype=np.int64) if by_cohort else None
     if has_hist:
         hist = np.zeros((n_ages, n_sep) + by_shape, dtype=np.int64)
@@ -3761,7 +3840,7 @@ def _oracle_pair_separation(
 
         if not (s0a_r == ALIVE and s0b_r == ALIVE):
             closed_n = r
-            cause = 1 if (s0a_r == OUTSIDE or s0b_r == OUTSIDE) else 0
+            cause = _pair_cause(s0a_r, s0b_r, expiry)
             k0 = 0
             active_steps: List[int] = []
         else:
@@ -3786,7 +3865,7 @@ def _oracle_pair_separation(
                 if not (s0a == ALIVE and s0b == ALIVE and s1a == ALIVE and s1b == ALIVE):
                     g_close = g
                     closed_n = g + 1
-                    cause = 1 if (s1a == OUTSIDE or s1b == OUTSIDE) else 0
+                    cause = _pair_cause(s1a, s1b, expiry)
                     break
             active_steps = list(range(r, g_close))
 
@@ -3908,7 +3987,7 @@ def _oracle_pair_separation(
     # Coordinates
     if has_ages:
         item_coords["ages_days"] = np.array(ages_days, dtype=np.float64)
-        item_coords["cause"] = np.array(_PAIR_CLOSE_CAUSES)
+        item_coords["cause"] = np.array(_PAIR_CLOSE_CAUSES + (("expired",) if expiry else ()))
     if has_hist:
         item_coords["separation_lo_km"] = sep_edges_km[:-1].copy()
         item_coords["separation_hi_km"] = sep_edges_km[1:].copy()
@@ -4008,6 +4087,14 @@ def _oracle_end_record(steps: dict, reason: Optional[np.ndarray]) -> Dict[str, n
             elif s0 == BEACHED and s1 == ALIVE:
                 n_resusp += 1
                 events.append(("clear",))
+            if s0 in (ALIVE, BEACHED) and s1 == EXPIRED:
+                rc = int(reason[g, p]) if reason is not None else 0
+                events.append((
+                    "end", g + 1, 3, rc,
+                    float(steps["lon1"][g, p]),
+                    float(steps["lat1"][g, p]),
+                    float(steps["z1"][g, p]),
+                ))
         resusp[p] = n_resusp
         if events and events[-1][0] == "end":
             _, en, es, er, elon, elat, ez = events[-1]

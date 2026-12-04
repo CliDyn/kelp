@@ -234,13 +234,17 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
     import warnings
 
     from kelp.core.mesh import apply_grid_hash_cell_rule, set_exact_nearest, set_grid_hash_cell
+    from kelp.core.release import (release_clock_origin, release_date_offsets,
+                                   resolve_max_age_steps)
     from kelp.readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
-                              _time_metadata, _time_option_kwargs, extract_time_info, get_reader)
+                              _time_metadata, _time_option_kwargs, extract_time_info, get_reader,
+                              time_axis_epoch)
     from kelp.statistics import build_statistics_set
     from kelp.statistics.config import added_read_vars
     from kelp.tracking import (_resolve_particle_offset, _resolve_start_date,
                                _shared_fields_tag, _shift_to_midpoints, _validate_restart_frame,
-                               _validate_restart_uv_vertical, run_single_realization)
+                               _validate_restart_max_age, _validate_restart_uv_vertical,
+                               run_single_realization)
     from kelp.writers import TrajectoryWriter, load_restart, write_restart_file
 
     os.makedirs(SEG, exist_ok=True)
@@ -278,6 +282,7 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
     dt = float(cfg.numerics.dt)
     start_idx, t_start = _resolve_start_date(ds, cfg.time.start_date, ft,
                                              cfg.numerics.temporal_interp)
+    nmax = resolve_max_age_steps(cfg.time.max_age_days, dt)
     assert cfg.mode.time_dir == 1.0, "run_legs is forward-only, as the driver"
     assert cfg.time.on_exhausted == "stop", "run_legs does not resume cycled forcing"
 
@@ -303,6 +308,7 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
         r = load_restart(started)
         _validate_restart_frame(r["rotation_angles"], mesh)
         _validate_restart_uv_vertical(r["uv_vertical"], cfg.mode)
+        _validate_restart_max_age(r["max_age_steps"], nmax)
         if (r["particle_offset"] or 0) != poff:
             raise ValueError(f"restart keyed with particle_offset {r['particle_offset']}, "
                              f"config gives {poff}")
@@ -312,9 +318,15 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
         from kelp.core.release import build_release_state, read_seeds_with_release
         from kelp.tracking import _maybe_rotate_seeds
         lon, lat, z, rel = read_seeds_with_release(cfg.data.inicloud)
+        offs = None if not cfg.time.release_dates else release_date_offsets(
+            cfg.time.release_dates,
+            t_g0=release_clock_origin(temporal_interp=cfg.numerics.temporal_interp,
+                                      sim_time_start=t_start, start_idx=start_idx,
+                                      file_times=ft, n_time_total=n_time_total, dt=dt),
+            epoch=time_axis_epoch(ds), dt=dt, direction=1, n_steps=cfg.time.n_steps)
         state = build_release_state(lon, lat, z, rel, n_pulses=cfg.time.n_pulses,
                                     pulse_interval=cfg.time.pulse_interval, dt=dt,
-                                    start_step_i=0)
+                                    start_step_i=0, release_offsets=offs)
         state, gstep, wet = _maybe_rotate_seeds(state, mesh), 0, None
         if cfg.mode.track_failure_reason:
             state = state.replace(failure_reason=np.zeros(state.n_particles, dtype=np.int8))
@@ -333,6 +345,10 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
                 "exact_nearest": int(bool(cfg.mesh.exact_nearest)),
                 "grid_hash_cell": float(mesh._gh_cell_size), "grid_hash_cell_rule": cell_rule,
                 **({"n_pulses": int(cfg.time.n_pulses)} if cfg.time.n_pulses > 1 else {}),
+                **({"max_age_days": float(cfg.time.max_age_days)}
+                   if cfg.time.max_age_days is not None else {}),
+                **({"release_dates": ",".join(cfg.time.release_dates)}
+                   if cfg.time.release_dates else {}),
                 **({"diffusion_enabled": 1, "diffusion_seed": int(d.seed)} if d.enabled else {}),
                 **({"beaching_enabled": 1, "beaching_criteria": ",".join(b.criteria),
                     "beaching_resuspension": b.resuspension,
@@ -379,7 +395,7 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
                 sim_time_start=sim_t, start_step_i=gstep, start_wet_streak=wet,
                 sample_vars=read_sv, sample_interp=cfg.numerics.sample_interp,
                 output_sample_vars=user_sv, particle_offset=poff, stats=stats,
-                restart_path=rpath)
+                restart_path=rpath, max_age_steps=nmax)
         finally:
             hook.in_call = False
             if w is not None:
@@ -393,7 +409,7 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
         write_restart_file(rfile + ".tmp", state, rr["step_i"], rr["file_idx"], wet_streak=wet,
                            rotation_angles=angles, release_step=state.release_step,
                            particle_offset=poff, uv_vertical=cfg.mode.uv_vertical,
-                           statistics=rr["statistics"])
+                           statistics=rr["statistics"], max_age_steps=nmax)
         os.replace(rfile + ".tmp", rfile)
         out["restarts"][int(rr["step_i"])] = rfile
         st_restart = rr["statistics"]
