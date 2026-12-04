@@ -10,10 +10,16 @@ step end (cause ``"outside"`` if either member's deciding status is
 Great-circle separation ``d`` and mean-latitude displacement components
 ``(dx, dy)`` are computed per pair in float64 scalar expressions on the sphere
 where one degree of arc equals :data:`kelp.core.geometry.METERS_PER_DEG_LAT`
-(radius :data:`R_ARC`).  At each listed age in ``ages_days``, open pairs
-contribute to the separation histogram (half-open ``[lo, hi)`` bins) and/or
-fixed-point moments (``n``, ``sum_d``, ``sum_d__d``, ``sum_dx__dx``,
-``sum_dy__dy``, ``sum_dx__dy``); closed pairs count under ``closed`` by cause.
+(radius :data:`R_ARC`).  At each listed age in ``ages_days``, open pairs contribute to the separation
+histogram (half-open ``[lo, hi)`` bins) and/or fixed-point moments (``n``,
+``sum_d``, ``sum_d__d``, ``sum_dx__dx``, ``sum_dy__dy``, ``sum_dx__dy``);
+closed pairs count under ``closed`` by cause.
+
+With ``scales_km``, each active pair advances through the separation scales in
+first-crossing form: scales at or below the release separation are counted as
+passed at start and begin no exit-time interval; each active step with
+``d1 >= scales_m[k]`` records linear-in-separation passages, exit-time sums
+(quantum 1 s) and optional exit-time histograms and event rows.
 
 The module imports neither :mod:`kelp.tracking` nor
 :mod:`kelp.statistics.sampler`.
@@ -28,7 +34,7 @@ import numpy as np
 from ..core.geometry import METERS_PER_DEG_LAT
 from ..core.particles import ParticleStatus
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, register_item, scatter_add)
+                   StepView, StreamSpec, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, snapshot_steps
 from .items import (_coord_dims, _group_values, _n_cohorts, _n_groups, _require_group,
@@ -56,6 +62,7 @@ __all__ = [
     "ROW_COLUMNS",
     "separation",
     "components",
+    "passages",
     "PairSeparation",
 ]
 
@@ -159,6 +166,44 @@ def components(lon_a: float, lat_a: float, lon_b: float, lat_b: float) -> Tuple[
     return dx, dy
 
 
+def passages(d0: float, d1: float, k: int, scales_m: np.ndarray) -> np.ndarray:
+    """Passage fractions of scales ``k, k + 1, ...`` reached in one active step.
+
+    For each scale ``s = scales_m[j]`` (``j >= k``) with ``d1 >= s``, the
+    passage fraction is ``0.0`` when ``d0 >= s`` and
+    ``(s - d0) / (d1 - d0)`` otherwise.
+    """
+    scales = np.asarray(scales_m, dtype=np.float64)
+    d0_f = float(d0)
+    d1_f = float(d1)
+    kk = int(k)
+    n = int(scales.shape[0])
+    out: List[float] = []
+    while kk < n and d1_f >= scales[kk]:
+        s = float(scales[kk])
+        frac = 0.0 if d0_f >= s else (s - d0_f) / (d1_f - d0_f)
+        out.append(frac)
+        kk += 1
+    return np.asarray(out, dtype=np.float64)
+
+
+@njit(cache=True)
+def _bin_right(edges: np.ndarray, val: float) -> int:
+    """Half-open bin index ``searchsorted(edges, val, side='right') - 1``, or -1 outside."""
+    n = edges.shape[0]
+    if n < 2 or not (val >= edges[0] and val < edges[n - 1]):
+        return -1
+    lo = 0
+    hi = n - 1
+    while lo + 1 < hi:
+        mid = (lo + hi) >> 1
+        if edges[mid] <= val:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
 @njit(parallel=True, cache=True)
 def _step_pairs_kernel(
     a: np.ndarray,
@@ -171,6 +216,8 @@ def _step_pairs_kernel(
     lat0: np.ndarray,
     lon1: np.ndarray,
     lat1: np.ndarray,
+    scales_m: np.ndarray,
+    k_arr: np.ndarray,
     started: np.ndarray,
     closed_n: np.ndarray,
     cause: np.ndarray,
@@ -180,6 +227,7 @@ def _step_pairs_kernel(
 ) -> None:
     """Update per-pair release/closure state and compute ``d0``, ``d1`` for active pairs."""
     n = a.shape[0]
+    n_scales = scales_m.shape[0]
     for p in prange(n):
         r = release_step[p]
         if g < r:
@@ -189,10 +237,20 @@ def _step_pairs_kernel(
         ib = b[p]
         sa0 = s0[ia]
         sb0 = s0[ib]
+        d0_val = 0.0
+        has_d0 = False
         if started[p] == 0:
             if g == r:
                 started[p] = 1
-                if not (sa0 == _ALIVE and sb0 == _ALIVE):
+                if sa0 == _ALIVE and sb0 == _ALIVE:
+                    if n_scales > 0:
+                        d0_val = separation(lon0[ia], lat0[ia], lon0[ib], lat0[ib])
+                        has_d0 = True
+                        kk = 0
+                        while kk < n_scales and scales_m[kk] <= d0_val:
+                            kk += 1
+                        k_arr[p] = kk
+                else:
                     closed_n[p] = r
                     cause[p] = 1 if (sa0 == _OUTSIDE or sb0 == _OUTSIDE) else 0
                     code_out[p] = 0
@@ -206,13 +264,148 @@ def _step_pairs_kernel(
         sa1 = s1[ia]
         sb1 = s1[ib]
         if sa0 == _ALIVE and sb0 == _ALIVE and sa1 == _ALIVE and sb1 == _ALIVE:
-            d0_out[p] = separation(lon0[ia], lat0[ia], lon0[ib], lat0[ib])
+            if has_d0:
+                d0_out[p] = d0_val
+            else:
+                d0_out[p] = separation(lon0[ia], lat0[ia], lon0[ib], lat0[ib])
             d1_out[p] = separation(lon1[ia], lat1[ia], lon1[ib], lat1[ib])
             code_out[p] = 1
         else:
             closed_n[p] = g + 1
             cause[p] = 1 if (sa1 == _OUTSIDE or sb1 == _OUTSIDE) else 0
             code_out[p] = 0
+
+
+@njit(cache=True)
+def _count_passages_kernel(
+    code: np.ndarray,
+    k_arr: np.ndarray,
+    d1: np.ndarray,
+    scales_m: np.ndarray,
+) -> int:
+    """Total scale passages of active pairs in this step."""
+    n = code.shape[0]
+    n_scales = scales_m.shape[0]
+    total = 0
+    for p in range(n):
+        if code[p] == 0:
+            continue
+        kk = int(k_arr[p])
+        if kk < n_scales:
+            dv = d1[p]
+            while kk < n_scales and dv >= scales_m[kk]:
+                total += 1
+                kk += 1
+    return total
+
+
+@njit(cache=True)
+def _passages_kernel(
+    a: np.ndarray,
+    b: np.ndarray,
+    code: np.ndarray,
+    d0: np.ndarray,
+    d1: np.ndarray,
+    scales_m: np.ndarray,
+    tau_edges_s: np.ndarray,
+    g: int,
+    dt: float,
+    particle_offset: int,
+    by_cohort: bool,
+    cohort: np.ndarray,
+    by_group: bool,
+    group: np.ndarray,
+    s_scale: int,
+    s_coh: int,
+    s_grp: int,
+    t_scale: int,
+    t_tau: int,
+    t_coh: int,
+    t_grp: int,
+    k_arr: np.ndarray,
+    last_g: np.ndarray,
+    last_frac: np.ndarray,
+    reached_flat: np.ndarray,
+    completed_flat: np.ndarray,
+    sum_tau_flat: np.ndarray,
+    hist_tau_flat: np.ndarray,
+    tau_outside_flat: np.ndarray,
+    no_cohort_reached: np.ndarray,
+    emit_rows: bool,
+    r_particle: np.ndarray,
+    r_partner: np.ndarray,
+    r_scale: np.ndarray,
+    r_g: np.ndarray,
+    r_frac: np.ndarray,
+    r_ordinal: np.ndarray,
+    r_tau_valid: np.ndarray,
+) -> int:
+    """Serial pass over active pairs in pair order for FSLE passages and rows."""
+    n = a.shape[0]
+    n_scales = scales_m.shape[0]
+    has_tau_bins = tau_edges_s.shape[0] >= 2
+    row_i = 0
+    for p in range(n):
+        if code[p] == 0:
+            continue
+        kk = int(k_arr[p])
+        if kk >= n_scales:
+            continue
+        d1_v = d1[p]
+        if not (d1_v >= scales_m[kk]):
+            continue
+        d0_v = d0[p]
+        ia = a[p]
+        ib = b[p]
+        no_coh = False
+        c_idx = 0
+        if by_cohort:
+            c_idx = int(cohort[ia])
+            if c_idx < 0:
+                no_coh = True
+        g_idx = int(group[ia]) if by_group else 0
+        s_base = c_idx * s_coh + g_idx * s_grp
+        t_base = c_idx * t_coh + g_idx * t_grp
+        lg = int(last_g[p])
+        lf = float(last_frac[p])
+        j = 0
+        while kk < n_scales and d1_v >= scales_m[kk]:
+            s_val = scales_m[kk]
+            frac = 0.0 if d0_v >= s_val else (s_val - d0_v) / (d1_v - d0_v)
+            valid = lg >= 0
+            if no_coh:
+                no_cohort_reached[kk] += 1
+            else:
+                reached_flat[kk * s_scale + s_base] += 1
+                if valid:
+                    tau = (float(g - lg) + (frac - lf)) * dt
+                    km1 = kk - 1
+                    idx_s = km1 * s_scale + s_base
+                    completed_flat[idx_s] += 1
+                    sum_tau_flat[idx_s] += int(np.rint(tau))
+                    if has_tau_bins:
+                        tb = _bin_right(tau_edges_s, tau)
+                        if tb >= 0:
+                            hist_tau_flat[km1 * t_scale + tb * t_tau + t_base] += 1
+                        else:
+                            tau_outside_flat[idx_s] += 1
+            if emit_rows:
+                r_particle[row_i] = particle_offset + ia
+                r_partner[row_i] = particle_offset + ib
+                r_scale[row_i] = kk
+                r_g[row_i] = g
+                r_frac[row_i] = frac
+                r_ordinal[row_i] = j
+                r_tau_valid[row_i] = 1 if valid else 0
+                row_i += 1
+            lg = g
+            lf = frac
+            kk += 1
+            j += 1
+        k_arr[p] = kk
+        last_g[p] = lg
+        last_frac[p] = lf
+    return row_i
 
 
 @njit(parallel=True, cache=True)
@@ -242,7 +435,7 @@ def _components_pairs_kernel(
 
 @register_item("pair_separation")
 class PairSeparation(Statistic):
-    """Pair separation histograms and fixed-point moments at listed ages."""
+    """Pair separation histograms, fixed-point moments at ages, and FSLE passages."""
 
     needs_pairs: ClassVar[bool] = True
     table_row_dim: ClassVar[str] = "pair"
@@ -277,11 +470,6 @@ class PairSeparation(Statistic):
         else:
             self.primary_array = "reached"
 
-        if self._scales_km is not None:
-            raise NotImplementedError(
-                f"statistics item {self.name!r}: scales_km is not implemented yet"
-            )
-
         self._pairs: Optional[ParticlePairs] = None
         self._ctx: Optional[RunContext] = None
         self._steps: Optional[np.ndarray] = None
@@ -289,11 +477,29 @@ class PairSeparation(Statistic):
             None if self._sep_edges_km is None
             else np.array(self._sep_edges_km, dtype=np.float64) * 1000.0
         )
+        self._scales_m: np.ndarray = (
+            np.empty(0, dtype=np.float64) if self._scales_km is None
+            else np.array(self._scales_km, dtype=np.float64) * 1000.0
+        )
+        self._tau_edges_s: np.ndarray = (
+            np.empty(0, dtype=np.float64) if self._tau_edges_days is None
+            else np.array(self._tau_edges_days, dtype=np.float64) * 86400.0
+        )
         self._dims: Dict[str, Tuple[str, ...]] = {}
         self._bstride: Dict[str, int] = {}
         self._hstride: Dict[str, int] = {}
         self._cstride: Dict[str, int] = {}
+        self._sstride: Dict[str, int] = {}
+        self._tstride: Dict[str, int] = {}
         self._arrays: Dict[str, np.ndarray] = {}
+        self._rows: List[Dict[str, np.ndarray]] = []
+
+        # Reusable zero-length arrays for optional kernel inputs
+        self._empty_i64: np.ndarray = np.empty(0, dtype=np.int64)
+        self._empty_i32: np.ndarray = np.empty(0, dtype=np.int32)
+        self._empty_i16: np.ndarray = np.empty(0, dtype=np.int16)
+        self._empty_i8: np.ndarray = np.empty(0, dtype=np.int8)
+        self._empty_f64: np.ndarray = np.empty(0, dtype=np.float64)
 
         # Per-pair checkpointed state
         self._k: Optional[np.ndarray] = None
@@ -350,7 +556,7 @@ class PairSeparation(Statistic):
     def shapes(self, *, windows: Mapping[str, Windows],
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
-        """Dense array shapes of all enabled age blocks."""
+        """Dense array shapes of all enabled age and FSLE blocks."""
         del windows, three_d, track_reason
         by_dims: List[str] = []
         by_shape: List[int] = []
@@ -386,6 +592,21 @@ class PairSeparation(Statistic):
                              (k_ages, len(CLOSE_CAUSES)) + tuple(by_shape))
             if self._by_cohort:
                 out["no_cohort"] = (("pair_age",), (k_ages,))
+        if self._scales_km is not None:
+            n_scales = len(self._scales_km)
+            sdims = ("scale",) + tuple(by_dims)
+            sshape = (n_scales,) + tuple(by_shape)
+            sds = (sdims, sshape)
+            out["reached"] = sds
+            out["completed"] = sds
+            out["sum_tau"] = sds
+            if self._tau_edges_days is not None:
+                n_tau = len(self._tau_edges_days) - 1
+                out["hist_tau"] = (("scale", "tau_bin") + tuple(by_dims),
+                                   (n_scales, n_tau) + tuple(by_shape))
+                out["tau_outside"] = sds
+            if self._by_cohort:
+                out["no_cohort_reached"] = (("scale",), (n_scales,))
         return out
 
     def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
@@ -401,12 +622,18 @@ class PairSeparation(Statistic):
             counts += ["invalid", "closed"]
             if self._by_cohort:
                 counts.append("no_cohort")
+        if self._scales_km is not None:
+            counts += ["reached", "completed"]
+            if self._tau_edges_days is not None:
+                counts += ["hist_tau", "tau_outside"]
+            if self._by_cohort:
+                counts.append("no_cohort_reached")
         return [Accumulator(c, mult, 1, step_bound=1) for c in counts]
 
     def accumulators_for(self, weight_term: int, clock: StatsClock, scope_steps: int,
                          quantities: Mapping[str, Quantity]) -> List[Accumulator]:
         """Int64 headroom accumulators for every dense array (``step_bound = 1``)."""
-        del weight_term, clock, scope_steps
+        del weight_term
         mult = self._multiplicity()
         accs = self.accumulators()
         if self._moments:
@@ -420,6 +647,9 @@ class PairSeparation(Statistic):
                     Accumulator(name, mult, sq, step_bound=1,
                                 quantities=("separation", "separation"))
                 )
+        if self._scales_km is not None:
+            tau_term = max(1, int(math.ceil(scope_steps * clock.dt)))
+            accs.append(Accumulator("sum_tau", mult, tau_term, step_bound=1))
         return accs
 
     # -- run ---------------------------------------------------------------
@@ -460,6 +690,19 @@ class PairSeparation(Statistic):
             self._bstride = {}
             self._cstride = {}
             self._hstride = {}
+
+        if self._scales_km is not None:
+            sdims, sshape = sh["reached"]
+            self._sstride = dict(zip(sdims, _strides(sshape)))
+            if self._tau_edges_days is not None:
+                tdims, tshape = sh["hist_tau"]
+                self._tstride = dict(zip(tdims, _strides(tshape)))
+            else:
+                self._tstride = {}
+        else:
+            self._sstride = {}
+            self._tstride = {}
+        self._rows = []
 
         if self._by_group:
             _require_group(self.name, ctx)
@@ -520,7 +763,7 @@ class PairSeparation(Statistic):
         )
 
     def update(self, view: StepView) -> None:
-        """Update per-pair activity/closure state and accumulate age statistics."""
+        """Update per-pair state, FSLE passages and age statistics for one step."""
         pairs = self._pairs
         if pairs is None or pairs.n == 0:
             return
@@ -532,9 +775,68 @@ class PairSeparation(Statistic):
             pairs.a, pairs.b, self._pair_release, g,
             view.status0, view.status1,
             view.lon0, view.lat0, view.lon1, view.lat1,
-            self._started, self._closed_n, self._cause,
+            self._scales_m,
+            self._k, self._started, self._closed_n, self._cause,
             self._d0, self._d1, self._code,
         )
+
+        # FSLE scale passages (serial pass over active pairs in pair order)
+        if self._scales_m.size > 0:
+            emit = self._log
+            n_rows = 0
+            run_passages = True
+            if emit:
+                n_rows = int(_count_passages_kernel(
+                    self._code, self._k, self._d1, self._scales_m,
+                ))
+                run_passages = n_rows > 0
+            if run_passages:
+                if emit:
+                    r_particle = np.empty(n_rows, dtype=np.int64)
+                    r_partner = np.empty(n_rows, dtype=np.int64)
+                    r_scale = np.empty(n_rows, dtype=np.int16)
+                    r_g = np.empty(n_rows, dtype=np.int64)
+                    r_frac = np.empty(n_rows, dtype=np.float64)
+                    r_ordinal = np.empty(n_rows, dtype=np.int32)
+                    r_tau_valid = np.empty(n_rows, dtype=np.int8)
+                else:
+                    r_particle = self._empty_i64
+                    r_partner = self._empty_i64
+                    r_scale = self._empty_i16
+                    r_g = self._empty_i64
+                    r_frac = self._empty_f64
+                    r_ordinal = self._empty_i32
+                    r_tau_valid = self._empty_i8
+                ss = self._sstride
+                ts = self._tstride
+                has_tau = self._tau_edges_days is not None
+                _passages_kernel(
+                    pairs.a, pairs.b, self._code, self._d0, self._d1,
+                    self._scales_m, self._tau_edges_s, g, float(ctx.clock.dt),
+                    int(ctx.particle_offset),
+                    self._by_cohort, ctx.cohort if self._by_cohort else self._empty_i32,
+                    self._by_group, ctx.group if self._by_group else self._empty_i32,
+                    ss["scale"], ss.get("cohort", 0), ss.get("group", 0),
+                    ts.get("scale", 0), ts.get("tau_bin", 0),
+                    ts.get("cohort", 0), ts.get("group", 0),
+                    self._k, self._last_g, self._last_frac,
+                    arrs["reached"].ravel(), arrs["completed"].ravel(),
+                    arrs["sum_tau"].ravel(),
+                    arrs["hist_tau"].ravel() if has_tau else self._empty_i64,
+                    arrs["tau_outside"].ravel() if has_tau else self._empty_i64,
+                    arrs["no_cohort_reached"] if self._by_cohort else self._empty_i64,
+                    emit, r_particle, r_partner, r_scale, r_g, r_frac, r_ordinal, r_tau_valid,
+                )
+                if emit:
+                    self._rows.append({
+                        "particle": r_particle,
+                        "partner": r_partner,
+                        "scale": r_scale,
+                        "g": r_g,
+                        "frac": r_frac,
+                        "ordinal": r_ordinal,
+                        "tau_valid": r_tau_valid,
+                    })
 
         # Age block: match pairs with (g + 1) - r == n_j
         steps = self._steps
@@ -717,6 +1019,12 @@ class PairSeparation(Statistic):
             edges = np.array(self._sep_edges_km, dtype=np.float64)
             out["separation_lo_km"] = edges[:-1].copy()
             out["separation_hi_km"] = edges[1:].copy()
+        if self._scales_km is not None:
+            out["scale_km"] = np.array(self._scales_km, dtype=np.float64)
+        if self._tau_edges_days is not None:
+            te = np.array(self._tau_edges_days, dtype=np.float64)
+            out["tau_lo_days"] = te[:-1].copy()
+            out["tau_hi_days"] = te[1:].copy()
         if self._by_cohort:
             for col, v in ctx.cohort_table.items():
                 out[col] = np.asarray(v).copy()
@@ -752,4 +1060,25 @@ class PairSeparation(Statistic):
             }
             out["rounding_term"] = float(q.quantum) ** 2 / 12.0
             out["beyond_max"] = str(ctx.beyond_max)
+        if self._scales_km is not None:
+            out["tau_quantum_s"] = 1.0
+            out["scales_m"] = [float(x) for x in self._scales_m]
         return out
+
+    def streams(self) -> Dict[Optional[str], StreamSpec]:
+        """Unnamed passage-row stream with subkey ``("partner",)`` when ``log: true``."""
+        if not self._log:
+            return {}
+        return {None: StreamSpec(dict(ROW_COLUMNS), ("partner",), ("g",))}
+
+    def take_stream_rows(self) -> Dict[Optional[str], Optional[Dict[str, np.ndarray]]]:
+        """Rows accumulated since the last call (empty columns when none), or ``{}``."""
+        if not self._log:
+            return {}
+        chunks, self._rows = self._rows, []
+        if not chunks:
+            return {None: {col: np.zeros(0, dtype=dt) for col, dt in ROW_COLUMNS.items()}}
+        if len(chunks) == 1:
+            return {None: chunks[0]}
+        return {None: {col: np.concatenate([r[col] for r in chunks]).astype(dt, copy=False)
+                       for col, dt in ROW_COLUMNS.items()}}
