@@ -29,16 +29,19 @@ STATISTICS_FORMAT = 1
 
 #: ``by:`` vocabulary per item type.
 BY_KEYS: Dict[str, Tuple[str, ...]] = {
-    "counts":            ("cell", "label", "depth", "window", "cohort", "age", "group"),
-    "failures":          ("cell", "label", "depth", "window", "cohort", "age", "group"),
-    "crossings":         ("line", "line_segment", "direction", "depth", "window", "cohort", "age", "group"),
-    "horizon_crossings": ("label", "direction", "window", "cohort", "age", "group"),
-    "snapshots":         ("cell", "label", "depth", "window", "cohort", "group"),
-    "sums":              ("cell", "label", "depth", "window", "cohort", "age", "group"),
+    "counts":            ("cell", "label", "depth", "window", "cohort", "age", "class", "group"),
+    "failures":          ("cell", "label", "depth", "window", "cohort", "age", "class", "group"),
+    "crossings":         ("line", "line_segment", "direction", "depth", "window", "cohort",
+                          "age", "class", "group"),
+    "horizon_crossings": ("label", "direction", "window", "cohort", "age", "class", "group"),
+    "snapshots":         ("cell", "label", "depth", "window", "cohort", "class", "group"),
+    "sums":              ("cell", "label", "depth", "window", "cohort", "age", "class", "group"),
     "field_events":      ("hold", "field", "level", "direction", "depth", "label", "window",
-                          "cohort", "age", "group"),
-    "regions":           ("cohort", "window", "age", "group"),
-    "age_moments":       ("cohort", "group", "field_index"),
+                          "cohort", "age", "class", "group"),
+    "regions":           ("cohort", "window", "age", "class", "group"),
+    "age_moments":       ("cohort", "class", "group", "field_index"),
+    "budget":            ("window", "cohort", "class", "group"),
+    "along_path":        (),
 }
 
 ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
@@ -65,10 +68,19 @@ FIELD_EVENTS_MAX_HOLDS = 16
 #: ``hold`` and ``candidate`` of a ``field_events`` hold.
 HOLD_RULES: Tuple[str, ...] = ("side", "offset")
 HOLD_CANDIDATES: Tuple[str, ...] = ("first", "any")
+#: Admissible number of hash classes (``statistics.classes.count``).
+CLASSES_MIN = 2
+CLASSES_MAX = 64
+#: Built-in quantities accepted by ``along_path.extrema``.
+ALONG_PATH_EXTREMA_BUILTINS: Tuple[str, ...] = ("z", "u", "v", "w")
+#: Largest number of extrema and decay rates of one ``along_path`` item.
+ALONG_PATH_MAX_EXTREMA = 16
+ALONG_PATH_MAX_DECAYS = 16
 
 _TOP_KEYS = ("output_path", "max_memory_gb", "job", "trajectories", "grids", "labels",
              "depth_bins", "age_bins", "headroom", "windows", "cohorts", "weights", "items",
-             "variables", "quantities", "beyond_max", "fields", "references", "groups")
+             "variables", "quantities", "beyond_max", "fields", "references", "groups",
+             "classes", "end_record", "seed_grid")
 _PHASE2_TOP: Tuple[str, ...] = ()
 _PHASE2_TYPES: Tuple[str, ...] = ()
 _PHASE2_BY: Tuple[str, ...] = ()
@@ -87,7 +99,7 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
     "horizon_crossings": _COMMON_ITEM_KEYS + ("window", "age_bins", "depth", "area",
                                               "weighted", "log", "log_properties"),
     "snapshots": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "status",
-                                      "ages_days", "weighted"),
+                                      "ages_days", "per_particle", "weighted"),
     "sums": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "age_bins",
                                  "every_steps", "every_steps_origin", "min_follow_up_days",
                                  "quantities", "products", "reference", "weighted"),
@@ -100,6 +112,8 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
                                     "per_particle", "log", "log_properties", "weighted"),
     "age_moments": _COMMON_ITEM_KEYS + ("ages_days", "age_bins", "displacement", "across",
                                         "along", "velocity", "reference", "davis", "weighted"),
+    "budget": ("name", "type", "by", "window", "every_steps", "every_steps_origin", "weighted"),
+    "along_path": ("name", "type", "path_length", "extrema", "exposure", "surface_contact"),
 }
 
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
@@ -244,6 +258,14 @@ class GroupsSpec:
 
 
 @dataclass(frozen=True)
+class ClassesSpec:
+    """``statistics.classes``: hash-assigned particle classes
+    (``2 <= count <= 64``, ``seed >= 0``)."""
+    count: int
+    seed: int
+
+
+@dataclass(frozen=True)
 class ItemSpec:
     """One statistics item.  ``grid`` ... ``age_bins`` name definitions of the
     section; ``options`` holds the type's own keys with their defaults filled in."""
@@ -260,9 +282,18 @@ class ItemSpec:
 
 @dataclass(frozen=True)
 class TrajectorySelection:
-    """Which trajectories the run writes: ``all``, ``none`` or ``every_nth`` (``n``)."""
+    """Which trajectories the run writes: ``all``, ``none``, ``every_nth``
+    (``n``) or ``sample`` (``p``, optional ``seed``)."""
     kind: str = "all"
     n: Optional[int] = None
+    p: Optional[float] = None
+    seed: Optional[int] = None
+
+    @property
+    def thinned(self) -> bool:
+        """True when the run writes a thinned trajectory file (``every_nth``
+        or ``sample``)."""
+        return self.kind in ("every_nth", "sample")
 
 
 @dataclass(frozen=True)
@@ -288,11 +319,16 @@ class StatisticsConfig:
     fields: Dict[str, FieldSpec] = field(default_factory=dict)
     references: Dict[str, ReferenceSpec] = field(default_factory=dict)
     groups: Optional[GroupsSpec] = None
+    classes: Optional[ClassesSpec] = None
+    end_record: Optional[bool] = None
+    seed_grid: Optional[Tuple[int, ...]] = None
 
     def _canonical(self) -> Dict[str, Any]:
         trajectories: Any = self.trajectories.kind
         if self.trajectories.kind == "every_nth":
             trajectories = {"every_nth": self.trajectories.n}
+        elif self.trajectories.kind == "sample":
+            trajectories = {"sample": self.trajectories.p, "seed": self.trajectories.seed}
         cohorts = None
         if self.cohorts is not None:
             c = self.cohorts
@@ -341,6 +377,12 @@ class StatisticsConfig:
                                  for n, r in sorted(self.references.items())}
         if self.groups is not None:
             out["groups"] = {"file": self.groups.file, "var": self.groups.var}
+        if self.classes is not None:
+            out["classes"] = {"count": self.classes.count, "seed": self.classes.seed}
+        if self.end_record is not None:
+            out["end_record"] = self.end_record
+        if self.seed_grid is not None:
+            out["seed_grid"] = {"shape": list(self.seed_grid)}
         return out
 
     @property
@@ -354,10 +396,12 @@ class StatisticsConfig:
         list: ``boxes`` as ``[name, [lon0, lon1, lat0, lat1]]`` pairs in the
         listed order (the first box wins), inline lines, the cohort ``by``, the
         items, ``variables`` and every other list.  ``variables``,
-        ``quantities``, ``beyond_max``, ``fields``, ``references`` and
-        ``groups`` are in the text only when the section sets them, and an
-        item's options hold ``log_properties`` (and the ``log`` of a
-        ``horizon_crossings`` item) only when the item sets the key.
+        ``quantities``, ``beyond_max``, ``fields``, ``references``,
+        ``groups``, ``classes``, ``end_record`` and ``seed_grid`` are in the
+        text only when the section sets them, and an item's options hold
+        ``log_properties`` (and the ``log`` of a ``horizon_crossings`` item,
+        or ``per_particle`` of a ``snapshots`` item) only when the item sets
+        the key.
         """
         return json.dumps(self._canonical(), sort_keys=True, separators=(",", ":"),
                           allow_nan=False)
@@ -604,15 +648,81 @@ def _path(v: Any, path: str, config_dir: Path) -> str:
 
 def _parse_trajectories(v: Any) -> TrajectorySelection:
     path = "statistics.trajectories"
-    valid = "all, none, {every_nth: N} with N >= 1"
+    valid = "all, none, {every_nth: N} with N >= 1, {sample: p, seed: s} with 0 < sample <= 1"
     if isinstance(v, str) and v in ("all", "none"):
         return TrajectorySelection(v, None)
     if isinstance(v, dict):
-        _check_keys(v, path, ("every_nth",))
-        if "every_nth" not in v:
-            _fail(f"{path}.every_nth", "missing", "an integer >= 1")
-        return TrajectorySelection("every_nth", _int(v["every_nth"], f"{path}.every_nth", 1))
+        _check_keys(v, path, ("every_nth", "sample", "seed"))
+        has_nth = "every_nth" in v
+        has_sample = "sample" in v or "seed" in v
+        if has_nth and has_sample:
+            _fail(path, "trajectories takes one of every_nth and sample", valid)
+        if has_nth:
+            return TrajectorySelection("every_nth", _int(v["every_nth"], f"{path}.every_nth", 1))
+        if "sample" in v:
+            sample = v["sample"]
+            if not _is_number(sample) or not 0.0 < float(sample) <= 1.0:
+                _fail(f"{path}.sample", f"got {sample!r}", "a number with 0 < sample <= 1")
+            p = float(sample)
+            if p < 1.0 and "seed" not in v:
+                _fail(f"{path}.seed", "missing: sample below 1 needs seed (the sample is a "
+                                      "hash of the particle and the seed)", "an integer >= 0")
+            seed = _int(v["seed"], f"{path}.seed", 0) if "seed" in v else None
+            return TrajectorySelection("sample", None, p, seed)
+        if "seed" in v:
+            _fail(f"{path}.sample", "missing (seed goes with sample)",
+                  "a number with 0 < sample <= 1")
+        _fail(path, "empty mapping; trajectories takes one of every_nth and sample", valid)
     _fail(path, f"got {v!r}", valid)
+
+
+def _parse_classes(v: Any) -> ClassesSpec:
+    """``statistics.classes``: ``{count: K, seed: s}`` with ``2 <= K <= 64``
+    and ``seed >= 0``."""
+    path = "statistics.classes"
+    valid = f"{{count: K, seed: s}} with {CLASSES_MIN} <= K <= {CLASSES_MAX} and seed >= 0"
+    raw = _mapping(v, path, valid)
+    _check_keys(raw, path, ("count", "seed"))
+    cvalid = f"an integer from {CLASSES_MIN} to {CLASSES_MAX}"
+    if "count" not in raw:
+        _fail(f"{path}.count", "missing", cvalid)
+    count = raw["count"]
+    if (not isinstance(count, numbers.Integral) or isinstance(count, bool)
+            or not CLASSES_MIN <= int(count) <= CLASSES_MAX):
+        _fail(f"{path}.count", f"got {count!r} ({type(count).__name__})", cvalid)
+    if "seed" not in raw:
+        _fail(f"{path}.seed", "missing", "an integer >= 0")
+    seed = _int(raw["seed"], f"{path}.seed", 0)
+    return ClassesSpec(int(count), seed)
+
+
+def _parse_seed_grid(v: Any) -> Tuple[int, ...]:
+    """``statistics.seed_grid``: ``{shape: [rows, columns]}`` or
+    ``{shape: [levels, rows, columns]}`` with ``rows, columns >= 2`` and
+    ``levels >= 1``."""
+    path = "statistics.seed_grid"
+    valid = "{shape: [rows, columns]} or {shape: [levels, rows, columns]}"
+    raw = _mapping(v, path, valid)
+    _check_keys(raw, path, ("shape",))
+    sp = f"{path}.shape"
+    svalid = ("two or three integers: [rows, columns] or [levels, rows, columns] with "
+              "rows, columns >= 2 and levels >= 1")
+    if "shape" not in raw:
+        _fail(sp, "missing", svalid)
+    shape = _seq(raw["shape"], sp, svalid)
+    if len(shape) not in (2, 3) or not all(
+            isinstance(x, numbers.Integral) and not isinstance(x, bool) for x in shape):
+        _fail(sp, f"got {raw['shape']!r}", svalid)
+    dims = tuple(int(x) for x in shape)
+    if len(dims) == 3:
+        levels, rows, cols = dims
+        if levels < 1:
+            _fail(sp, f"got levels = {levels} in {list(dims)!r}; levels >= 1 required", svalid)
+    else:
+        rows, cols = dims
+    if rows < 2 or cols < 2:
+        _fail(sp, f"got {list(dims)!r}; rows and columns must be >= 2", svalid)
+    return dims
 
 
 def _parse_headroom(v: Any) -> Dict[str, int]:
@@ -1413,9 +1523,99 @@ def _age_moments_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
     }
 
 
+def _along_path_options(raw: Mapping[str, Any], p: str,
+                        defs: Dict[str, Mapping[str, Any]],
+                        variables: Sequence[str]) -> Dict[str, Any]:
+    """The options of an ``along_path`` item (``weighted`` is set to False
+    by the caller)."""
+    path_length = _bool(raw.get("path_length", False), f"{p}.path_length")
+    fields = defs["statistics.fields"]
+    var_set = set(variables)
+    field_set = set(fields)
+
+    extrema: Tuple[str, ...] = ()
+    if "extrema" in raw:
+        ep = f"{p}.extrema"
+        valid = (f"a list of 1 to {ALONG_PATH_MAX_EXTREMA} distinct names from "
+                 f"{', '.join(ALONG_PATH_EXTREMA_BUILTINS)}, statistics.variables "
+                 f"({_variables_text(variables)}) and statistics.fields "
+                 f"({', '.join(sorted(fields)) or 'none defined'})")
+        es = _seq(raw["extrema"], ep, valid)
+        if not 1 <= len(es) <= ALONG_PATH_MAX_EXTREMA:
+            _fail(ep, f"got {len(es)} extrema", valid)
+        seen: Dict[str, int] = {}
+        out: List[str] = []
+        for k, name in enumerate(es):
+            ek = f"{ep}[{k}]"
+            if not isinstance(name, str):
+                _fail(ek, f"unknown extremum {name!r}", valid)
+            if name in var_set and name in field_set:
+                _fail(ek, f"{name!r} is both a variable and a field",
+                      "a name defined as either a variable or a field, not both")
+            if name not in ALONG_PATH_EXTREMA_BUILTINS and name not in var_set and name not in field_set:
+                _fail(ek, f"unknown extremum {name!r}", valid)
+            if name in seen:
+                _fail(ek, f"{name!r} is listed twice (also {ep}[{seen[name]}])", "each name once")
+            seen[name] = k
+            out.append(name)
+        extrema = tuple(out)
+
+    exposure: Optional[Dict[str, Any]] = None
+    if "exposure" in raw:
+        xp = f"{p}.exposure"
+        xvalid = "{labels: name, layer: k (optional), decay_per_day: [d0, ...]}"
+        ex = _mapping(raw["exposure"], xp, xvalid)
+        _check_keys(ex, xp, ("labels", "layer", "decay_per_day"))
+        labels = defs["statistics.labels"]
+        if "labels" not in ex:
+            _fail(f"{xp}.labels", "missing",
+                  ", ".join(sorted(labels)) or "(none defined under statistics.labels)")
+        lname = _ref(ex["labels"], f"{xp}.labels", "labels", labels, "statistics.labels")
+        layer = _int(ex["layer"], f"{xp}.layer", 0) if "layer" in ex else None
+        _single_layer_check(layer, labels[lname], f"{xp}.layer")
+        dvalid = (f"a list of 1 to {ALONG_PATH_MAX_DECAYS} finite numbers >= 0, "
+                  "strictly increasing")
+        if "decay_per_day" not in ex:
+            _fail(f"{xp}.decay_per_day", "missing", dvalid)
+        decays = _increasing_numbers(
+            ex["decay_per_day"], f"{xp}.decay_per_day", "decay_per_day", dvalid,
+            n_min=1, n_max=ALONG_PATH_MAX_DECAYS, minimum=0.0)
+        exposure = {"labels": lname, "layer": layer, "decay_per_day": decays}
+
+    surface_contact: Optional[Dict[str, Any]] = None
+    if "surface_contact" in raw:
+        sp = f"{p}.surface_contact"
+        svalid = "{depth: z0 >= 0} or {mld: variable}"
+        sc = _mapping(raw["surface_contact"], sp, svalid)
+        _check_keys(sc, sp, ("depth", "mld"))
+        if ("depth" in sc) == ("mld" in sc):
+            _fail(sp, "surface_contact takes exactly one of depth and mld", svalid)
+        if "depth" in sc:
+            surface_contact = {"depth": _nonnegative(sc["depth"], f"{sp}.depth")}
+        else:
+            mld = sc["mld"]
+            mvalid = f"a name of statistics.variables ({_variables_text(variables)})"
+            if not isinstance(mld, str) or mld not in var_set:
+                _fail(f"{sp}.mld", f"unknown variable {mld!r} (not in statistics.variables)", mvalid)
+            surface_contact = {"mld": mld}
+
+    if not (path_length or extrema or exposure is not None or surface_contact is not None):
+        _fail(p, "an along_path item needs at least one of path_length, extrema, exposure, "
+                 "surface_contact",
+              "path_length: true, extrema: [...], exposure: {...}, surface_contact: {...}")
+
+    return {
+        "path_length": path_length,
+        "extrema": extrema,
+        "exposure": exposure,
+        "surface_contact": surface_contact,
+    }
+
+
 def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
                 cohorts: Optional[CohortSpec], groups: Optional[GroupsSpec],
-                config_dir: Path, variables: Sequence[str] = ()) -> ItemSpec:
+                classes: Optional[ClassesSpec], config_dir: Path,
+                variables: Sequence[str] = ()) -> ItemSpec:
     p = f"statistics.items[{i}]"
     raw = _mapping(v, p, "a mapping with name, type, by and the references its by keys need")
     types = ", ".join(ITEM_TYPES)
@@ -1431,19 +1631,27 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         _fail(f"{p}.name", "missing", _NAME_VALID)
     name = _name(raw["name"], f"{p}.name")
 
-    valid_by = [k for k in BY_KEYS[typ] if k not in _PHASE2_BY]
-    if "by" not in raw and typ not in ("field_events", "regions", "age_moments"):
-        _fail(f"{p}.by", "missing", ", ".join(valid_by))
-    by = _known(_seq(raw.get("by", []), f"{p}.by", "a list of " + ", ".join(valid_by)),
-                valid_by, lambda k: f"{p}.by", "by key", _PHASE2_BY, f" for a {typ} item")
-    if len(set(by)) != len(by):
-        _fail(f"{p}.by", f"a key is listed twice in {by!r}", ", ".join(valid_by))
-    if "cohort" in by and cohorts is None:
-        _fail(f"{p}.by", "by: cohort needs statistics.cohorts",
-              "statistics.cohorts: {by: [release_time, release_depth, release_label]}")
-    if "group" in by and groups is None:
-        _fail(f"{p}.by", "by: group needs statistics.groups",
-              "statistics.groups: {file: path, var: name}")
+    if typ == "along_path":
+        by: List[str] = []
+    else:
+        valid_by = [k for k in BY_KEYS[typ] if k not in _PHASE2_BY]
+        if "by" not in raw and typ not in ("field_events", "regions", "age_moments"):
+            _fail(f"{p}.by", "missing", ", ".join(valid_by))
+        by = _known(_seq(raw.get("by", []), f"{p}.by", "a list of " + ", ".join(valid_by)),
+                    valid_by, lambda k: f"{p}.by", "by key", _PHASE2_BY, f" for a {typ} item")
+        if len(set(by)) != len(by):
+            _fail(f"{p}.by", f"a key is listed twice in {by!r}", ", ".join(valid_by))
+        if typ == "budget" and "window" not in by:
+            _fail(f"{p}.by", "a budget item is by window", ", ".join(valid_by))
+        if "cohort" in by and cohorts is None:
+            _fail(f"{p}.by", "by: cohort needs statistics.cohorts",
+                  "statistics.cohorts: {by: [release_time, release_depth, release_label]}")
+        if "class" in by and classes is None:
+            _fail(f"{p}.by", "by: class needs statistics.classes",
+                  "statistics.classes: {count: K, seed: s}")
+        if "group" in by and groups is None:
+            _fail(f"{p}.by", "by: group needs statistics.groups",
+                  "statistics.groups: {file: path, var: name}")
 
     # references: a by key that needs a definition requires its reference, and a
     # reference whose key is not in by would be ignored (refused)
@@ -1491,6 +1699,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         options = {}
     elif typ == "snapshots":
         options = {"status": _count_status(raw, p), "ages_days": _ages_days(raw, p)}
+        if "per_particle" in raw:
+            options["per_particle"] = _bool(raw["per_particle"], f"{p}.per_particle")
     elif typ == "crossings":
         lp = f"{p}.lines"
         lvalid = "{file: path.geojson}, {inline: [{name, coords, depth_range, segment_ids}]}"
@@ -1522,6 +1732,14 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
             raw, p, defs["statistics.labels"], defs["statistics.age_bins"], variables)
     elif typ == "age_moments":
         options = _age_moments_options(raw, p, by, defs, variables)
+    elif typ == "budget":
+        options = {
+            "every_steps": _int(raw.get("every_steps", 1), f"{p}.every_steps", 1),
+            "every_steps_origin": (_iso(raw["every_steps_origin"], f"{p}.every_steps_origin")
+                                   if "every_steps_origin" in raw else None),
+        }
+    elif typ == "along_path":
+        options = _along_path_options(raw, p, defs, variables)
     else:  # horizon_crossings
         if "depth" not in raw:
             _fail(f"{p}.depth", "missing (the horizon depth in metres, positive down)",
@@ -1636,6 +1854,10 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
                for n, w in _named(raw, "windows", "windows").items()}
     cohorts = _parse_cohorts(raw["cohorts"], labels) if "cohorts" in raw else None
     groups = _parse_groups(raw["groups"], config_dir) if "groups" in raw else None
+    classes = _parse_classes(raw["classes"]) if "classes" in raw else None
+    end_record = (_bool(raw["end_record"], "statistics.end_record")
+                  if "end_record" in raw else None)
+    seed_grid = _parse_seed_grid(raw["seed_grid"]) if "seed_grid" in raw else None
     variables = _parse_variables(raw["variables"]) if "variables" in raw else ()
     beyond_max = None
     if "beyond_max" in raw:
@@ -1654,7 +1876,7 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     items: List[ItemSpec] = []
     first: Dict[str, int] = {}
     for i, item_raw in enumerate(items_raw):
-        item = _parse_item(i, item_raw, defs, cohorts, groups, config_dir, variables)
+        item = _parse_item(i, item_raw, defs, cohorts, groups, classes, config_dir, variables)
         if item.name in first:
             _fail(f"statistics.items[{i}].name",
                   f"duplicate item name {item.name!r} (also statistics.items[{first[item.name]}])",
@@ -1710,7 +1932,8 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         trajectories=trajectories, grids=grids, labels=labels, depth_bins=depth_bins,
         age_bins=age_bins, headroom=headroom, windows=windows, cohorts=cohorts,
         items=tuple(items), weights=weights, variables=variables, quantities=quantities,
-        beyond_max=beyond_max, fields=fields, references=references, groups=groups)
+        beyond_max=beyond_max, fields=fields, references=references, groups=groups,
+        classes=classes, end_record=end_record, seed_grid=seed_grid)
 
 
 def check_label_per_entry(n_layers: int, n_entries: int, label_name: str, field_name: str,
@@ -1774,12 +1997,14 @@ def store_format(stats: StatisticsConfig) -> int:
     """The ``kelp_statistics_format`` of the stores of a parsed section.
 
     2 when the section sets one of ``variables``, ``quantities``,
-    ``beyond_max``, ``fields``, ``references``, ``groups``, has an item of
-    type ``sums``, ``field_events``, ``regions`` or ``age_moments``, an item
-    with ``group`` in ``by``, a ``crossings`` item with ``log_properties`` or
-    a ``horizon_crossings`` item with ``log`` or ``log_properties``; else
-    :data:`STATISTICS_FORMAT` (1), so a section without these keys writes the
-    stores it always wrote.
+    ``beyond_max``, ``fields``, ``references``, ``groups``, ``classes``,
+    ``end_record``, ``seed_grid``, sets ``trajectories`` to a hash sample,
+    has an item of type ``sums``, ``field_events``, ``regions``,
+    ``age_moments``, ``budget`` or ``along_path``, an item with ``group`` or
+    ``class`` in ``by``, a ``crossings`` item with ``log_properties``, a
+    ``horizon_crossings`` item with ``log`` or ``log_properties``, or a
+    ``snapshots`` item with ``per_particle``; else :data:`STATISTICS_FORMAT`
+    (1), so a section without these keys writes the stores it always wrote.
 
     Parameters
     ----------
@@ -1792,17 +2017,23 @@ def store_format(stats: StatisticsConfig) -> int:
         1 or 2.
     """
     if (stats.variables or stats.quantities or stats.beyond_max is not None or stats.fields
-            or stats.references or stats.groups is not None):
+            or stats.references or stats.groups is not None
+            or stats.classes is not None or stats.end_record is not None
+            or stats.seed_grid is not None
+            or stats.trajectories.kind == "sample"):
         return 2
     for it in stats.items:
-        if it.type in ("sums", "field_events", "regions", "age_moments"):
+        if it.type in ("sums", "field_events", "regions", "age_moments",
+                       "budget", "along_path"):
             return 2
-        if "group" in it.by:
+        if "group" in it.by or "class" in it.by:
             return 2
         if it.type == "crossings" and "log_properties" in it.options:
             return 2
         if it.type == "horizon_crossings" and ("log" in it.options
                                                or "log_properties" in it.options):
+            return 2
+        if it.type == "snapshots" and "per_particle" in it.options:
             return 2
     return STATISTICS_FORMAT
 
@@ -2413,11 +2644,28 @@ def info_lines(config, ds) -> List[str]:
 
     from .clock import AgeBins
 
-    from .collection import _config_refusals
+    from .collection import _check_seed_grid, _config_refusals, _expected_particles
 
     stats: StatisticsConfig = config.statistics
     _config_refusals(stats, config.mode, config.numerics, ds,
                      mesh_type=getattr(config.mesh, "type", None))
+    seed_grid_line: Optional[str] = None
+    if stats.seed_grid is not None:
+        shape_str = " x ".join(str(d) for d in stats.seed_grid)
+        seed_path = getattr(config.data, "inicloud", "") or ""
+        if seed_path and os.path.isfile(seed_path):
+            from ..core.release import read_particle_offset, read_seeds_with_release
+            lon, _lat, _z, _sec = read_seeds_with_release(seed_path)
+            n_pulses = int(config.time.n_pulses)
+            n_particles = int(lon.size) * n_pulses
+            header = read_particle_offset(seed_path)
+            cfg_off = config.data.particle_offset
+            offset = int(cfg_off if cfg_off is not None else (header or 0))
+            expected = _expected_particles(config, offset, n_particles)
+            _check_seed_grid(stats.seed_grid, expected, n_pulses)
+            seed_grid_line = f"    seed lattice: {shape_str}"
+        else:
+            seed_grid_line = f"    seed lattice: {shape_str} (checked at run start)"
     meta = _inputs_meta(stats)
     try:
         store = resolve_destination(stats, config.data.output_path or None, 0,
@@ -2685,6 +2933,8 @@ def info_lines(config, ds) -> List[str]:
     if stats.variables:
         out.append(f"    variables: {', '.join(stats.variables)} "
                    "(resident snapshots: known at run start)")
+    if seed_grid_line is not None:
+        out.append(seed_grid_line)
     if n_steps is None:
         out.append("    peak memory: printed by the run (needs time.n_steps)")
     else:
@@ -2717,6 +2967,7 @@ __all__ = [
     "FieldSpec",
     "ReferenceSpec",
     "GroupsSpec",
+    "ClassesSpec",
     "ItemSpec",
     "TrajectorySelection",
     "StatisticsConfig",

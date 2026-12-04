@@ -134,17 +134,19 @@ def test_spec_example_parses(tmp_path):
     assert h1000.options["area"]["labels"] == "sectors"
     assert STATISTICS_FORMAT == 1
     assert BY_KEYS == {
-        "counts": ("cell", "label", "depth", "window", "cohort", "age", "group"),
-        "failures": ("cell", "label", "depth", "window", "cohort", "age", "group"),
+        "counts": ("cell", "label", "depth", "window", "cohort", "age", "class", "group"),
+        "failures": ("cell", "label", "depth", "window", "cohort", "age", "class", "group"),
         "crossings": ("line", "line_segment", "direction", "depth", "window", "cohort",
-                      "age", "group"),
-        "horizon_crossings": ("label", "direction", "window", "cohort", "age", "group"),
-        "snapshots": ("cell", "label", "depth", "window", "cohort", "group"),
-        "sums": ("cell", "label", "depth", "window", "cohort", "age", "group"),
+                      "age", "class", "group"),
+        "horizon_crossings": ("label", "direction", "window", "cohort", "age", "class", "group"),
+        "snapshots": ("cell", "label", "depth", "window", "cohort", "class", "group"),
+        "sums": ("cell", "label", "depth", "window", "cohort", "age", "class", "group"),
         "field_events": ("hold", "field", "level", "direction", "depth", "label", "window",
-                         "cohort", "age", "group"),
-        "regions": ("cohort", "window", "age", "group"),
-        "age_moments": ("cohort", "group", "field_index"),
+                         "cohort", "age", "class", "group"),
+        "regions": ("cohort", "window", "age", "class", "group"),
+        "age_moments": ("cohort", "class", "group", "field_index"),
+        "budget": ("window", "cohort", "class", "group"),
+        "along_path": (),
     }
 
 

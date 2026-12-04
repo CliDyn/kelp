@@ -1516,6 +1516,33 @@ def _expected_particles(config, particle_offset: int,
     return (first, first + n_total)
 
 
+def _check_seed_grid(seed_grid: Optional[Tuple[int, ...]],
+                     expected: Optional[Tuple[int, int]],
+                     n_pulses: int) -> None:
+    """Refuse ``statistics.seed_grid`` when the full particle range of the run
+    is unknown or does not equal ``prod(shape) * n_pulses``."""
+    if seed_grid is None:
+        return
+    pulses = int(n_pulses)
+    if expected is None:
+        raise ValueError(
+            "statistics.seed_grid: the full particle range of the run is not known "
+            "(a shard without shards_meta.npz beside its seed file); valid: keep "
+            "shards_meta.npz beside the shard seed file, or remove statistics.seed_grid")
+    full_n = int(expected[1]) - int(expected[0])
+    per_pulse = 1
+    for d in seed_grid:
+        per_pulse *= int(d)
+    want = per_pulse * pulses
+    if full_n != want:
+        shape_str = " x ".join(str(d) for d in seed_grid)
+        raise ValueError(
+            f"statistics.seed_grid: shape {list(seed_grid)!r} ({shape_str} = {per_pulse}) "
+            f"x time.n_pulses ({pulses}) = {want} particles, but the full run has "
+            f"{full_n} particles; valid: a seed_grid whose product times time.n_pulses "
+            f"equals {full_n}")
+
+
 # ---------------------------------------------------------------------------
 # The builder
 # ---------------------------------------------------------------------------
@@ -1554,17 +1581,24 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
         if not three_d and it.type == "horizon_crossings":
             raise ValueError(f"{p}.type: horizon_crossings needs a 3-D run (mode.Fdrift3D: "
                              "true); this run is 2-D; valid: counts, failures, crossings, "
-                             "snapshots, sums, field_events, regions, age_moments")
+                             "snapshots, sums, field_events, regions, age_moments, budget, "
+                             "along_path")
         if it.type in ("crossings", "horizon_crossings", "field_events", "regions",
-                       "age_moments") and periodic:
+                       "age_moments", "along_path") and periodic:
             raise ValueError(
                 f"{p}: a {it.type} item cannot run with numerics.{periodic[0]}: the periodic "
                 "fold moves a particle across the window without a path between the two "
                 "positions, so a crossing would be lost or invented; valid: no periodic "
-                "window, or counts, failures and snapshots items only")
+                "window, or counts, failures, snapshots and budget items only")
+        if not three_d and it.type == "along_path" and it.options.get("surface_contact") is not None:
+            raise ValueError(
+                f"{p}.surface_contact: surface_contact needs a 3-D run (mode.Fdrift3D: true); "
+                "this run is 2-D; valid: remove surface_contact or run in 3-D")
         sampled = []
         if it.type == "sums":
             sampled.append(("quantities", it.options["quantities"]))
+        if it.type == "along_path" and it.options.get("extrema"):
+            sampled.append(("extrema", it.options["extrema"]))
         if "log_properties" in it.options:
             sampled.append(("log_properties", it.options["log_properties"]))
         for key, names in sampled:
@@ -1829,6 +1863,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         raise ValueError("build_statistics_set: the config has no statistics section")
     mode, numerics = config.mode, config.numerics
     _config_refusals(stats, mode, numerics, ds, mesh=mesh)
+    expected = _expected_particles(config, particle_offset, n_particles)
+    _check_seed_grid(stats.seed_grid, expected, int(config.time.n_pulses))
     weights = _particle_weights(stats, particle_weights, n_particles)
     if inputs is None:
         inputs = resolve_inputs(stats)
@@ -1862,7 +1898,6 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     compat = compat_record(config, mesh, temporal_interp=tinterp, composition=composition,
                            time_averaging=_resolved_time_averaging(config), inputs=inputs,
                            weights=weights)
-    expected = _expected_particles(config, particle_offset, n_particles)
     pg = _particle_groups(stats, inputs, compat, expected, particle_groups,
                           particle_offset=particle_offset, n_particles=n_particles,
                           realization_id=realization_id)
