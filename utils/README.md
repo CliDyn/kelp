@@ -282,6 +282,15 @@ before anything is written, and a refusal names the input and the field.
   inputs' offsets, counts and digests in particle order, for jobs none). That shards
   digest depends on how the shards are grouped: merge the shards of every leg the
   same way. The weight twins are added like the counts.
+- **`--chunk-rows N`** — merge event rows (of every unnamed and named stream)
+  in particle ranges of at most about `N` rows (default `4,000,000`, four times
+  the part flush size), keeping memory bounded at roughly three times the bytes
+  of `N` rows plus a small coarse index per part, independent of the total row
+  count. The output does not depend on `N`, but read volume does: each part is
+  one chunk read whole by every range that overlaps it, so raw run parts are
+  read roughly `2 × rows / N` times and already-merged parts (1,000,000 rows in
+  canonical order) roughly `1 + 2,000,000 / N` times (about 1.5 at the default).
+  Raise `--chunk-rows` when merging very large raw row streams if memory allows.
 - An existing non-empty output is replaced only with `--force`; the output may
   not be one of the inputs.
 

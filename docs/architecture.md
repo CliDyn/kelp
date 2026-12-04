@@ -214,9 +214,14 @@ See `beaching.md`.
 **In-run statistics.** With a `statistics:` section the loop keeps the state
 of each step before the integrator (after the delayed releases of that step)
 and, after the beaching hook and the time advance, calls
-`stats.update(before, after, global_step)` (`StatisticsSet.update`). The items
-count from that pair only — positions, status, the step's time on the record
-clock — and never change the state, so the trajectories are those of the run
+`stats.update(before, after, global_step, fields=...)` (`StatisticsSet.update`).
+When no item samples forcing quantities, `fields` is `None` and nothing extra is
+built; otherwise the loop passes a read-only `StepFields` record of the step's
+start and end forcing brackets (including any scalars listed in
+`statistics.variables`, which enter the internal read set without being written
+to trajectory output), and the set's endpoint sampler interpolates only the
+requested quantities and particles without mutating snapshots or the cache. The
+items never change the particle state, so the trajectories are those of the run
 without statistics. `stats.begin` runs once before the loop, when the record
 clock origin is known; after the loop (and at every checkpoint step) the set
 commits a generation of its store, and with checkpoints writes a standalone
@@ -248,7 +253,7 @@ sequenceDiagram
         L->>B: beaching hook (if enabled)
         B-->>L: state, wet_streak
         opt statistics section
-            L->>L: stats.update(state before, state after, global step)
+            L->>L: stats.update(state before, state after, global step[, fields])
         end
         alt output step
             L->>P: sample scalars at record point
@@ -384,8 +389,9 @@ names the boundaries; the depth lives there.
 - **`io_and_time.md`** — time-coordinate handling, the snapshot cache, the time
   bracketing and lazy blending, and the trajectory writer / restart format.
 - **`statistics.md`** — in-run statistics: counts, failures, section and horizon
-  crossings accumulated at every step into a statistics store; its merges and
-  reading.
+  crossings, snapshots, fixed-point sums and products, level-set crossings with
+  holds and row properties accumulated at every step into a statistics store; its
+  merges, reading and post-run analysis helpers.
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

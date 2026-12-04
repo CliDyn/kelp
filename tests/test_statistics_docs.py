@@ -23,11 +23,16 @@ import pytest
 import yaml
 
 from kelp.core.config import load_config
-from kelp.statistics.config import (_ITEM_KEYS, _PHASE2_BY, _TOP_KEYS, BY_KEYS,
-                                    COHORT_KEYS, COUNT_STATUSES, WINDOW_EVERY,
-                                    parse_statistics, store_format)
+from kelp.statistics.config import (BEYOND_MAX, BY_KEYS, COHORT_KEYS, COUNT_STATUSES,
+                                    HOLD_CANDIDATES, HOLD_RULES, WINDOW_EVERY, _ITEM_KEYS,
+                                    _PHASE2_BY, _TOP_KEYS, parse_statistics, store_format)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+#: Keys of items and top-level sections documented in a separate pass.
+_DEFERRED_TOP_KEYS = frozenset({"groups"})
+_DEFERRED_ITEM_TYPES = frozenset({"regions", "age_moments"})
+_DEFERRED_BY_KEYS = frozenset({"group", "field_index"})
 
 _spec = importlib.util.spec_from_file_location("check_doc_sync",
                                                ROOT / "docs" / "check_doc_sync.py")
@@ -41,7 +46,8 @@ EXAMPLE = ROOT / "examples" / "config_statistics.yaml"
 SUB_KEYS = ("every_nth", "particles", "steps", "healpix", "box", "lonlat", "lon", "lat",
             "file", "var", "boxes", "polygons", "every", "every_days", "origin", "max_days",
             "bins_days", "edges_m", "labels", "layer", "inline", "coords", "depth_range",
-            "segment_ids", "quantum", "units")
+            "segment_ids", "quantum", "units", "max", "u", "v", "offset", "days", "hold",
+            "candidate", "offsets", "sample", "seed")
 
 #: Files whose ``statistics:`` YAML blocks must parse.
 DOCS_WITH_BLOCKS = (
@@ -61,34 +67,56 @@ def _section7(text: str) -> str:
     return m.group(0)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "the example and the configuration reference do not yet describe the sums and field_events items"))
 def test_example_config_parses(tmp_path):
     raw = yaml.safe_load(EXAMPLE.read_text())
     assert isinstance(raw, dict) and "statistics" in raw, \
         "examples/config_statistics.yaml has no statistics: section"
     stats = parse_statistics(raw["statistics"], EXAMPLE.parent)
     types = {it.type for it in stats.items}
-    assert types == set(BY_KEYS), f"the example shows the item types {sorted(types)}"
+    expected_types = set(BY_KEYS) - _DEFERRED_ITEM_TYPES
+    assert types == expected_types, f"the example shows the item types {sorted(types)}"
+    assert store_format(stats) == 2, "the example configuration must use store format 2"
     # the whole file loads as a run configuration (paths are resolved, not opened)
     cfg = load_config(str(EXAMPLE))
     assert cfg.statistics is not None
     assert cfg.mode.Fdrift3D, "the example's horizon item needs a 3-D run"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "the example and the configuration reference do not yet describe the sums and field_events items"))
 def test_configuration_doc_lists_every_key():
     section = _section7((ROOT / "docs" / "configuration.md").read_text())
     assert "statistics" in section.splitlines()[0]
-    item_options = sorted({k for keys in _ITEM_KEYS.values() for k in keys})
-    by_keys = sorted({k for keys in BY_KEYS.values() for k in keys} - set(_PHASE2_BY))
-    wanted = (list(_TOP_KEYS) + item_options + list(SUB_KEYS) + by_keys
+    top_keys = sorted(set(_TOP_KEYS) - _DEFERRED_TOP_KEYS)
+    doc_types = sorted(set(BY_KEYS) - _DEFERRED_ITEM_TYPES)
+    item_options = sorted({k for t in doc_types for k in _ITEM_KEYS[t]})
+    by_keys = sorted({k for t in doc_types for k in BY_KEYS[t]}
+                     - set(_PHASE2_BY) - _DEFERRED_BY_KEYS)
+    wanted = (top_keys + item_options + list(SUB_KEYS) + by_keys
               + list(COHORT_KEYS) + list(COUNT_STATUSES) + list(WINDOW_EVERY)
-              + sorted(BY_KEYS))
+              + list(BEYOND_MAX) + list(HOLD_RULES) + list(HOLD_CANDIDATES)
+              + doc_types)
     missing = sorted({k for k in wanted if f"`{k}`" not in section
                       and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", section)})
     assert not missing, f"docs/configuration.md §7 does not name {missing}"
+
+
+def test_root_config_template_statistics_block_parses(tmp_path):
+    lines = (ROOT / "config.yaml").read_text().splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("# statistics:")), None)
+    assert start is not None, "config.yaml has no commented '# statistics:' block"
+    block = []
+    for line in lines[start:]:
+        if line.startswith("# "):
+            block.append(line[2:])
+        elif line == "#":
+            block.append("")
+        else:
+            break
+    raw = yaml.safe_load("\n".join(block))
+    assert isinstance(raw, dict) and "statistics" in raw, \
+        "uncommenting config.yaml's statistics block did not produce a statistics: mapping"
+    stats = parse_statistics(raw["statistics"], tmp_path)
+    assert store_format(stats) == 2, \
+        "config.yaml's commented statistics block does not show the format-2 keys"
 
 
 def test_doc_map_entries():

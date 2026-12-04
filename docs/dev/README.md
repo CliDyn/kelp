@@ -291,22 +291,30 @@ Paths are below `src/kelp/`.
 ### statistics/
 
 In-run statistics (the optional `statistics:` section): counts, failures, section
-and horizon crossings and the positions at given ages accumulated at every step
-into a Zarr statistics store, optionally with exact sums of particle weights, its
-merges and its reader. `statistics/config.py` (the strict parser, the destinations,
-the estimates and the `kelp info` lines; imports nothing heavy), `base.py` (the item
-contract `Statistic`, `StepView`, `check_headroom`), `clock.py` (the record clock,
-windows, cohorts, sampling, coverage), `grids.py`, `lines.py`, `items.py` (the five
-item types: counts, failures, crossings, horizon_crossings, snapshots; the weight
-twins), `weights.py` (the integer weights `q_p` of the fifth seed column and their
-record), `collection.py` (`build_statistics_set`, `StatisticsSet`, the
-compatibility record), `store.py` (generations, the commit protocol), `merge.py`
-(`concat_statistics`; CLI `utils/concat_statistics.py`), `read.py`
-(`open_statistics`). Trap: without the section nothing of the package may run or be
-imported — the dormant baseline pins the outputs bit for bit. Notes:
-[statistics.md](statistics.md); the hook sites in [tracking.md](tracking.md); the
-restart variables in [writers.md](writers.md); user doc
-[../statistics.md](../statistics.md).
+and horizon crossings, positions at given ages, fixed-point sums and products
+(`sums`), level-set crossings with holds (`field_events`) and properties on event
+rows (`log_properties`) accumulated at every step into a Zarr statistics store
+(format 1 or 2), optionally with exact sums of particle weights, bounded-memory
+merges, reader and post-run analysis helpers. `statistics/config.py` (strict
+parser, `store_format`, `added_read_vars`, destinations, memory estimates,
+`kelp info` lines; imports nothing heavy), `base.py` (item contract `Statistic`,
+`StepFields`, `Bracket`, `StreamSpec`, `StepView`, `check_headroom` with
+`step_bound`), `item_types.py` (registers every item type for runs, merges,
+readers and `kelp info`), `clock.py`, `quantities.py`, `fields.py` (static fields
+and int32 velocity references; bilinear kernel), `hashing.py` (`splitmix64`
+particle hash), `grids.py`, `lines.py`, `sampler.py` (`EndpointSampler`, loaded
+lazily only when items sample forcing quantities), `items.py`, `sums.py`,
+`field_events.py`, `weights.py`, `collection.py` (`build_statistics_set`,
+`StatisticsSet`), `store.py` (generations, named streams, bounded-memory row
+merge), `merge.py` (`concat_statistics`; CLI `utils/concat_statistics.py`),
+`read.py` (`open_statistics`), `analysis.py` (`field_intervals`, `dt_crossings`,
+`excursions`, `survival`, `eke`, `compare_statistics`; never imported by a run).
+Trap: without the section nothing of the package may run or be imported — the
+dormant baseline pins outputs bit for bit, and format-1 configurations stay
+byte-identical (`tests/test_statistics_golden.py`). Notes:
+[statistics.md](statistics.md); the hook sites and read set in
+[tracking.md](tracking.md) and [readers.md](readers.md); the restart variables in
+[writers.md](writers.md); user doc [../statistics.md](../statistics.md).
 
 ### visualization/
 

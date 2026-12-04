@@ -125,6 +125,7 @@ dev_readers:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
   - src/kelp/readers/nemo/reader.py:_read_raster
+  - src/kelp/readers/__init__.py:_scalar_names
   doc: docs/dev/readers.md
   verified_at: c4f71cc
 dev_statistics:
@@ -139,8 +140,19 @@ dev_statistics:
   - src/kelp/statistics/lines.py:build_line_set
   - src/kelp/statistics/items.py:Counts
   - src/kelp/statistics/items.py:Snapshots
+  - src/kelp/statistics/quantities.py:resolve_quantities
+  - src/kelp/statistics/fields.py:FieldInput
+  - src/kelp/statistics/fields.py:ReferenceInput
+  - src/kelp/statistics/hashing.py:particle_hash
+  - src/kelp/statistics/item_types.py
+  - src/kelp/statistics/sampler.py:EndpointSampler
+  - src/kelp/statistics/sums.py:Sums
+  - src/kelp/statistics/field_events.py:FieldEvents
+  - src/kelp/statistics/analysis.py:compare_statistics
   - src/kelp/statistics/weights.py:resolve_weights
   - src/kelp/tracking.py:_statistics_checkpoint
+  - src/kelp/tracking.py:_statistics_bracket
+  - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
   verified_at: a809f4f
@@ -155,6 +167,7 @@ dev_tracking:
   - src/kelp/readers/__init__.py:_open_run_dataset
   - src/kelp/readers/__init__.py:_prepare_dataset
   - src/kelp/tracking.py:_check_linear_element_mesh
+  - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/dev/tracking.md
   verified_at: b63ab75
@@ -306,6 +319,16 @@ statistics:
   - src/kelp/statistics/lines.py:find_crossings
   - src/kelp/statistics/items.py:Crossings
   - src/kelp/statistics/items.py:Snapshots
+  - src/kelp/statistics/quantities.py:resolve_quantities
+  - src/kelp/statistics/fields.py:load_field
+  - src/kelp/statistics/fields.py:load_reference
+  - src/kelp/statistics/hashing.py:particle_hash
+  - src/kelp/statistics/sampler.py:EndpointSampler
+  - src/kelp/statistics/sums.py:Sums
+  - src/kelp/statistics/field_events.py:FieldEvents
+  - src/kelp/statistics/analysis.py:dt_crossings
+  - src/kelp/statistics/analysis.py:eke
+  - src/kelp/statistics/analysis.py:compare_statistics
   - src/kelp/statistics/weights.py:resolve_weights
   - utils/concat_statistics.py
   doc: docs/statistics.md

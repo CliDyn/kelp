@@ -21,10 +21,18 @@
 #                  per cell and month
 #   section      - crossings of one section line, per direction and depth
 #                  layer, with a first/last crossing summary per particle
-#   thermocline  - crossings of the 200 m horizon, per direction and month
+#   thermocline  - crossings of the 200 m horizon, per direction and month,
+#                  with logged crossing rows carrying temperature and salinity
 #   where_after  - particles per HEALPix cell and release cohort at three
 #                  ages (30, 90 and 270 days after the release); each age
 #                  must be a whole number of steps (dt = 1 day here)
+#   flow_stats   - fixed-point sums and products of u, v, eddy velocities
+#                  (against a static mean-velocity reference) and temperature
+#                  and salinity, per cell, depth layer and month
+#   fronts       - crossings of three level sets of a static lon-lat field
+#                  with a 7-day hold (logged with temperature and salinity)
+#                  and a 0-day sensitivity hold (not logged), plus a 2 %
+#                  exploratory stream
 #
 # Particle weights (not used here): to sum a weight per particle, such as
 # a transport in Sv, add
@@ -85,9 +93,15 @@ time:
 statistics:
   max_memory_gb: 8            # the run is refused before it starts when the estimate is larger
   trajectories: {every_nth: 100}
+  variables: [avg_thetao, avg_so]
+  quantities:
+    avg_thetao: {quantum: 0.01, max: 50.0}
+    avg_so:     {quantum: 0.01, max: 50.0}
+  beyond_max: count
   grids:
     hp64: {healpix: 64}                                     # global, NEST pixels
     strip_grid: {healpix: 256, box: [-30.0, 10.0, 40.0, 70.0]}
+    ll25: {lonlat: {lon: [-30.0, 10.0, 0.25], lat: [40.0, 70.0, 0.25]}}
   labels:
     strips:
       grid: strip_grid
@@ -100,6 +114,16 @@ statistics:
     weekly: {every_days: 7.0, max_days: 280.0}
   windows:
     month: {every: 1M}        # calendar months: needs a calendar time axis
+    day:   {every: 1D}        # calendar days
+  fields:
+    ssh_mean: {grid: ll25, file: path/to/mean_ssh.nc, var: zos}
+  references:
+    mean_uv:
+      grid: hp64
+      depth_bins: layers
+      file: path/to/mean_uv.nc
+      u: u_mean
+      v: v_mean
   cohorts:
     by: [release_time]        # one cohort per release step
   items:
@@ -133,8 +157,33 @@ statistics:
       by: [direction, window]
       window: month
       depth: 200.0
+      log: true
+      log_properties: [avg_thetao, avg_so]
     - name: where_after       # where the particles are 30, 90 and 270 days after their release
       type: snapshots
       by: [cell, cohort]
       grid: hp64
       ages_days: [30.0, 90.0, 270.0]   # whole steps of dt = 86400 s
+    - name: flow_stats
+      type: sums
+      by: [cell, depth, window]
+      grid: hp64
+      depth_bins: layers
+      window: month
+      quantities: [u, v, u_eddy, v_eddy, avg_thetao, avg_so, age]
+      products: [[u_eddy, u_eddy], [v_eddy, v_eddy], [u_eddy, v_eddy]]
+      reference: mean_uv
+      every_steps: 1
+    - name: fronts
+      type: field_events
+      field: ssh_mean
+      levels: [-0.5, 0.0, 0.5]
+      holds:
+        - {offset: 0.10, days: 7.0, hold: side, candidate: first, log: true}
+        - {offset: 0.10, days: 0.0, log: false}
+      by: [hold, level, direction, window]
+      window: day
+      pending_capacity: 4.0
+      log: true
+      log_properties: [avg_thetao, avg_so]
+      stream: {sample: 0.02, seed: 7}

@@ -52,6 +52,44 @@ the tracker was developed privately from 2026-06.
   are unchanged. `docs/statistics.md` describes what is counted and how to read
   it, `docs/configuration.md` §7 lists every key, and
   `examples/config_statistics.yaml` is a complete example.
+- In-run statistics: endpoint sampling, fixed-point sums, level-set events with
+  holds, event-row properties, store format 2 and post-run analysis helpers.
+  - Endpoint sampling and read set: `statistics.variables` adds forcing scalars
+    to the run's internal read set (across every reader, including separate
+    HEALPix scalar stores and the shared-fields cache tag) without writing them
+    to trajectory output. When an item requests forcing quantities at a step
+    start or end, the step loop passes a read-only bracket record and an
+    endpoint sampler evaluates `u`, `v`, `w` (z-level 3-D runs; positive down),
+    and listed scalars per particle (always searching anchors, rotating vectors
+    on rotated meshes, supporting 2-D and 3-D NEMO C-grid runs, and linearly
+    blending bracketing snapshots per particle). Runs without sampled items keep
+    format-1 stores and outputs byte for byte.
+  - Fixed-point quantities (`statistics.quantities`, `statistics.beyond_max:
+    refuse | count`), static gridded scalar fields (`statistics.fields`,
+    bilinear on lon-lat grids, nearest pixel on HEALPix) and static mean
+    velocity references (`statistics.references`, int32 with per-component
+    quanta) with per-accumulator `step_bound` headroom checks.
+  - Event-row properties (`log_properties`) on `crossings`, `horizon_crossings`
+    (which also gains `log: true`) and `field_events`, adding float64
+    `prop_<name>` columns interpolated linearly in `frac` between step-start
+    and step-end samples.
+  - `sums` item: exact fixed-point integer sums and products (`quantities`,
+    `products`, `reference` for exact integer eddy velocities `I(u) − I(u_ref)`,
+    matched validity across `n` / `invalid` / `beyond` / `outside`, weighted
+    twins `n_weight` and `wsum_*`), with `open_statistics` deriving float64
+    `mean_*`, `moment_*`, `cov_*` and weighted `wmean_*`, `wmoment_*`, `wcov_*`.
+  - `field_events` item: level sets of a static lon-lat field (threshold values
+    formed in exact decimal arithmetic so evenly spaced levels share values)
+    with in-run `(offset, days)` holds (`hold: side | offset`, `candidate:
+    first | any`, `label_per_entry: true`, pending buffer with restart and
+    window look-back, capacity stop resumable with a raised `pending_capacity`)
+    and named streams (`holds`, plus exploratory hash-sampled `values` and
+    `status`).
+  - Store format 2 (named row streams, list subkeys, tables with declared row
+    dimensions such as `pending` and per-column step-rebase rules), bounded-memory
+    row merging in `utils/concat_statistics.py` (`--chunk-rows`), and
+    `kelp.statistics.analysis` helpers (`field_intervals`, `dt_crossings`,
+    `excursions`, `survival`, `eke`, `compare_statistics`).
 - Particle weights in the in-run statistics: with `statistics.weights` and
   `weighted: true` on an item, the run also sums a weight per particle, such as a
   volume transport or a mass, read from a fifth column of the seed file. The
