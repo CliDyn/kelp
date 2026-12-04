@@ -18,17 +18,19 @@ import numpy as np
 class ParticleStatus(IntEnum):
     """Coarse particle status codes.
 
-    These four codes are the public API for particle health (BEACHED is
-    the only reversible one; NOT_RELEASED flips to ALIVE at release).  When a particle dies, its ``status`` is
-    set to ``OUTSIDE``; for finer-grained reasons (interpolation
-    failure vs. domain exit vs. surface/bottom hit) see
-    ``FailureReason`` and the optional ``ParticleState.failure_reason``
-    array.
+    These five codes are the public API for particle health (BEACHED is
+    the only reversible one; NOT_RELEASED flips to ALIVE at release;
+    EXPIRED is irreversible and only occurs when ``time.max_age_days``
+    is set).  When a particle dies, its ``status`` is set to ``OUTSIDE``;
+    for finer-grained reasons (interpolation failure vs. domain exit vs.
+    surface/bottom hit) see ``FailureReason`` and the optional
+    ``ParticleState.failure_reason`` array.
     """
     ALIVE = 1         # actively being tracked
     BEACHED = 2       # stuck on coast / shallow water
     OUTSIDE = 3       # left the domain
     NOT_RELEASED = 4  # delayed release: frozen until its release step (TODO 2.5)
+    EXPIRED = 5       # reached maximum age (time.max_age_days); irreversible
 
 
 class FailureReason(IntEnum):
@@ -80,6 +82,7 @@ def status_to_string(code: int) -> str:
         ParticleStatus.BEACHED: "beached",
         ParticleStatus.OUTSIDE: "outside",
         ParticleStatus.NOT_RELEASED: "not_released",
+        ParticleStatus.EXPIRED: "expired",
     }
     return _map.get(code, f"unknown({code})")
 
@@ -115,11 +118,14 @@ def count_by_status(status: np.ndarray) -> dict:
         "outside": int(np.sum(status == ParticleStatus.OUTSIDE)),
         "total": int(status.size),
     }
-    # Only surface the delayed-release category when present, so the dict is
-    # byte-identical for runs that never use it.
+    # Only surface delayed-release and expired categories when present, so
+    # the dict is byte-identical for runs that never use them.
     n_dormant = int(np.sum(status == ParticleStatus.NOT_RELEASED))
     if n_dormant:
         counts["not_released"] = n_dormant
+    n_expired = int(np.sum(status == ParticleStatus.EXPIRED))
+    if n_expired:
+        counts["expired"] = n_expired
     return counts
 
 

@@ -397,6 +397,8 @@ def case_2d_yaml(tmp_path, *, name: str = "config.yaml", statistics: Optional[di
                         for f in dataclasses.fields(obj)
                         if getattr(obj, f.name) != getattr(default, f.name)}
     doc["time"].pop("start_time_idx", None)
+    if doc["time"].get("release_dates") is not None:
+        doc["time"].pop("n_pulses", None)
     doc["time"]["start_date"] = T0
     doc["time"]["on_exhausted"] = "stop"
     doc["mode"]["time_dir"] = 1.0
@@ -471,8 +473,9 @@ def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps:
     ``section`` is a ``statistics:`` section (parsed with ``tmp_path`` as the
     config directory) or an already parsed ``StatisticsConfig``; the
     ``AppConfig`` around it has the case's ``mode`` and the given
-    ``numerics`` (and the ``data`` section given as ``data=``, e.g. a
-    ``DataConfig(particle_offset=...)`` of a shard).  The other ``**kw`` go to
+    ``numerics`` (and any ``data`` or ``time`` section given as ``data=`` /
+    ``time=``, e.g. a ``DataConfig(particle_offset=...)`` of a shard or a
+    ``TimeConfig(max_age_days=...)``).  The other ``**kw`` go to
     ``build_statistics_set`` (``particle_offset`` default 0).
     """
     from kelp.core.config import AppConfig, MeshConfig
@@ -482,7 +485,12 @@ def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps:
     parsed = (section if isinstance(section, StatisticsConfig)
               else parse_statistics(section, Path(tmp_path)))
     data = kw.pop("data", None)
-    extra = {} if data is None else {"data": data}
+    time = kw.pop("time", None)
+    extra: Dict[str, Any] = {}
+    if data is not None:
+        extra["data"] = data
+    if time is not None:
+        extra["time"] = time
     cfg = AppConfig(mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
                     statistics=parsed, **extra)
     kw.setdefault("particle_offset", 0)

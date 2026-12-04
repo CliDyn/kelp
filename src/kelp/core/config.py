@@ -768,6 +768,8 @@ class TimeConfig:
     # n_steps or duration_days; end_time_idx alone is refused.
     start_date: Optional[str] = None         # e.g. "2020-01-01T00:00"
     duration_days: Optional[float] = None    # e.g. 27.9
+    max_age_days: Optional[float] = None     # maximum particle age in days (None = off)
+    release_dates: Optional[List[str]] = None  # explicit calendar release instants (ISO)
 
     def __post_init__(self) -> None:
         # resolve_time_params checked on_exhausted, but the start_date +
@@ -799,6 +801,46 @@ class TimeConfig:
                 "time.end_time_idx cannot set the length of a run that starts "
                 "at time.start_date; use time.duration_days or time.n_steps "
                 "with time.start_date")
+        if self.max_age_days is not None:
+            ma = self.max_age_days
+            if (isinstance(ma, bool) or not isinstance(ma, numbers.Real)
+                    or not math.isfinite(float(ma)) or float(ma) <= 0.0):
+                raise ValueError(
+                    "time.max_age_days must be a finite number of days > 0, "
+                    f"got {ma!r}")
+            self.max_age_days = float(ma)
+        if self.release_dates is not None:
+            import datetime as _dt
+            from .release import parse_iso_date
+            raw = self.release_dates
+            if not isinstance(raw, (list, tuple)) or len(raw) == 0:
+                raise ValueError(
+                    "time.release_dates must be a non-empty list of ISO dates, "
+                    f"got {raw!r}")
+            normalized: List[str] = []
+            for i, item in enumerate(raw):
+                if isinstance(item, bool) or not isinstance(item, (str, _dt.date)):
+                    raise ValueError(
+                        f"time.release_dates[{i}] must be an ISO date string, "
+                        f"got {type(item).__name__} {item!r}")
+                text = str(item).strip()
+                parse_iso_date(text, key=f"time.release_dates[{i}]")
+                normalized.append(text)
+            if self.pulse_interval and float(self.pulse_interval) != 0.0:
+                raise ValueError(
+                    "time.release_dates cannot be combined with "
+                    f"time.pulse_interval != 0 (got {self.pulse_interval!r})")
+            if self.n_pulses not in (1, len(normalized)):
+                raise ValueError(
+                    "time.release_dates cannot be combined with "
+                    f"time.n_pulses > 1 (got n_pulses={self.n_pulses!r} with "
+                    f"{len(normalized)} dates)")
+            if self.num_runs > 1:
+                raise ValueError(
+                    "time.release_dates cannot be combined with "
+                    f"time.num_runs > 1 (got num_runs={self.num_runs!r})")
+            self.n_pulses = len(normalized)
+            self.release_dates = normalized
 
 
 @dataclass
@@ -922,6 +964,24 @@ def load_config(path: str) -> AppConfig:
         raise ValueError(
             "mesh.nemo_grid: cgrid uses numerics.uv_interp: nemo_cgrid (set "
             f"automatically); got {named!r}")
+    # TimeConfig.__post_init__ allows n_pulses == len(release_dates) so
+    # dataclasses.replace works; refuse explicit n_pulses > 1 or any non-zero
+    # pulse_interval alongside release_dates on the raw YAML mapping.
+    raw_time = data.get("time")
+    if isinstance(raw_time, dict) and raw_time.get("release_dates") is not None:
+        raw_np = raw_time.get("n_pulses")
+        if (raw_np is not None and not isinstance(raw_np, bool)
+                and isinstance(raw_np, numbers.Real) and raw_np > 1):
+            raise ValueError(
+                "time.release_dates cannot be combined with time.n_pulses > 1 "
+                f"(got n_pulses={raw_np!r}); omit time.n_pulses so it is set "
+                "from the number of release dates")
+        raw_pi = raw_time.get("pulse_interval")
+        if (raw_pi is not None and not isinstance(raw_pi, bool)
+                and isinstance(raw_pi, numbers.Real) and float(raw_pi) != 0.0):
+            raise ValueError(
+                "time.release_dates cannot be combined with "
+                f"time.pulse_interval != 0 (got pulse_interval={raw_pi!r})")
     statistics = None
     if "statistics" in data:  # strict parser, imported only when the section is there
         from ..statistics.config import parse_statistics

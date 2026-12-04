@@ -15,28 +15,369 @@ backward run decrements ``sim_time`` but increments ``step_i``).
 from __future__ import annotations
 
 import math
+import numbers
+import os
 import re
 import warnings
-from typing import Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from .particles import ParticleState, ParticleStatus, make_state
 
 
+#: Relative tolerance band for whole-step grid checks: ``band = STEP_GRID_REL_BAND * max(|dt|, 1.0)`` s.
+STEP_GRID_REL_BAND: float = 1e-5
+
+
+def parse_iso_date(
+    text: str, *, key: str = "start_date",
+) -> Tuple[int, int, int, int, int, int, int]:
+    """Parse an ISO date or timestamp into ``(Y, M, D, h, m, s, us)``.
+
+    Does not validate the date against a specific calendar; the caller builds
+    a calendar-aware date in the dataset's calendar.
+    """
+    m = re.fullmatch(
+        r"\s*(-?\d{1,6})-(\d{1,2})-(\d{1,2})"
+        r"(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,6}))?)?)?)?\s*",
+        str(text),
+    )
+    if m is None:
+        raise ValueError(
+            f"{key} '{text}' is not an ISO date "
+            "(YYYY-MM-DD[THH[:MM[:SS[.ffffff]]]])."
+        )
+    y, mo, d, hh, mi, ss, frac = m.groups()
+    us = int((frac or "0").ljust(6, "0"))
+    return (int(y), int(mo), int(d), int(hh or 0), int(mi or 0), int(ss or 0), us)
+
+
+def resolve_max_age_steps(
+    max_age_days: Optional[float], dt: float,
+) -> Optional[int]:
+    """Convert ``time.max_age_days`` into a whole number of steps of ``|dt|``.
+
+    Returns ``None`` when ``max_age_days`` is ``None``.  Refuses values that
+    are less than one step or deviate from an integer multiple of ``|dt|`` by
+    more than ``STEP_GRID_REL_BAND * max(|dt|, 1.0)`` seconds.
+    """
+    if max_age_days is None:
+        return None
+    if (isinstance(max_age_days, bool)
+            or not isinstance(max_age_days, numbers.Real)
+            or not math.isfinite(float(max_age_days))
+            or float(max_age_days) <= 0.0):
+        raise ValueError(
+            "time.max_age_days must be a finite number of days > 0, got "
+            f"{max_age_days!r}"
+        )
+    abs_dt = abs(float(dt))
+    if not math.isfinite(abs_dt) or abs_dt <= 0.0:
+        raise ValueError(
+            f"resolve_max_age_steps needs a finite non-zero dt, got {dt!r}"
+        )
+    days = float(max_age_days)
+    age_sec = days * 86400.0
+    ratio = age_sec / abs_dt
+    n_steps = int(round(ratio))
+    band = STEP_GRID_REL_BAND * max(abs_dt, 1.0)
+    if n_steps < 1:
+        lo_n, hi_n = 1, 2
+        raise ValueError(
+            f"time.max_age_days = {days:g} d must be at least one step of "
+            f"|dt| = {abs_dt:g} s (ratio = {ratio:g} steps); nearest valid "
+            f"values: {lo_n} step ({lo_n * abs_dt / 86400.0:g} d) or "
+            f"{hi_n} steps ({hi_n * abs_dt / 86400.0:g} d)"
+        )
+    if abs(age_sec - n_steps * abs_dt) > band:
+        lo_n = max(1, math.floor(ratio))
+        hi_n = lo_n + 1
+        raise ValueError(
+            f"time.max_age_days = {days:g} d is not a whole number of steps of "
+            f"|dt| = {abs_dt:g} s (ratio = {ratio:g} steps); nearest valid "
+            f"values: {lo_n} steps ({lo_n * abs_dt / 86400.0:g} d) or "
+            f"{hi_n} steps ({hi_n * abs_dt / 86400.0:g} d)"
+        )
+    return n_steps
+
+
+def expire_aged(
+    state: ParticleState,
+    global_step_i: int,
+    max_age_steps: Optional[int],
+    *,
+    include_beached: bool,
+) -> ParticleState:
+    """Mark particles that have reached ``max_age_steps`` as ``EXPIRED``.
+
+    Evaluated at the start of step ``global_step_i`` (after activation and
+    pre-step captures, before the integrator call): a particle with
+    ``global_step_i - max(release_step, 0) >= max_age_steps`` becomes
+    ``EXPIRED`` if it is ``ALIVE`` (or ``BEACHED`` when ``include_beached``
+    is True).  ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.
+    Returns the same ``ParticleState`` object when nothing changes.
+    """
+    if max_age_steps is None:
+        return state
+    n_max = int(max_age_steps)
+    g = int(global_step_i)
+    rs = state.release_step
+    if rs is None:
+        if g < n_max:
+            return state
+        if include_beached:
+            to_exp = ((state.status == ParticleStatus.ALIVE)
+                      | (state.status == ParticleStatus.BEACHED))
+        else:
+            to_exp = state.status == ParticleStatus.ALIVE
+    else:
+        r = np.maximum(np.asarray(rs, dtype=np.int64), 0)
+        due = (g - r) >= n_max
+        if include_beached:
+            eligible = ((state.status == ParticleStatus.ALIVE)
+                        | (state.status == ParticleStatus.BEACHED))
+        else:
+            eligible = state.status == ParticleStatus.ALIVE
+        to_exp = due & eligible
+    if not np.any(to_exp):
+        return state
+    status = state.status.copy()
+    status[to_exp] = ParticleStatus.EXPIRED
+    return state.replace(status=status)
+
+
+def expired_hidden(
+    state: ParticleState,
+    global_step_i: int,
+    max_age_steps: Optional[int],
+    output_freq: int,
+) -> Optional[np.ndarray]:
+    """Boolean mask of ``EXPIRED`` particles whose record values should be NaN.
+
+    With retirement step ``e = max(release_step, 0) + max_age_steps``, hides
+    expired particles where ``global_step_i - e >= output_freq`` so that the
+    first record at or after ``e`` keeps the final position and later records
+    are NaN.  Returns ``None`` when no particle is hidden.
+    """
+    if max_age_steps is None:
+        return None
+    is_exp = state.status == ParticleStatus.EXPIRED
+    if not np.any(is_exp):
+        return None
+    n_max = int(max_age_steps)
+    g = int(global_step_i)
+    eff = max(int(output_freq), 1)
+    rs = state.release_step
+    if rs is None:
+        e = n_max
+        if g - e < eff:
+            return None
+        return is_exp
+    r = np.maximum(np.asarray(rs, dtype=np.int64), 0)
+    e = r + n_max
+    mask = is_exp & ((g - e) >= eff)
+    if not np.any(mask):
+        return None
+    return mask
+
+
+def release_clock_origin(
+    *,
+    temporal_interp: bool,
+    sim_time_start: Optional[float],
+    start_idx: int,
+    file_times: Optional[np.ndarray],
+    n_time_total: int,
+    dt: float,
+) -> float:
+    """Record-clock origin ``T_g0`` for realization 0 at ``start_step_i = 0``.
+
+    Matches the record clock origin used by the tracking loop:
+    in interpolated mode, ``sim_time_start`` if set else
+    ``file_times[start_idx]``; in discrete mode,
+    ``file_times[0] + start_idx * dt`` when ``n_time_total == 1`` else
+    ``file_times[start_idx]``.
+    """
+    if temporal_interp and sim_time_start is not None:
+        return float(sim_time_start)
+    if file_times is None:
+        raise ValueError(
+            "time.release_dates need a time axis with a calendar epoch"
+        )
+    ft = np.asarray(file_times, dtype=np.float64)
+    n_tot = int(n_time_total)
+    idx = int(start_idx)
+    if n_tot <= 0 or len(ft) < n_tot:
+        raise ValueError(
+            "time.release_dates need a time axis with a calendar epoch "
+            f"(got {len(ft)} records for n_time_total={n_tot})"
+        )
+    if not (0 <= idx < n_tot):
+        raise ValueError(
+            "time.release_dates need the run to start on a record of the "
+            f"forcing (start_time_idx={idx} is outside [0, {n_tot}))"
+        )
+    if not temporal_interp and n_tot == 1:
+        return float(ft[0]) + float(idx) * float(dt)
+    return float(ft[idx])
+
+
+def release_date_offsets(
+    dates: Sequence[str],
+    *,
+    t_g0: float,
+    epoch: Optional[Tuple[str, str]],
+    dt: float,
+    direction: int,
+    n_steps: int,
+) -> np.ndarray:
+    """Resolve calendar ``time.release_dates`` to exact ``k * |dt|`` offsets.
+
+    Each date is parsed in the forcing calendar, checked for strict order
+    along ``direction``, verified to lie on the step grid from ``t_g0`` within
+    ``STEP_GRID_REL_BAND * max(|dt|, 1.0)`` seconds, and checked to fall in
+    steps ``0 .. n_steps - 1``.
+    """
+    if not dates:
+        raise ValueError("time.release_dates must be a non-empty list of ISO dates")
+    if epoch is None or not epoch[0] or not epoch[1]:
+        raise ValueError(
+            "time.release_dates needs a time axis with a calendar epoch"
+        )
+    units, calendar = epoch
+    abs_dt = abs(float(dt))
+    if not math.isfinite(abs_dt) or abs_dt <= 0.0:
+        raise ValueError(
+            f"release_date_offsets needs a finite non-zero dt, got {dt!r}"
+        )
+    dir_sign = 1 if int(direction) >= 0 else -1
+    n_tot_steps = int(n_steps)
+    if n_tot_steps < 1:
+        raise ValueError(
+            f"release_date_offsets needs n_steps >= 1, got {n_steps!r}"
+        )
+    band = STEP_GRID_REL_BAND * max(abs_dt, 1.0)
+
+    import cftime
+
+    def _iso(sec: float) -> str:
+        return cftime.num2date(float(sec), units, calendar=calendar).isoformat()
+
+    t0 = float(t_g0)
+    t0_iso = _iso(t0)
+    steps: List[int] = []
+    prev_off: Optional[float] = None
+    prev_k: Optional[int] = None
+
+    for i, raw in enumerate(dates):
+        text = str(raw).strip()
+        comps = parse_iso_date(text, key=f"time.release_dates[{i}]")
+        try:
+            when = cftime.datetime(*comps, calendar=calendar)
+            t = float(cftime.date2num(when, units, calendar=calendar))
+        except ValueError as exc:
+            raise ValueError(
+                f"time.release_dates[{i}] '{text}' is not a date of the "
+                f"calendar '{calendar}': {exc}"
+            ) from None
+
+        off = (t - t0) * dir_sign
+        if prev_off is not None and off <= prev_off:
+            raise ValueError(
+                f"time.release_dates[{i}] '{text}' must be strictly ordered "
+                "along the run direction (forward: increasing, backward: "
+                "decreasing)"
+            )
+        ratio = off / abs_dt
+        k = int(round(ratio))
+        if abs(off - k * abs_dt) > band:
+            k_lo = math.floor(ratio)
+            k_hi = k_lo + 1
+            lo_iso = _iso(t0 + k_lo * abs_dt * dir_sign)
+            hi_iso = _iso(t0 + k_hi * abs_dt * dir_sign)
+            raise ValueError(
+                f"time.release_dates[{i}] '{text}' is not a whole number of "
+                f"steps of numerics.dt ({abs_dt:g} s) from the run start "
+                f"{t0_iso}; nearest valid instants: {lo_iso} and {hi_iso}"
+            )
+        if prev_k is not None and k <= prev_k:
+            raise ValueError(
+                f"time.release_dates[{i}] '{text}' must be strictly ordered "
+                "along the run direction (forward: increasing, backward: "
+                "decreasing)"
+            )
+        if k < 0:
+            raise ValueError(
+                f"time.release_dates[{i}] '{text}' is before the run start "
+                f"({t0_iso})"
+            )
+        if k > n_tot_steps - 1:
+            raise ValueError(
+                f"time.release_dates[{i}] '{text}' (step {k}) is outside the "
+                f"run window (steps 0 .. {n_tot_steps - 1})"
+            )
+        prev_off = off
+        prev_k = k
+        steps.append(k)
+
+    return np.asarray(steps, dtype=np.float64) * abs_dt
+
+
+def release_schedule_rows(
+    *,
+    n_pulses: int,
+    pulse_interval: float,
+    release_offsets: Optional[np.ndarray],
+    dt: float,
+    max_age_steps: Optional[int],
+) -> List[Tuple[int, float, int, Optional[int]]]:
+    """Build per-pulse schedule summary rows.
+
+    Each tuple is ``(pulse, offset_s, release_step, last_step_of_motion)``,
+    where ``last_step_of_motion`` is ``release_step + max_age_steps - 1`` when
+    ``max_age_steps`` is set and ``None`` otherwise.
+    """
+    n_p = int(n_pulses)
+    abs_dt = abs(float(dt))
+    if not math.isfinite(abs_dt) or abs_dt <= 0.0:
+        raise ValueError(
+            f"release_schedule_rows needs a finite non-zero dt, got {dt!r}"
+        )
+    if release_offsets is not None:
+        offs = np.asarray(release_offsets, dtype=np.float64)
+        if offs.ndim != 1 or offs.shape[0] != n_p:
+            raise ValueError(
+                f"release_offsets length {offs.shape} does not match "
+                f"n_pulses={n_p}"
+            )
+    else:
+        offs = np.arange(n_p, dtype=np.float64) * float(pulse_interval)
+    n_max = None if max_age_steps is None else int(max_age_steps)
+    rows: List[Tuple[int, float, int, Optional[int]]] = []
+    for p in range(n_p):
+        off_s = float(offs[p])
+        r_step = int(np.rint(off_s / abs_dt))
+        last = None if n_max is None else r_step + n_max - 1
+        rows.append((p, off_s, r_step, last))
+    return rows
+
+
 def build_release_state(lon, lat, z=None, release_sec=None, *,
                         n_pulses: int = 1, pulse_interval: float = 0.0,
-                        dt: float, start_step_i: int = 0) -> ParticleState:
+                        dt: float, start_step_i: int = 0,
+                        release_offsets: Optional[Sequence[float]] = None) -> ParticleState:
     """Build a :class:`ParticleState` with per-particle delayed-release steps.
 
     Seeds ``(lon, lat, z, release_sec)`` — ``release_sec`` an offset in seconds
     from the run start (default 0) — are replicated ``n_pulses`` times; pulse
-    ``p`` (0-based) adds ``p * pulse_interval`` seconds to each seed's base
-    release.  ``release_step = round(total_sec / dt)``.  Particles whose
+    ``p`` (0-based) adds ``release_offsets[p]`` (when given) or
+    ``p * pulse_interval`` seconds to each seed's base release.
+    ``release_step = round(total_sec / dt)``.  Particles whose
     ``release_step <= start_step_i`` start ``ALIVE``; the rest start
     ``NOT_RELEASED``.  Total particles ``= n_pulses * len(lon)``.
 
-    When the schedule is trivial (``n_pulses == 1`` and all ``release_sec ==
+    When the schedule is trivial (all pulse offsets 0 and all ``release_sec ==
     0``) a plain :func:`make_state` is returned (``release_step=None``, all
     ``ALIVE``) so the no-feature path is byte-identical.
 
@@ -72,7 +413,21 @@ def build_release_state(lon, lat, z=None, release_sec=None, *,
     pulse_interval = float(pulse_interval)
     if not np.isfinite(pulse_interval):
         raise ValueError("pulse_interval must be finite")
-    if n_pulses > 1 and not (pulse_interval > 0.0):
+    offs = None
+    if release_offsets is not None:
+        offs = np.asarray(release_offsets, dtype=np.float64)
+        if offs.ndim != 1 or offs.shape[0] != n_pulses:
+            raise ValueError(
+                f"release_offsets length {offs.shape} must equal n_pulses={n_pulses}")
+        if pulse_interval != 0.0:
+            raise ValueError(
+                "pulse_interval must be 0 when release_offsets is provided "
+                f"(got {pulse_interval!r})")
+        if not np.all(np.isfinite(offs)):
+            raise ValueError("release_offsets must be finite")
+        if np.any(offs < 0.0):
+            raise ValueError("release_offsets must be >= 0 (offset from run start)")
+    elif n_pulses > 1 and not (pulse_interval > 0.0):
         raise ValueError(
             "pulse_interval must be > 0 when n_pulses > 1 (else every pulse "
             "would release at the same time)")
@@ -81,14 +436,18 @@ def build_release_state(lon, lat, z=None, release_sec=None, *,
     dt = float(dt)
 
     # Trivial schedule -> identical to a normal seed load (byte-identity).
-    if n_pulses == 1 and not np.any(release_sec > 0.0):
+    if (n_pulses == 1 and not np.any(release_sec > 0.0)
+            and (offs is None or not np.any(offs > 0.0))):
         return make_state(lon, lat, z)
 
     lon_a = np.tile(lon, n_pulses)
     lat_a = np.tile(lat, n_pulses)
     z_a = np.tile(z, n_pulses)
-    pulse_offset = (np.repeat(np.arange(n_pulses, dtype=np.float64), S)
-                    * pulse_interval)
+    if offs is not None:
+        pulse_offset = np.repeat(offs, S)
+    else:
+        pulse_offset = (np.repeat(np.arange(n_pulses, dtype=np.float64), S)
+                        * pulse_interval)
     total_sec = np.tile(release_sec, n_pulses) + pulse_offset
 
     steps_float = total_sec / dt
@@ -131,19 +490,23 @@ def activate_released(state: ParticleState, global_step_i: int) -> ParticleState
 
 
 def mask_dormant_for_record(
-    state: ParticleState, sampled: Optional[dict] = None,
+    state: ParticleState,
+    sampled: Optional[dict] = None,
+    *,
+    hidden: Optional[np.ndarray] = None,
 ) -> Tuple[ParticleState, Optional[dict]]:
-    """NaN-mask dormant (``NOT_RELEASED``) rows for OUTPUT only.
+    """NaN-mask dormant (``NOT_RELEASED``) and ``hidden`` rows for OUTPUT only.
 
     Returns ``(rec_state, sampled)`` — a COPY of ``state`` with ``lon/lat/z``
-    (and ``u/v/w`` when present) set to NaN where ``status == NOT_RELEASED``,
-    plus a copy of the ``sampled`` dict with the same rows NaN'd.  Returns the
-    SAME objects when there are no dormant particles (byte-identical default
-    path).  The original state's seed coords are left intact (needed at
-    activation) — the NaN is output-only.  ``status`` is left untouched so the
-    output still records ``NOT_RELEASED`` for frozen particles.
+    (and ``u/v/w`` when present) set to NaN where ``status == NOT_RELEASED``
+    or ``hidden`` is True, plus a copy of the ``sampled`` dict with the same
+    rows NaN'd.  Returns the SAME objects when there are no dormant or hidden
+    particles (byte-identical default path).  The original state's coords are
+    left intact — the NaN is output-only.  ``status`` is left untouched.
     """
     dormant = state.status == ParticleStatus.NOT_RELEASED
+    if hidden is not None:
+        dormant = dormant | np.asarray(hidden, dtype=bool)
     if not np.any(dormant):
         return state, sampled
 
@@ -284,6 +647,40 @@ def read_particle_offset(path) -> Optional[int]:
                     f"seed file {path!r}: two '{PARTICLE_OFFSET_TAG}' headers")
             found = off
     return found
+
+
+def resolve_particle_offset(
+    inicloud: Optional[str],
+    cfg_offset: Optional[int],
+    *,
+    n_pulses: int,
+) -> int:
+    """Resolve the run's ``particle_offset`` from ``data.particle_offset`` and
+    the seed file's ``# kelp particle_offset N`` header.
+
+    When both are present they must agree.  Any shard header or configured
+    ``data.particle_offset`` (including 0) is refused when ``n_pulses > 1``:
+    a pulsed release replicates the seed set, so a shard's particles are not
+    a contiguous block of the full release.  When ``inicloud`` is empty,
+    ``None``, or not an existing file, no header is read.
+    """
+    header = (read_particle_offset(inicloud)
+              if inicloud and os.path.isfile(inicloud) else None)
+    cfg_off = None if cfg_offset is None else check_particle_offset(cfg_offset)
+    if cfg_off is not None and header is not None and cfg_off != header:
+        raise ValueError(
+            f"data.particle_offset = {cfg_off} disagrees with the seed file's "
+            f"'# kelp particle_offset {header}' header "
+            f"({inicloud}); drop one of them")
+    offset = int(cfg_off if cfg_off is not None else (header or 0))
+    if (header is not None or cfg_off is not None) and int(n_pulses) > 1:
+        raise ValueError(
+            "a pulsed release (time.n_pulses > 1 or time.release_dates with "
+            "more than one date) cannot be sharded: the release replicates "
+            "the seed set, so a shard's particles are not a block of the full "
+            "release (data.particle_offset / the shard header). Run the "
+            "pulsed release unsharded.")
+    return offset
 
 
 def read_seeds_with_release(path: str):
@@ -428,6 +825,14 @@ def read_seed_pairs(path: str) -> np.ndarray:
 
 
 __all__ = [
+    "STEP_GRID_REL_BAND",
+    "parse_iso_date",
+    "resolve_max_age_steps",
+    "expire_aged",
+    "expired_hidden",
+    "release_clock_origin",
+    "release_date_offsets",
+    "release_schedule_rows",
     "build_release_state",
     "activate_released",
     "mask_dormant_for_record",
@@ -435,6 +840,7 @@ __all__ = [
     "read_seed_weights",
     "read_seed_pairs",
     "read_particle_offset",
+    "resolve_particle_offset",
     "check_particle_offset",
     "PARTICLE_OFFSET_TAG",
 ]

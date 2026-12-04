@@ -1440,6 +1440,9 @@ _COMPAT_SKIP = {
     "numerics": ("output_freq", "output_flush_every", "checkpoint_freq", "prefetch_size",
                  "shared_fields_dir", "shared_fields_generation"),
 }
+#: Keys dropped from the compatibility record while at their ``None`` default
+#: so stores written without them stay byte-identical.
+_COMPAT_DROP_IF_NONE = {"time": ("max_age_days", "release_dates")}
 #: The run sections of the record, in this order.
 _COMPAT_RUN = ("mode", "numerics", "mesh", "data", "time")
 #: The dataset paths whose files the record fingerprints (those that are set).
@@ -1512,6 +1515,9 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
         d = dataclasses.asdict(getattr(config, name))
         for key in _COMPAT_SKIP.get(name, ()):
             d.pop(key, None)
+        for key in _COMPAT_DROP_IF_NONE.get(name, ()):
+            if d.get(key) is None:
+                d.pop(key, None)
         run[name] = d
     num, mode_cfg, mesh_cfg = config.numerics, config.mode, config.mesh
     angles = getattr(mesh, "rotation_angles", None)
