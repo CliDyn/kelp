@@ -49,8 +49,8 @@ from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext,
 from .clock import StatsClock, Windows
 from .config import ItemSpec
 from .fields import REFERENCE_INVALID
-from .items import (Counts, _last_counted_g, _require_group, _require_weight_q,
-                    _scatter_weights, _strides)
+from .items import (Counts, _last_counted_g, _require_group, _require_hash_class,
+                    _require_weight_q, _scatter_weights, _strides)
 from .quantities import EDDY_COMPONENT, Quantity, integer_samples, rounded
 
 try:
@@ -77,6 +77,7 @@ if _HAVE_NUMBA:
         has_ref, ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv, ref_invalid,
         by0, by1, by2, by3, by4, n_by,
         sb0, sb1, sb2, sb3, sb4, base_offset, window_bad,
+        has_class, hash_class, stride_class,
         has_label, labels_2d, n_layers, stride_layer, stride_label,
         weighted, weight_q,
         out_iq, out_flag, out_bidx, t_first_bey, t_outside, t_outside_w,
@@ -188,6 +189,8 @@ if _HAVE_NUMBA:
                         bad = True
                     else:
                         flat += iv * sb4
+                if has_class:
+                    flat += np.int64(hash_class[p]) * stride_class
 
                 qp = weight_q[p] if weighted else np.int64(0)
                 if not has_label:
@@ -481,6 +484,7 @@ class Sums(Counts):
         self._dummy_i32: np.ndarray = np.zeros(1, dtype=np.int32)
         self._dummy_i32_2d: np.ndarray = np.zeros((1, 1), dtype=np.int32)
         self._dummy_f64: np.ndarray = np.zeros(1, dtype=np.float64)
+        self._dummy_u8: np.ndarray = np.zeros(1, dtype=np.uint8)
 
     # -- sampling needs ----------------------------------------------------
 
@@ -611,6 +615,8 @@ class Sums(Counts):
         self._stride = dict(zip(bdims, _strides(bshape)))
         if "group" in self.spec.by:
             _require_group(self.name, ctx)
+        if "class" in self.spec.by:
+            _require_hash_class(self.name, ctx)
         self._n = np.zeros(bshape, dtype=np.int64)
         self._invalid = np.zeros(bshape, dtype=np.int64)
         self._beyond = np.zeros(bshape, dtype=np.int64)
@@ -840,6 +846,9 @@ class Sums(Counts):
         by_stride_list: List[int] = []
         base_offset = 0
         window_bad = False
+        has_class = False
+        hash_class = self._dummy_u8
+        stride_class = 0
         labels_2d = self._dummy_i32_2d
         stride_layer = 0
         stride_label = 0
@@ -865,6 +874,10 @@ class Sums(Counts):
             elif key == "group":
                 by_list.append(np.ascontiguousarray(ctx.group, dtype=np.int32))
                 by_stride_list.append(int(st["group"]))
+            elif key == "class":
+                has_class = True
+                hash_class = np.ascontiguousarray(ctx.hash_class, dtype=np.uint8)
+                stride_class = int(st["class"])
             elif key == "label":
                 labels_2d = np.ascontiguousarray(view.label(sp.labels), dtype=np.int32)
                 stride_layer = int(st["layer"])
@@ -898,6 +911,7 @@ class Sums(Counts):
             by_pad[0], by_pad[1], by_pad[2], by_pad[3], by_pad[4], n_by,
             sb_pad[0], sb_pad[1], sb_pad[2], sb_pad[3], sb_pad[4],
             int(base_offset), window_bad,
+            has_class, hash_class, int(stride_class),
             self._labelled, labels_2d, n_layers, stride_layer, stride_label,
             self._weighted, weight_q,
             out_iq, out_flag, out_bidx, t_first_bey, t_outside, t_outside_w,

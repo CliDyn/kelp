@@ -142,10 +142,11 @@ def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
               + sum(_array_bytes(ls) for ls in line_sets.values())
               + sum(f.nbytes for f in fields.values())
               + sum(r.nbytes for r in references.values()))
+    n_classes = 0 if stats.classes is None else int(stats.classes.count)
     return ResolvedInputs(grids=grids, labels=labels, depth_bins=depth_bins, age_bins=age_bins,
                           window_specs=dict(stats.windows), line_sets=line_sets,
                           provenance=provenance, nbytes=nbytes, fields=fields,
-                          references=references, groups=groups_info)
+                          references=references, groups=groups_info, n_classes=n_classes)
 
 
 # ---------------------------------------------------------------------------
@@ -1047,6 +1048,14 @@ class StatisticsSet:
                 arr.flags.writeable = False
         else:
             rlon = rlat = rz = None
+        if self.cfg.classes is not None:
+            from .hashing import hash_classes
+            gids = np.int64(self.particle_offset) + np.arange(self.n_particles, dtype=np.int64)
+            hcls = hash_classes(self.cfg.classes.seed, int(self.cfg.job), gids,
+                                self.cfg.classes.count)
+            hcls.flags.writeable = False
+        else:
+            hcls = None
         self.ctx = RunContext(
             clock=clock, n_particles=self.n_particles, particle_offset=self.particle_offset,
             start_step=plan.start_step, n_steps=plan.n_steps, planned_steps=plan.planned_steps,
@@ -1056,7 +1065,8 @@ class StatisticsSet:
             quantities=plan.quantities, beyond_max=plan.beyond_max,
             variable_units=plan.variable_units, job=int(self.cfg.job),
             release_lon=rlon, release_lat=rlat, release_z=rz,
-            group=None if self.groups is None else self.groups.index)
+            group=None if self.groups is None else self.groups.index,
+            hash_class=hcls)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         if self._records is not None:
             self._records.start(self.ctx, (restart_arrays.get("_set") or {}) if resumed else None)

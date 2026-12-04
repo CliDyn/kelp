@@ -2905,7 +2905,8 @@ def info_lines(config, ds) -> List[str]:
         groups_stub = groups_meta(stats.groups)
     stub = SimpleNamespace(grids=grids, labels=labels, depth_bins=depth_bins,
                            age_bins=age_bins, line_sets=lines_stub, window_specs=stats.windows,
-                           fields=fields_stub, references=refs_stub, groups=groups_stub)
+                           fields=fields_stub, references=refs_stub, groups=groups_stub,
+                           n_classes=0 if stats.classes is None else int(stats.classes.count))
 
     for i, it in enumerate(stats.items):
         head = f"    item {it.name} ({it.type}, by [{', '.join(it.by)}]): "

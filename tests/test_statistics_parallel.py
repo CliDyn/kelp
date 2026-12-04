@@ -881,6 +881,7 @@ def _ref_age_moments_update(item: AgeMoments, view: StepView) -> None:
                 return
 
     grp = ctx.group[sel].astype(np.int64) if item._by_group else None
+    cls = ctx.hash_class[sel].astype(np.int64) if item._by_class else None
     s1 = view.status1[sel]
     alive = s1 == _ALIVE
     if not alive.all():
@@ -898,6 +899,8 @@ def _ref_age_moments_update(item: AgeMoments, view: StepView) -> None:
                 eidx = eidx + fi[hit] * es["field_index"]
             if grp is not None:
                 eidx = eidx + grp[hit] * es["group"]
+            if cls is not None:
+                eidx = eidx + cls[hit] * es["class"]
             _ref_scatter_add(arrs["ended"], eidx)
             if q is not None:
                 _ref_scatter_add(arrs["ended_weight"], eidx, q[hit])
@@ -909,6 +912,8 @@ def _ref_age_moments_update(item: AgeMoments, view: StepView) -> None:
             fi = fi[alive]
         if grp is not None:
             grp = grp[alive]
+        if cls is not None:
+            cls = cls[alive]
         if q is not None:
             q = q[alive]
         if sel.size == 0:
@@ -922,6 +927,8 @@ def _ref_age_moments_update(item: AgeMoments, view: StepView) -> None:
         bidx = bidx + fi * bs["field_index"]
     if grp is not None:
         bidx = bidx + grp * bs["group"]
+    if cls is not None:
+        bidx = bidx + cls * bs["class"]
 
     Q = ctx.quantities
     lon1 = view.lon1[sel]
@@ -1400,6 +1407,7 @@ def _sums_synthetic_setup(
         nbytes=0,
         references={"mean_uv": ref},
         groups=groups_meta,
+        n_classes=4,
     )
 
     quantities = {
@@ -1416,6 +1424,7 @@ def _sums_synthetic_setup(
     rel_step = rng.integers(0, 2, size=n_particles, dtype=np.int64)
     cohort = rng.integers(-1, 3, size=n_particles, dtype=np.int32)
     group = rng.integers(0, 3, size=n_particles, dtype=np.int32)
+    hash_class = rng.integers(0, 4, size=n_particles, dtype=np.uint8)
     weight_q = rng.integers(1, 50, size=n_particles, dtype=np.int64) if weighted else None
     cohort_table = {"release_step": np.array([0, 1, 2], dtype=np.int64)}
 
@@ -1425,13 +1434,13 @@ def _sums_synthetic_setup(
         release_step=rel_step, cohort=cohort, cohort_table=cohort_table,
         windows={"w": win}, inputs=inputs, weight_q=weight_q,
         quantities=quantities, beyond_max=beyond_max, variable_units={},
-        group=group,
+        group=group, hash_class=hash_class,
     )
 
     if labelled:
         spec = ItemSpec(
             name="s_lab", type="sums",
-            by=("label", "cohort", "group"),
+            by=("label", "cohort", "group", "class"),
             labels="reg",
             options={
                 "quantities": ("u_eddy", "v_eddy", "thetao", "age"),
@@ -1440,11 +1449,24 @@ def _sums_synthetic_setup(
                 "weighted": weighted,
             },
         )
+    elif large_bins:
+        spec = ItemSpec(
+            name="s_cell", type="sums",
+            by=("class", "cell", "depth", "window"),
+            grid="g", depth_bins="d", window="w",
+            options={
+                "quantities": ("u", "v", "thetao", "so", "u_eddy", "v_eddy"),
+                "products": (("u_eddy", "u_eddy"), ("v_eddy", "v_eddy"),
+                             ("u_eddy", "v_eddy"), ("thetao", "so")),
+                "reference": "mean_uv",
+                "weighted": weighted,
+            },
+        )
     else:
         spec = ItemSpec(
             name="s_cell", type="sums",
-            by=("cell", "depth", "window"),
-            grid="g", depth_bins="d", window="w",
+            by=("class", "cell", "depth", "window", "cohort", "age", "group"),
+            grid="g", depth_bins="d", window="w", age_bins="a",
             options={
                 "quantities": ("u", "v", "thetao", "so", "u_eddy", "v_eddy"),
                 "products": (("u_eddy", "u_eddy"), ("v_eddy", "v_eddy"),
@@ -1494,6 +1516,7 @@ def test_sums_parallel_matches_reference():
         dict(large_bins=True, weighted=True, labelled=False, seed=202),
         dict(large_bins=False, weighted=True, labelled=True, seed=203),
         dict(large_bins=False, weighted=False, labelled=True, seed=204),
+        dict(large_bins=False, weighted=False, labelled=False, seed=205),
     ]
     for cfg in configs:
         spec, inputs, ctx, view = _sums_synthetic_setup(**cfg)
@@ -1734,10 +1757,12 @@ def _fe_synthetic_setup(*, weighted: bool, label_per_entry: bool, seed: int = 30
         age_bins={"a": abins}, window_specs={"w": wspec}, line_sets={},
         provenance={}, nbytes=0, fields={"f": field},
         groups={"values": np.array([1, 2], dtype=np.int32)},
+        n_classes=3,
     )
     rel_step = rng.integers(0, 2, size=n_p, dtype=np.int64)
     cohort = rng.integers(-1, 2, size=n_p, dtype=np.int32)
     group = rng.integers(0, 2, size=n_p, dtype=np.int32)
+    hash_class = rng.integers(0, 3, size=n_p, dtype=np.uint8)
     weight_q = rng.integers(1, 20, size=n_p, dtype=np.int64) if weighted else None
 
     ctx = RunContext(
@@ -1748,12 +1773,12 @@ def _fe_synthetic_setup(*, weighted: bool, label_per_entry: bool, seed: int = 30
         cohort_table={"release_step": np.array([0, 1], dtype=np.int64)},
         windows={"w": win}, inputs=inputs, weight_q=weight_q,
         quantities={}, beyond_max="count", variable_units={"thetao": "degC"},
-        group=group,
+        group=group, hash_class=hash_class,
     )
 
     spec = ItemSpec(
         name="fe_test", type="field_events",
-        by=("field", "level", "hold", "direction", "depth", "label", "cohort", "group"),
+        by=("field", "level", "hold", "direction", "depth", "label", "cohort", "group", "class"),
         depth_bins="d", labels="reg", window="w", age_bins="a",
         options={
             "field": "f",
@@ -1876,12 +1901,14 @@ def _am_synthetic_setup(
 
     n_cohorts = 400 if large_bins else 3
     n_groups = 10 if large_bins else 2
+    n_classes = 2 if large_bins else 4
     inputs = ResolvedInputs(
         grids={"g": grid}, labels={}, depth_bins={"d": dbins},
         age_bins={}, window_specs={}, line_sets={}, provenance={}, nbytes=0,
         fields={"c_fld": across, "a_fld": along},
         references={"mean_uv": ref},
         groups={"values": np.arange(n_groups, dtype=np.int32)},
+        n_classes=n_classes,
     )
     quantities = {
         "dx": Quantity("dx", "m", 100.0, 5.0e7, 500000),
@@ -1897,6 +1924,7 @@ def _am_synthetic_setup(
     rel_step = rng.integers(0, 2, size=n_p, dtype=np.int64)
     cohort = rng.integers(-1, n_cohorts, size=n_p, dtype=np.int32)
     group = rng.integers(0, n_groups, size=n_p, dtype=np.int32)
+    hash_class = rng.integers(0, n_classes, size=n_p, dtype=np.uint8)
     weight_q = rng.integers(1, 30, size=n_p, dtype=np.int64) if weighted else None
 
     lon_r = rng.uniform(-180.0, 180.0, n_p)
@@ -1916,6 +1944,7 @@ def _am_synthetic_setup(
         windows={}, inputs=inputs, weight_q=weight_q,
         quantities=quantities, beyond_max=beyond_max, variable_units={},
         release_lon=lon_r, release_lat=lat_r, release_z=z_r, group=group,
+        hash_class=hash_class,
     )
 
     opts = {
@@ -1933,7 +1962,7 @@ def _am_synthetic_setup(
 
     spec = ItemSpec(
         name="am_test", type="age_moments",
-        by=("cohort", "field_index", "group"),
+        by=("cohort", "field_index", "group", "class"),
         options=opts,
     )
 
@@ -2122,11 +2151,13 @@ def test_regions_step_events_and_update_parallel_matches_reference():
         depth_bins={}, age_bins={"a": abins, "dur": dbins},
         window_specs={"w": wspec}, line_sets={}, provenance={}, nbytes=0,
         groups={"values": np.array([0, 1], dtype=np.int32)},
+        n_classes=3,
     )
 
     rel_step = rng.integers(0, 2, size=n_p, dtype=np.int64)
     cohort = rng.integers(-1, 2, size=n_p, dtype=np.int32)
     group = rng.integers(0, 2, size=n_p, dtype=np.int32)
+    hash_class = rng.integers(0, 3, size=n_p, dtype=np.uint8)
     weight_q = rng.integers(1, 25, size=n_p, dtype=np.int64)
     ctx = RunContext(
         clock=clock, n_particles=n_p, particle_offset=10,
@@ -2136,11 +2167,11 @@ def test_regions_step_events_and_update_parallel_matches_reference():
         cohort_table={"release_step": np.array([0, 1], dtype=np.int64)},
         windows={"w": win}, inputs=inputs, weight_q=weight_q,
         quantities={}, beyond_max="count", variable_units={"thetao": "degC"},
-        group=group,
+        group=group, hash_class=hash_class,
     )
     spec = ItemSpec(
         name="reg_test", type="regions",
-        by=("window", "cohort", "age", "group"),
+        by=("window", "cohort", "age", "group", "class"),
         labels="reg", window="w", age_bins="a",
         options={
             "source_labels": {"labels": "src", "layer": 0},

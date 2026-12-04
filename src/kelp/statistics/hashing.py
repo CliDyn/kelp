@@ -34,9 +34,11 @@ except ImportError:  # pragma: no cover
 
     prange = range
 
-__all__ = ["PURPOSE_STREAM", "PURPOSE_TRAJECTORIES", "splitmix64", "particle_hash",
-           "sample_threshold", "below", "hash_sampled"]
+__all__ = ["PURPOSE_CLASS", "PURPOSE_STREAM", "PURPOSE_TRAJECTORIES", "splitmix64",
+           "particle_hash", "sample_threshold", "below", "hash_sampled", "hash_classes"]
 
+#: Purpose constant for hash-assigned particle classes (``statistics.classes``).
+PURPOSE_CLASS = 0x6B656C705F636C73
 #: Purpose constant for the exploratory stream subsample of ``field_events``.
 PURPOSE_STREAM = 0x6B656C705F737472
 #: Purpose constant for the trajectory subsample (``statistics.trajectories``).
@@ -199,3 +201,32 @@ def hash_sampled(purpose: int, seed: Optional[int], job: int, ids: ArrayLike,
     if seed is None:
         raise ValueError("hash_sampled: seed is required when p < 1")
     return below(particle_hash(purpose, int(seed), int(job), arr), sample_threshold(pf))
+
+
+def hash_classes(seed: int, job: int, ids: ArrayLike, count: int) -> np.ndarray:
+    """Hash-assigned particle class in ``0 .. count - 1`` as uint8.
+
+    Parameters
+    ----------
+    seed : int
+        Non-negative integer seed (``statistics.classes.seed``).
+    job : int
+        Non-negative job key (``statistics.job``).
+    ids : array_like of int
+        Global particle indices (``particle_offset + i``).
+    count : int
+        Number of classes ``K`` (``2 <= K <= 64``).
+
+    Returns
+    -------
+    numpy.ndarray of uint8
+        Contiguous array of class indices ``particle_hash(...) % count``,
+        with the shape of ``ids``.
+    """
+    if isinstance(count, bool) or not isinstance(count, (int, np.integer)):
+        raise ValueError(f"hash_classes: count must be an integer in 2..64, got {count!r}")
+    k = int(count)
+    if not (2 <= k <= 64):
+        raise ValueError(f"hash_classes: count must be an integer in 2..64, got {count!r}")
+    h = particle_hash(PURPOSE_CLASS, int(seed), int(job), ids)
+    return np.ascontiguousarray((h % np.uint64(k)).astype(np.uint8))

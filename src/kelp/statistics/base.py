@@ -191,6 +191,9 @@ class ResolvedInputs:
         Resolved metadata of ``statistics.groups`` (empty without the key):
         ``values`` (sorted distinct int32 array), ``var``, ``path``,
         ``n_rows``, ``trajectory_key``, ``kelp_version`` and ``jobs``.
+    n_classes : int
+        Number of hash classes (``statistics.classes.count``), or ``0``
+        without ``statistics.classes``.
     """
     grids: Mapping[str, object]
     labels: Mapping[str, Labels]
@@ -203,12 +206,14 @@ class ResolvedInputs:
     fields: Mapping[str, FieldInput] = field(default_factory=_empty_mapping)
     references: Mapping[str, ReferenceInput] = field(default_factory=_empty_mapping)
     groups: Mapping[str, Any] = field(default_factory=_empty_mapping)
+    n_classes: int = 0
 
     def __post_init__(self) -> None:
         for f in fields(self):
-            if f.name != "nbytes":
+            if f.name not in ("nbytes", "n_classes"):
                 object.__setattr__(self, f.name, _frozen_mapping(getattr(self, f.name)))
         object.__setattr__(self, "nbytes", int(self.nbytes))
+        object.__setattr__(self, "n_classes", int(self.n_classes))
 
 
 @dataclass(frozen=True)
@@ -294,6 +299,9 @@ class RunContext:
     group : numpy.ndarray or None
         int32 ``(P,)``, read-only: per-particle index on the ``group``
         coordinate when ``statistics.groups`` is set, else None.
+    hash_class : numpy.ndarray or None
+        uint8 ``(P,)``, read-only: hash-assigned particle class in
+        ``0 .. n_classes - 1`` when ``statistics.classes`` is set, else None.
     """
     clock: StatsClock
     n_particles: int
@@ -317,6 +325,7 @@ class RunContext:
     release_lat: Optional[np.ndarray] = None
     release_z: Optional[np.ndarray] = None
     group: Optional[np.ndarray] = None
+    hash_class: Optional[np.ndarray] = None
 
 
 # ---------------------------------------------------------------------------

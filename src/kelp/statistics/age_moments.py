@@ -60,8 +60,9 @@ from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArr
 from .clock import StatsClock, Windows
 from .config import ItemSpec, check_along_across, snapshot_steps
 from .fields import REFERENCE_INVALID
-from .items import (END_STATES, _coord_dims, _group_values, _n_cohorts, _n_groups,
-                    _require_group, _require_weight_q, _strides)
+from .items import (END_STATES, _class_values, _coord_dims, _group_values, _n_classes,
+                    _n_cohorts, _n_groups, _require_group, _require_hash_class,
+                    _require_weight_q, _strides)
 from .quantities import Quantity, integer_samples, rounded
 
 try:
@@ -103,6 +104,7 @@ _COORD_DIM: Mapping[str, str] = {
     "end_state": "end_state",
     "field_index": "field_index",
     "group": "group",
+    "class": "class",
 }
 
 _DISP_SUMS: Tuple[str, ...] = ("sum_dx", "sum_dy", "sum_dx__dx", "sum_dy__dy", "sum_dx__dy")
@@ -887,6 +889,7 @@ class AgeMoments(Statistic):
         self._by_cohort: bool = "cohort" in spec.by
         self._by_field_index: bool = "field_index" in spec.by
         self._by_group: bool = "group" in spec.by
+        self._by_class: bool = "class" in spec.by
 
         self._across = (inputs.fields[self._across_name]
                         if self._across_name is not None else None)
@@ -984,6 +987,9 @@ class AgeMoments(Statistic):
             elif key == "group":
                 by_dims.append("group")
                 by_shape.append(_n_groups(self.inputs, self.name))
+            elif key == "class":
+                by_dims.append("class")
+                by_shape.append(_n_classes(self.inputs, self.name))
             else:
                 raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
                                  f"available for a {self.type} item")
@@ -1196,6 +1202,8 @@ class AgeMoments(Statistic):
                         for name, (_dims, shape) in sh.items()}
         if self._by_group:
             _require_group(self.name, ctx)
+        if self._by_class:
+            _require_hash_class(self.name, ctx)
         if self._weighted:
             _require_weight_q(self.name, ctx)
 
@@ -1483,6 +1491,8 @@ class AgeMoments(Statistic):
 
         grp: Optional[np.ndarray] = (ctx.group[sel].astype(np.int64)
                                      if self._by_group else None)
+        cls: Optional[np.ndarray] = (ctx.hash_class[sel].astype(np.int64)
+                                     if self._by_class else None)
         s1 = view.status1[sel]
         alive = s1 == _ALIVE
         if not alive.all():
@@ -1500,6 +1510,8 @@ class AgeMoments(Statistic):
                     eidx = eidx + fi[hit] * es["field_index"]
                 if grp is not None:
                     eidx = eidx + grp[hit] * es["group"]
+                if cls is not None:
+                    eidx = eidx + cls[hit] * es["class"]
                 scatter_add(arrs["ended"], eidx)
                 if q is not None:
                     scatter_add(arrs["ended_weight"], eidx, q[hit])
@@ -1511,6 +1523,8 @@ class AgeMoments(Statistic):
                 fi = fi[alive]
             if grp is not None:
                 grp = grp[alive]
+            if cls is not None:
+                cls = cls[alive]
             if q is not None:
                 q = q[alive]
             if sel.size == 0:
@@ -1524,6 +1538,8 @@ class AgeMoments(Statistic):
             bidx = bidx + fi * bs["field_index"]
         if grp is not None:
             bidx = bidx + grp * bs["group"]
+        if cls is not None:
+            bidx = bidx + cls * bs["class"]
         bidx = np.ascontiguousarray(bidx, dtype=np.int64)
         sel = np.ascontiguousarray(sel, dtype=np.int64)
 
@@ -2019,6 +2035,8 @@ class AgeMoments(Statistic):
             out["field_index"] = np.arange(int(self._across.n_entries), dtype=np.int32)
         if self._by_group:
             out["group"] = _group_values(self.inputs, self.name)
+        if self._by_class:
+            out["class"] = _class_values(self.inputs, self.name)
         return out
 
     def coord_dims(self) -> Dict[str, str]:

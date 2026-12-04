@@ -189,6 +189,7 @@ _COORD_DIM: Dict[str, str] = {
     "age_lo_days": "age",
     "age_hi_days": "age",
     "group": "group",
+    "class": "class",
 }
 
 _VEL_UNITS = {"u": "m s-1", "v": "m s-1", "w": "m s-1"}
@@ -252,6 +253,29 @@ def _require_group(name: str, ctx: RunContext) -> np.ndarray:
                          f"(RunContext.group), got {got}; valid: build the set with "
                          "statistics.groups")
     return g
+
+
+def _n_classes(inputs: ResolvedInputs, name: str) -> int:
+    k = int(getattr(inputs, "n_classes", 0) or 0)
+    if k < 2:
+        raise ValueError(f"statistics item {name!r}: by: class needs statistics.classes "
+                         "(no class count)")
+    return k
+
+
+def _class_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
+    return np.arange(_n_classes(inputs, name), dtype=np.int32)
+
+
+def _require_hash_class(name: str, ctx: RunContext) -> np.ndarray:
+    c = ctx.hash_class
+    if c is None or np.shape(c) != (int(ctx.n_particles),):
+        got = "none" if c is None else f"the shape {np.shape(c)}"
+        raise ValueError(f"statistics item {name!r}: by: class needs the hash class of the "
+                         f"call's {int(ctx.n_particles)} particles in the run context "
+                         f"(RunContext.hash_class), got {got}; valid: build the set with "
+                         "statistics.classes")
+    return c
 
 
 def _require_weight_q(name: str, ctx: RunContext) -> np.ndarray:
@@ -1772,6 +1796,9 @@ class FieldEvents(Statistic):
             elif key == "group":
                 dims.append("group")
                 shape.append(_n_groups(inp, self.name))
+            elif key == "class":
+                dims.append("class")
+                shape.append(_n_classes(inp, self.name))
             else:
                 raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
                                  f"available for a {self.type} item")
@@ -1890,6 +1917,8 @@ class FieldEvents(Statistic):
         self._unres_stride = dict(zip(sh["unresolved"][0], _strides(sh["unresolved"][1])))
         if "group" in self.spec.by:
             _require_group(self.name, ctx)
+        if "class" in self.spec.by:
+            _require_hash_class(self.name, ctx)
         if self._weighted:
             _require_weight_q(self.name, ctx)
         self._arrays = {name: np.zeros(shape, dtype=np.int64)
@@ -2096,6 +2125,8 @@ class FieldEvents(Statistic):
                 idx = ctx.cohort[particle].astype(np.int64, copy=False)
             elif key == "group":
                 idx = ctx.group[particle].astype(np.int64, copy=False)
+            elif key == "class":
+                idx = ctx.hash_class[particle].astype(np.int64, copy=False)
             elif key == "age":
                 idx = inp.age_bins[sp.age_bins].index(
                     age_seconds(g_p, frac_p, ctx.release_step[particle], ctx.clock.dt)
@@ -3111,6 +3142,8 @@ class FieldEvents(Statistic):
                     out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
                 elif key == "group":
                     out["group"] = _group_values(inp, self.name)
+                elif key == "class":
+                    out["class"] = _class_values(inp, self.name)
         return out
 
     def coord_dims(self) -> Dict[str, str]:
