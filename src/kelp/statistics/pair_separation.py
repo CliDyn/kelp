@@ -171,11 +171,14 @@ def passages(d0: float, d1: float, k: int, scales_m: np.ndarray) -> np.ndarray:
 
     For each scale ``s = scales_m[j]`` (``j >= k``) with ``d1 >= s``, the
     passage fraction is ``0.0`` when ``d0 >= s`` and
-    ``(s - d0) / (d1 - d0)`` otherwise.
+    ``(s - d0) / (d1 - d0)`` otherwise.  Returns an empty array when either
+    endpoint separation is not finite.
     """
     scales = np.asarray(scales_m, dtype=np.float64)
     d0_f = float(d0)
     d1_f = float(d1)
+    if not (math.isfinite(d0_f) and math.isfinite(d1_f)):
+        return np.empty(0, dtype=np.float64)
     kk = int(k)
     n = int(scales.shape[0])
     out: List[float] = []
@@ -280,6 +283,7 @@ def _step_pairs_kernel(
 def _count_passages_kernel(
     code: np.ndarray,
     k_arr: np.ndarray,
+    d0: np.ndarray,
     d1: np.ndarray,
     scales_m: np.ndarray,
 ) -> int:
@@ -292,8 +296,11 @@ def _count_passages_kernel(
             continue
         kk = int(k_arr[p])
         if kk < n_scales:
-            dv = d1[p]
-            while kk < n_scales and dv >= scales_m[kk]:
+            d0_v = d0[p]
+            d1_v = d1[p]
+            if not (math.isfinite(d0_v) and math.isfinite(d1_v)):
+                continue
+            while kk < n_scales and d1_v >= scales_m[kk]:
                 total += 1
                 kk += 1
     return total
@@ -351,10 +358,12 @@ def _passages_kernel(
         kk = int(k_arr[p])
         if kk >= n_scales:
             continue
+        d0_v = d0[p]
         d1_v = d1[p]
+        if not (math.isfinite(d0_v) and math.isfinite(d1_v)):
+            continue
         if not (d1_v >= scales_m[kk]):
             continue
-        d0_v = d0[p]
         ia = a[p]
         ib = b[p]
         no_coh = False
@@ -787,7 +796,7 @@ class PairSeparation(Statistic):
             run_passages = True
             if emit:
                 n_rows = int(_count_passages_kernel(
-                    self._code, self._k, self._d1, self._scales_m,
+                    self._code, self._k, self._d0, self._d1, self._scales_m,
                 ))
                 run_passages = n_rows > 0
             if run_passages:

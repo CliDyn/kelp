@@ -1781,3 +1781,408 @@ def test_in_run_passages_equal_a_direct_reconstruction(tmp_path):
     assert rows["tau_valid"].tolist() == [r[6] for r in exp_rows]
     exp_f_arr = np.array([r[4] for r in exp_rows], dtype=np.float64)
     np.testing.assert_array_equal(rows["frac"].view(np.uint64), exp_f_arr.view(np.uint64))
+
+
+def test_release_separation_equal_to_scale_starts_no_interval(tmp_path):
+    chosen_lat = None
+    d0 = 0.0
+    for cand in (0.015, 0.02, 0.025, 0.03, 0.035):
+        cand_d = _sep(0.0, 0.0, 0.0, cand)
+        if (cand_d / 1000.0) * 1000.0 == cand_d:
+            chosen_lat = cand
+            d0 = cand_d
+            break
+    assert chosen_lat is not None
+    scale_eq_km = d0 / 1000.0
+    assert scale_eq_km * 1000.0 == d0
+
+    store = tmp_path / "fsle_rel_exact.zarr"
+    section = {
+        "pairs": {"max_cluster": 2},
+        "items": [{
+            "name": "ps", "type": "pair_separation",
+            "scales_km": [0.5, scale_eq_km, 4.0, 8.0],
+            "log": True,
+        }],
+    }
+    track = _meridian_track([chosen_lat, 0.045])
+    stats, init = _pair_set(
+        tmp_path, section, [0.0, 0.0], [0.0, chosen_lat], [0, 0], [1, 1],
+        n_steps=2, output_path=str(store),
+    )
+    drive(stats, init, track[:1], start_step=0)
+    assert int(stats._items["ps"].state_out()["k"].data[0]) == 2
+    assert int(stats._items["ps"].state_out()["last_g"].data[0]) == -1
+
+    drive(stats, _state_at(init, track[0]), track[1:], start_step=1)
+    stats.commit(1)
+
+    res = open_statistics(str(store))
+    ds = res.items["ps"]
+    assert ds["reached"].values.tolist() == [0, 0, 1, 0]
+    assert ds["completed"].values.tolist() == [0, 0, 0, 0]
+    assert ds["sum_tau"].values.tolist() == [0, 0, 0, 0]
+
+    rows = _collect_rows(res, "ps")
+    assert list(zip(
+        rows["scale"].tolist(), rows["g"].tolist(),
+        rows["ordinal"].tolist(), rows["tau_valid"].tolist(),
+    )) == [(2, 1, 0, 0)]
+    d045 = _sep(0.0, 0.0, 0.0, 0.045)
+    assert _bits(float(rows["frac"][0])) == _bits((4000.0 - d0) / (d045 - d0))
+    tbl = res.table("ps")
+    assert int(tbl["k"][0]) == 3
+    assert int(tbl["last_g"][0]) == 1
+
+
+def test_exit_time_on_exact_tau_bin_edge(tmp_path):
+    # Pick two latitudes whose exact separations round-trip through kilometres.
+    exact_lats: List[Tuple[float, float]] = []
+    for cand in (0.01, 0.015, 0.02, 0.025, 0.03, 0.035, 0.04):
+        cand_d = _sep(0.0, 0.0, 0.0, cand)
+        if (cand_d / 1000.0) * 1000.0 == cand_d:
+            exact_lats.append((cand, cand_d))
+            if len(exact_lats) == 2:
+                break
+    assert len(exact_lats) == 2
+    (y0, s0), (y1, s1) = exact_lats
+    assert (s0 / 1000.0) * 1000.0 == s0
+    assert (s1 / 1000.0) * 1000.0 == s1
+
+    # 0.125 d = 3 * 3600 s and 0.25 d = 6 * 3600 s are exact in IEEE 754 float64.
+    assert 0.125 * 86400.0 == 3.0 * DT
+    assert 0.25 * 86400.0 == 6.0 * DT
+
+    store = tmp_path / "fsle_tau_edge.zarr"
+    section = {
+        "pairs": {"max_cluster": 2},
+        "items": [{
+            "name": "ps", "type": "pair_separation",
+            "scales_km": [s0 / 1000.0, s1 / 1000.0, 10.0],
+            "tau_bins_days": [0.0, 0.125, 0.25],
+            "log": True,
+        }],
+    }
+    # Pair 0: hits s0 at step 0 (frac=1), s1 at step 1 (frac=1) -> tau = 3600 s (bin 0).
+    # Pair 1: hits s0 at step 0 (frac=1), s1 at step 3 (frac=1) -> tau = 10800 s == 0.125 d (bin 1).
+    # Pair 2: hits s0 at step 0 (frac=1), s1 at step 6 (frac=1) -> tau = 21600 s == 0.25 d (outside).
+    lon = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0]
+    lat0 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    ys_p0 = [y0, y1, y1, y1, y1, y1, y1]
+    ys_p1 = [y0, y0, y0, y1, y1, y1, y1]
+    ys_p2 = [y0, y0, y0, y0, y0, y0, y1]
+    track = [
+        (lon, [0.0, a, 0.0, b, 0.0, c], [ALIVE] * 6)
+        for a, b, c in zip(ys_p0, ys_p1, ys_p2)
+    ]
+    _hand_run(
+        tmp_path, section, lon, lat0, [0] * 6, [1, 1, 2, 2, 3, 3],
+        track, output_path=str(store),
+    )
+    res = open_statistics(str(store))
+    ds = res.items["ps"]
+    assert ds["reached"].values.tolist() == [3, 3, 0]
+    assert ds["completed"].values.tolist() == [3, 0, 0]
+    assert ds["sum_tau"].values.tolist() == [3600 + 10800 + 21600, 0, 0]
+    assert ds["hist_tau"].values.tolist() == [[1, 1], [0, 0], [0, 0]]
+    assert ds["tau_outside"].values.tolist() == [1, 0, 0]
+
+    rows = _collect_rows(res, "ps")
+    assert np.all(rows["frac"] == 1.0)
+
+
+def test_fsle_by_group_and_by_group_cohort(tmp_path):
+    scales_km = [1.0, 2.0, 4.0, 8.0]
+    scales_m = np.array(scales_km, dtype=np.float64) * 1000.0
+    tau_bins_days = [0.0, 0.06, 0.15]
+    tau_edges_s = np.array(tau_bins_days, dtype=np.float64) * 86400.0
+
+    # 5 pairs across 3 groups [10, 20, 30] and 2 cohorts (south=0, north=1) plus 1 cohortless pair:
+    # Pair 0: group 10, south -> crosses 1 km (g=0), 2 & 4 km (g=1)
+    # Pair 1: group 20, south -> crosses 1 km (g=0), 2 km (g=3, tau in bin 1)
+    # Pair 2: group 30, north -> crosses 1 km (g=0), 2 km (g=5, tau outside)
+    # Pair 3: group 10, north -> crosses 1 km (g=0), 2 km (g=2, tau in bin 1), 4 km (g=4, tau in bin 1)
+    # Pair 4: group 20, outside boxes (no cohort) -> crosses 1 km (g=0), 2 km (g=1, tau in bin 0)
+    base_lats = [4.0, 4.0, 6.0, 6.0, 12.0]
+    pair_groups = [10, 20, 30, 10, 20]
+    pair_cohorts = [0, 0, 1, 1, -1]
+    group_vals = [10, 20, 30]
+    ys_per_pair = [
+        [0.015, 0.045, 0.045, 0.045, 0.045, 0.045],
+        [0.015, 0.015, 0.015, 0.025, 0.025, 0.025],
+        [0.015, 0.015, 0.015, 0.015, 0.015, 0.025],
+        [0.015, 0.015, 0.025, 0.025, 0.045, 0.045],
+        [0.015, 0.025, 0.025, 0.025, 0.025, 0.025],
+    ]
+    n_pairs = len(base_lats)
+    n_p = 2 * n_pairs
+    n_steps = len(ys_per_pair[0])
+    lon = [5.0] * n_p
+    lat0: List[float] = []
+    grp_arr: List[int] = []
+    for bl, gv in zip(base_lats, pair_groups):
+        lat0.extend([bl, bl + 0.005])
+        grp_arr.extend([gv, gv])
+    ids = np.repeat(np.arange(1, n_pairs + 1, dtype=np.int64), 2).tolist()
+    rel = [0] * n_p
+
+    track = []
+    for g in range(n_steps):
+        lat_g: List[float] = []
+        for p, bl in enumerate(base_lats):
+            lat_g.extend([bl, bl + ys_per_pair[p][g]])
+        track.append((lon, lat_g, [ALIVE] * n_p))
+
+    gfile = _write_groups_file(tmp_path / "fsle_groups.nc", np.arange(n_p), grp_arr)
+
+    # Independent computation of every FSLE array for both by-shapes.
+    n_sc = len(scales_m)
+    n_tb = len(tau_edges_s) - 1
+    n_g = len(group_vals)
+    n_c = 2
+    g_reached = np.zeros((n_sc, n_g), dtype=np.int64)
+    g_completed = np.zeros((n_sc, n_g), dtype=np.int64)
+    g_sum_tau = np.zeros((n_sc, n_g), dtype=np.int64)
+    g_hist_tau = np.zeros((n_sc, n_tb, n_g), dtype=np.int64)
+    g_tau_out = np.zeros((n_sc, n_g), dtype=np.int64)
+
+    gc_reached = np.zeros((n_sc, n_g, n_c), dtype=np.int64)
+    gc_completed = np.zeros((n_sc, n_g, n_c), dtype=np.int64)
+    gc_sum_tau = np.zeros((n_sc, n_g, n_c), dtype=np.int64)
+    gc_hist_tau = np.zeros((n_sc, n_tb, n_g, n_c), dtype=np.int64)
+    gc_tau_out = np.zeros((n_sc, n_g, n_c), dtype=np.int64)
+    gc_no_coh = np.zeros(n_sc, dtype=np.int64)
+
+    for p in range(n_pairs):
+        bl = base_lats[p]
+        gi = group_vals.index(pair_groups[p])
+        ci = pair_cohorts[p]
+        ys = [0.005] + ys_per_pair[p]
+        ds_p = [_sep(5.0, bl, 5.0, bl + y) for y in ys]
+        kk = sum(1 for sm in scales_m if sm <= ds_p[0])
+        lg = -1
+        lf = 0.0
+        for g in range(n_steps):
+            d0, d1 = ds_p[g], ds_p[g + 1]
+            while kk < n_sc and d1 >= scales_m[kk]:
+                sm = float(scales_m[kk])
+                frac = 0.0 if d0 >= sm else (sm - d0) / (d1 - d0)
+                g_reached[kk, gi] += 1
+                if ci < 0:
+                    gc_no_coh[kk] += 1
+                else:
+                    gc_reached[kk, gi, ci] += 1
+                if lg >= 0:
+                    tau = (float(g - lg) + (frac - lf)) * DT
+                    t_int = int(np.rint(tau))
+                    tb = int(np.searchsorted(tau_edges_s, tau, side="right")) - 1
+                    g_completed[kk - 1, gi] += 1
+                    g_sum_tau[kk - 1, gi] += t_int
+                    if 0 <= tb < n_tb:
+                        g_hist_tau[kk - 1, tb, gi] += 1
+                    else:
+                        g_tau_out[kk - 1, gi] += 1
+                    if ci >= 0:
+                        gc_completed[kk - 1, gi, ci] += 1
+                        gc_sum_tau[kk - 1, gi, ci] += t_int
+                        if 0 <= tb < n_tb:
+                            gc_hist_tau[kk - 1, tb, gi, ci] += 1
+                        else:
+                            gc_tau_out[kk - 1, gi, ci] += 1
+                lg, lf = g, frac
+                kk += 1
+
+    # 1. by: [group]
+    sec_g = {
+        "groups": {"file": str(gfile), "var": "group"},
+        "pairs": {"max_cluster": 2},
+        "items": [{
+            "name": "ps", "type": "pair_separation",
+            "by": ["group"],
+            "scales_km": scales_km,
+            "tau_bins_days": tau_bins_days,
+        }],
+    }
+    store_g = tmp_path / "fsle_by_group.zarr"
+    _hand_run(tmp_path, sec_g, lon, lat0, rel, ids, track, output_path=str(store_g))
+    ds_g = open_statistics(str(store_g)).items["ps"]
+    assert ds_g["reached"].dims == ("scale", "group")
+    assert ds_g["completed"].dims == ("scale", "group")
+    assert ds_g["sum_tau"].dims == ("scale", "group")
+    assert ds_g["hist_tau"].dims == ("scale", "tau_bin", "group")
+    assert ds_g["tau_outside"].dims == ("scale", "group")
+    assert "no_cohort_reached" not in ds_g
+    assert ds_g["group"].values.tolist() == group_vals
+    np.testing.assert_array_equal(ds_g["reached"].values, g_reached)
+    np.testing.assert_array_equal(ds_g["completed"].values, g_completed)
+    np.testing.assert_array_equal(ds_g["sum_tau"].values, g_sum_tau)
+    np.testing.assert_array_equal(ds_g["hist_tau"].values, g_hist_tau)
+    np.testing.assert_array_equal(ds_g["tau_outside"].values, g_tau_out)
+
+    # 2. by: [group, cohort]
+    sec_gc = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "labels": {"reg": {"grid": "g", "boxes": {
+            "south": [3.0, 7.0, 3.0, 5.0],
+            "north": [3.0, 7.0, 5.0, 7.0],
+        }}},
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "reg"}},
+        "groups": {"file": str(gfile), "var": "group"},
+        "pairs": {"max_cluster": 2},
+        "items": [{
+            "name": "ps", "type": "pair_separation",
+            "by": ["group", "cohort"],
+            "scales_km": scales_km,
+            "tau_bins_days": tau_bins_days,
+        }],
+    }
+    store_gc = tmp_path / "fsle_by_group_cohort.zarr"
+    _hand_run(tmp_path, sec_gc, lon, lat0, rel, ids, track, output_path=str(store_gc))
+    ds_gc = open_statistics(str(store_gc)).items["ps"]
+    assert ds_gc["reached"].dims == ("scale", "group", "cohort")
+    assert ds_gc["completed"].dims == ("scale", "group", "cohort")
+    assert ds_gc["sum_tau"].dims == ("scale", "group", "cohort")
+    assert ds_gc["hist_tau"].dims == ("scale", "tau_bin", "group", "cohort")
+    assert ds_gc["tau_outside"].dims == ("scale", "group", "cohort")
+    assert ds_gc["no_cohort_reached"].dims == ("scale",)
+    assert ds_gc["group"].values.tolist() == group_vals
+
+    # Order cohort axis by release_label (south=0, north=1)
+    coh_order = [ds_gc["release_label"].values.tolist().index(lbl) for lbl in (0, 1)]
+    np.testing.assert_array_equal(ds_gc["reached"].isel(cohort=coh_order).values, gc_reached)
+    np.testing.assert_array_equal(ds_gc["completed"].isel(cohort=coh_order).values, gc_completed)
+    np.testing.assert_array_equal(ds_gc["sum_tau"].isel(cohort=coh_order).values, gc_sum_tau)
+    np.testing.assert_array_equal(ds_gc["hist_tau"].isel(cohort=coh_order).values, gc_hist_tau)
+    np.testing.assert_array_equal(ds_gc["tau_outside"].isel(cohort=coh_order).values, gc_tau_out)
+    np.testing.assert_array_equal(ds_gc["no_cohort_reached"].values, gc_no_coh)
+
+
+def test_nonfinite_separation_skipped_in_passages(tmp_path):
+    from kelp.statistics.pair_separation import (
+        _count_passages_kernel,
+        _passages_kernel,
+        passages,
+    )
+
+    scales = np.array([1000.0, 2000.0, 4000.0], dtype=np.float64)
+    assert passages(math.nan, 3000.0, 0, scales).size == 0
+    assert passages(500.0, math.nan, 0, scales).size == 0
+    assert passages(500.0, math.inf, 0, scales).size == 0
+
+    # Direct kernel parity: pair 0 has d0=NaN, pair 1 has d1=NaN, pair 2 is finite.
+    def _run_direct(count_fn, pass_fn):
+        a = np.array([0, 2, 4], dtype=np.int64)
+        b = np.array([1, 3, 5], dtype=np.int64)
+        code = np.array([1, 1, 1], dtype=np.int8)
+        d0 = np.array([math.nan, 1500.0, 1500.0], dtype=np.float64)
+        d1 = np.array([3000.0, math.nan, 2500.0], dtype=np.float64)
+        tau_edges = np.array([0.0, 8640.0, 86400.0], dtype=np.float64)
+        k_arr = np.array([1, 1, 1], dtype=np.int16)
+        last_g = np.array([0, 0, 0], dtype=np.int64)
+        last_frac = np.array([0.4, 0.4, 0.4], dtype=np.float64)
+        reached = np.zeros(3, dtype=np.int64)
+        completed = np.zeros(3, dtype=np.int64)
+        sum_tau = np.zeros(3, dtype=np.int64)
+        hist_tau = np.zeros(6, dtype=np.int64)
+        tau_out = np.zeros(3, dtype=np.int64)
+        e64 = np.empty(0, dtype=np.int64)
+        e32 = np.empty(0, dtype=np.int32)
+        n_rows = int(count_fn(code, k_arr, d0, d1, scales))
+        r_p = np.empty(n_rows, dtype=np.int64)
+        r_q = np.empty(n_rows, dtype=np.int64)
+        r_sc = np.empty(n_rows, dtype=np.int16)
+        r_g = np.empty(n_rows, dtype=np.int64)
+        r_f = np.empty(n_rows, dtype=np.float64)
+        r_o = np.empty(n_rows, dtype=np.int32)
+        r_v = np.empty(n_rows, dtype=np.int8)
+        written = int(pass_fn(
+            a, b, code, d0, d1, scales, tau_edges, 2, DT, 0,
+            False, e32, False, e32,
+            1, 0, 0, 2, 1, 0, 0,
+            k_arr, last_g, last_frac,
+            reached, completed, sum_tau, hist_tau, tau_out, e64,
+            True, r_p, r_q, r_sc, r_g, r_f, r_o, r_v,
+        ))
+        return (n_rows, written, k_arr, last_g, last_frac,
+                reached, completed, sum_tau, hist_tau, tau_out,
+                r_p, r_q, r_sc, r_g, r_f, r_o, r_v)
+
+    res_jit = _run_direct(_count_passages_kernel, _passages_kernel)
+    assert res_jit[0] == 1 and res_jit[1] == 1
+    assert res_jit[2].tolist() == [1, 1, 2]
+    assert res_jit[3].tolist() == [0, 0, 2]
+    assert np.all(np.isfinite(res_jit[4]))
+    assert res_jit[5].tolist() == [0, 1, 0]
+    assert res_jit[6].tolist() == [1, 0, 0]
+    assert res_jit[7].tolist() == [int(np.rint((2.0 + (0.5 - 0.4)) * DT)), 0, 0]
+    assert res_jit[10].tolist() == [4] and res_jit[11].tolist() == [5]
+    if hasattr(_passages_kernel, "py_func"):
+        res_py = _run_direct(_count_passages_kernel.py_func, _passages_kernel.py_func)
+        for a_val, b_val in zip(res_jit, res_py):
+            if isinstance(a_val, np.ndarray):
+                np.testing.assert_array_equal(a_val, b_val)
+            else:
+                assert a_val == b_val
+
+    # End-to-end item drive: pair 0 has a NaN position at step 1 (d1=NaN, then step 2 d0=NaN),
+    # then resumes finite positions at step 3; pair 1 stays finite throughout.
+    store = tmp_path / "fsle_nan.zarr"
+    section = {
+        "pairs": {"max_cluster": 2},
+        "items": [{
+            "name": "ps", "type": "pair_separation",
+            "scales_km": [1.0, 2.0, 4.0],
+            "tau_bins_days": [0.0, 0.1, 1.0],
+            "log": True,
+        }],
+    }
+    lon0 = [0.0, 0.0, 1.0, 1.0]
+    lat0 = [0.0, 0.005, 0.0, 0.005]
+    track = [
+        ([0.0, 0.0, 1.0, 1.0], [0.0, 0.015, 0.0, 0.015], [ALIVE] * 4),
+        ([0.0, math.nan, 1.0, 1.0], [0.0, 0.015, 0.0, 0.015], [ALIVE] * 4),
+        ([0.0, 0.0, 1.0, 1.0], [0.0, 0.030, 0.0, 0.025], [ALIVE] * 4),
+        ([0.0, 0.0, 1.0, 1.0], [0.0, 0.045, 0.0, 0.025], [ALIVE] * 4),
+    ]
+    _hand_run(
+        tmp_path, section, lon0, lat0, [0] * 4, [1, 1, 2, 2],
+        track, output_path=str(store),
+    )
+    res = open_statistics(str(store))
+    ds = res.items["ps"]
+    assert ds["reached"].values.tolist() == [2, 2, 1]
+    assert ds["completed"].values.tolist() == [2, 1, 0]
+
+    d005 = _sep(0.0, 0.0, 0.0, 0.005)
+    d015 = _sep(0.0, 0.0, 0.0, 0.015)
+    d025 = _sep(0.0, 0.0, 0.0, 0.025)
+    d030 = _sep(0.0, 0.0, 0.0, 0.030)
+    d045 = _sep(0.0, 0.0, 0.0, 0.045)
+    f0 = (1000.0 - d005) / (d015 - d005)
+    f_p0_s2 = (4000.0 - d030) / (d045 - d030)
+    f_p1_s1 = (2000.0 - d015) / (d025 - d015)
+    tau_p0_01 = (3.0 + (0.0 - f0)) * DT
+    tau_p0_12 = (0.0 + (f_p0_s2 - 0.0)) * DT
+    tau_p1_01 = (2.0 + (f_p1_s1 - f0)) * DT
+    assert ds["sum_tau"].values.tolist() == [
+        int(np.rint(tau_p0_01)) + int(np.rint(tau_p1_01)),
+        int(np.rint(tau_p0_12)),
+        0,
+    ]
+    tbl = res.table("ps")
+    assert tbl["k"].values.tolist() == [3, 2]
+    assert tbl["last_g"].values.tolist() == [3, 2]
+    assert _bits(float(tbl["last_frac"][0])) == _bits(f_p0_s2)
+    assert _bits(float(tbl["last_frac"][1])) == _bits(f_p1_s1)
+    rows = _collect_rows(res, "ps")
+    assert list(zip(
+        rows["particle"].tolist(), rows["partner"].tolist(),
+        rows["scale"].tolist(), rows["g"].tolist(),
+        rows["ordinal"].tolist(), rows["tau_valid"].tolist(),
+    )) == [
+        (0, 1, 0, 0, 0, 0),
+        (0, 1, 1, 3, 0, 1),
+        (0, 1, 2, 3, 1, 1),
+        (2, 3, 0, 0, 0, 0),
+        (2, 3, 1, 2, 0, 1),
+    ]
