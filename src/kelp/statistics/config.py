@@ -2696,6 +2696,41 @@ def _info_weights(config, spec: WeightsSpec) -> str:
     return resolve_weights(spec, w, n_particles=w.size).summary_line()
 
 
+def _info_pairs(config, spec: PairsSpec):
+    """The ``pairs:`` line of ``kelp info`` (without the leading indent) and
+    the resolved or unknown :class:`~kelp.statistics.pairs.ParticlePairs`.
+
+    With a seed file at ``data.inicloud``: checks the shard manifest rule,
+    reads its sixth column, tiles it by ``time.n_pulses`` and resolves it as
+    the run resolves it (every refusal propagates), returning
+    ``(summary_line, pairs)``.  Without the file: returns the ``known at run
+    start`` line and ``empty_pairs(spec)``.
+    """
+    import os
+
+    import numpy as np
+
+    from .pairs import empty_pairs, resolve_pairs
+
+    path = getattr(config.data, "inicloud", "") or ""
+    if not path or not os.path.isfile(path):
+        return (f"pairs: max_cluster {int(spec.max_cluster)}; the cluster column is known "
+                "at run start"), empty_pairs(spec)
+    from ..core.release import read_particle_offset, read_seed_pairs
+    from .collection import _shard_keeps_pairs
+
+    raw_ids = read_seed_pairs(path)
+    n_pulses = int(config.time.n_pulses)
+    ids = np.tile(raw_ids, n_pulses)
+    header = read_particle_offset(path)
+    cfg_off = config.data.particle_offset
+    offset = int(cfg_off if cfg_off is not None else (header or 0))
+    _shard_keeps_pairs(config, offset, int(ids.size))
+    pp = resolve_pairs(spec, ids, n_particles=int(ids.size), n_pulses=n_pulses,
+                       particle_offset=offset)
+    return pp.summary_line(), pp
+
+
 def info_lines(config, ds) -> List[str]:
     """The ``kelp info`` summary of the ``statistics:`` section.
 
@@ -2782,6 +2817,10 @@ def info_lines(config, ds) -> List[str]:
             seed_grid_line = f"    seed lattice: {shape_str}"
         else:
             seed_grid_line = f"    seed lattice: {shape_str} (checked at run start)"
+    pairs_line: Optional[str] = None
+    pairs_obj = None
+    if stats.pairs is not None:
+        pairs_line, pairs_obj = _info_pairs(config, stats.pairs)
     meta = _inputs_meta(stats)
     try:
         store = resolve_destination(stats, config.data.output_path or None, 0,
@@ -2929,6 +2968,8 @@ def info_lines(config, ds) -> List[str]:
             continue
 
         item = ITEM_TYPES[it.type](it, stub)
+        if getattr(item, "needs_pairs", False) and pairs_obj is not None:
+            item.bind_pairs(pairs_obj)
         shapes = {}
         bins = nbytes = 0
         mark = exact_b = ""
@@ -3038,6 +3079,8 @@ def info_lines(config, ds) -> List[str]:
             out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
     if stats.weights is not None:
         out.append("    " + _info_weights(config, stats.weights))
+    if pairs_line is not None:
+        out.append("    " + pairs_line)
     if stats.groups is not None:
         gvals = groups_stub.get("values")
         if gvals is not None:

@@ -632,6 +632,10 @@ class Statistic(abc.ABC):
         When True, ``StatisticsSet.begin`` fills
         ``RunContext.release_lon``/``release_lat``/``release_z`` (geographic,
         read-only) before ``start``.
+    needs_pairs : bool
+        When True, ``build_statistics_set`` and ``info_lines`` bind the run's
+        :class:`~kelp.statistics.pairs.ParticlePairs` via ``bind_pairs(pairs)``
+        right after constructing the item.
     primary_array : str
         Name of the dense array whose size gives the item's bin count in
         run summaries and ``kelp info`` (default ``"count"``).
@@ -644,6 +648,7 @@ class Statistic(abc.ABC):
     table_sort_key: ClassVar[Tuple[str, ...]] = ()
     table_step_rules: ClassVar[Optional[Dict[str, str]]] = None
     needs_release_positions: ClassVar[bool] = False
+    needs_pairs: ClassVar[bool] = False
     primary_array: ClassVar[str] = "count"
 
     @classmethod

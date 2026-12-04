@@ -72,6 +72,7 @@ from . import store as _store
 from .base import SET_TABLE, TABLE_STEP_RULES, DenseArray, StateArray, table_class
 from .clock import StatsClock
 from .records import SET_STEP_RULES
+from . import pairs as _pairs
 from .weights import merged_record, record_section
 
 __all__ = ["KINDS", "JOB_TIME_KEYS", "concat_statistics"]
@@ -81,12 +82,16 @@ KINDS = ("shards", "legs", "jobs")
 #: The ``time`` keys of the ``run`` section that may differ between jobs.
 JOB_TIME_KEYS = ("start_time_idx", "start_date", "n_steps", "end_time_idx", "duration_days",
                  "n_pulses", "pulse_interval")
-#: The sections of the compatibility record (``weights`` only with
-#: ``statistics.weights``; a section missing in every input is equal).
-_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights")
+#: The sections of the compatibility record (``weights`` and ``pairs`` only
+#: when configured; a section missing in every input is equal).
+_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights",
+                    "pairs")
 #: The keys of the ``weights`` record a shards or jobs merge compares (the
 #: particles, the sum and the digest differ between shards and jobs).
 _WEIGHTS_COMPARED = ("quantum", "units")
+#: The keys of the ``pairs`` record a shards or jobs merge compares (the
+#: pair count and the digest differ between shards and jobs).
+_PAIRS_COMPARED = ("max_cluster",)
 #: The clock attributes of a store.
 _CLOCK_KEYS = ("t_g0_hex", "dt", "direction", "time_units", "time_calendar")
 #: The key columns of a cohort table, in their order.
@@ -249,6 +254,8 @@ def _compat(inp: _Input, kind: str) -> Dict[str, Any]:
                                       if k not in JOB_TIME_KEYS})
         if kind in ("shards", "jobs") and sec == "weights" and isinstance(value, dict):
             value = {k: value.get(k) for k in _WEIGHTS_COMPARED}
+        if kind in ("shards", "jobs") and sec == "pairs" and isinstance(value, dict):
+            value = {k: value.get(k) for k in _PAIRS_COMPARED}
         out[sec] = value
     return out
 
@@ -927,11 +934,17 @@ def _root_attrs(plan: _Plan) -> Dict[str, Any]:
                  particle_ranges=particle_ranges, n_particles_total=total, legs=leg_list,
                  covered_span=[int(plan.span[0]), int(plan.span[1])], jobs=job_list)
     weights = (attrs.get("compat") or {}).get("weights")
-    if kind != "legs" and weights is not None:
+    pairs_sec = (attrs.get("compat") or {}).get("pairs")
+    if kind != "legs" and (weights is not None or pairs_sec is not None):
         compat = dict(attrs["compat"])
-        compat["weights"] = record_section(merged_record(kind, [
-            (p.inp.particle_range[0] if kind == "shards" else 0, p.inp.n_particles,
-             json.loads(p.inp.attrs["compat"]["weights"]["text"])) for p in parts]))
+        if weights is not None:
+            compat["weights"] = record_section(merged_record(kind, [
+                (p.inp.particle_range[0] if kind == "shards" else 0, p.inp.n_particles,
+                 json.loads(p.inp.attrs["compat"]["weights"]["text"])) for p in parts]))
+        if pairs_sec is not None:
+            compat["pairs"] = record_section(_pairs.merged_record(kind, [
+                (p.inp.particle_range[0] if kind == "shards" else 0, p.inp.n_particles,
+                 json.loads(p.inp.attrs["compat"]["pairs"]["text"])) for p in parts]))
         attrs["compat"] = compat
     return attrs
 

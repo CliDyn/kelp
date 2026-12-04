@@ -3590,7 +3590,7 @@ def _realization_output_path(output_path: Optional[str], ire: int,
 def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, init_state,
                           particle_offset, n_steps, starts, file_times, n_time_total,
                           on_exhausted, temporal_interp, dt, particle_weights=None,
-                          variable_bytes=None):
+                          particle_pairs=None, variable_bytes=None):
     """The statistics sets of every realization of a configured run.
 
     Before the first writer of any realization exists: the destinations of
@@ -3616,6 +3616,7 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     """
     from .statistics import collection as _stats_collection
     from .statistics import config as _stats_config
+    from .statistics import pairs as _stats_pairs
     from .statistics import weights as _stats_weights
 
     stats = config.statistics
@@ -3627,6 +3628,13 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     if stats.weights is not None and particle_weights is not None:
         weights = _stats_weights.resolve_weights(stats.weights, particle_weights,
                                                  n_particles=init_state.n_particles)
+    pairs = particle_pairs
+    if stats.pairs is not None and particle_pairs is not None:
+        _stats_collection._shard_keeps_pairs(config, particle_offset, init_state.n_particles)
+        if not isinstance(particle_pairs, _stats_pairs.ParticlePairs):
+            pairs = _stats_pairs.resolve_pairs(
+                stats.pairs, particle_pairs, n_particles=init_state.n_particles,
+                n_pulses=int(config.time.n_pulses), particle_offset=int(particle_offset))
     num_runs = int(config.time.num_runs)
     paths = [_realization_output_path(output_path, ire, num_runs) for ire in range(num_runs)]
     dests = _stats_config.check_destinations(
@@ -3681,8 +3689,8 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 particle_offset=particle_offset, planned_steps=n_steps,
                 output_path=dests[ire].store, trajectory_path=dests[ire].trajectory,
                 realization_id=ire, num_runs=num_runs, temporal_interp=temporal_interp,
-                inputs=inputs, particle_weights=weights, particle_groups=particle_groups,
-                variable_bytes=variable_bytes)
+                inputs=inputs, particle_weights=weights, particle_pairs=pairs,
+                particle_groups=particle_groups, variable_bytes=variable_bytes)
             if particle_groups is None and s.groups is not None:
                 particle_groups = s.groups
             s.preflight(
@@ -4483,12 +4491,18 @@ def run_tracking(
             from .core.release import read_seed_weights
             seed_weights = np.tile(read_seed_weights(config.data.inicloud),
                                    int(config.time.n_pulses))
+        seed_pairs = None
+        if config.statistics.pairs is not None:
+            from .core.release import read_seed_pairs
+            seed_pairs = np.tile(read_seed_pairs(config.data.inicloud),
+                                 int(config.time.n_pulses))
         stat_sets, stat_dests = _build_run_statistics(
             config, mesh, ds, output_path=output_path, checkpoint_freq=checkpoint_freq,
             init_state=init_state, particle_offset=particle_offset, n_steps=n_steps,
             starts=starts, file_times=file_times, n_time_total=n_time_total,
             on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt,
-            particle_weights=seed_weights, variable_bytes=variable_bytes)
+            particle_weights=seed_weights, particle_pairs=seed_pairs,
+            variable_bytes=variable_bytes)
 
     records = []
 

@@ -44,6 +44,7 @@ from .lines import build_line_set, load_lines
 from .quantities import resolve_quantities
 from .records import END_STATUS, SetRecords, release_columns
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
+from .pairs import ParticlePairs, check_members, resolve_pairs
 from .weights import ParticleWeights, record_section, resolve_weights
 
 __all__ = ["resolve_inputs", "StatisticsSet", "build_statistics_set", "compat_record"]
@@ -235,8 +236,9 @@ def _tables_equal(a: Optional[Dict[str, np.ndarray]], b: Optional[Dict[str, np.n
 
 
 #: The sections of the compatibility record, in the order a resume compares them
-#: (``weights`` only with ``statistics.weights``; a section missing on both sides is equal).
-_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights")
+#: (``weights`` and ``pairs`` only when configured; a section missing on both sides is equal).
+_COMPAT_SECTIONS = ("run", "resolved", "data_stat", "statistics", "provenance", "weights",
+                    "pairs")
 #: Prefix of the cohort table columns among the set's restart arrays.
 _COHORT_TABLE = "cohort_table__"
 #: Largest difference (seconds) between a resumed call's own clock origin and
@@ -368,6 +370,7 @@ class StatisticsSet:
                  restart: Optional[dict], compat: Optional[dict] = None,
                  expected_particles: Optional[Tuple[int, int]] = None,
                  weights: Optional[ParticleWeights] = None,
+                 pairs: Optional[ParticlePairs] = None,
                  particle_groups: Optional[Any] = None,
                  variable_units: Optional[Mapping[str, str]] = None,
                  read_vars: Optional[List[str]] = None,
@@ -403,6 +406,7 @@ class StatisticsSet:
         self.memory: Optional[List[Tuple[str, int]]] = None
         self._memory_kw: Optional[Dict[str, Any]] = None
         self.weights = weights
+        self.pairs = pairs
         self.groups = particle_groups
         self.variable_units: Mapping[str, str] = MappingProxyType(
             {str(k): str(v) for k, v in (variable_units or {}).items()})
@@ -715,6 +719,10 @@ class StatisticsSet:
         else:
             release_step, cohort, table = _particle_keys(state, mesh, cfg, inputs, clock,
                                                          numerics=numerics)
+            if self.pairs is not None:
+                check_members(self.pairs, release_step=release_step, cohort=cohort,
+                              group=None if self.groups is None else self.groups.index,
+                              particle_offset=self.particle_offset)
             del release_step, cohort                    # the plan keeps the table only
         if table is not None:                           # columns that own their data
             table = {k: (v if v.base is None else v.copy()) for k, v in table.items()}
@@ -904,6 +912,8 @@ class StatisticsSet:
                        f"{bins} bins, {format_bytes(nbytes)}")
         if self.weights is not None:
             out.append("    " + self.weights.summary_line())
+        if self.pairs is not None:
+            out.append("    " + self.pairs.summary_line())
         if self.groups is not None and self.cfg.groups is not None:
             ng = int(self.groups.values.size)
             out.append(f"    groups: {self.cfg.groups.file}, "
@@ -1435,7 +1445,8 @@ def _section(obj: Any) -> Dict[str, str]:
 
 def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[str],
                   time_averaging: Optional[str], inputs: ResolvedInputs,
-                  weights: Optional[ParticleWeights] = None) -> Dict[str, dict]:
+                  weights: Optional[ParticleWeights] = None,
+                  pairs: Optional[ParticlePairs] = None) -> Dict[str, dict]:
     """The compatibility record of a statistics store.
 
     Five sections, and a sixth with ``weights``, each kept as its canonical
@@ -1519,6 +1530,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
               "provenance": _section(provenance)}
     if weights is not None:
         record["weights"] = record_section(weights.record())
+    if pairs is not None:
+        record["pairs"] = record_section(pairs.record())
     return record
 
 
@@ -1567,6 +1580,38 @@ def _expected_particles(config, particle_offset: int,
     if not np.any((offsets == int(particle_offset)) & (counts == int(n_particles))):
         return None
     return (first, first + n_total)
+
+
+def _shard_keeps_pairs(config, particle_offset: int, n_particles: int) -> None:
+    """Refuse a shard with ``statistics.pairs`` unless ``shards_meta.npz``
+    beside its seed file lists it and was written with ``--keep-pairs``."""
+    from ..core.release import read_particle_offset
+
+    seeds = getattr(config.data, "inicloud", "") or ""
+    header = read_particle_offset(seeds) if seeds and os.path.isfile(seeds) else None
+    off = int(particle_offset)
+    if header is None and config.data.particle_offset is None and off == 0:
+        return
+
+    def _refuse(reason: str) -> None:
+        raise ValueError(
+            f"statistics.pairs: this run is a shard (particle_offset {off}) and "
+            f"shards_meta.npz beside its seed file {reason}; valid: shards written by "
+            "utils/split_seeds.py --keep-pairs"
+        )
+
+    if not seeds:
+        _refuse("was not found")
+    manifest = os.path.join(os.path.dirname(os.path.abspath(seeds)), "shards_meta.npz")
+    if not os.path.isfile(manifest):
+        _refuse("was not found")
+    with np.load(manifest) as m:
+        offsets = np.asarray(m["offsets"], dtype=np.int64)
+        counts = np.asarray(m["counts"], dtype=np.int64)
+        if not np.any((offsets == off) & (counts == int(n_particles))):
+            _refuse("does not list this shard")
+        if "keep_pairs" not in m.files or not bool(np.asarray(m["keep_pairs"]).item()):
+            _refuse("was written without --keep-pairs")
 
 
 def _check_seed_grid(seed_grid: Optional[Tuple[int, ...]],
@@ -1738,6 +1783,46 @@ def _particle_weights(stats: StatisticsConfig,
     return resolve_weights(spec, particle_weights, n_particles=n)
 
 
+def _particle_pairs(stats: StatisticsConfig,
+                    particle_pairs: Union[np.ndarray, ParticlePairs, None],
+                    n_particles: int, n_pulses: int,
+                    particle_offset: int) -> Optional[ParticlePairs]:
+    """The resolved particle pairs of a set (see :func:`build_statistics_set`)."""
+    spec = stats.pairs
+    n = int(n_particles)
+    if spec is None:
+        if particle_pairs is not None:
+            raise ValueError(
+                "build_statistics_set: particle_pairs given, but the configuration has no "
+                "statistics.pairs; valid: statistics.pairs: {max_cluster: m}, or no "
+                "particle_pairs"
+            )
+        return None
+    if particle_pairs is None:
+        raise ValueError(
+            f"statistics.pairs: the set of {n} particles has statistics.pairs but no "
+            "particle_pairs; valid: build_statistics_set(..., particle_pairs=<the sixth "
+            "seed column, tiled by time.n_pulses>)"
+        )
+    if isinstance(particle_pairs, ParticlePairs):
+        pp = particle_pairs
+        if pp.n_particles != n:
+            raise ValueError(
+                f"statistics.pairs: particle_pairs holds {pp.n_particles} particles, "
+                f"the set is built for {n} particles; valid: pairs resolved for the "
+                "particles of the run"
+            )
+        if int(pp.max_cluster) != int(spec.max_cluster):
+            raise ValueError(
+                f"statistics.pairs: particle_pairs were resolved with max_cluster "
+                f"{pp.max_cluster}, the configuration sets max_cluster {spec.max_cluster}; "
+                "valid: pairs resolved with statistics.pairs of this configuration"
+            )
+        return pp
+    return resolve_pairs(spec, particle_pairs, n_particles=n, n_pulses=int(n_pulses),
+                         particle_offset=int(particle_offset))
+
+
 def _variable_units(stats: StatisticsConfig, ds) -> Dict[str, str]:
     """Scalar of ``statistics.variables`` -> ``str(ds[name].attrs["units"])``
     for every scalar the dataset holds with a ``units`` attribute."""
@@ -1838,6 +1923,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          restart: Optional[dict] = None,
                          inputs: Optional[ResolvedInputs] = None,
                          particle_weights: Union[np.ndarray, ParticleWeights, None] = None,
+                         particle_pairs: Union[np.ndarray, ParticlePairs, None] = None,
                          particle_groups: Optional[Any] = None,
                          variable_bytes: Optional[Mapping[str, int]] = None,
                          sample_dump: Optional[list] = None
@@ -1919,6 +2005,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     expected = _expected_particles(config, particle_offset, n_particles)
     _check_seed_grid(stats.seed_grid, expected, int(config.time.n_pulses))
     weights = _particle_weights(stats, particle_weights, n_particles)
+    if stats.pairs is not None and particle_pairs is not None:
+        _shard_keeps_pairs(config, particle_offset, n_particles)
+    pairs = _particle_pairs(stats, particle_pairs, n_particles,
+                            int(config.time.n_pulses), particle_offset)
     if inputs is None:
         inputs = resolve_inputs(stats)
     if not getattr(mode, "Fdrift3D", False):
@@ -1939,7 +2029,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         if cls is None:
             raise ValueError(f"statistics.items[{i}].type: unknown item type {it.type!r}; "
                              f"valid: {', '.join(sorted(ITEM_TYPES)) or '(none registered)'}")
-        items[it.name] = cls(it, inputs)
+        item = cls(it, inputs)
+        if getattr(item, "needs_pairs", False):
+            item.bind_pairs(pairs)
+        items[it.name] = item
     store_path = output_path
     if store_path is None and (stats.output_path or trajectory_path):
         store_path = resolve_destination(stats, trajectory_path, realization_id, num_runs)
@@ -1950,7 +2043,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         composition = _resolve_composition(numerics.diffusion, numerics.integrator)
     compat = compat_record(config, mesh, temporal_interp=tinterp, composition=composition,
                            time_averaging=_resolved_time_averaging(config), inputs=inputs,
-                           weights=weights)
+                           weights=weights, pairs=pairs)
     pg = _particle_groups(stats, inputs, compat, expected, particle_groups,
                           particle_offset=particle_offset, n_particles=n_particles,
                           realization_id=realization_id)
@@ -1958,7 +2051,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          particle_offset=particle_offset, planned_steps=planned_steps,
                          start_step_i=start_step_i, realization_id=realization_id,
                          temporal_interp=temporal_interp, restart=restart, compat=compat,
-                         expected_particles=expected, weights=weights, particle_groups=pg,
+                         expected_particles=expected, weights=weights, pairs=pairs,
+                         particle_groups=pg,
                          variable_units=_variable_units(stats, ds),
                          read_vars=added_read_vars(config), variable_bytes=variable_bytes,
                          sample_dump=sample_dump)

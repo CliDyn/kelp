@@ -291,6 +291,10 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
     if cfg.statistics is not None and cfg.statistics.weights is not None:   # the fifth seed column, on every leg
         from kelp.core.release import read_seed_weights
         weights = np.tile(read_seed_weights(cfg.data.inicloud), cfg.time.n_pulses)
+    pairs = None
+    if cfg.statistics is not None and cfg.statistics.pairs is not None:     # the sixth seed column, on every leg
+        from kelp.core.release import read_seed_pairs
+        pairs = np.tile(read_seed_pairs(cfg.data.inicloud), cfg.time.n_pulses)
     files = glob.glob(os.path.join(RDIR, "restart_step*.nc"))
     started = sidecar if sidecar is not None else (
         max(files, key=lambda f: int(re.search(r"step(\d+)", os.path.basename(f)).group(1)))
@@ -341,7 +345,7 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
                 cfg, mesh, ds, n_particles=state.n_particles, particle_offset=poff,
                 planned_steps=cfg.time.n_steps, start_step_i=gstep,
                 output_path=os.path.join(SEG, f"stats_{gstep:08d}.zarr"), restart=st_restart,
-                particle_weights=weights)
+                particle_weights=weights, particle_pairs=pairs)
             stats.preflight(state=state, mesh=mesh, mode=cfg.mode, numerics=cfg.numerics, ds=ds,
                             sim_time_start=sim_t, start_time_idx=fidx, file_times=ft,
                             n_time_total=n_time_total, on_exhausted=cfg.time.on_exhausted,
