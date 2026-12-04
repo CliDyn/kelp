@@ -323,3 +323,49 @@ def test_verbose_line_counts_expired(capsys):
     lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("  step ")]
     assert "expired=" not in lines[1]
     assert "expired=2" in lines[2]
+
+
+def test_multi_realization_max_age(tmp_path):
+    """``time.num_runs = 2`` with ``max_age_days``: both realizations receive
+    ``max_age_steps``, stamp ``max_age_steps`` / ``max_age_days`` and the five
+    status flags, and expire at step N.
+
+    Mutant: ``max_age_steps`` passed only to realization 0 leaves ``out_r1.nc``
+    without ``max_age_steps`` and with every status equal to 1: red."""
+    from kelp.tracking import run_tracking
+    cfg = synth.case_2d_config(tmp_path, n_steps=6, n_time=12, n_particles=3,
+                               num_runs=2, run_interval=2, max_age_days=3 / 24)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        run_tracking(cfg)
+    for ire in range(2):
+        got, va, attrs = _nc(tmp_path / f"out_r{ire}.nc")
+        assert int(attrs["max_age_steps"]) == 3, ire
+        assert float(attrs["max_age_days"]) == 0.125, ire
+        assert list(np.asarray(va["status"]["flag_values"])) == [1, 2, 3, 4, 5], ire
+        assert va["status"]["flag_meanings"].endswith(" expired"), ire
+        st = got["status"]
+        assert np.all(st[:, :3] == 1), ire
+        assert np.all(st[:, 3:] == 5), ire
+        assert np.all(np.isfinite(got["lon"][:, 3])), ire
+        assert np.all(np.isnan(got["lon"][:, 4:])), ire
+
+
+def test_off_grid_max_age_refused_before_output(tmp_path):
+    """An off-grid ``time.max_age_days`` in ``run_tracking`` with a statistics
+    section is refused with "whole number of steps" before either the
+    trajectory output or the statistics store exists.
+
+    Mutant: resolving ``max_age_days`` after opening the trajectory writer
+    leaves the output store on disk: red."""
+    from kelp.tracking import run_tracking
+    section = {"grids": {"g": {"lonlat": {"lon": [3, 7, 0.5], "lat": [3, 7, 0.5]}}},
+               "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "g"}]}
+    cfg = synth.case_2d_config(tmp_path, ext=".zarr", n_steps=6, n_particles=3,
+                               max_age_days=1.5 / 24, statistics=section)
+    with pytest.raises(ValueError, match="whole number of steps"):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            run_tracking(cfg)
+    assert not os.path.exists(cfg.data.output_path)
+    assert not os.path.exists(tmp_path / "out_stats.zarr")

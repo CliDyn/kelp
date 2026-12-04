@@ -129,6 +129,31 @@ def test_release_dates_attribute_edit_refused(tmp_path):
     assert not os.path.exists(cfg.data.output_path)
 
 
+def test_release_dates_sharded_refused_before_output(tmp_path):
+    """Two release dates with a shard-0 header (``# kelp particle_offset 0``)
+    or ``data.particle_offset: 0`` are refused through ``run_tracking`` with
+    "cannot be sharded" before any output exists.
+
+    Mutant: allowing offset 0 for pulsed releases lets both runs succeed: red."""
+    dates = ["2001-01-31T00:00", "2001-01-31T02:00"]
+    cfg_hdr = synth.case_2d_config(tmp_path / "hdr", ext=".zarr", n_steps=6,
+                                   n_particles=2, release_dates=dates)
+    with open(cfg_hdr.data.inicloud, encoding="utf-8") as fh:
+        body = fh.read()
+    with open(cfg_hdr.data.inicloud, "w", encoding="utf-8") as fh:
+        fh.write("# kelp particle_offset 0\n" + body)
+    with pytest.raises(ValueError, match="cannot be sharded"):
+        _run(cfg_hdr)
+    assert not os.path.exists(cfg_hdr.data.output_path)
+
+    cfg_off = synth.case_2d_config(tmp_path / "off", ext=".zarr", n_steps=6,
+                                   n_particles=2, release_dates=dates,
+                                   particle_offset=0)
+    with pytest.raises(ValueError, match="cannot be sharded"):
+        _run(cfg_off)
+    assert not os.path.exists(cfg_off.data.output_path)
+
+
 def _info_origin(cfg):
     """``release_clock_origin`` fed by ``readers.run_clock_start`` on the
     dataset as ``kelp info`` opens it."""
