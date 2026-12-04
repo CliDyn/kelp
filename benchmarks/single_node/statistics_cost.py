@@ -6,7 +6,7 @@ synthetic 3-D HEALPix store, particles at every wet pixel on two depth
 horizons, fused RK2 + temporal interpolation + barycentric u/v and W,
 rotated frame, z-levels, trajectory output as the benchmark writes it)
 without statistics and with them, and reports what the statistics add to
-the step time.  Nineteen runs:
+the step time.  Twenty-three runs:
 
 - (a) no ``statistics:`` section (the benchmark configuration itself);
 - (b) the five item instances below together;
@@ -53,7 +53,16 @@ the step time.  Nineteen runs:
   mean-velocity reference, and ``davis``);
 - (rg) the ``counts`` map of (c) with ``by: [cell, depth, window, group]``
   and eight groups from a NetCDF groups file (``particle index % 8``);
-- (u) the items of (k6), (l), (m), (n) and (o) together in one section.
+- (u) the items of (k6), (l), (m), (n) and (o) together in one section;
+- (p) one ``along_path`` item with ``path_length``, ``extrema: [z, thetao]``,
+  ``exposure`` on the seven ocean boxes with decays ``[0, 0.1]`` per day and
+  ``surface_contact: {depth: 50}``, and ``statistics.end_record: true``;
+- (q) the ``snapshots`` item of (h) with ``per_particle: true`` (the
+  positions table at the eight ages and the release columns);
+- (r) the ``counts`` map of (c) with ``by: [cell, depth, window, class]``
+  and ``statistics.classes: {count: 8, seed: 1}``;
+- (v) one ``budget`` item by ``[window, cohort]`` with daily windows (the
+  cohorts of ``strip``).
 
 A last run repeats (a): the difference between the two (a) runs is the
 noise of the measurement.
@@ -87,7 +96,7 @@ the others.
 Usage::
 
     python benchmarks/single_node/statistics_cost.py [--zoom 8] [--steps 12]
-        [--threads N] [--workdir DIR] [--runs a,b,...,u,a2]
+        [--threads N] [--workdir DIR] [--runs a,b,...,u,p,q,r,v,a2]
 
 The Markdown table goes to stdout and to ``<workdir>/statistics_cost_z<zoom>
 _<threads>t.md`` (a subset of runs: their letters appended); each run's full
@@ -221,10 +230,18 @@ FIELD_QUANTITY = {FIELD_NAME: {"quantum": 1.0e-4, "max": 2.5}}
 #: Per-particle groups for run (rg): ``particle index % 8`` in a NetCDF file.
 GROUPS_COUNT = 8
 GROUPS_VAR = "group"
+#: Hash classes of run (r): ``statistics.classes``.
+CLASSES = {"count": 8, "seed": 1}
+#: The ``along_path`` item of run (p): decay rates of the exposure (per day)
+#: and the depth of the surface contact (m).
+EXPOSURE_DECAYS = [0.0, 0.1]
+CONTACT_DEPTH = 50.0
+ALONG_PATH_EXTREMA = ["z", "thetao"]
 
 #: The item instances of runs (c)-(h), then the sampled items of (k), (k6),
 #: (l), (ls), the crossings-with-properties item of (m), and the items of
-#: (n), (o) and (rg): (key, item, the definitions it needs).
+#: (n), (o), (rg), (p), (q), (r) and (v): (key, item, the definitions it
+#: needs; ``end_record`` and ``classes`` are keys of the section).
 ITEMS = [
     ("c", {"name": "map", "type": "counts", "by": ["cell", "depth", "window"],
            "grid": GRID, "depth_bins": "z", "window": "day"},
@@ -292,6 +309,21 @@ ITEMS = [
             "by": ["cell", "depth", "window", "group"],
             "grid": GRID, "depth_bins": "z", "window": "day"},
      ("grids", "depth_bins", "windows", "groups")),
+    ("p", {"name": "along_path", "type": "along_path", "path_length": True,
+           "extrema": ALONG_PATH_EXTREMA,
+           "exposure": {"labels": "ocean", "decay_per_day": EXPOSURE_DECAYS},
+           "surface_contact": {"depth": CONTACT_DEPTH}},
+     ("variables", "grids", "labels", "end_record")),
+    ("q", {"name": "snapshots", "type": "snapshots", "by": ["cohort", "label"],
+           "labels": "ocean", "ages_days": SNAPSHOT_AGES, "per_particle": True},
+     ("grids", "labels", "cohorts")),
+    ("r", {"name": "map", "type": "counts",
+           "by": ["cell", "depth", "window", "class"],
+           "grid": GRID, "depth_bins": "z", "window": "day"},
+     ("grids", "depth_bins", "windows", "classes")),
+    ("v", {"name": "budget", "type": "budget", "by": ["window", "cohort"],
+           "window": "day"},
+     ("windows", "cohorts")),
 ]
 
 DEFINITIONS = {
@@ -322,8 +354,13 @@ WEIGHTED = {"i"}             # runs with weighted: true and the weighted seeds
 BASE_STATS = {"b", "c", "d", "e", "f", "g", "h", "j"}
 SAMPLED_STATS = {"k", "k6", "l", "ls", "m", "u"}
 EXTENDED_STATS = {"k", "k6", "l", "ls", "m", "n", "o", "u"}
+#: Runs of the per-particle tables, the end record, hash classes and budget.
+TABLE_STATS = {"p", "q", "r", "v"}
+#: Item keys with ages (``snapshots``, ``age_moments``): the age split line.
+AGE_KEYS = {"h", "q", "o"}
 RUN_ORDER = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
-             "k", "k6", "l", "ls", "m", "n", "o", "rg", "u"]
+             "k", "k6", "l", "ls", "m", "n", "o", "rg", "u",
+             "p", "q", "r", "v"]
 REPEAT = "a2"                # run (a) again, last: the noise of the measurement
 
 
@@ -499,6 +536,10 @@ def _section(keys: list, weighted: bool = False,
         if groups_file is None:
             raise ValueError("groups_file is required for grouped runs")
         sec["groups"] = {"file": str(groups_file), "var": GROUPS_VAR}
+    if "classes" in all_needs:
+        sec["classes"] = dict(CLASSES)
+    if "end_record" in all_needs:
+        sec["end_record"] = True
     if "fields" in all_needs:
         if field_file is None:
             raise ValueError("field_file is required for runs with a field")
@@ -535,6 +576,14 @@ def _describe(run: str) -> str:
         return f"map (by group, {GROUPS_COUNT} groups)"
     if base == "u":
         return "k6 + l + m + n + o"
+    if base == "p":
+        return "along_path + end record"
+    if base == "q":
+        return "snapshots (per_particle)"
+    if base == "r":
+        return f"map (by class, {CLASSES['count']} classes)"
+    if base == "v":
+        return "budget (daily windows, by cohort)"
     names = [item["name"] for k, item, _ in ITEMS if k in keys]
     if set(FIVE) <= set(keys):
         names = ["all five"] + [item["name"] for k, item, _ in ITEMS
@@ -798,7 +847,7 @@ def _snapshot_split(results: dict, steps: int) -> list:
     lines = []
     for run, r in results.items():
         rkeys = RUNS["a" if run == REPEAT else run]
-        if ("h" not in rkeys and "o" not in rkeys) or not r["stat_ms"]:
+        if not AGE_KEYS & set(rkeys) or not r["stat_ms"]:
             continue
 
         def part(ns):
@@ -849,8 +898,8 @@ def main(argv=None) -> int:
                          "benchmark's directory to reuse its store)")
     ap.add_argument("--runs", default=",".join(RUN_ORDER + [REPEAT]),
                     help="comma-separated runs among a-j, k, k6, l, ls, m, "
-                         "n, o, rg, u and a2 (default: all, a2 = run (a) "
-                         "again at the end)")
+                         "n, o, rg, u, p, q, r, v and a2 (default: all, a2 = "
+                         "run (a) again at the end)")
     ap.add_argument("--no-rotation", action="store_true",
                     help="track in the geographic frame (no mesh.rotation): "
                          "the statistics then need no conversion of the "
@@ -875,7 +924,7 @@ def main(argv=None) -> int:
     except ValueError as e:
         ap.error(f"the snapshots item of this script: {e}")
     reached = [n for n in snap_steps if n <= args.steps]
-    if not reached and any(("h" in RUNS[r] or "o" in RUNS[r])
+    if not reached and any(AGE_KEYS & set(RUNS[r])
                            for r in runs if r != REPEAT):
         ap.error(f"no age of the snapshots / age_moments item is reached "
                  f"within --steps {args.steps}: the first is reached at "
@@ -963,8 +1012,9 @@ def main(argv=None) -> int:
     if not args.no_warmup:
         warmups: list[tuple[str, str, list, bool]] = []
         has_extended = any(r in EXTENDED_STATS for r in runs)
+        table_runs = [r for r in runs if r in TABLE_STATS]
         if any(r in BASE_STATS for r in runs) or not (
-                weighted_runs or has_extended or needs_groups):
+                weighted_runs or has_extended or needs_groups or table_runs):
             warmups.append(("warmup", _describe("j"), RUNS["j"], False))
         if weighted_runs:
             warmups.append(("warmup_weighted", _describe("i"), RUNS["i"], True))
@@ -987,6 +1037,14 @@ def main(argv=None) -> int:
         if needs_groups:
             warmups.append(("warmup_groups", _describe("rg"),
                             RUNS["rg"], False))
+        if table_runs:
+            # the requested items among (p), (q), (r) and (v) in one section
+            # (distinct names), so no measured process holds their
+            # compilation in its time or peak memory
+            tkeys = [k for k in RUN_ORDER if k in table_runs]
+            warmups.append(("warmup_tables",
+                            "items of " + ", ".join(f"({k})" for k in tkeys),
+                            tkeys, False))
         for name, label, wkeys, wflag in warmups:
             print(f"warm-up process ({label}; compiles into the "
                   "Numba cache, timings discarded) ...", flush=True)
@@ -1025,8 +1083,7 @@ def main(argv=None) -> int:
         f"steady = mean of the last five steps; every run a fresh process "
         f"after a warm-up process",
     ]
-    if any("h" in RUNS["a" if r == REPEAT else r]
-           or "o" in RUNS["a" if r == REPEAT else r] for r in results):
+    if any(AGE_KEYS & set(RUNS["a" if r == REPEAT else r]) for r in results):
         lines.append(
             f"- ages (snapshots / age_moments): {SNAPSHOT_AGES} days end at "
             f"steps {snap_steps} (dt {DT:.0f} s, every particle released at "
@@ -1062,6 +1119,16 @@ def main(argv=None) -> int:
         lines.append(
             f"- groups: {groups_file.name}, {GROUPS_COUNT} groups "
             f"(particle index % {GROUPS_COUNT})")
+    if "p" in results:
+        lines.append(
+            f"- along_path: path_length, extrema {ALONG_PATH_EXTREMA}, exposure "
+            f"on {len(BOXES)} ocean boxes with decays {EXPOSURE_DECAYS} per day, "
+            f"surface_contact depth {CONTACT_DEPTH:g} m; end_record: true")
+    if "r" in results:
+        lines.append(
+            f"- classes: count {CLASSES['count']}, seed {CLASSES['seed']}")
+    if "v" in results:
+        lines.append("- budget: by window (daily) and cohort")
     lines += ["", _table(results), ""]
     split = _snapshot_split(results, args.steps) + _every_steps_split(results, args.steps)
     if split:

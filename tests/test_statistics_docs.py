@@ -188,7 +188,7 @@ def test_cost_benchmark_runs_match_docs():
         f"statistics_cost.RUNS defines runs missing from statistics_cost.md: {missing_in_docs}")
     assert set(sc.RUN_ORDER) == set(sc.RUNS)
     expected = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
-                "k", "k6", "l", "ls", "m", "n", "o", "rg", "u"}
+                "k", "k6", "l", "ls", "m", "n", "o", "rg", "u", "p", "q", "r", "v"}
     assert expected <= set(sc.RUNS), (
         f"statistics_cost.RUNS is missing expected runs: {sorted(expected - set(sc.RUNS))}")
 

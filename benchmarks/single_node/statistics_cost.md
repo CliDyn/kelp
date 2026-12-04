@@ -59,6 +59,14 @@ python benchmarks/single_node/statistics_cost.py --zoom 5 --steps 6   # a quick 
 - **(rg)** the `counts` map of (c) with `by: [cell, depth, window, group]`
   and eight groups from a NetCDF groups file (`particle index % 8`);
 - **(u)** the items of (k6), (l), (m), (n) and (o) together in one section;
+- **(p)** one `along_path` item with `path_length: true`,
+  `extrema: [z, thetao]`, `exposure` on the seven ocean boxes with
+  `decay_per_day: [0, 0.1]` and `surface_contact: {depth: 50}`, with
+  `statistics.end_record: true`;
+- **(q)** the `snapshots` item of (h) with `per_particle: true`;
+- **(r)** the `counts` map of (c) with `by: [cell, depth, window, class]` and
+  `statistics.classes: {count: 8, seed: 1}`;
+- **(v)** one `budget` item by `[window, cohort]` with daily windows;
 - **(a) again**, last: the difference between the two (a) runs is the noise of
   the measurement on that machine.
 
@@ -66,8 +74,10 @@ Runs (a)–(g) are the runs of the first measured rows, with the same
 configuration files, so their rows stay comparable; (h)–(j) were added for the
 `snapshots` item and the particle weights, (k), (k6), (l), (ls) and (m)
 for fixed-point `sums`, `field_events` and row properties (`log_properties`),
-and (n), (o), (rg) and (u) for `regions`, `age_moments`, per-particle `groups`
-and the combined workload.
+(n), (o), (rg) and (u) for `regions`, `age_moments`, per-particle `groups`
+and the combined workload, and (p), (q), (r) and (v) for the per-particle
+tables (`along_path` with the end record, positions at ages), hash classes
+and `budget`.
 
 | run | item | type | `by` | definitions |
 |---|---|---|---|---|
@@ -85,11 +95,16 @@ and the combined workload.
 | (n) | `regions` | `regions` | `window` | seven ocean boxes (`ocean`) on `hp128`, `per_particle: true`, `log: true`; daily windows |
 | (o) | `age_moments` | `age_moments` | `cohort` | cohorts of (d); `ages_days` of (h); `displacement: true`, `across: contour` (`quantum: 1e-4`, `max: 2.5`), `velocity: true`, `reference: mean_uv`, `davis: true` |
 | (rg) | `map` | `counts` | `cell, depth, window, group` | as (c), with `statistics.groups` from `statcost_groups_z<zoom>.nc` (8 groups, `particle index % 8`) |
+| (p) | `along_path` | `along_path` | (none: a table, one row per particle) | `path_length: true`; `extrema: [z, thetao]` (with `variables: [thetao, so]`); `exposure: {labels: ocean, decay_per_day: [0, 0.1]}` (the labels of (d)); `surface_contact: {depth: 50}`; `statistics.end_record: true` |
+| (q) | `snapshots` | `snapshots` | `cohort, label` | as (h), with `per_particle: true` (the positions table at the eight ages and the release columns of the `_set` table) |
+| (r) | `map` | `counts` | `cell, depth, window, class` | as (c), with `statistics.classes: {count: 8, seed: 1}` |
+| (v) | `budget` | `budget` | `window, cohort` | daily windows; the cohorts of (d) |
 | (u) | `k6 + l + m + n + o` | `counts`, `failures`, `crossings`, `horizon_crossings`, `sums`, `field_events`, `regions`, `age_moments` | as (k6), (l), (m), (n), (o) | all items of (k6), (l), (m), (n) and (o) in one section |
 
 The exact section is in the script (`ITEMS`, `DEFINITIONS`, `SNAPSHOT_AGES`,
 `WEIGHT_QUANTUM`, `SCALAR_QUANTITIES`, `FIELD_LEVELS`, `FIELD_HOLDS`,
-`FIELD_QUANTITY`, `GROUPS_COUNT`) and in
+`FIELD_QUANTITY`, `GROUPS_COUNT`, `CLASSES`, `EXPOSURE_DECAYS`,
+`CONTACT_DEPTH`, `ALONG_PATH_EXTREMA`) and in
 each run's configuration file in the work directory.
 
 **The ages of (h).** With the step of 6 h the eight ages end at the steps
@@ -150,6 +165,22 @@ target for (u) is at most 25 % added to the step at 16 threads, or the measured
 cost and lever are stated. Measured rows for (k), (k6), (l), (ls), (m), (n),
 (o), (rg) and (u) are added after the compute-node cost job.
 
+**The per-particle tables, classes and `budget` (p), (q), (r) and (v).** Run (p)
+updates one row per particle at every step: the path length, the minimum and
+maximum of `z` and of the sampled `thetao` (so it adds the synthetic scalars
+to the store, as (k)), the exposure time in each of the seven ocean boxes
+with two decay rates, the contact with the top 50 m (the particles start at
+100 m and 500 m, so contact is tested at every step but rarely met), and the
+end record of the `_set` table. Run (q) is (h) with the positions table: at
+each age every particle's position is written into its row besides the
+binning, so its steady steps mix active age steps and non-age steps like (h),
+and a line under the table reports both apart. Run (r) is the map of (c) with
+the `class` dim (eight classes from the particle hash, recomputed at the
+start and never checkpointed): the map is eight times larger. Run (v) counts
+every particle by status, daily window and cohort at every step. The
+warm-up of these runs is one process with the requested items among them in
+one section. Their measured rows are added after the compute-node cost job.
+
 What the synthetic flow does with them: the zonal flow crosses the zigzag
 about 20 times per step at zoom 6 (97 k particles; zoom 8 has sixteen times as
 many), so crossing rows and per-particle entries are written every step. The vertical velocity
@@ -169,8 +200,9 @@ item's per-step test as well.
 - Warm-up processes compile the requested runs' kernels into Numba's on-disk
   cache before the timed runs and are discarded (run (j) for (a)–(j), run (i)
   when weighted runs are requested, a combined warm-up of the requested items
-  among (k)–(o) and (u), and a warm-up of (rg) when grouped runs are
-  requested). Set `NUMBA_CACHE_DIR` to a private
+  among (k)–(o) and (u), a warm-up of (rg) when grouped runs are
+  requested, and one warm-up with the requested items among (p), (q), (r)
+  and (v)). Set `NUMBA_CACHE_DIR` to a private
   directory when another process compiles the same kernels.
 - Each process prints its `numba.get_num_threads()`, its CPU affinity
   (`len(os.sched_getaffinity(0))`), the numpy thread settings and the particle
@@ -202,7 +234,7 @@ step: `io` (record reads and payload preparation), `step` (the integrator),
   thread count.
 - **Peak RSS** of the run's process and the **run wall** time (the whole run,
   set-up and the final statistics store included).
-- For a run with the `snapshots` or `age_moments` item, a line under the table:
+- For a run with the `snapshots` (also (q)) or `age_moments` item, a line under the table:
   `stat=` over the steady steps that end at an age and over the other steady
   steps, in ms and per particle (see "The ages of (h)"); similarly for a run
   with `every_steps: 6` (`k6`, `u`), sampled vs skipped steady steps.
