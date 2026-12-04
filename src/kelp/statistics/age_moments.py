@@ -11,12 +11,13 @@ matched age is decided in strict order:
    release (``k0 == -1``) adds 1 to ``no_field[k]``.
 3. A particle whose post-hook status is not ``ALIVE`` adds 1 to
    ``ended[k, end_state, <by>]`` (0: ``beached``, 1: ``outside``).
-4. Otherwise each enabled block (``displacement``, ``across`` / ``along``) is
-   evaluated with matched validity across all values of the block: every value
-   finite and within its bound adds to the block's count and every sum of the
-   block; any non-finite value adds to ``invalid_<block>``; all finite with any
-   value beyond its bound adds to ``beyond_<block>`` (under ``beyond_max:
-   count``) or stops the run (under ``beyond_max: refuse``).
+4. Otherwise each enabled block (``displacement``, ``across`` / ``along``,
+   ``velocity``, ``davis``) is evaluated with matched validity across all
+   values of the block: every value finite and within its bound adds to the
+   block's count and every sum of the block; any non-finite value adds to
+   ``invalid_<block>``; all finite with any value beyond its bound adds to
+   ``beyond_<block>`` (under ``beyond_max: count``) or stops the run (under
+   ``beyond_max: refuse``).
 
 Zonal displacement uses an integer turn counter ``turns`` (int16 per particle,
 checkpointed) so displacements remain continuous across the antimeridian:
@@ -25,6 +26,18 @@ and ``dy = (lat - lat_r) * METERS_PER_DEG_LAT``.  ``turns`` changes only in a
 step with pre-step status ``ALIVE``, post-hook status ``ALIVE`` or ``BEACHED``,
 and both longitudes finite: ``+1`` when ``lon1 - lon0 < -180.0``, ``-1`` when
 ``lon1 - lon0 > 180.0``.
+
+When ``velocity`` is enabled, each particle's release velocity ``u_release``,
+``v_release`` (int32 per particle, checkpointed) is sampled at the start of its
+release step ``g == release_step`` (pre-step status ``ALIVE``) and stored as an
+integer sample (plain ``u`` / ``v`` or integer-difference eddy velocity
+``I(u) - I(u_ref)`` / ``I(v) - I(v_ref)`` against ``reference``), with
+:data:`RELEASE_INVALID` for non-finite samples and :data:`RELEASE_BEYOND` for
+samples beyond the velocity bound under ``beyond_max: count`` (refused at the
+release step under ``beyond_max: refuse``).  Because the release velocity is
+kept as int32 with two reserved values, a velocity bound ``i_max >= 2**31 - 1``
+is refused in :meth:`AgeMoments.accumulators_for` (preflight, before any
+output).
 
 The release field index ``k0`` and release field values ``c_r = F_k0(x_r)`` and
 ``a_r = A_k0(x_r)`` are recomputed from the geographic release positions at
@@ -35,7 +48,7 @@ The module imports neither :mod:`kelp.tracking` nor
 """
 from __future__ import annotations
 
-from typing import ClassVar, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import ClassVar, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -46,7 +59,7 @@ from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArr
 from .clock import StatsClock, Windows
 from .config import ItemSpec, snapshot_steps
 from .items import END_STATES, _coord_dims, _n_cohorts, _require_weight_q, _strides
-from .quantities import Quantity, integer_samples
+from .quantities import Quantity, integer_samples, rounded
 
 __all__ = ["AgeMoments", "RELEASE_INVALID", "RELEASE_BEYOND", "DISPLACEMENT_CONVENTION",
            "release_field_index"]
@@ -59,6 +72,8 @@ _OUTSIDE = int(ParticleStatus.OUTSIDE)
 RELEASE_INVALID = -2 ** 31
 #: Reserved int32 value for a release velocity sample beyond its bound (``beyond_max: count``).
 RELEASE_BEYOND = -2 ** 31 + 1
+#: Exclusive upper limit on ``i_max`` for int32 release velocities with two reserved values.
+_INT32_LIMIT = 2 ** 31 - 1
 
 #: Convention stored in the ``displacement_convention`` item attribute.
 DISPLACEMENT_CONVENTION = (
@@ -144,6 +159,10 @@ class AgeMoments(Statistic):
                         if self._across_name is not None else None)
         self._along = (inputs.fields[self._along_name]
                        if self._along_name is not None else None)
+        self._reference = (inputs.references[self._ref_name]
+                           if self._ref_name is not None else None)
+        self._u_qname: str = "u_eddy" if self._ref_name is not None else "u"
+        self._v_qname: str = "v_eddy" if self._ref_name is not None else "v"
         if self._along is not None:
             m = int(self._along.n_entries)
             n = int(self._across.n_entries)
@@ -167,10 +186,20 @@ class AgeMoments(Statistic):
         self._estride: Dict[str, int] = {}
         self._arrays: Dict[str, np.ndarray] = {}
         self._turns: Optional[np.ndarray] = None
+        self._u_release: Optional[np.ndarray] = None
+        self._v_release: Optional[np.ndarray] = None
         self._coslat: Optional[np.ndarray] = None
         self._k0: Optional[np.ndarray] = None
         self._c_r: Optional[np.ndarray] = None
         self._a_r: Optional[np.ndarray] = None
+
+    # -- sampling needs ----------------------------------------------------
+
+    def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
+        """``({"u", "v"}, True)`` when ``velocity`` is on (start + end), else empty."""
+        if self._velocity:
+            return frozenset({"u", "v"}), True
+        return frozenset(), False
 
     # -- helpers -----------------------------------------------------------
 
@@ -193,8 +222,10 @@ class AgeMoments(Statistic):
         snapshot_steps(self._ages, clock.dt, path)
 
     def state_bytes(self, n_particles: int) -> int:
-        """``2 * P`` bytes for ``turns`` when ``displacement`` is on, else 0."""
-        return 2 * int(n_particles) if self._displacement else 0
+        """``2 * P`` bytes for ``turns`` (``displacement``) plus ``8 * P`` bytes for
+        ``u_release`` and ``v_release`` (``velocity``)."""
+        n = int(n_particles)
+        return (2 * n if self._displacement else 0) + (8 * n if self._velocity else 0)
 
     def scratch_bytes(self, n_particles: int) -> int:
         """``20 * P`` bytes for ``k0``, ``c_r`` and ``a_r`` when ``across`` is on, else 0."""
@@ -330,6 +361,48 @@ class AgeMoments(Statistic):
                     ("sum_a__a", (al, al)),
                     ("sum_a__c", (al, an)),
                 ]
+        if self._velocity:
+            uq, vq = self._u_qname, self._v_qname
+            for qn in (uq, vq):
+                qq = quantities[qn]
+                if int(qq.i_max) >= _INT32_LIMIT:
+                    raise ValueError(
+                        f"statistics.quantities.{qn}: max / quantum = {qq.max!r} / "
+                        f"{qq.quantum!r} gives i_max {qq.i_max} >= 2**31 - 1; the release "
+                        "velocity is kept as int32 with two reserved values; valid: a larger "
+                        "quantum or a smaller max")
+            sum_specs += [
+                ("sum_ur", (uq,)),
+                ("sum_ut", (uq,)),
+                ("sum_ur__ur", (uq, uq)),
+                ("sum_ut__ut", (uq, uq)),
+                ("sum_ur__ut", (uq, uq)),
+                ("sum_vr", (vq,)),
+                ("sum_vt", (vq,)),
+                ("sum_vr__vr", (vq, vq)),
+                ("sum_vt__vt", (vq, vq)),
+                ("sum_vr__vt", (vq, vq)),
+                ("sum_ur__vt", (uq, vq)),
+                ("sum_vr__ut", (vq, uq)),
+            ]
+        if self._davis:
+            uq, vq = self._u_qname, self._v_qname
+            sum_specs += [
+                ("sum_ut__dx", (uq, "dx")),
+                ("sum_ut__dy", (uq, "dy")),
+                ("sum_vt__dx", (vq, "dx")),
+                ("sum_vt__dy", (vq, "dy")),
+                ("sum_ur__dx", (uq, "dx")),
+                ("sum_ur__dy", (uq, "dy")),
+                ("sum_vr__dx", (vq, "dx")),
+                ("sum_vr__dy", (vq, "dy")),
+                ("sum_davis_ut", (uq,)),
+                ("sum_davis_vt", (vq,)),
+                ("sum_davis_ur", (uq,)),
+                ("sum_davis_vr", (vq,)),
+                ("sum_davis_dx", ("dx",)),
+                ("sum_davis_dy", ("dy",)),
+            ]
 
         for name, qnames in sum_specs:
             term = 1
@@ -344,12 +417,8 @@ class AgeMoments(Statistic):
     # -- run ---------------------------------------------------------------
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
-        """Allocate leg accumulators, restore ``turns`` on resume, and precompute
-        release quantities (``cos(lat_r)``, ``k0``, ``c_r``, ``a_r``)."""
-        if self._velocity:
-            raise NotImplementedError(
-                f"statistics item {self.name!r}: the velocity block is not implemented yet")
-
+        """Allocate leg accumulators, restore per-particle state on resume, and
+        precompute release quantities (``cos(lat_r)``, ``k0``, ``c_r``, ``a_r``)."""
         needed: List[str] = []
         if self._displacement:
             needed += ["dx", "dy"]
@@ -357,6 +426,10 @@ class AgeMoments(Statistic):
             needed.append(self._across_name)
         if self._along_name is not None:
             needed.append(self._along_name)
+        if self._velocity:
+            needed += ["u", "v"]
+            if self._reference is not None:
+                needed += ["u_eddy", "v_eddy"]
         missing = [q for q in needed if q not in ctx.quantities]
         if missing:
             raise ValueError(f"statistics item {self.name!r}: RunContext.quantities lacks "
@@ -405,18 +478,43 @@ class AgeMoments(Statistic):
             self._coslat = None
             self._turns = None
 
+        if self._velocity:
+            if state_in is None:
+                self._u_release = np.full(n_p, RELEASE_INVALID, dtype=np.int32)
+                self._v_release = np.full(n_p, RELEASE_INVALID, dtype=np.int32)
+            else:
+                valid_names = ("turns, u_release, v_release"
+                               if self._displacement else "u_release, v_release")
+                for sname, attr in (("u_release", "_u_release"), ("v_release", "_v_release")):
+                    if sname not in state_in:
+                        raise ValueError(
+                            f"statistics item {self.name!r}: the restart state has no {sname!r}; "
+                            f"valid: {valid_names}")
+                    a = np.asarray(state_in[sname])
+                    if a.shape != (n_p,):
+                        raise ValueError(
+                            f"statistics item {self.name!r}: the restart state's {sname!r} has "
+                            f"the shape {a.shape}; valid: {(n_p,)} (particles)")
+                    setattr(self, attr, np.array(a, dtype=np.int32, order="C"))
+        else:
+            self._u_release = None
+            self._v_release = None
+
         if self._across is not None:
             n_entries = int(self._across.n_entries)
-            F_rel = np.empty((n_entries, n_p), dtype=np.float64)
-            for e in range(n_entries):
-                F_rel[e] = self._across.at(e, ctx.release_lon, ctx.release_lat)
-            k0 = release_field_index(F_rel)
-            self._k0 = k0
+            best_abs = np.full(n_p, np.inf, dtype=np.float64)
+            k0 = np.full(n_p, -1, dtype=np.int32)
             c_r = np.full(n_p, np.nan, dtype=np.float64)
-            ok = k0 >= 0
-            if ok.any():
-                p_ok = np.flatnonzero(ok)
-                c_r[p_ok] = F_rel[k0[p_ok], p_ok]
+            for e in range(n_entries):
+                vals = self._across.at(e, ctx.release_lon, ctx.release_lat)
+                with np.errstate(invalid="ignore"):
+                    av = np.abs(vals)
+                    better = np.isfinite(vals) & (av < best_abs)
+                if better.any():
+                    best_abs[better] = av[better]
+                    k0[better] = np.int32(e)
+                    c_r[better] = vals[better]
+            self._k0 = k0
             self._c_r = c_r
             if self._along is not None:
                 a_r = np.full(n_p, np.nan, dtype=np.float64)
@@ -444,8 +542,54 @@ class AgeMoments(Statistic):
             f"(i_max {qq.i_max}); valid: a larger statistics.quantities.{qname}.max, "
             "or statistics.beyond_max: count")
 
+    def _vel_integers(
+        self, xu: np.ndarray, xv: np.ndarray, view: StepView, sel: np.ndarray,
+        *, at_start: bool,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray,
+               np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Convert float64 velocity samples on ``sel`` to integer samples,
+        finiteness flags, beyond-bound flags and raw values (plain or eddy)."""
+        ctx = self._ctx
+        Q = ctx.quantities
+        if self._reference is None:
+            iu, fin_u, bey_u = integer_samples(xu, Q["u"])
+            iv, fin_v, bey_v = integer_samples(xv, Q["v"])
+            return iu, fin_u, bey_u, xu, iv, fin_v, bey_v, xv
+
+        ref = self._reference
+        cell = view.cell0(ref.grid)[sel] if at_start else view.cell(ref.grid)[sel]
+        if ref.depth_bins is not None:
+            layer = (ctx.inputs.depth_bins[ref.depth_bins].index(view.z0[sel])
+                     if at_start else view.depth_bin(ref.depth_bins)[sel])
+        else:
+            layer = np.zeros(sel.size, dtype=np.int64)
+        ref_u, ref_v, ref_ok = ref.at(cell, layer)
+
+        qu, que = Q["u"], Q["u_eddy"]
+        ru = rounded(xu, qu)
+        with np.errstate(invalid="ignore"):
+            reu = ru - ref_u.astype(np.float64)
+        fin_u = np.isfinite(xu) & ref_ok
+        with np.errstate(invalid="ignore"):
+            bey_u = fin_u & ~(np.abs(reu) <= que.i_max)
+        iu = np.where(fin_u & ~bey_u, reu, 0.0).astype(np.int64)
+        raw_u = xu - ref_u.astype(np.float64) * qu.quantum
+
+        qv, qve = Q["v"], Q["v_eddy"]
+        rv = rounded(xv, qv)
+        with np.errstate(invalid="ignore"):
+            rev = rv - ref_v.astype(np.float64)
+        fin_v = np.isfinite(xv) & ref_ok
+        with np.errstate(invalid="ignore"):
+            bey_v = fin_v & ~(np.abs(rev) <= qve.i_max)
+        iv = np.where(fin_v & ~bey_v, rev, 0.0).astype(np.int64)
+        raw_v = xv - ref_v.astype(np.float64) * qv.quantum
+
+        return iu, fin_u, bey_u, raw_u, iv, fin_v, bey_v, raw_v
+
     def update(self, view: StepView) -> None:
-        """Update ``turns`` on every step and accumulate moments for particles reaching an age."""
+        """Update per-step state (``turns``, release velocities) and accumulate
+        moments for particles reaching a listed age."""
         ctx = self._ctx
         arrs = self._arrays
 
@@ -467,6 +611,30 @@ class AgeMoments(Statistic):
                         self._turns[pos] += np.int16(1)
                     if neg.any():
                         self._turns[neg] -= np.int16(1)
+
+        # 1b. Release velocity at the start of each particle's release step.
+        if self._velocity:
+            rel_mask = (view.g == ctx.release_step) & (view.status0 == _ALIVE)
+            if rel_mask.any():
+                rel_sel = np.flatnonzero(rel_mask)
+                xu0 = view.sample("u", "start", rel_mask)[rel_sel]
+                xv0 = view.sample("v", "start", rel_mask)[rel_sel]
+                (iu0, fin_u0, bey_u0, raw_u0,
+                 iv0, fin_v0, bey_v0, raw_v0) = self._vel_integers(
+                    xu0, xv0, view, rel_sel, at_start=True)
+                if ctx.beyond_max == "refuse":
+                    if bey_u0.any():
+                        self._refuse_beyond(self._u_qname, raw_u0, bey_u0, rel_sel, view.g)
+                    if bey_v0.any():
+                        self._refuse_beyond(self._v_qname, raw_v0, bey_v0, rel_sel, view.g)
+                self._u_release[rel_sel] = np.where(
+                    ~fin_u0, np.int32(RELEASE_INVALID),
+                    np.where(bey_u0, np.int32(RELEASE_BEYOND), iu0.astype(np.int32)),
+                )
+                self._v_release[rel_sel] = np.where(
+                    ~fin_v0, np.int32(RELEASE_INVALID),
+                    np.where(bey_v0, np.int32(RELEASE_BEYOND), iv0.astype(np.int32)),
+                )
 
         # 2. Match particles reaching one of the listed ages at this step end.
         steps = self._steps
@@ -592,6 +760,32 @@ class AgeMoments(Statistic):
             else:
                 field_data = (ic, None, fin_c, bey_c)
 
+        vel_data = None
+        if self._velocity:
+            end_mask = np.zeros(ctx.n_particles, dtype=bool)
+            end_mask[sel] = True
+            xut = view.sample("u", "end", end_mask)[sel]
+            xvt = view.sample("v", "end", end_mask)[sel]
+            (i_ut, fin_ut, bey_ut, raw_ut,
+             i_vt, fin_vt, bey_vt, raw_vt) = self._vel_integers(
+                xut, xvt, view, sel, at_start=False)
+            if ctx.beyond_max == "refuse":
+                if bey_ut.any():
+                    self._refuse_beyond(self._u_qname, raw_ut, bey_ut, sel, view.g)
+                if bey_vt.any():
+                    self._refuse_beyond(self._v_qname, raw_vt, bey_vt, sel, view.g)
+            ur_raw = self._u_release[sel]
+            vr_raw = self._v_release[sel]
+            fin_ur = ur_raw != RELEASE_INVALID
+            fin_vr = vr_raw != RELEASE_INVALID
+            bey_ur = ur_raw == RELEASE_BEYOND
+            bey_vr = vr_raw == RELEASE_BEYOND
+            i_ur = np.where(fin_ur & ~bey_ur, ur_raw, 0).astype(np.int64)
+            i_vr = np.where(fin_vr & ~bey_vr, vr_raw, 0).astype(np.int64)
+            vel_data = (i_ur, i_ut, i_vr, i_vt,
+                        fin_ur & fin_vr & fin_ut & fin_vt,
+                        bey_ur | bey_vr | bey_ut | bey_vt)
+
         # 5. Scatter-add each block.
         if disp_data is not None:
             ix, iy, all_fin, any_bey = disp_data
@@ -665,12 +859,107 @@ class AgeMoments(Statistic):
                 if q is not None:
                     scatter_add(arrs["beyond_field_weight"], bb, q[beyond])
 
+        if vel_data is not None:
+            i_ur, i_ut, i_vr, i_vt, v_fin, v_bey = vel_data
+            valid = v_fin & ~v_bey
+            invalid = ~v_fin
+            beyond = v_fin & v_bey
+            if valid.any():
+                bv = bidx[valid]
+                vur, vut = i_ur[valid], i_ut[valid]
+                vvr, vvt = i_vr[valid], i_vt[valid]
+                vel_terms = (
+                    ("sum_ur", vur),
+                    ("sum_ut", vut),
+                    ("sum_ur__ur", vur * vur),
+                    ("sum_ut__ut", vut * vut),
+                    ("sum_ur__ut", vur * vut),
+                    ("sum_vr", vvr),
+                    ("sum_vt", vvt),
+                    ("sum_vr__vr", vvr * vvr),
+                    ("sum_vt__vt", vvt * vvt),
+                    ("sum_vr__vt", vvr * vvt),
+                    ("sum_ur__vt", vur * vvt),
+                    ("sum_vr__ut", vvr * vut),
+                )
+                scatter_add(arrs["n_vel"], bv)
+                for sname, sval in vel_terms:
+                    scatter_add(arrs[sname], bv, sval)
+                if q is not None:
+                    qv = q[valid]
+                    scatter_add(arrs["n_vel_weight"], bv, qv)
+                    for sname, sval in vel_terms:
+                        scatter_add(arrs[f"w{sname}"], bv, qv * sval)
+            if invalid.any():
+                bi = bidx[invalid]
+                scatter_add(arrs["invalid_vel"], bi)
+                if q is not None:
+                    scatter_add(arrs["invalid_vel_weight"], bi, q[invalid])
+            if beyond.any():
+                bb = bidx[beyond]
+                scatter_add(arrs["beyond_vel"], bb)
+                if q is not None:
+                    scatter_add(arrs["beyond_vel_weight"], bb, q[beyond])
+
+        if self._davis:
+            ix, iy, d_fin, d_bey = disp_data
+            i_ur, i_ut, i_vr, i_vt, v_fin, v_bey = vel_data
+            all_fin = d_fin & v_fin
+            any_bey = d_bey | v_bey
+            valid = all_fin & ~any_bey
+            invalid = ~all_fin
+            beyond = all_fin & any_bey
+            if valid.any():
+                bv = bidx[valid]
+                vx, vy = ix[valid], iy[valid]
+                vur, vut = i_ur[valid], i_ut[valid]
+                vvr, vvt = i_vr[valid], i_vt[valid]
+                davis_terms = (
+                    ("sum_ut__dx", vut * vx),
+                    ("sum_ut__dy", vut * vy),
+                    ("sum_vt__dx", vvt * vx),
+                    ("sum_vt__dy", vvt * vy),
+                    ("sum_ur__dx", vur * vx),
+                    ("sum_ur__dy", vur * vy),
+                    ("sum_vr__dx", vvr * vx),
+                    ("sum_vr__dy", vvr * vy),
+                    ("sum_davis_ut", vut),
+                    ("sum_davis_vt", vvt),
+                    ("sum_davis_ur", vur),
+                    ("sum_davis_vr", vvr),
+                    ("sum_davis_dx", vx),
+                    ("sum_davis_dy", vy),
+                )
+                scatter_add(arrs["n_davis"], bv)
+                for sname, sval in davis_terms:
+                    scatter_add(arrs[sname], bv, sval)
+                if q is not None:
+                    qv = q[valid]
+                    scatter_add(arrs["n_davis_weight"], bv, qv)
+                    for sname, sval in davis_terms:
+                        scatter_add(arrs[f"w{sname}"], bv, qv * sval)
+            if invalid.any():
+                bi = bidx[invalid]
+                scatter_add(arrs["invalid_davis"], bi)
+                if q is not None:
+                    scatter_add(arrs["invalid_davis_weight"], bi, q[invalid])
+            if beyond.any():
+                bb = bidx[beyond]
+                scatter_add(arrs["beyond_davis"], bb)
+                if q is not None:
+                    scatter_add(arrs["beyond_davis_weight"], bb, q[beyond])
+
     def state_out(self) -> Dict[str, StateArray]:
-        """Checkpoint state: ``turns`` (int16 ``(particle,)``) when ``displacement`` is on."""
+        """Checkpoint state: ``turns`` (int16 ``(particle,)``) with ``displacement``
+        and ``u_release`` / ``v_release`` (int32 ``(particle,)``) with ``velocity``."""
         self._require()
+        out: Dict[str, StateArray] = {}
         if self._displacement:
-            return {"turns": StateArray(self._turns.copy(), ("particle",))}
-        return {}
+            out["turns"] = StateArray(self._turns.copy(), ("particle",))
+        if self._velocity:
+            out["u_release"] = StateArray(self._u_release.copy(), ("particle",))
+            out["v_release"] = StateArray(self._v_release.copy(), ("particle",))
+        return out
 
     def commit(self) -> Dict[str, DenseArray]:
         """Copies of all dense int64 arrays of this leg, in the order of :meth:`shapes`."""
@@ -719,13 +1008,34 @@ class AgeMoments(Statistic):
                 if self._along_name not in qorder:
                     qorder.append(self._along_name)
 
+        if self._velocity:
+            uq, vq = self._u_qname, self._v_qname
+            blocks["velocity"] = {"count": "n_vel", "sums": list(_VEL_SUMS)}
+            symbols["ur"] = uq
+            symbols["ut"] = uq
+            symbols["vr"] = vq
+            symbols["vt"] = vq
+            for qn in (uq, vq):
+                if qn not in qorder:
+                    qorder.append(qn)
+
+        if self._davis:
+            uq, vq = self._u_qname, self._v_qname
+            blocks["davis"] = {"count": "n_davis", "sums": list(_DAVIS_SUMS)}
+            symbols["davis_ut"] = uq
+            symbols["davis_vt"] = vq
+            symbols["davis_ur"] = uq
+            symbols["davis_vr"] = vq
+            symbols["davis_dx"] = "dx"
+            symbols["davis_dy"] = "dy"
+
         quantities_meta = {
             qn: {"quantum": float(Q[qn].quantum), "max": float(Q[qn].max), "units": Q[qn].units}
             for qn in qorder
         }
         rounding_term = {qn: float(Q[qn].quantum) ** 2 / 12.0 for qn in qorder}
 
-        return {
+        out: Dict[str, object] = {
             "measure": "particles at age",
             "moment_steps": [int(s) for s in self._steps],
             "blocks": blocks,
@@ -735,3 +1045,7 @@ class AgeMoments(Statistic):
             "beyond_max": str(ctx.beyond_max),
             "displacement_convention": DISPLACEMENT_CONVENTION,
         }
+        if self._velocity:
+            out["velocity"] = "eddy" if self._reference is not None else "plain"
+            out["reference"] = self._ref_name
+        return out

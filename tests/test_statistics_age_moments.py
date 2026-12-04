@@ -454,11 +454,13 @@ def test_ended_at_one_age_and_counted_at_a_later_one(tmp_path):
     assert ds["ended"].values[1].tolist() == [0, 0]
     assert int(ds["n_disp"].values[1]) == 1
     assert int(ds["sum_dx"].values[1]) == int(np.rint(0.25 * METERS_PER_DEG_LAT / 100.0))
-    # Age 2 (9 steps): never reached in 8 steps -> zero everywhere
+    # Age 2 (9 steps): never reached in 8 steps -> zero everywhere, mean_dx is NaN
     for name in ("n_disp", "invalid_disp", "beyond_disp", "sum_dx", "sum_dy",
                  "sum_dx__dx", "sum_dy__dy", "sum_dx__dy"):
         assert int(ds[name].values[2]) == 0
     assert ds["ended"].values[2].tolist() == [0, 0]
+    assert np.isnan(ds["mean_dx"].values[2])
+    assert np.isnan(ds["mean_dy"].values[2])
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +608,18 @@ def test_ages_must_be_whole_steps(tmp_path):
         synth.hand_set(tmp_path, section, [4.0], [4.0], [0], n_steps=4, dt=DT,
                        output_path=str(store))
     assert not store.exists()
+
+    # Non-whole-step age_bins upper edges are also refused in preflight before any store exists
+    store_ab = tmp_path / "bad_age_bins.zarr"
+    sec_ab = {
+        "age_bins": {"bad": {"every_days": 1.5 / 24.0, "max_days": 6.0 / 24.0}},
+        "items": [{"name": "m", "type": "age_moments", "age_bins": "bad",
+                   "displacement": True}],
+    }
+    with pytest.raises(ValueError, match=r"ages_days\[0\]"):
+        synth.hand_set(tmp_path, sec_ab, [4.0], [4.0], [0], n_steps=4, dt=DT,
+                       output_path=str(store_ab))
+    assert not store_ab.exists()
 
 
 def test_restart_round_trip_of_turns(tmp_path):
@@ -886,11 +900,1161 @@ def test_kelp_info_runs_with_an_age_moments_item(tmp_path):
     assert any("disp (age_moments" in ln for ln in lines)
 
 
-def test_velocity_block_not_implemented_yet(tmp_path):
-    """The velocity block raises ``NotImplementedError`` in ``start`` until implemented."""
+# ---------------------------------------------------------------------------
+# Release velocity, velocity block and Davis block
+# ---------------------------------------------------------------------------
+
+def _vel_numerics(dt: float = DT, integrator: str = "euler", temporal: bool = True, **kw):
+    kw.setdefault("uv_interp", "barycentric")
+    kw.setdefault("w_interp", "barycentric")
+    kw.setdefault("sample_interp", "barycentric")
+    return NumericsConfig(dt=float(dt), integrator=integrator, temporal_interp=temporal, **kw)
+
+
+def _case_2d_const(*, n_time: int = 10, u=0.25, v=-0.1):
+    """2-D FESOM2 node-velocity case with specified ``unod`` / ``vnod``."""
+    import dataclasses
+
+    case = synth.case_2d(n_time=n_time, node_velocity=True)
+    nn = case.mesh.n_nodes
+    shape = (n_time, nn)
+    ds = xr.Dataset(
+        {
+            "unod": (("time", "nod2"), np.broadcast_to(np.asarray(u, dtype=np.float64), shape).copy()),
+            "vnod": (("time", "nod2"), np.broadcast_to(np.asarray(v, dtype=np.float64), shape).copy()),
+            "ssh": (("time", "nod2"), np.zeros(shape, dtype=np.float64)),
+        },
+        coords={"time": case.ds.coords["time"]},
+    )
+    return dataclasses.replace(case, ds=ds)
+
+
+def _write_reference(path: Path, lon_spec, lat_spec, u_val, v_val, *,
+                     layers: int | None = None) -> str:
+    """Write a lon-lat reference NetCDF whose coordinates match cell centres."""
+    g = build_grid(GridSpec("r", "lonlat", lon=tuple(lon_spec), lat=tuple(lat_spec)))
+    lon_c, lat_c = g.lon_centres(), g.lat_centres()
+    if layers is None:
+        dims = ("lat", "lon")
+        shape = (g.nlat, g.nlon)
+        coords = {"lat": lat_c, "lon": lon_c}
+    else:
+        dims = ("layer", "lat", "lon")
+        shape = (int(layers), g.nlat, g.nlon)
+        coords = {"layer": np.arange(int(layers), dtype=np.int32), "lat": lat_c, "lon": lon_c}
+    ds = xr.Dataset(
+        {
+            "u_ref": (dims, np.broadcast_to(np.asarray(u_val, dtype=np.float64), shape).copy()),
+            "v_ref": (dims, np.broadcast_to(np.asarray(v_val, dtype=np.float64), shape).copy()),
+        },
+        coords=coords,
+    )
+    ds.to_netcdf(path)
+    return str(path)
+
+
+def _run_vel(case, init, numerics, section, tmp_path, *, n_steps: int,
+             direction: int = 1, sample_dump=None, particle_offset: int = 0,
+             particle_weights=None, start_step_i: int = 0, planned_steps: int | None = None,
+             sim_time_start: float | None = None, restart=None, checkpoint_freq: int = 0,
+             restart_path=None, store_name: str = "vel.zarr"):
+    """Build a statistics set and run ``run_single_realization`` with preflight."""
+    store = tmp_path / store_name
+    stats = synth.stats_for(
+        section, case, tmp_path, n_particles=init.n_particles,
+        planned_steps=n_steps if planned_steps is None else planned_steps,
+        numerics=numerics, output_path=str(store), sample_dump=sample_dump,
+        particle_offset=particle_offset, particle_weights=particle_weights,
+        start_step_i=start_step_i, restart=restart,
+    )
+    out = synth.run(
+        case, init, numerics, n_steps=n_steps, direction=direction, stats=stats,
+        start_step_i=start_step_i, checkpoint_freq=checkpoint_freq,
+        restart_path=restart_path, particle_offset=particle_offset,
+        sim_time_start=sim_time_start,
+    )
+    return store, stats, out
+
+
+def _dump_map(dump: list, where: str, quantity: str) -> dict[tuple[int, int], float]:
+    """Map ``(g, local_particle) -> value`` from a sampler dump, refusing duplicates."""
+    out: dict[tuple[int, int], float] = {}
+    for rec in dump:
+        if rec["where"] != where or rec["quantity"] != quantity:
+            continue
+        g = int(rec["g"])
+        for idx, val in zip(rec["index"].tolist(), rec["value"].tolist()):
+            key = (g, int(idx))
+            assert key not in out, f"duplicate dump record {key} for {where}/{quantity}"
+            out[key] = float(val)
+    return out
+
+
+def test_release_velocity_is_the_start_sample_of_the_release_step(tmp_path):
+    """Release velocities equal the rounded start sample at each particle's own release step,
+    and start samples are taken only for particles with ``g == release_step``."""
+    case = synth.case_2d(n_time=10, node_velocity=True)
+    lon = np.array([4.2, 4.5, 4.8, 5.1, 4.4, 5.2])
+    lat = np.array([4.3, 4.7, 5.0, 4.6, 5.2, 4.9])
+    rel = np.array([0, 0, 0, 0, 3, 3], dtype=np.int32)
+    init = make_state(lon, lat).replace(
+        release_step=rel,
+        status=np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32),
+    )
     section = {
-        "items": [{"name": "v", "type": "age_moments", "ages_days": [1.0 / 24.0],
+        "items": [{"name": "m", "type": "age_moments",
+                   "ages_days": [2.0 / 24.0, 4.0 / 24.0], "velocity": True}],
+    }
+    dump: list = []
+    _store, stats, _out = _run_vel(case, init, _vel_numerics(), section, tmp_path,
+                                   n_steps=8, sample_dump=dump)
+    u_start = _dump_map(dump, "start", "u")
+    v_start = _dump_map(dump, "start", "v")
+    expected_keys = {(int(r), p) for p, r in enumerate(rel.tolist())}
+    assert set(u_start) == expected_keys
+    assert set(v_start) == expected_keys
+
+    st_out = stats.item("m").state_out()
+    assert st_out["u_release"].dims == ("particle",)
+    assert st_out["u_release"].data.dtype == np.int32
+    assert st_out["v_release"].data.dtype == np.int32
+    want_u = [int(np.rint(u_start[(int(rel[p]), p)] / 1e-3)) for p in range(6)]
+    want_v = [int(np.rint(v_start[(int(rel[p]), p)] / 1e-3)) for p in range(6)]
+    assert st_out["u_release"].data.tolist() == want_u
+    assert st_out["v_release"].data.tolist() == want_v
+    assert stats.item("m").sample_needs() == (frozenset({"u", "v"}), True)
+    assert stats.item("m").state_bytes(6) == 48
+
+
+def test_lagged_products_equal_the_dump(tmp_path):
+    """All 12 velocity sums per age match the sums of products of the integer dump samples
+    in both 2-D and 3-D runs."""
+    for dim in (2, 3):
+        sub = tmp_path / f"d{dim}"
+        sub.mkdir()
+        if dim == 2:
+            case = synth.case_2d(n_time=10, node_velocity=True)
+            init = make_state(np.array([4.3, 4.7, 5.1, 4.5]), np.array([4.4, 4.8, 4.9, 5.2]))
+        else:
+            case = synth.case_3d(n_time=10, node_velocity=True)
+            init = make_state(np.array([4.5, 4.9, 5.2, 4.7]), np.array([4.6, 5.0, 4.8, 5.3]),
+                              np.array([15.0, 30.0, 45.0, 20.0]))
+        rel = np.array([0, 0, 2, 2], dtype=np.int32)
+        init = init.replace(
+            release_step=rel,
+            status=np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32),
+        )
+        ages_steps = [2, 4]
+        section = {
+            "items": [{"name": "m", "type": "age_moments",
+                       "ages_days": [s / 24.0 for s in ages_steps], "velocity": True}],
+        }
+        dump: list = []
+        store, _stats, _out = _run_vel(case, init, _vel_numerics(), section, sub,
+                                       n_steps=8, sample_dump=dump)
+        u_s = _dump_map(dump, "start", "u")
+        v_s = _dump_map(dump, "start", "v")
+        u_e = _dump_map(dump, "end", "u")
+        v_e = _dump_map(dump, "end", "v")
+        ds = open_statistics(str(store)).items["m"]
+        assert ds.attrs["velocity"] == "plain"
+        assert ds.attrs["reference"] is None
+        for k, age_s in enumerate(ages_steps):
+            ur = np.array([int(np.rint(u_s[(int(rel[p]), p)] / 1e-3)) for p in range(4)],
+                          dtype=np.int64)
+            vr = np.array([int(np.rint(v_s[(int(rel[p]), p)] / 1e-3)) for p in range(4)],
+                          dtype=np.int64)
+            ut = np.array([int(np.rint(u_e[(int(rel[p]) + age_s - 1, p)] / 1e-3))
+                           for p in range(4)], dtype=np.int64)
+            vt = np.array([int(np.rint(v_e[(int(rel[p]) + age_s - 1, p)] / 1e-3))
+                           for p in range(4)], dtype=np.int64)
+            assert int(ds["n_vel"].values[k]) == 4
+            assert int(ds["invalid_vel"].values[k]) == 0
+            assert int(ds["beyond_vel"].values[k]) == 0
+            assert int(ds["sum_ur"].values[k]) == int(ur.sum())
+            assert int(ds["sum_ut"].values[k]) == int(ut.sum())
+            assert int(ds["sum_ur__ur"].values[k]) == int((ur * ur).sum())
+            assert int(ds["sum_ut__ut"].values[k]) == int((ut * ut).sum())
+            assert int(ds["sum_ur__ut"].values[k]) == int((ur * ut).sum())
+            assert int(ds["sum_vr"].values[k]) == int(vr.sum())
+            assert int(ds["sum_vt"].values[k]) == int(vt.sum())
+            assert int(ds["sum_vr__vr"].values[k]) == int((vr * vr).sum())
+            assert int(ds["sum_vt__vt"].values[k]) == int((vt * vt).sum())
+            assert int(ds["sum_vr__vt"].values[k]) == int((vr * vt).sum())
+            assert int(ds["sum_ur__vt"].values[k]) == int((ur * vt).sum())
+            assert int(ds["sum_vr__ut"].values[k]) == int((vr * ut).sum())
+            np.testing.assert_allclose(ds["mean_ur"].values[k], ur.sum() * 1e-3 / 4.0)
+            np.testing.assert_allclose(ds["mean_ut"].values[k], ut.sum() * 1e-3 / 4.0)
+
+
+def test_davis_sums_run_over_the_davis_samples(tmp_path):
+    """Davis sums and marginals include only particles valid in both displacement and velocity:
+    an invalid field block keeps the particle in Davis, while a NaN end velocity excludes it
+    from ``n_davis`` and from ``sum_davis_dx`` while leaving it in ``n_disp`` and ``sum_dx``."""
+    case = _case_2d_const(n_time=6, u=0.3, v=0.1)
+    lon_n = np.asarray(case.mesh.nodes_lon)
+    u_arr = case.ds["unod"].values.copy()
+    # At record 2 (end of step 1, age 2 steps), make u NaN for lon >= 6.0 so particle 2 (at lon 6.2)
+    # has valid release velocity at step 0, moves east on steps 0-1 (non-zero dx), and hits NaN at age 2,
+    # while particle 1 (at lon 5.0, moving to ~5.02) stays inside triangles with nodes <= 5.5 (all finite).
+    u_arr[2, lon_n >= 6.0] = np.nan
+    case.ds["unod"] = (("time", "nod2"), u_arr)
+
+    # Field covers only [3.0, 5.0] x [3.0, 7.0] (centres 3.5, 4.5): particle 1 at lon=5.0 is outside
+    # the field hull (invalid_field) while completely valid for displacement and velocity.
+    grid_def = {"lon": [3.0, 5.0, 1.0], "lat": [3.0, 7.0, 1.0]}
+    gs = GridSpec("fg", "lonlat", lon=tuple(grid_def["lon"]), lat=tuple(grid_def["lat"]))
+    g = build_grid(gs)
+    f_path = _write_field(tmp_path / "f.nc", grid_def,
+                          np.ones((g.lat_centres().size, g.lon_centres().size)), var="f")
+
+    # particle 0 at (4.0, 4.5): valid in all 4 blocks
+    # particle 1 at (5.0, 4.5): invalid_field ONLY; valid in disp, vel, davis
+    # particle 2 at (6.2, 4.5): valid in disp, invalid_field, invalid_vel (NaN u_t at rec 2), invalid_davis
+    init = make_state(np.array([4.0, 5.0, 6.2]), np.array([4.5, 4.5, 4.5]))
+    section = {
+        "beyond_max": "count",
+        "grids": {"fg": {"lonlat": grid_def}},
+        "fields": {"cross": {"grid": "fg", "file": f_path, "var": "f"}},
+        "quantities": {"cross": {"quantum": 0.1, "max": 10.0}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [2.0 / 24.0],
+                   "displacement": True, "across": "cross", "velocity": True, "davis": True}],
+    }
+    dump: list = []
+    store, _stats, out = _run_vel(case, init, _vel_numerics(), section, tmp_path,
+                                  n_steps=2, sample_dump=dump)
+    rec = out["record"].to_arrays()
+    ds = open_statistics(str(store)).items["m"]
+
+    assert int(ds["n_disp"].values[0]) == 3
+    assert int(ds["n_field"].values[0]) == 1
+    assert int(ds["invalid_field"].values[0]) == 2
+    assert int(ds["n_vel"].values[0]) == 2
+    assert int(ds["invalid_vel"].values[0]) == 1
+    assert int(ds["n_davis"].values[0]) == 2
+    assert int(ds["invalid_davis"].values[0]) == 1
+
+    # Exact hand check over the 2 Davis-valid particles (p0 and p1) vs all 3 disp-valid particles
+    cos45 = np.cos(4.5 * DEG2RAD)
+    lon_end = rec["lon"][-1]
+    lat_end = rec["lat"][-1]
+    idx_all = np.array([
+        int(np.rint((lon_end[p] - init.lon[p]) * cos45 * METERS_PER_DEG_LAT / 100.0))
+        for p in range(3)
+    ], dtype=np.int64)
+    idy_all = np.array([
+        int(np.rint((lat_end[p] - init.lat[p]) * METERS_PER_DEG_LAT / 100.0))
+        for p in range(3)
+    ], dtype=np.int64)
+    assert idx_all[2] != 0
+    assert int(ds["sum_dx"].values[0]) == int(idx_all.sum())
+    assert int(ds["sum_davis_dx"].values[0]) == int(idx_all[:2].sum())
+    assert int(ds["sum_davis_dx"].values[0]) != int(ds["sum_dx"].values[0])
+    assert int(ds["sum_davis_dy"].values[0]) == int(idy_all[:2].sum())
+
+    # u = 0.3 -> I = 300, v = 0.1 -> I = 100 for both p0 and p1 at start and end
+    ur = ut = np.array([300, 300], dtype=np.int64)
+    vr = vt = np.array([100, 100], dtype=np.int64)
+    dx, dy = idx_all[:2], idy_all[:2]
+    assert int(ds["sum_davis_ur"].values[0]) == int(ur.sum())
+    assert int(ds["sum_davis_ut"].values[0]) == int(ut.sum())
+    assert int(ds["sum_davis_vr"].values[0]) == int(vr.sum())
+    assert int(ds["sum_davis_vt"].values[0]) == int(vt.sum())
+    assert int(ds["sum_ut__dx"].values[0]) == int((ut * dx).sum())
+    assert int(ds["sum_ut__dy"].values[0]) == int((ut * dy).sum())
+    assert int(ds["sum_vt__dx"].values[0]) == int((vt * dx).sum())
+    assert int(ds["sum_vt__dy"].values[0]) == int((vt * dy).sum())
+    assert int(ds["sum_ur__dx"].values[0]) == int((ur * dx).sum())
+    assert int(ds["sum_ur__dy"].values[0]) == int((ur * dy).sum())
+    assert int(ds["sum_vr__dx"].values[0]) == int((vr * dx).sum())
+    assert int(ds["sum_vr__dy"].values[0]) == int((vr * dy).sum())
+    np.testing.assert_allclose(ds["mean_davis_dx"].values[0], dx.sum() * 100.0 / 2.0)
+
+
+def test_eddy_release_velocity(tmp_path):
+    """Eddy release velocity is the integer difference ``I(u) - I(u_ref)``; a particle released
+    outside the reference grid gets ``RELEASE_INVALID`` and is counted in ``invalid_vel``."""
+    from kelp.statistics.age_moments import RELEASE_INVALID
+
+    # u = 0.2504 (I=250), u_ref = 0.2495 (I=250 half-to-even) -> eddy = 0 (I(u-u_ref) would be 1)
+    # v = -0.1004 (I=-100), v_ref = -0.0995 (I=-100) -> eddy = 0
+    case = _case_2d_const(n_time=6, u=0.2504, v=-0.1004)
+    ref_file = _write_reference(tmp_path / "ref.nc", [3.0, 5.0, 1.0], [3.0, 7.0, 2.0],
+                                0.2495, -0.0995)
+    # p0 at (4.0, 4.5): inside ref grid; p1 at (5.5, 4.5): outside ref grid
+    init = make_state(np.array([4.0, 5.5]), np.array([4.5, 4.5]))
+    section = {
+        "grids": {"rg": {"lonlat": {"lon": [3.0, 5.0, 1.0], "lat": [3.0, 7.0, 2.0]}}},
+        "references": {"r": {"grid": "rg", "file": ref_file, "u": "u_ref", "v": "v_ref"}},
+        "items": [{"name": "m", "type": "age_moments",
+                   "ages_days": [1.0 / 24.0, 2.0 / 24.0], "velocity": True, "reference": "r"}],
+    }
+    store, stats, _out = _run_vel(case, init, _vel_numerics(), section, tmp_path, n_steps=2)
+    st_out = stats.item("m").state_out()
+    assert st_out["u_release"].data.tolist() == [0, RELEASE_INVALID]
+    assert st_out["v_release"].data.tolist() == [0, RELEASE_INVALID]
+
+    ds = open_statistics(str(store)).items["m"]
+    assert ds.attrs["velocity"] == "eddy"
+    assert ds.attrs["reference"] == "r"
+    assert ds.attrs["symbols"]["ur"] == "u_eddy"
+    assert "u_eddy" in ds.attrs["quantities"]
+    assert ds["n_vel"].values.tolist() == [1, 1]
+    assert ds["invalid_vel"].values.tolist() == [1, 1]
+    assert ds["sum_ur"].values.tolist() == [0, 0]
+    assert ds["sum_ut"].values.tolist() == [0, 0]
+    assert ds["sum_vr"].values.tolist() == [0, 0]
+    assert ds["sum_vt"].values.tolist() == [0, 0]
+
+    # 3-D reference with depth_bins: layer 0 ([0, 25)) has u_ref=0.2, layer 1 ([25, 100)) has 0.5
+    case3 = synth.case_3d(n_time=4, node_velocity=True)
+    case3.ds["unod"] = (("time", "nz1", "nod2"),
+                        np.full(case3.ds["unod"].shape, 0.4, dtype=np.float64))
+    case3.ds["vnod"] = (("time", "nz1", "nod2"),
+                        np.zeros(case3.ds["vnod"].shape, dtype=np.float64))
+    u3 = np.empty((2, 2, 2), dtype=np.float64)
+    u3[0] = 0.2
+    u3[1] = 0.5
+    ref3 = _write_reference(tmp_path / "ref3.nc", [3.0, 7.0, 2.0], [3.0, 7.0, 2.0],
+                            u3, np.zeros_like(u3), layers=2)
+    # particle 0 at z=10 (layer 0 -> eddy +200), particle 1 at z=40 (layer 1 -> eddy -100), particle 2 at z=120 (outside -> INVALID)
+    init3 = make_state(np.array([4.5, 4.5, 4.5]), np.array([4.5, 4.5, 4.5]),
+                       np.array([10.0, 40.0, 120.0]))
+    sec3 = {
+        "grids": {"rg": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+        "depth_bins": {"db": [0.0, 25.0, 100.0]},
+        "references": {"r3": {"grid": "rg", "depth_bins": "db", "file": ref3,
+                              "u": "u_ref", "v": "v_ref"}},
+        "items": [{"name": "m3", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "velocity": True, "reference": "r3"}],
+    }
+    sub3 = tmp_path / "d3"
+    sub3.mkdir()
+    store3, stats3, _ = _run_vel(case3, init3, _vel_numerics(), sec3, sub3, n_steps=1)
+    assert stats3.item("m3").state_out()["u_release"].data.tolist() == [200, -100, RELEASE_INVALID]
+    ds3 = open_statistics(str(store3)).items["m3"]
+    assert ds3["n_vel"].values.tolist() == [2]
+    assert ds3["invalid_vel"].values.tolist() == [1]
+    assert ds3["sum_ur"].values.tolist() == [100]
+
+
+def test_pulse_released_in_a_later_leg_has_its_release_velocity(tmp_path):
+    """A delayed pulse released in leg 2 captures its start velocity in leg 2,
+    and merging legs matches the uncut run bitwise."""
+    from kelp.statistics.age_moments import RELEASE_INVALID
+
+    case = synth.case_2d(n_time=12, node_velocity=True)
+    lon = np.array([4.2, 4.6, 4.4, 4.9])
+    lat = np.array([4.4, 4.8, 5.1, 4.6])
+    rel = np.array([0, 0, 5, 5], dtype=np.int32)
+    init = make_state(lon, lat).replace(
+        release_step=rel,
+        status=np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32),
+    )
+    section = {
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [2.0 / 24.0],
+                   "displacement": True, "velocity": True, "davis": True}],
+    }
+    num = _vel_numerics()
+
+    # Uncut 8-step run
+    uncut_dir = tmp_path / "uncut"
+    uncut_dir.mkdir()
+    uncut_store, uncut_stats, _ = _run_vel(case, init, num, section, uncut_dir, n_steps=8)
+
+    # Leg 1: steps 0..3 (checkpoint at step 3)
+    cut = 4
+    leg1_dir = tmp_path / "leg1"
+    leg1_dir.mkdir()
+    rpath = tmp_path / "leg1_restart.nc"
+    leg1_store, _s1, _ = _run_vel(case, init, num, section, leg1_dir,
+                                  n_steps=cut, planned_steps=8,
+                                  checkpoint_freq=cut, restart_path=str(rpath))
+    loaded = load_restart(str(rpath))
+
+    # Leg 2: steps 4..7 (pulse released at step 5 inside leg 2)
+    leg2_dir = tmp_path / "leg2"
+    leg2_dir.mkdir()
+    leg2_store, s2, _ = _run_vel(case, loaded["state"], num, section, leg2_dir,
+                                 n_steps=8 - cut, planned_steps=8, start_step_i=cut,
+                                 sim_time_start=float(cut * DT),
+                                 restart=loaded["statistics"])
+    ur2 = s2.item("m").state_out()["u_release"].data
+    assert all(int(v) != RELEASE_INVALID for v in ur2.tolist())
+    np.testing.assert_array_equal(ur2, uncut_stats.item("m").state_out()["u_release"].data)
+
+    merged = tmp_path / "merged.zarr"
+    concat_statistics([str(leg1_store), str(leg2_store)], str(merged), kind="legs")
+    du = open_statistics(str(uncut_store)).items["m"]
+    dm = open_statistics(str(merged)).items["m"]
+    assert int(dm["n_vel"].values[0]) == 4
+    for name in du.data_vars:
+        assert_bitwise(dm[name].values, du[name].values, name)
+
+
+def test_release_velocity_beyond_its_bound(tmp_path):
+    """A release velocity beyond ``max`` stops at the release step under ``refuse``,
+    and stores ``RELEASE_BEYOND`` (counted in ``beyond_vel`` / ``beyond_davis`` at every age)
+    under ``count``."""
+    from kelp.statistics.age_moments import RELEASE_BEYOND
+
+    case = _case_2d_const(n_time=6, u=0.1, v=0.0)
+    init = make_state(np.array([4.5]), np.array([4.5]))
+    base_item = {"name": "m", "type": "age_moments",
+                 "ages_days": [1.0 / 24.0, 2.0 / 24.0],
+                 "displacement": True, "velocity": True, "davis": True}
+
+    sec_refuse = {
+        "beyond_max": "refuse",
+        "quantities": {"u": {"max": 0.05}},
+        "items": [base_item],
+    }
+    sub_r = tmp_path / "refuse"
+    sub_r.mkdir()
+    with pytest.raises(ValueError, match=r"statistics item 'm'.*'u'.*step 0.*particle 11"):
+        _run_vel(case, init, _vel_numerics(), sec_refuse, sub_r, n_steps=2, particle_offset=11)
+
+    sec_count = {
+        "beyond_max": "count",
+        "quantities": {"u": {"max": 0.05}},
+        "items": [base_item],
+    }
+    sub_c = tmp_path / "count"
+    sub_c.mkdir()
+    store, stats, _ = _run_vel(case, init, _vel_numerics(), sec_count, sub_c, n_steps=2)
+    assert stats.item("m").state_out()["u_release"].data.tolist() == [RELEASE_BEYOND]
+    assert stats.item("m").state_out()["v_release"].data.tolist() == [0]
+    ds = open_statistics(str(store)).items["m"]
+    assert ds["beyond_vel"].values.tolist() == [1, 1]
+    assert ds["beyond_davis"].values.tolist() == [1, 1]
+    assert ds["n_vel"].values.tolist() == [0, 0]
+    assert ds["n_davis"].values.tolist() == [0, 0]
+    assert ds["invalid_vel"].values.tolist() == [0, 0]
+    assert ds["invalid_davis"].values.tolist() == [0, 0]
+    assert ds["n_disp"].values.tolist() == [1, 1]
+
+
+def test_unreleased_particles_hold_the_invalid_value(tmp_path):
+    """A restart written before a pulse holds ``RELEASE_INVALID`` for the unreleased particles;
+    after the pulse's release step they hold their sampled integer velocity."""
+    from kelp.statistics.age_moments import RELEASE_INVALID
+
+    case = synth.case_2d(n_time=10, node_velocity=True)
+    rel = np.array([0, 4], dtype=np.int32)
+    init = make_state(np.array([4.3, 4.7]), np.array([4.5, 4.9])).replace(
+        release_step=rel,
+        status=np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32),
+    )
+    section = {
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [2.0 / 24.0],
                    "velocity": True}],
     }
-    with pytest.raises(NotImplementedError):
-        synth.hand_set(tmp_path, section, [4.0], [4.0], [0], n_steps=2)
+    num = _vel_numerics()
+    rpath = tmp_path / "mid_restart.nc"
+    l1 = tmp_path / "l1"
+    l1.mkdir()
+    _run_vel(case, init, num, section, l1, n_steps=3, planned_steps=7,
+             checkpoint_freq=3, restart_path=str(rpath))
+    loaded = load_restart(str(rpath))
+    ur_mid = loaded["statistics"]["arrays"]["m"]["u_release"]
+    vr_mid = loaded["statistics"]["arrays"]["m"]["v_release"]
+    assert int(ur_mid[0]) != RELEASE_INVALID
+    assert int(vr_mid[0]) != RELEASE_INVALID
+    assert int(ur_mid[1]) == RELEASE_INVALID
+    assert int(vr_mid[1]) == RELEASE_INVALID
+
+    l2 = tmp_path / "l2"
+    l2.mkdir()
+    dump: list = []
+    _store2, s2, _ = _run_vel(case, loaded["state"], num, section, l2, n_steps=4,
+                              planned_steps=7, start_step_i=3,
+                              sim_time_start=float(3 * DT),
+                              restart=loaded["statistics"], sample_dump=dump)
+    u_start = _dump_map(dump, "start", "u")
+    v_start = _dump_map(dump, "start", "v")
+    assert set(u_start) == {(4, 1)}
+    assert int(s2.item("m").state_out()["u_release"].data[1]) == int(np.rint(u_start[(4, 1)] / 1e-3))
+    assert int(s2.item("m").state_out()["v_release"].data[1]) == int(np.rint(v_start[(4, 1)] / 1e-3))
+
+
+def test_restart_round_trip_of_the_release_velocity(tmp_path):
+    """Normal values and the two reserved sentinels survive ``write_restart_file`` /
+    ``load_restart`` as int32, and missing ``u_release`` or ``v_release`` is refused by name."""
+    from kelp.statistics.age_moments import RELEASE_BEYOND, RELEASE_INVALID
+
+    # Build a 3-particle state with: particle 0 normal (u=0.02 -> 20), particle 1 RELEASE_BEYOND (u=0.1 > 0.05),
+    # particle 2 unreleased at step 0 (RELEASE_INVALID).
+    case = _case_2d_const(n_time=6, u=0.02, v=-0.01)
+    lon_n = np.asarray(case.mesh.nodes_lon)
+    u_arr = case.ds["unod"].values.copy()
+    u_arr[:, lon_n >= 5.5] = 0.1
+    case.ds["unod"] = (("time", "nod2"), u_arr)
+
+    rel = np.array([0, 0, 3], dtype=np.int32)
+    init = make_state(np.array([4.0, 6.0, 4.5]), np.array([4.5, 4.5, 4.5])).replace(
+        release_step=rel,
+        status=np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32),
+    )
+    section = {
+        "beyond_max": "count",
+        "quantities": {"u": {"max": 0.05}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [2.0 / 24.0],
+                   "displacement": True, "velocity": True}],
+    }
+    num = _vel_numerics()
+    rpath = tmp_path / "vel_restart.nc"
+    l1 = tmp_path / "l1"
+    l1.mkdir()
+    _store1, s1, _ = _run_vel(case, init, num, section, l1, n_steps=1, planned_steps=4,
+                              checkpoint_freq=1, restart_path=str(rpath))
+    assert s1.item("m").state_bytes(3) == 30
+    loaded = load_restart(str(rpath))
+    r_stats = loaded["statistics"]
+    ur = r_stats["arrays"]["m"]["u_release"]
+    vr = r_stats["arrays"]["m"]["v_release"]
+    assert ur.dtype == np.int32 and vr.dtype == np.int32
+    assert ur.tolist() == [20, RELEASE_BEYOND, RELEASE_INVALID]
+    assert vr.tolist() == [-10, -10, RELEASE_INVALID]
+
+    for missing_key in ("u_release", "v_release"):
+        bad = {"meta": r_stats["meta"],
+               "arrays": {k: dict(v) for k, v in r_stats["arrays"].items()}}
+        del bad["arrays"]["m"][missing_key]
+        bad_store = tmp_path / f"bad_{missing_key}.zarr"
+        s2 = synth.stats_for(section, case, tmp_path, n_particles=3, planned_steps=4,
+                             numerics=num, start_step_i=1, restart=bad,
+                             output_path=str(bad_store))
+        s2.preflight(state=loaded["state"], mesh=case.mesh, mode=case.mode, numerics=num,
+                     ds=case.ds, sim_time_start=float(DT), start_time_idx=0,
+                     file_times=case.file_times, n_time_total=6, on_exhausted="stop",
+                     temporal_interp=True, dt=DT, direction=1, start_step_i=1, n_steps=3,
+                     particle_offset=0, realization_id=0)
+        with pytest.raises(ValueError, match=rf"restart state has no '{missing_key}'"):
+            s2.begin(mesh=case.mesh, state=loaded["state"], mode=case.mode, numerics=num,
+                     t_g0=0.0, on_axis=True, epoch=None, dt=DT, direction=1,
+                     start_step_i=1, n_steps=3, particle_offset=0, realization_id=0)
+        assert not bad_store.exists()
+
+
+def test_int32_limit_of_the_release_velocity(tmp_path):
+    """A velocity bound ``>= 2**31 - 1`` is refused in preflight before any trajectory file
+    or statistics store is created."""
+    from kelp.tracking import run_tracking
+
+    # Single-particle case with i_max = 2.2e9 >= 2**31 - 1 whose i_max**2 = 4.84e18 < 2**63:
+    # headroom passes, so only the int32 refusal in accumulators_for prevents creating the output file.
+    sub_sm = tmp_path / "int32_no_headroom_hit"
+    sub_sm.mkdir()
+    store_sm = sub_sm / "never_sm.zarr"
+    sec_sm = {
+        "output_path": str(store_sm),
+        "quantities": {"u": {"quantum": 1e-9, "max": 2.2}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "velocity": True}],
+    }
+    cfg_sm = synth.case_2d_config(sub_sm, n_particles=1, n_steps=2,
+                                  node_velocity=True, statistics=sec_sm)
+    with pytest.raises(ValueError, match=r"statistics\.quantities\.u:.*int32.*two reserved values"):
+        run_tracking(cfg_sm, verbose=False)
+    assert not Path(cfg_sm.data.output_path).exists()
+    assert not store_sm.exists()
+
+    # Standard max = 6.0, quantum = 1e-9 case
+    store = tmp_path / "never_created.zarr"
+    section = {
+        "output_path": str(store),
+        "quantities": {"u": {"quantum": 1e-9, "max": 6.0}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "velocity": True}],
+    }
+    cfg = synth.case_2d_config(tmp_path, n_particles=2, n_steps=2,
+                               node_velocity=True, statistics=section)
+    with pytest.raises(ValueError, match=r"statistics\.quantities\.u:.*int32.*two reserved values"):
+        run_tracking(cfg, verbose=False)
+    assert not Path(cfg.data.output_path).exists()
+    assert not store.exists()
+
+    # Eddy variant where u fits int32 (i_max = 1.5e9) but u_eddy exceeds 2**31 - 1 (i_max = 3e9)
+    sub = tmp_path / "eddy_int32"
+    sub.mkdir()
+    ref_file = _write_reference(sub / "ref.nc", [3.0, 7.0, 2.0], [3.0, 7.0, 2.0], 0.1, 0.0)
+    store_e = sub / "never_eddy.zarr"
+    sec_e = {
+        "output_path": str(store_e),
+        "grids": {"rg": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+        "references": {"r": {"grid": "rg", "file": ref_file, "u": "u_ref", "v": "v_ref"}},
+        "quantities": {"u": {"quantum": 2e-9, "max": 3.0}, "u_eddy": {"max": 6.0}},
+        "items": [{"name": "me", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "velocity": True, "reference": "r"}],
+    }
+    cfg_e = synth.case_2d_config(sub, n_particles=2, n_steps=2,
+                                 node_velocity=True, statistics=sec_e)
+    with pytest.raises(ValueError, match=r"statistics\.quantities\.u_eddy:.*int32.*two reserved values"):
+        run_tracking(cfg_e, verbose=False)
+    assert not Path(cfg_e.data.output_path).exists()
+    assert not store_e.exists()
+
+
+def test_headroom_of_the_velocity_and_davis_blocks(tmp_path):
+    """``accumulators_for`` sets exact ``max_term`` and ``step_bound = 1`` for velocity and Davis
+    blocks (with and without reference), and weighted headroom refusal advises
+    ``statistics.quantities.u.quantum``."""
+    case = synth.case_2d(n_time=6, node_velocity=True)
+    ref_file = _write_reference(tmp_path / "ref.nc", [3.0, 7.0, 2.0], [3.0, 7.0, 2.0], 0.1, 0.0)
+    num = _vel_numerics()
+    init = make_state(np.array([4.5, 4.8]), np.array([4.5, 4.8]))
+
+    section = {
+        "grids": {"rg": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+        "references": {"r": {"grid": "rg", "file": ref_file, "u": "u_ref", "v": "v_ref"}},
+        "items": [
+            {"name": "eddy", "type": "age_moments", "ages_days": [1.0 / 24.0],
+             "displacement": True, "velocity": True, "reference": "r", "davis": True},
+            {"name": "plain", "type": "age_moments", "ages_days": [1.0 / 24.0],
+             "displacement": True, "velocity": True, "davis": True},
+        ],
+    }
+    stats = synth.stats_for(section, case, tmp_path, n_particles=2, planned_steps=4, numerics=num)
+    stats.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                    sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                    n_time_total=6, on_exhausted="stop", temporal_interp=True, dt=DT,
+                    direction=1, start_step_i=0, n_steps=4, particle_offset=0, realization_id=0)
+    Q = stats.plan.quantities
+    accs_e = {a.name: a for a in stats.item("eddy").accumulators_for(1, stats.plan.clock, 9000, Q)}
+    accs_p = {a.name: a for a in stats.item("plain").accumulators_for(1, stats.plan.clock, 9000, Q)}
+    assert all(a.step_bound == 1 and a.multiplicity == 1 for a in accs_e.values())
+    assert all(a.step_bound == 1 and a.multiplicity == 1 for a in accs_p.values())
+    assert accs_e["sum_ur__ut"].max_term == 12000 ** 2
+    assert accs_p["sum_ur__ut"].max_term == 6000 ** 2
+    assert accs_e["sum_ut__dx"].max_term == 12000 * 500000
+    assert accs_p["sum_ut__dx"].max_term == 6000 * 500000
+    assert accs_e["sum_ut__dx"].quantities == ("u_eddy", "dx")
+
+    # Weighted item where wsum_ut__dx reaches 2**63 while displacement sums stay below 2**63:
+    # dx/dy quantum = 1e4 (i_max = 5000 -> dx^2 * wt * P = 2.5e7 * 1e4 * 2e6 = 5e17 < 2**63),
+    # u quantum = 1e-4 (u_eddy i_max = 120000 -> wsum_ut__dx = 120000 * 5000 * 1e4 * 2e6 = 1.2e19 >= 2**63).
+    bad_store = tmp_path / "headroom_bad.zarr"
+    sec_w = {
+        "weights": {"quantum": 1e-3, "units": "Sv"},
+        "headroom": {"particles": 2_000_000, "steps": 100},
+        "quantities": {
+            "dx": {"quantum": 10000.0},
+            "dy": {"quantum": 10000.0},
+            "u": {"quantum": 1e-4},
+        },
+        "grids": {"rg": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+        "references": {"r": {"grid": "rg", "file": ref_file, "u": "u_ref", "v": "v_ref"}},
+        "items": [{"name": "wd", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "displacement": True, "velocity": True, "reference": "r",
+                   "davis": True, "weighted": True}],
+    }
+    parsed_w = parse_statistics(sec_w, tmp_path)
+    pw = resolve_weights(parsed_w.weights, np.array([10.0, 1.0]), n_particles=2)  # max |q_p| = 10000
+    stats_w = synth.stats_for(parsed_w, case, tmp_path, n_particles=2, planned_steps=4,
+                              numerics=num, particle_weights=pw, output_path=str(bad_store))
+    with pytest.raises(ValueError, match=r"statistics\.quantities\.u\.quantum"):
+        stats_w.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                          sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                          n_time_total=6, on_exhausted="stop", temporal_interp=True, dt=DT,
+                          direction=1, start_step_i=0, n_steps=4, particle_offset=0,
+                          realization_id=0)
+    assert not bad_store.exists()
+    # Also verify wsum_ut__dx specifically overflows at this scope and advises u.quantum
+    from kelp.statistics.quantities import resolve_quantities
+    Q_w = resolve_quantities(parsed_w, scope_steps=100, three_d=False)
+    accs_w = {a.name: a for a in stats_w.item("wd").accumulators_for(pw.max_term, stats.plan.clock, 100, Q_w)}
+    with pytest.raises(ValueError, match=r"wsum_ut__dx.*statistics\.quantities\.u\.quantum"):
+        check_headroom([("wd", accs_w["wsum_ut__dx"])], run_particles=2, run_steps=4,
+                       scope_particles=2_000_000, scope_steps=100, quantities=Q_w)
+
+
+def test_u_and_v_use_their_own_quanta(tmp_path):
+    """Unequal quanta for ``u`` and ``v`` scale ``u_release``, ``v_release`` and mixed products
+    separately."""
+    case = synth.case_2d(n_time=6, node_velocity=True)
+    init = make_state(np.array([4.3, 4.9]), np.array([4.5, 5.1]))
+    section = {
+        "quantities": {"u": {"quantum": 2e-3}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [2.0 / 24.0],
+                   "velocity": True}],
+    }
+    dump: list = []
+    store, stats, _ = _run_vel(case, init, _vel_numerics(), section, tmp_path,
+                               n_steps=2, sample_dump=dump)
+    u_s = _dump_map(dump, "start", "u")
+    v_s = _dump_map(dump, "start", "v")
+    u_e = _dump_map(dump, "end", "u")
+    v_e = _dump_map(dump, "end", "v")
+
+    ur = np.array([int(np.rint(u_s[(0, p)] / 2e-3)) for p in range(2)], dtype=np.int64)
+    vr = np.array([int(np.rint(v_s[(0, p)] / 1e-3)) for p in range(2)], dtype=np.int64)
+    ut = np.array([int(np.rint(u_e[(1, p)] / 2e-3)) for p in range(2)], dtype=np.int64)
+    vt = np.array([int(np.rint(v_e[(1, p)] / 1e-3)) for p in range(2)], dtype=np.int64)
+
+    st_out = stats.item("m").state_out()
+    assert st_out["u_release"].data.tolist() == ur.tolist()
+    assert st_out["v_release"].data.tolist() == vr.tolist()
+
+    ds = open_statistics(str(store)).items["m"]
+    assert ds.attrs["quantities"]["u"]["quantum"] == pytest.approx(2e-3)
+    assert ds.attrs["quantities"]["v"]["quantum"] == pytest.approx(1e-3)
+    assert int(ds["sum_ur__vt"].values[0]) == int((ur * vt).sum())
+    assert int(ds["sum_vr__ut"].values[0]) == int((vr * ut).sum())
+    np.testing.assert_allclose(ds["mean_ur"].values[0], ur.sum() * 2e-3 / 2.0)
+    np.testing.assert_allclose(ds["mean_vr"].values[0], vr.sum() * 1e-3 / 2.0)
+
+
+def test_eddy_velocity_uses_the_bound_of_the_eddy(tmp_path):
+    """An eddy velocity item checks ``u_eddy.max`` (12), not ``u.max`` (6): ``u = 7.5`` with
+    ``u_ref = 5.0`` succeeds under ``refuse`` with ``u_release == 2500``, while ``u = 18.0``
+    (``u_eddy = 13.0 > 12.0``) stops at step 0."""
+    # Record 0 has u = 7.5 (at release), record 1 has u = 5.5 so particle stays inside mesh.
+    # Use a small dt (10 s) so 7.5 m/s moves only 75 m (~0.0007 deg) inside the [3, 7] mesh.
+    case = _case_2d_const(n_time=4, u=0.0, v=0.0)
+    u_arr = np.zeros_like(case.ds["unod"].values)
+    u_arr[0, :] = 7.5
+    u_arr[1, :] = 5.5
+    case.ds["unod"] = (("time", "nod2"), u_arr)
+    ref_file = _write_reference(tmp_path / "ref.nc", [3.0, 7.0, 2.0], [3.0, 7.0, 2.0], 5.0, 0.0)
+    init = make_state(np.array([5.0]), np.array([5.0]))
+    section = {
+        "beyond_max": "refuse",
+        "grids": {"rg": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+        "references": {"r": {"grid": "rg", "file": ref_file, "u": "u_ref", "v": "v_ref"}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [10.0 / 86400.0],
+                   "velocity": True, "reference": "r"}],
+    }
+    num = _vel_numerics(dt=10.0)
+    sub_ok = tmp_path / "ok"
+    sub_ok.mkdir()
+    store, stats, _ = _run_vel(case, init, num, section, sub_ok, n_steps=1)
+    assert stats.item("m").state_out()["u_release"].data.tolist() == [2500]
+    ds = open_statistics(str(store)).items["m"]
+    assert ds["n_vel"].values.tolist() == [1]
+    assert ds["sum_ur"].values.tolist() == [2500]
+
+    # Now u = 18.0 at release -> u_eddy = 13.0 > 12.0 -> refuse stops at step 0 naming u_eddy
+    u_arr[0, :] = 18.0
+    case.ds["unod"] = (("time", "nod2"), u_arr)
+    sub_bad = tmp_path / "bad"
+    sub_bad.mkdir()
+    with pytest.raises(ValueError, match=r"statistics item 'm'.*'u_eddy'.*step 0"):
+        _run_vel(case, init, num, section, sub_bad, n_steps=1)
+
+
+def test_release_sample_that_does_not_fit_an_integer_is_beyond(tmp_path):
+    """A release velocity of ``1e20`` is classified as beyond in float64 before any int cast
+    (``RELEASE_BEYOND`` under ``count`` with no ``RuntimeWarning``, ``ValueError`` under ``refuse``)."""
+    import warnings
+    from kelp.statistics.age_moments import RELEASE_BEYOND
+    from kelp.statistics.base import StepView
+
+    class _StubSampler:
+        def __init__(self, u_start_val: float) -> None:
+            self._u0 = float(u_start_val)
+
+        def sample_uv(self, where: str, mask: np.ndarray):
+            n = mask.shape[0]
+            if where == "start":
+                return np.where(mask, self._u0, np.nan), np.where(mask, 0.0, np.nan)
+            return np.where(mask, 0.1, np.nan), np.where(mask, 0.0, np.nan)
+
+    for mode in ("plain", "eddy"):
+        sub = tmp_path / mode
+        sub.mkdir()
+        extra = {}
+        item_extra = {}
+        if mode == "eddy":
+            rf = _write_reference(sub / "ref.nc", [3.0, 7.0, 2.0], [3.0, 7.0, 2.0], 0.0, 0.0)
+            extra = {
+                "grids": {"rg": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+                "references": {"r": {"grid": "rg", "file": rf, "u": "u_ref", "v": "v_ref"}},
+            }
+            item_extra = {"reference": "r"}
+
+        # beyond_max: count -> RELEASE_BEYOND, no RuntimeWarning
+        store = sub / "count.zarr"
+        sec_c = {
+            **extra,
+            "beyond_max": "count",
+            "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                       "velocity": True, **item_extra}],
+        }
+        stats, init = synth.hand_set(sub, sec_c, [4.5], [4.5], [0], n_steps=1,
+                                     output_path=str(store))
+        view = StepView(0, stats.ctx, init, init, init.lon, init.lat, init.lon, init.lat,
+                        sampler=_StubSampler(1e20))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            stats.item("m").update(view)
+        stats.commit(0)
+        assert stats.item("m").state_out()["u_release"].data.tolist() == [RELEASE_BEYOND]
+        ds = open_statistics(str(store)).items["m"]
+        assert ds["beyond_vel"].values.tolist() == [1]
+        assert ds["n_vel"].values.tolist() == [0]
+        assert ds["sum_ur"].values.tolist() == [0]
+
+        # beyond_max: refuse -> ValueError at step 0
+        sec_r = {
+            **extra,
+            "beyond_max": "refuse",
+            "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                       "velocity": True, **item_extra}],
+        }
+        stats_r, init_r = synth.hand_set(sub, sec_r, [4.5], [4.5], [0], n_steps=1)
+        view_r = StepView(0, stats_r.ctx, init_r, init_r, init_r.lon, init_r.lat,
+                          init_r.lon, init_r.lat, sampler=_StubSampler(1e20))
+        qname = "u_eddy" if mode == "eddy" else "u"
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            with pytest.raises(ValueError, match=rf"statistics item 'm'.*'{qname}'.*step 0"):
+                stats_r.item("m").update(view_r)
+
+
+def test_weighted_velocity_sums(tmp_path):
+    """Weighted velocity and Davis sums store exact ``q_p * product`` int64 values and
+    decode ``wmean_*`` with the weight quantum cancelled."""
+    case = synth.case_2d(n_time=6, node_velocity=True)
+    init = make_state(np.array([4.3, 4.8, 5.2]), np.array([4.4, 4.9, 4.7]))
+    section = {
+        "weights": {"quantum": 1e-3, "units": "Sv"},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [2.0 / 24.0],
+                   "displacement": True, "velocity": True, "davis": True, "weighted": True}],
+    }
+    parsed = parse_statistics(section, tmp_path)
+    weights = np.array([0.25, 1.5, 0.75])
+    pw = resolve_weights(parsed.weights, weights, n_particles=3)
+    dump: list = []
+    store, _stats, out = _run_vel(case, init, _vel_numerics(), parsed, tmp_path,
+                                  n_steps=2, sample_dump=dump, particle_weights=pw)
+    u_s = _dump_map(dump, "start", "u")
+    u_e = _dump_map(dump, "end", "u")
+    ur = np.array([int(np.rint(u_s[(0, p)] / 1e-3)) for p in range(3)], dtype=np.int64)
+    ut = np.array([int(np.rint(u_e[(1, p)] / 1e-3)) for p in range(3)], dtype=np.int64)
+    rec = out["record"].to_arrays()
+    dx = np.array([
+        int(np.rint((rec["lon"][-1, p] - init.lon[p]) * np.cos(init.lat[p] * DEG2RAD)
+                    * METERS_PER_DEG_LAT / 100.0))
+        for p in range(3)
+    ], dtype=np.int64)
+    qp = pw.q.astype(np.int64)
+
+    raw = read_generation(str(store))["dense"]["m"]
+    assert raw["wsum_ur__ut"][0].dtype == np.int64
+    assert int(raw["wsum_ur__ut"][0][0]) == int((qp * ur * ut).sum())
+    assert int(raw["wsum_ut__dx"][0][0]) == int((qp * ut * dx).sum())
+    assert int(raw["n_vel_weight"][0][0]) == int(qp.sum())
+    assert int(raw["n_davis_weight"][0][0]) == int(qp.sum())
+
+    ds = open_statistics(str(store)).items["m"]
+    assert ds["wsum_ur__ut"].dtype == np.int64
+    assert ds["n_vel_weight"].dtype == np.float64
+    np.testing.assert_allclose(ds["n_vel_weight"].values[0], float(weights.sum()))
+    np.testing.assert_allclose(ds["wmean_ur"].values[0],
+                               (qp * ur).sum() * 1e-3 / float(qp.sum()), rtol=1e-12)
+    np.testing.assert_allclose(ds["wmean_davis_dx"].values[0],
+                               (qp * dx).sum() * 100.0 / float(qp.sum()), rtol=1e-12)
+
+
+def test_velocity_block_in_a_backward_run(tmp_path):
+    """In a backward run, velocity sums use positive flow-sense velocities (matching the dump),
+    never their negatives."""
+    case = synth.case_2d(n_time=10, node_velocity=True)
+    init = make_state(np.array([5.2, 5.5, 5.8]), np.array([5.1, 5.4, 5.0]))
+    section = {
+        "items": [{"name": "m", "type": "age_moments",
+                   "ages_days": [2.0 / 24.0, 4.0 / 24.0],
+                   "displacement": True, "velocity": True, "davis": True}],
+    }
+    dump: list = []
+    store, stats, out = _run_vel(case, init, _vel_numerics(), section, tmp_path,
+                                 n_steps=4, direction=-1, sample_dump=dump)
+    u_s = _dump_map(dump, "start", "u")
+    v_s = _dump_map(dump, "start", "v")
+    u_e = _dump_map(dump, "end", "u")
+    v_e = _dump_map(dump, "end", "v")
+    ur = np.array([int(np.rint(u_s[(0, p)] / 1e-3)) for p in range(3)], dtype=np.int64)
+    vr = np.array([int(np.rint(v_s[(0, p)] / 1e-3)) for p in range(3)], dtype=np.int64)
+    assert all(x > 0 for x in ur.tolist())
+    assert stats.item("m").state_out()["u_release"].data.tolist() == ur.tolist()
+    assert stats.item("m").state_out()["v_release"].data.tolist() == vr.tolist()
+
+    ds = open_statistics(str(store)).items["m"]
+    rec = out["record"].to_arrays()
+    for k, age_s in enumerate((2, 4)):
+        ut = np.array([int(np.rint(u_e[(age_s - 1, p)] / 1e-3)) for p in range(3)], dtype=np.int64)
+        vt = np.array([int(np.rint(v_e[(age_s - 1, p)] / 1e-3)) for p in range(3)], dtype=np.int64)
+        dx = np.array([
+            int(np.rint((rec["lon"][age_s - 1, p] - init.lon[p]) * np.cos(init.lat[p] * DEG2RAD)
+                        * METERS_PER_DEG_LAT / 100.0))
+            for p in range(3)
+        ], dtype=np.int64)
+        assert int(ds["sum_ur"].values[k]) == int(ur.sum())
+        assert int(ds["sum_ut"].values[k]) == int(ut.sum())
+        assert int(ds["sum_ur__ut"].values[k]) == int((ur * ut).sum())
+        assert int(ds["sum_vr"].values[k]) == int(vr.sum())
+        assert int(ds["sum_vt"].values[k]) == int(vt.sum())
+        assert int(ds["sum_vr__vt"].values[k]) == int((vr * vt).sum())
+        assert int(ds["sum_ur__vt"].values[k]) == int((ur * vt).sum())
+        assert int(ds["sum_vr__ut"].values[k]) == int((vr * ut).sum())
+        assert int(ds["sum_ut__dx"].values[k]) == int((ut * dx).sum())
+        assert all(d < 0 for d in dx.tolist())  # backward advection moves west in eastward flow
+
+
+# ---------------------------------------------------------------------------
+# Streaming k0 / c_r (O(P)), age_bins backward antimeridian, NaN means,
+# weighted field and side-array twins
+# ---------------------------------------------------------------------------
+
+def test_streaming_release_field_index_matches_helper(tmp_path):
+    """``AgeMoments.start`` computes ``k0`` and ``c_r`` bit for bit identically to
+    ``release_field_index`` (including ties, NaNs and out-of-hull particles) in O(P)
+    transient memory without materializing an ``(n_entries, n_particles)`` array."""
+    import tracemalloc
+    from kelp.statistics.age_moments import release_field_index
+
+    grid_def = {"lon": [2.0, 8.0, 1.0], "lat": [2.0, 8.0, 1.0]}
+    gs = GridSpec("g", "lonlat", lon=tuple(grid_def["lon"]), lat=tuple(grid_def["lat"]))
+    grid = build_grid(gs)
+    lon_c, lat_c = grid.lon_centres(), grid.lat_centres()
+    _LON, LAT = np.meshgrid(lon_c, lat_c)
+    # 4 entries with exact ties (e0 = LAT - 5.0, e1 = -(LAT - 5.0) tie everywhere;
+    # e0 has a NaN strip for lat <= 3.5 so e1 wins there; e2 = LAT - 6.0; e3 = LAT - 4.0).
+    e0 = (LAT - 5.0).copy()
+    e0[lat_c <= 3.5, :] = np.nan
+    data = np.stack([e0, -(LAT - 5.0), LAT - 6.0, LAT - 4.0], axis=0)
+    f_path = _write_field(tmp_path / "ties.nc", grid_def, data, var="f",
+                          dims=("field", "lat", "lon"))
+    section = {
+        "grids": {"g": {"lonlat": grid_def}},
+        "fields": {"f": {"grid": "g", "file": f_path, "var": "f"}},
+        "quantities": {"f": {"quantum": 0.01, "max": 10.0}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "across": "f"}],
+    }
+    # Particles: particle 0 tie e0 vs e1 at lat 5.0 (e0 must win); particle 1 e0 NaN at lat 3.0 -> e3 (|3-4|=1 < |3-5|=2);
+    # particle 2 exact tie e0 vs e1 at lat 5.2 (|0.2| == |-0.2|, e0 must win); particle 3 outside hull (all NaN -> -1)
+    lon0 = np.array([5.0, 5.0, 5.0, 0.5])
+    lat0 = np.array([5.0, 3.0, 5.2, 5.0])
+    stats, _init = synth.hand_set(tmp_path, section, lon0, lat0, [0] * 4, n_steps=1)
+    item = stats.item("m")
+    fld = stats.inputs.fields["f"]
+    F_rel = np.stack([fld.at(e, lon0, lat0) for e in range(4)], axis=0)
+    want_k0 = release_field_index(F_rel)
+    want_cr = np.array([F_rel[want_k0[p], p] if want_k0[p] >= 0 else np.nan for p in range(4)],
+                       dtype=np.float64)
+    assert item._k0.tolist() == want_k0.tolist()
+    assert item._k0.tolist() == [0, 3, 0, -1]
+    assert_bitwise(item._c_r, want_cr, "c_r")
+
+    # O(P) transient memory check: 40 entries x 20_000 particles -> full (K, P) float64 alone
+    # would exceed 6.4 MB (plus abs_v = 12.8 MB); streaming loop stays well below 3 MB.
+    big_n = 20_000
+    k_entries = 40
+    big_data = np.stack([LAT - (2.0 + 0.1 * k) for k in range(k_entries)], axis=0)
+    big_path = _write_field(tmp_path / "big.nc", grid_def, big_data, var="f",
+                            dims=("field", "lat", "lon"))
+    sec_big = {
+        "grids": {"g": {"lonlat": grid_def}},
+        "fields": {"f": {"grid": "g", "file": big_path, "var": "f"}},
+        "quantities": {"f": {"quantum": 0.01, "max": 20.0}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "across": "f"}],
+    }
+    case = synth.case_2d(n_time=4)
+    num = NumericsConfig(dt=DT, integrator="euler", temporal_interp=True)
+    rng = np.random.default_rng(123)
+    blon = rng.uniform(3.0, 7.0, size=big_n)
+    blat = rng.uniform(3.0, 7.0, size=big_n)
+    binit = make_state(blon, blat)
+    bstats = synth.stats_for(sec_big, case, tmp_path, n_particles=big_n, planned_steps=1,
+                             numerics=num)
+    bstats.preflight(state=binit, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                     sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                     n_time_total=4, on_exhausted="stop", temporal_interp=True, dt=DT,
+                     direction=1, start_step_i=0, n_steps=1, particle_offset=0, realization_id=0)
+    bstats.begin(mesh=case.mesh, state=binit, mode=case.mode, numerics=num, t_g0=0.0,
+                 on_axis=True, epoch=None, dt=DT, direction=1, start_step_i=0, n_steps=1,
+                 particle_offset=0, realization_id=0)
+    bitem = bstats.item("m")
+    tracemalloc.start()
+    tracemalloc.reset_peak()
+    bitem.start(bstats.ctx, None)
+    _cur, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 3 * 1024 * 1024, f"AgeMoments.start transient peak {peak} B is not O(P)"
+
+
+def test_age_bins_backward_run_crossing_180_westward(tmp_path):
+    """``age_bins`` in a backward run crossing 180 degrees westward decrements ``turns`` to -1,
+    produces exact negative ``sum_dx``, and leaves ``mean_dx`` / ``wmean_dx`` as NaN at an
+    unreached age."""
+    d = tmp_path / "am_bwd"
+    d.mkdir()
+    case = antimeridian_case(d, n_time=10)
+    # Eastward +1 m/s flow run backward -> particles advect WESTWARD across -180 to +179.x.
+    lon0 = np.array([-179.95, 179.95])
+    lat0 = np.array([5.0, 5.0])
+    init = make_state(lon0, lat0)
+    num = NumericsConfig(dt=DT, integrator="rk2", temporal_interp=True)
+    section = {
+        "weights": {"quantum": 1e-3, "units": "Sv"},
+        "age_bins": {"ab2": {"every_days": 2.0 / 24.0, "max_days": 8.0 / 24.0}},
+        "items": [{"name": "m", "type": "age_moments", "age_bins": "ab2",
+                   "displacement": True, "weighted": True}],
+    }
+    parsed = parse_statistics(section, tmp_path)
+    weights = np.array([1.25, 2.75])
+    pw = resolve_weights(parsed.weights, weights, n_particles=2)
+    store = tmp_path / "bwd_ab.zarr"
+    stats = synth.stats_for(parsed, case, tmp_path, n_particles=2, planned_steps=6,
+                            numerics=num, output_path=str(store), particle_weights=pw)
+    out = synth.run(case, init, num, n_steps=6, direction=-1, stats=stats)
+    rec = out["record"].to_arrays()
+
+    turns = stats.item("m").state_out()["turns"].data
+    assert turns.tolist() == [-1, 0]
+
+    ds = open_statistics(str(store)).items["m"]
+    assert list(ds.attrs["moment_steps"]) == [2, 4, 6, 8]
+    np.testing.assert_allclose(ds["ages_days"].values, [2.0 / 24.0, 4.0 / 24.0, 6.0 / 24.0, 8.0 / 24.0])
+    cos5 = np.cos(5.0 * DEG2RAD)
+    # At age 6 steps (index 2, record index 5): p0 crossed -180 westward (turns=-1)
+    lon_end = rec["lon"][5]
+    assert lon_end[0] > 0.0
+    dx_want = np.array([
+        int(np.rint(((lon_end[0] - 360.0) - lon0[0]) * cos5 * METERS_PER_DEG_LAT / 100.0)),
+        int(np.rint((lon_end[1] - lon0[1]) * cos5 * METERS_PER_DEG_LAT / 100.0)),
+    ], dtype=np.int64)
+    assert all(x < 0 for x in dx_want.tolist())
+    assert int(ds["n_disp"].values[2]) == 2
+    assert int(ds["sum_dx"].values[2]) == int(dx_want.sum())
+    np.testing.assert_allclose(ds["mean_dx"].values[2], dx_want.sum() * 100.0 / 2.0)
+    qp = pw.q.astype(np.int64)
+    np.testing.assert_allclose(ds["wmean_dx"].values[2],
+                               (qp * dx_want).sum() * 100.0 / float(qp.sum()), rtol=1e-12)
+
+    # Age 8 steps (index 3) is unreached in a 6-step run -> zero counts and NaN means
+    assert int(ds["n_disp"].values[3]) == 0
+    assert np.isnan(ds["mean_dx"].values[3])
+    assert np.isnan(ds["wmean_dx"].values[3])
+    assert np.isnan(ds["mean_dy"].values[3])
+    assert np.isnan(ds["wmean_dy"].values[3])
+
+
+def test_weighted_across_and_side_array_twins(tmp_path):
+    """Weighted ``across`` / ``along`` sums (``wsum_c``, ``wmean_c``) and every weighted
+    side-array twin (``ended_weight``, ``no_cohort_weight``, ``no_field_weight``,
+    ``invalid_*_weight``, ``beyond_*_weight``) satisfy the exact weighted denominator identity."""
+    grid_def = {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}
+    gs = GridSpec("g", "lonlat", lon=tuple(grid_def["lon"]), lat=tuple(grid_def["lat"]))
+    grid = build_grid(gs)
+    lon_c, lat_c = grid.lon_centres(), grid.lat_centres()
+    LON, LAT = np.meshgrid(lon_c, lat_c)
+    f_data = np.stack([LAT - 4.0, LAT - 6.0], axis=0)
+    a_data = np.stack([LON.copy(), LON.copy()], axis=0)
+    a_data[:, (LON >= 6.0) & (LAT <= 4.5)] = np.nan
+    f_path = _write_field(tmp_path / "wf.nc", grid_def, f_data, var="f",
+                          dims=("field", "lat", "lon"))
+    a_path = _write_field(tmp_path / "wa.nc", grid_def, a_data, var="a",
+                          dims=("field", "lat", "lon"))
+
+    store = tmp_path / "wside.zarr"
+    section = {
+        "beyond_max": "count",
+        "weights": {"quantum": 1e-3, "units": "Sv"},
+        "grids": {"g": {"lonlat": grid_def}},
+        "labels": {"src": {"grid": "g", "boxes": {
+            "south": [3.0, 7.0, 3.0, 5.0],
+            "north": [3.0, 7.0, 5.0, 6.5],
+        }}},
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "src"}},
+        "fields": {
+            "cross": {"grid": "g", "file": f_path, "var": "f"},
+            "along": {"grid": "g", "file": a_path, "var": "a"},
+        },
+        "quantities": {
+            "cross": {"quantum": 0.01, "max": 1.0},
+            "along": {"quantum": 0.01, "max": 5.0},
+            "dy": {"quantum": 100.0, "max": 50000.0},
+        },
+        "items": [{
+            "name": "m", "type": "age_moments",
+            "by": ["cohort", "field_index"],
+            "ages_days": [1.0 / 24.0, 3.0 / 24.0],
+            "displacement": True, "across": "cross", "along": "along",
+            "weighted": True,
+        }],
+    }
+    # 10 particles with distinct weights covering every category at age 1 (step 0 end):
+    # particle 0: cohort 0, k0=0, ALIVE, valid disp & field (dlat=+0.1 -> dc=+0.1 -> I(c)=10, dlon=+0.2 -> I(a)=20)
+    # particle 1: cohort 0, k0=0, ALIVE, valid disp & field (dlat=+0.2 -> dc=+0.2 -> I(c)=20, dlon=+0.3 -> I(a)=30)
+    # particle 2: NO cohort (lat 6.6) -> no_cohort_weight
+    # particle 3: cohort 0, NO k0 (lat 3.1 outside field hull [3.25, 6.75]) -> no_field_weight
+    # particle 4: cohort 0, k0=0, BEACHED -> ended_weight[:, 0]
+    # particle 5: cohort 0, k0=0, OUTSIDE -> ended_weight[:, 1]
+    # particle 6: cohort 0, k0=0, ALIVE, valid disp, NaN along (6.3, 4.2) -> invalid_field_weight (NOT in wsum_c)
+    # particle 7: cohort 0, k0=0, ALIVE, dlat=+1.5 (dy ~ 1.67e5 > 5e4, dc=+1.5 > 1.0) -> beyond_disp_weight & beyond_field_weight
+    # particle 8: cohort 0, k0=0, ALIVE, NaN lat1 -> invalid_disp_weight & invalid_field_weight
+    # particle 9: cohort 1, k0=1, ALIVE, valid disp & field (dlat=+0.15 -> dc=+0.15 -> I(c)=15, dlon=+0.1 -> I(a)=10)
+    lon0 = np.array([4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0, 4.0])
+    lat0 = np.array([4.0, 4.0, 6.6, 3.1, 4.0, 4.0, 4.0, 4.0, 4.0, 5.8])
+    weights = np.array([0.5, 1.5, 0.25, 0.75, 1.1, 1.2, 0.9, 1.3, 0.6, 2.0])
+    lon1 = np.array([4.2, 4.3, 4.1, 4.1, 4.0, 4.0, 6.3, 4.1, 4.1, 4.1])
+    lat1 = np.array([4.1, 4.2, 6.6, 3.1, 4.0, 4.0, 4.2, 5.5, np.nan, 5.95])
+    st1 = np.array([ALIVE, ALIVE, ALIVE, ALIVE, BEACHED, OUTSIDE, ALIVE, ALIVE, ALIVE, ALIVE],
+                   dtype=np.int32)
+
+    parsed = parse_statistics(section, tmp_path)
+    pw = resolve_weights(parsed.weights, weights, n_particles=10)
+    qp = pw.q.astype(np.int64)
+    # Run 2 steps so age 1 step is reached and age 3 steps is unreached
+    track = [(lon1, lat1, st1), (lon1, lat1, st1)]
+    _hand_run(tmp_path, parsed, lon0, lat0, [0] * 10, track, output_path=str(store),
+              particle_weights=pw)
+
+    raw = read_generation(str(store))["dense"]["m"]
+    assert int(raw["no_cohort_weight"][0][0]) == int(qp[2])
+    assert int(raw["no_field_weight"][0][0]) == int(qp[3])
+    assert int(raw["ended_weight"][0][0, 0, 0, 0]) == int(qp[4])
+    assert int(raw["ended_weight"][0][0, 1, 0, 0]) == int(qp[5])
+    assert int(raw["invalid_disp_weight"][0][0, 0, 0]) == int(qp[8])
+    assert int(raw["beyond_disp_weight"][0][0, 0, 0]) == int(qp[7])
+    assert int(raw["invalid_field_weight"][0][0, 0, 0]) == int(qp[6] + qp[8])
+    assert int(raw["beyond_field_weight"][0][0, 0, 0]) == int(qp[7])
+    # Exact raw weighted sums in cohort 0, field_index 0 (p0 and p1 only; p6 excluded by NaN along)
+    assert int(raw["n_field_weight"][0][0, 0, 0]) == int(qp[0] + qp[1])
+    assert int(raw["wsum_c"][0][0, 0, 0]) == int(qp[0] * 10 + qp[1] * 20)
+    assert int(raw["wsum_a"][0][0, 0, 0]) == int(qp[0] * 20 + qp[1] * 30)
+
+    # Weighted denominator identity (raw int64 exact AND decoded float64) for every block at age 0
+    for blk in ("disp", "field"):
+        raw_tot = (int(raw[f"n_{blk}_weight"][0][0].sum())
+                   + int(raw[f"invalid_{blk}_weight"][0][0].sum())
+                   + int(raw[f"beyond_{blk}_weight"][0][0].sum())
+                   + int(raw["ended_weight"][0][0].sum())
+                   + int(raw["no_cohort_weight"][0][0])
+                   + int(raw["no_field_weight"][0][0]))
+        assert raw_tot == int(qp.sum())
+
+    ds = open_statistics(str(store)).items["m"]
+    for blk in ("disp", "field"):
+        dec_tot = (float(ds[f"n_{blk}_weight"].values[0].sum())
+                   + float(ds[f"invalid_{blk}_weight"].values[0].sum())
+                   + float(ds[f"beyond_{blk}_weight"].values[0].sum())
+                   + float(ds["ended_weight"].values[0].sum())
+                   + float(ds["no_cohort_weight"].values[0])
+                   + float(ds["no_field_weight"].values[0]))
+        np.testing.assert_allclose(dec_tot, float(weights.sum()), rtol=1e-12, atol=1e-12)
+
+    # Decoded wmean_c and wmean_a cancel the weight quantum; unreached age 1 is NaN
+    want_wmean_c = (weights[0] * 0.1 + weights[1] * 0.2) / (weights[0] + weights[1])
+    want_wmean_a = (weights[0] * 0.2 + weights[1] * 0.3) / (weights[0] + weights[1])
+    np.testing.assert_allclose(ds["wmean_c"].values[0, 0, 0], want_wmean_c, rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(ds["wmean_a"].values[0, 0, 0], want_wmean_a, rtol=1e-9, atol=1e-9)
+    assert np.all(np.isnan(ds["mean_c"].values[1]))
+    assert np.all(np.isnan(ds["wmean_c"].values[1]))
+    assert np.all(np.isnan(ds["mean_a"].values[1]))
+    assert np.all(np.isnan(ds["wmean_a"].values[1]))
+
+
