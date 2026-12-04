@@ -12,7 +12,7 @@ arguments (`--help`).
 | `reconstruct_w.py` | YAML (`--config`) | Reconstruct Cartesian vertical velocity W from u, v, ssh when the model output has no W. |
 | `reconstruct_w_healpix.py` | YAML (positional) | Reconstruct the vertical velocity w from layer u, v and the sea-surface height of a HEALPix store (whole sphere, NEST) into a store in the DestinE layout that the HEALPix reader takes through `data.ncinput_w`; resumable, one flag per record (docs/w_reconstruction.md §6). |
 | `check_grid_hash_cell.py` | a run config | Report nodes per grid-hash window and widened anchors for candidate cells, at the seeds and the element centres. |
-| `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. Rows are moved whole, so extra columns such as the release offset and the weight stay with their particle. |
+| `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. Rows are moved whole, so extra columns such as the release offset and the weight stay with their particle. A sorted seed file is no longer in lattice order: do not declare `statistics.seed_grid` for it (sort, or declare the lattice, not both). |
 | `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. Rows are copied whole, so every shard keeps the extra columns (the weight column of `statistics.weights` included). |
 | `concat_trajectories.py` | arguments | Merge shard Zarr outputs in shard order; equals the unsharded run bit for bit. Reads output format 2 and format 1; refuses mixed formats (see below). |
 | `concat_statistics.py` | arguments | Merge in-run statistics stores: the shards of one run, the legs of one particle set (a killed store and its resumed store included) or independent jobs on a common step grid; the result equals the store of the one run it stands for (see below). |
@@ -224,12 +224,15 @@ trajectory output formats (`docs/io_and_time.md` §5):
   `time` — the merge compares the time values, and equal numbers on different
   epochs are not the same instants. Every other run-defining attribute must
   agree as well.
-- **Thinned shards** (`statistics.trajectories: {every_nth: N}`, attribute
-  `n_particles_run`): each shard holds only its selected particles, under
-  their global ids. The order and overlap checks use each shard's full
-  particle range, the merged store keeps those ids and carries
+- **Thinned shards** (`statistics.trajectories: {every_nth: N}` or `{sample: p,
+  seed: s}`, attribute `n_particles_run`): each shard holds only its selected
+  particles, under their global ids. The order and overlap checks use each
+  shard's full particle range, the merged store keeps those ids and carries
   `n_particles_run` summed over the shards, and a shard without a selected
-  particle is accepted. `statistics_trajectories` must be equal in all shards.
+  particle is accepted. `statistics_trajectories` (`"every_nth:N"` or
+  `"sample:<p>:<seed>"`) must be equal in all shards. A hash sample keeps the
+  same particles in a shard as in the unsharded run, so the merge equals the
+  thinned file of the unsharded run.
 
 ---
 
@@ -282,6 +285,12 @@ before anything is written, and a refusal names the input and the field.
   inputs' offsets, counts and digests in particle order, for jobs none). That shards
   digest depends on how the shards are grouped: merge the shards of every leg the
   same way. The weight twins are added like the counts.
+- **Per-particle tables:** the end record and the release columns of the `_set`
+  table, the `along_path` tables and the positions tables are kept from the last
+  leg and concatenated across shards and jobs, never added; a `--kind jobs` merge
+  rebases their integer step columns (`end_n`, `release_n`, `min_n_*`, `max_n_*`,
+  `first_contact_n`, `last_contact_n`) where they are ≥ 0, leaving −1 ("none")
+  alone. Dense arrays split by `class` are added class by class.
 - **`--chunk-rows N`** — merge event rows (of every unnamed and named stream)
   in particle ranges of at most about `N` rows (default `4,000,000`, four times
   the part flush size), keeping memory bounded at roughly three times the bytes

@@ -131,6 +131,47 @@ the tracker was developed privately from 2026-06.
     crossing) and `write_groups` (writing the two-pass groups NetCDF file from
     any single, shard-merged or jobs-merged store); `compare_statistics`
     ignores `statistics.groups`.
+- In-run statistics: per-particle records, a budget by status, hash classes and a
+  hash sample of the trajectories.
+  - `budget` item: every particle of the run at every sampled step end by its
+    status after the beaching hook (`not_released`, `alive`, `beached`,
+    `outside`), per window (`by: [window, ...]`, `window` required) and optionally
+    by cohort, class and group; the counts of each window add up to the number of
+    particles times the sampled step ends, and with `weighted: true` it is a mass
+    budget.
+  - `along_path` item: one table row per particle with the path length
+    (`path_m`, `path_vertical_m`), the extremes of `z`, `u`, `v`, `w`, sampled
+    variables and static fields with the instants at which they were met, the
+    exposure time in labelled regions with optional first-order decay
+    (`exposure_s`), and the contact with a surface layer of fixed depth or with
+    the mixed layer (`first_contact_n`, `last_contact_n`, `contact_entries`,
+    `steps_in_layer`; in a backward run `first_contact_n` is the last contact of
+    the water parcel with the surface layer). Its float64 columns are equal bit
+    for bit for any thread count, shard layout and leg cut on one platform.
+  - The end record (`statistics.end_record: true`): for every particle the
+    standing outcome (still drifting, stranded or out of the domain), its step,
+    position and failure reason, and the number of resuspensions, as columns of
+    the `_set` table; its `end_status` is a ready group value for a second pass
+    split by fate.
+  - Positions at ages (`per_particle: true` on `snapshots`): the position and
+    state of every particle at each listed age, the release columns of the
+    `_set` table, the seed lattice (`statistics.seed_grid`) and the post-run
+    helpers `positions_at_age`, `connectivity(..., kind="at_age", age_days=...,
+    sources=..., destinations=...)` for sources and destinations chosen after the
+    run, and `ftle` / `ftle_from_positions` (the finite-time Lyapunov exponent on
+    the seed lattice, NaN where it is undefined).
+  - Hash classes (`statistics.classes: {count, seed}`, `by: class` on every dense
+    item): every particle in one of 2 to 64 classes chosen by a hash of its
+    global index, its job and a seed, independent of the shard layout; the
+    helper `class_spread` gives the standard error of a total, or the jackknife
+    standard error of a ratio, from the spread between the classes.
+  - `trajectories: {sample: p, seed: s}`: a deterministic hash sample of the
+    trajectories that does not depend on the order of the seed file (no stripes
+    on gridded seeds); `utils/concat_trajectories.py` merges sampled shards.
+  - `bin_table` bins any per-particle column after the run by cohort, class,
+    group or another integer column; `compare_statistics` compares `classes`;
+    a `jobs` merge rebases the integer step columns of the new tables where they
+    are ≥ 0.
 - Particle weights in the in-run statistics: with `statistics.weights` and
   `weighted: true` on an item, the run also sums a weight per particle, such as a
   volume transport or a mass, read from a fifth column of the seed file. The

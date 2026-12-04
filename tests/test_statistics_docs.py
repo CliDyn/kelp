@@ -42,7 +42,8 @@ SUB_KEYS = ("every_nth", "particles", "steps", "healpix", "box", "lonlat", "lon"
             "file", "var", "boxes", "polygons", "every", "every_days", "origin", "max_days",
             "bins_days", "edges_m", "labels", "layer", "inline", "coords", "depth_range",
             "segment_ids", "quantum", "units", "max", "u", "v", "offset", "days", "hold",
-            "candidate", "offsets", "sample", "seed")
+            "candidate", "offsets", "sample", "seed", "count", "shape", "decay_per_day",
+            "depth", "mld")
 
 #: Files whose ``statistics:`` YAML blocks must parse.
 DOCS_WITH_BLOCKS = (
@@ -54,10 +55,10 @@ DOCS_WITH_BLOCKS = (
 
 #: Keys and item types the parser knows that the documentation describes in a
 #: later commit of this branch; the docs tests skip them until then.
-_UNDOCUMENTED_TOP_KEYS = frozenset({"classes", "end_record", "seed_grid", "pairs"})
-_UNDOCUMENTED_ITEM_TYPES = frozenset({"budget", "along_path", "pair_separation", "face_transports"})
+_UNDOCUMENTED_TOP_KEYS = frozenset({"pairs"})
+_UNDOCUMENTED_ITEM_TYPES = frozenset({"pair_separation", "face_transports"})
 _UNDOCUMENTED_ITEM_KEYS = frozenset({"first_of_set"})
-_UNDOCUMENTED_BY_KEYS = frozenset({"class"})
+_UNDOCUMENTED_BY_KEYS: frozenset = frozenset()
 
 _FENCE = re.compile(r"^```ya?ml[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
@@ -101,7 +102,8 @@ def test_configuration_doc_lists_every_key():
     assert not missing, f"docs/configuration.md §7 does not name {missing}"
 
 
-def test_root_config_template_statistics_block_parses(tmp_path):
+def _root_template_statistics(tmp_path):
+    """The commented ``# statistics:`` block of ``config.yaml``, uncommented and parsed."""
     lines = (ROOT / "config.yaml").read_text().splitlines()
     start = next((i for i, line in enumerate(lines) if line.startswith("# statistics:")), None)
     assert start is not None, "config.yaml has no commented '# statistics:' block"
@@ -116,9 +118,81 @@ def test_root_config_template_statistics_block_parses(tmp_path):
     raw = yaml.safe_load("\n".join(block))
     assert isinstance(raw, dict) and "statistics" in raw, \
         "uncommenting config.yaml's statistics block did not produce a statistics: mapping"
-    stats = parse_statistics(raw["statistics"], tmp_path)
+    return parse_statistics(raw["statistics"], tmp_path)
+
+
+def test_root_config_template_statistics_block_parses(tmp_path):
+    stats = _root_template_statistics(tmp_path)
     assert store_format(stats) == 2, \
         "config.yaml's commented statistics block does not show the format-2 keys"
+
+
+def test_root_config_template_shows_the_per_particle_keys(tmp_path):
+    """The template shows hash classes with an item by class, the end record,
+    a budget item and an along_path item."""
+    stats = _root_template_statistics(tmp_path)
+    assert stats.classes is not None, "config.yaml's statistics block has no classes"
+    assert stats.end_record, "config.yaml's statistics block has no end_record: true"
+    types = {it.type for it in stats.items}
+    assert {"budget", "along_path"} <= types, f"config.yaml shows the item types {sorted(types)}"
+    assert any("class" in it.by for it in stats.items), "no item of config.yaml is by class"
+
+
+def test_example_shows_classes_and_the_end_record():
+    raw = yaml.safe_load(EXAMPLE.read_text())
+    stats = parse_statistics(raw["statistics"], EXAMPLE.parent)
+    assert stats.classes is not None and stats.end_record, \
+        "the example sets neither classes nor end_record"
+    assert any("class" in it.by for it in stats.items), "no item of the example is by class"
+
+
+#: Names the per-particle part of ``docs/statistics.md`` must mention as code
+#: text: columns of the tables, attributes and the post-run helpers.
+_PER_PARTICLE_NAMES = (
+    "release_lon", "release_lat", "release_z", "release_n",
+    "path_m", "path_vertical_m", "exposure_s", "first_contact_n", "last_contact_n",
+    "contact_entries", "steps_in_layer", "first_last_order", "extrema_units",
+    "region_name", "decay_per_day", "position_states",
+    "statistics_trajectories", "n_particles_run", "seed_grid", "n_without_bin",
+)
+_PER_PARTICLE_HELPERS = ("positions_at_age", "connectivity", "ftle", "ftle_from_positions",
+                         "class_spread", "bin_table", "write_groups", "compare_statistics")
+
+
+def test_statistics_doc_names_the_per_particle_columns():
+    from kelp.statistics import analysis
+    from kelp.statistics.budget import STATUSES
+    from kelp.statistics.items import POSITION_STATES
+    from kelp.statistics.records import _COLUMNS, END_STATUS, SET_STEP_RULES
+
+    text = (ROOT / "docs" / "statistics.md").read_text()
+    wanted = ([c for c, _, _ in _COLUMNS] + list(SET_STEP_RULES) + list(STATUSES)
+              + list(POSITION_STATES) + list(END_STATUS) + list(_PER_PARTICLE_NAMES)
+              + list(_PER_PARTICLE_HELPERS))
+    missing = sorted({k for k in wanted if f"`{k}`" not in text
+                      and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", text)})
+    assert not missing, f"docs/statistics.md does not name {missing}"
+    for name in _PER_PARTICLE_HELPERS:
+        assert callable(getattr(analysis, name, None)), f"kelp.statistics.analysis has no {name}"
+
+
+def test_dev_notes_and_doc_map_name_the_per_particle_modules():
+    dev = (ROOT / "docs" / "dev" / "statistics.md").read_text()
+    for module in ("records.py", "budget.py", "along_path.py"):
+        assert f"statistics/{module}" in dev, f"docs/dev/statistics.md has no entry for {module}"
+    doc_map = cds.load_map(ROOT / "docs" / "doc_map.yaml")
+    dev_code = set(doc_map["dev_statistics"]["code"])
+    for a in ("src/kelp/statistics/records.py:SetRecords",
+              "src/kelp/statistics/budget.py:Budget",
+              "src/kelp/statistics/along_path.py:AlongPath"):
+        assert a in dev_code, f"the dev_statistics entry has no anchor {a}"
+    user_code = set(doc_map["statistics"]["code"])
+    for a in ("src/kelp/statistics/along_path.py:AlongPath",
+              "src/kelp/statistics/budget.py:Budget",
+              "src/kelp/statistics/records.py:SetRecords",
+              "src/kelp/statistics/analysis.py:ftle",
+              "src/kelp/statistics/analysis.py:class_spread"):
+        assert a in user_code, f"the statistics entry has no anchor {a}"
 
 
 def test_doc_map_entries():

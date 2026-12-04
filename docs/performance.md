@@ -143,6 +143,15 @@ particle reaches an age and 8–29 ns at the other steps, where it only tests ea
 particle's age; weights (`statistics.weights`, `weighted: true`) on all five items
 add 11–24 % to their statistics phase.
 
+**[The rows of `along_path` with the end record, positions at ages, a `counts` map
+split by hash classes and `budget` (runs (p), (q), (r) and (v) of
+`benchmarks/single_node/statistics_cost.py`) are not yet measured; they will be
+added here from the cost benchmark.]** The rows above were measured with the
+binning and the accumulation on one thread. In this version the integer
+accumulation of the dense arrays and the scalar endpoint sampling also run as
+parallel loops (the stored bytes are unchanged); the rows have not been measured
+again since.
+
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
   256 GB; nextGEMS ng5 HEALPix ocean stores — zooms 7 and 9 from the archive, the other zooms

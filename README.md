@@ -342,9 +342,9 @@ Unknown keys, wrong types and an explicit `null` are refused at load.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `items` | required | the items: `counts`, `failures`, `crossings`, `horizon_crossings`, `snapshots`, `sums`, `field_events`, `regions`, `age_moments`, each with `name`, `type`, `by` and the definitions it uses |
+| `items` | required | the items: `counts`, `failures`, `crossings`, `horizon_crossings`, `snapshots`, `sums`, `field_events`, `regions`, `age_moments`, `budget`, `along_path`, each with `name`, `type`, `by` and the definitions it uses |
 | `output_path` | `<trajectory stem>_stats.zarr` | the statistics store (`.zarr`); required when the run has no trajectory output path |
-| `trajectories` | `all` | which trajectories are still written: `all` / `none` / `{every_nth: N}` |
+| `trajectories` | `all` | which trajectories are still written: `all` / `none` / `{every_nth: N}` / `{sample: p, seed: s}` (a hash sample that does not depend on the order of the seed file) |
 | `max_memory_gb` | `8` | cap on the estimated memory of the statistics (GiB) |
 | `job` | `0` | key of this run among independent jobs merged with `utils/concat_statistics.py --kind jobs` |
 | `grids`, `labels`, `depth_bins`, `age_bins`, `windows`, `cohorts` | — | named definitions the items use |
@@ -352,6 +352,9 @@ Unknown keys, wrong types and an explicit `null` are refused at load.
 | `fields`, `references` | `{}` | static gridded scalar fields (for `field_events` and `age_moments`) and static mean-velocity references (for `u_eddy`/`v_eddy` in `sums` and `age_moments`) |
 | `groups` | — | `{file, var}`: NetCDF file assigning a per-particle integer group for two-pass runs (`by: group` on every dense item) |
 | `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, summed by the items with `weighted: true` |
+| `classes` | — | `{count, seed}`: hash classes of the particles for `by: class` and the sampling error of an item (`class_spread`) |
+| `end_record` | — | `true`: the end record of every particle (still drifting, stranded or out of the domain; when and where) in the `_set` table |
+| `seed_grid` | — | `{shape: [rows, columns]}`: the seed file is a lattice in C order, for the FTLE from positions at ages |
 | `headroom` | the run | `{particles, steps}` of the largest merged store the run becomes part of (int64 overflow check) |
 
 ## Performance
@@ -446,11 +449,16 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   fixed-point sums and products (means, covariances and eddy kinetic energy),
   level-set crossings with minimum-duration holds, labelled-region entries,
   exits, stays and per-particle tables (`regions`), fixed-point dispersion,
-  cross-field, velocity and Davis moments at listed ages (`age_moments`), and
+  cross-field, velocity and Davis moments at listed ages (`age_moments`), a
+  budget of the particles by status (`budget`), per-particle path records (path
+  length, extremes, exposure with decay, surface and mixed-layer contact:
+  `along_path`), the end record and the positions at ages of every particle (with
+  the finite-time Lyapunov exponent on a seed lattice), hash classes for the
+  sampling error (`by: class`), and
   two-pass particle grouping (`groups`, `by: group`) accumulated at every step
   for every particle into a Zarr store, optionally with exact sums of particle
   weights, bounded-memory merges across shards, legs and jobs, and post-run
-  analysis helpers, so trajectories can be thinned or left out
+  analysis helpers, so trajectories can be thinned (also by a hash sample) or left out
   ([`docs/statistics.md`](docs/statistics.md)).
 - **Delayed / staggered release** — pulsed or continuous sources; not-yet-released
   particles are frozen (written as gaps) until their time.

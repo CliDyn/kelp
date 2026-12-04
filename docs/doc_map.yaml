@@ -152,6 +152,12 @@ dev_statistics:
   - src/kelp/statistics/age_moments.py:AgeMoments
   - src/kelp/statistics/groups.py:load_groups
   - src/kelp/statistics/groups.py:trajectory_key
+  - src/kelp/statistics/budget.py:Budget
+  - src/kelp/statistics/along_path.py:AlongPath
+  - src/kelp/statistics/records.py:SetRecords
+  - src/kelp/statistics/records.py:release_columns
+  - src/kelp/statistics/hashing.py:hash_classes
+  - src/kelp/statistics/collection.py:select_trajectories
   - src/kelp/statistics/analysis.py:compare_statistics
   - src/kelp/statistics/weights.py:resolve_weights
   - src/kelp/tracking.py:_statistics_checkpoint
@@ -339,6 +345,14 @@ statistics:
   - src/kelp/statistics/analysis.py:write_groups
   - src/kelp/statistics/analysis.py:eke
   - src/kelp/statistics/analysis.py:compare_statistics
+  - src/kelp/statistics/analysis.py:positions_at_age
+  - src/kelp/statistics/analysis.py:ftle
+  - src/kelp/statistics/analysis.py:class_spread
+  - src/kelp/statistics/analysis.py:bin_table
+  - src/kelp/statistics/budget.py:Budget
+  - src/kelp/statistics/along_path.py:AlongPath
+  - src/kelp/statistics/records.py:SetRecords
+  - src/kelp/statistics/hashing.py:hash_classes
   - src/kelp/statistics/weights.py:resolve_weights
   - utils/concat_statistics.py
   doc: docs/statistics.md

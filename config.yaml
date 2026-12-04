@@ -203,7 +203,10 @@ time:
 # it: docs/statistics.md; a complete example: examples/config_statistics.yaml.
 # Without the section nothing of it runs.
 # statistics:
-#   trajectories: all         # all [default] / none / {every_nth: N}
+#   trajectories: all         # all [default] / none / {every_nth: N} / {sample: p, seed: s}
+#   classes: {count: 8, seed: 11}   # hash classes for by: class and the class spread
+#   end_record: true          # the end record of every particle in tables/_set
+#   # seed_grid: {shape: [rows, columns]}   # only for a seed file that is a lattice in C order
 #   max_memory_gb: 8.0        # cap on the estimated memory, GiB [default: 8]
 #   variables: [temp]         # extra forcing scalars read for sums / log_properties
 #   quantities:
@@ -222,6 +225,8 @@ time:
 #         east: [-20.0, 0.0, 50.0, 70.0]
 #   age_bins:
 #     stay_days: {every_days: 5.0, max_days: 100.0}
+#   windows:
+#     month: {every: 1M}      # calendar months: needs a calendar time axis
 #   fields:
 #     ssh_mean:   {grid: map, file: mean_ssh.nc, var: zos}
 #     cross_dist: {grid: map, file: cross_dist.nc, var: dist_m}
@@ -280,3 +285,13 @@ time:
 #       velocity: true
 #       reference: mean_uv
 #       davis: true
+#     - name: fates           # every particle by status at every step end, per month and class
+#       type: budget
+#       by: [window, class]
+#       window: month
+#     - name: paths           # one row per particle: path length, extremes, exposure, contact
+#       type: along_path
+#       path_length: true
+#       extrema: [z, temp]
+#       exposure: {labels: sectors, decay_per_day: [0.0, 0.1]}
+#       surface_contact: {depth: 20.0}
