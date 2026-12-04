@@ -1,4 +1,4 @@
-"""Labelled-region entry and exit statistics (``regions``).
+"""Labelled-region entry, exit, stay and per-particle statistics (``regions``).
 
 Regions are ``(layer, label)`` pairs of a configured label definition, indexed
 as ``region = layer * n_labels + label``.  Occupancy is decided at step ends:
@@ -9,18 +9,25 @@ event.
 
 For each particle and layer in global step ``g``:
 
-1. **Entry by release** at ``(g, 0.0)`` when ``g == release_step`` and the
-   pre-step state is ``ALIVE`` inside ``L0 >= 0`` (source ``released_inside``).
-2. **Exit** at ``(g, 1.0)`` when ``L0 >= 0`` and ``L1 != L0`` (cause ``left``
-   for ``ALIVE``, ``beached`` for ``BEACHED``, ``outside`` for ``OUTSIDE``).
-3. **Step-end entry** at ``(g, 1.0)`` when ``L1 >= 0`` and ``L1 != L0``
-   (source ``resuspended`` when pre-step status is ``BEACHED``, else the
-   pre-step label on ``source_labels`` or ``none`` when ``-1``).
+1. **Entry by release** at ``(g, 0.0)`` (step end ``n = g``) when
+   ``g == release_step`` and the pre-step state is ``ALIVE`` inside
+   ``L0 >= 0`` (source ``released_inside``).
+2. **Exit** at ``(g, 1.0)`` (step end ``n = g + 1``) when ``L0 >= 0`` and
+   ``L1 != L0`` (cause ``left`` for ``ALIVE``, ``beached`` for ``BEACHED``,
+   ``outside`` for ``OUTSIDE``).
+3. **Step-end entry** at ``(g, 1.0)`` (step end ``n = g + 1``) when
+   ``L1 >= 0`` and ``L1 != L0`` (source ``resuspended`` when pre-step status
+   is ``BEACHED``, else the pre-step label on ``source_labels`` or ``none``
+   when ``-1``).
 
 Events are decided from the step pair alone (:func:`step_events`) and ordered
-per particle by ``(layer, frac, exit before entry)``.  Entry, exit, first and
-last follow the run's order of steps; in a backward run an entry is water
-leaving the region in physical time.
+per particle by ``(layer, frac, exit before entry)``.  State and table updates
+run in three passes in that order (release entries, exits, step-end entries),
+followed by incrementing ``steps_inside`` at every inside step end.  Because
+the release instant is not a step end, a stay that began by release has
+``steps_inside`` one less than its duration in steps ``n_exit - n_entry``.
+Entry, exit, first and last follow the run's order of steps; in a backward run
+an entry is water leaving the region in physical time.
 
 The module imports neither :mod:`kelp.tracking` nor
 :mod:`kelp.statistics.sampler`.
@@ -33,8 +40,8 @@ import numpy as np
 
 from ..core.particles import ParticleStatus
 from . import clock as _clock
-from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, Statistic, StepView,
-                   StreamSpec, register_item, scatter_add)
+from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
+                   StepView, StreamSpec, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec
 from .grids import label_layer
@@ -45,11 +52,13 @@ from .quantities import Quantity
 
 __all__ = [
     "CAUSES", "SPECIAL_SOURCES", "CAUSE_LEFT", "CAUSE_BEACHED", "CAUSE_OUTSIDE",
-    "KIND_ENTRY", "KIND_EXIT", "ENTRY_SENSE", "ROW_COLUMNS", "step_events", "Regions",
+    "KIND_ENTRY", "KIND_EXIT", "ENTRY_SENSE", "ROW_COLUMNS", "OPEN_STAY_COLUMNS",
+    "TABLE_COLUMNS", "step_events", "Regions",
 ]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
+_SECONDS_PER_DAY = 86400.0
 
 #: Exit cause codes (0, 1, 2) and coordinate values on the ``cause`` dim.
 CAUSES: Tuple[str, ...] = ("left", "beached", "outside")
@@ -80,6 +89,29 @@ ROW_COLUMNS: Tuple[Tuple[str, type], ...] = (
     ("lon", np.float64), ("lat", np.float64), ("z", np.float64),
 )
 
+#: Open-stay state and end-of-store table columns, dims ``(particle, layer)``
+#: (16 B per particle and layer; ``-1`` when no stay is open).
+OPEN_STAY_COLUMNS: Tuple[Tuple[str, type, int], ...] = (
+    ("open_region", np.int32, -1),
+    ("open_entry_n", np.int64, -1),
+    ("open_source", np.int32, -1),
+)
+
+#: Per-particle table columns with ``per_particle: true``, dims
+#: ``(particle, region)`` (50 B per particle and region; ``-1`` means none for
+#: step/source/cause columns; an entry is missing exactly when ``entries == 0``).
+TABLE_COLUMNS: Tuple[Tuple[str, type, int], ...] = (
+    ("first_entry_n", np.int64, -1),
+    ("first_source", np.int32, -1),
+    ("first_exit_n", np.int64, -1),
+    ("first_cause", np.int8, -1),
+    ("last_entry_n", np.int64, -1),
+    ("last_exit_n", np.int64, -1),
+    ("steps_inside", np.int64, 0),
+    ("entries", np.int32, 0),
+    ("inside", np.int8, 0),
+)
+
 _COORD_DIM: Dict[str, str] = {
     "region_layer": "region",
     "region_label": "region",
@@ -87,6 +119,8 @@ _COORD_DIM: Dict[str, str] = {
     "source_label": "source",
     "source_name": "source",
     "cause": "cause",
+    "duration_lo_days": "duration",
+    "duration_hi_days": "duration",
     "window": "window",
     "window_start": "window",
     "window_end": "window",
@@ -203,18 +237,36 @@ def _empty_events() -> Dict[str, np.ndarray]:
 
 @register_item("regions")
 class Regions(Statistic):
-    """Entries and exits of labelled regions, with optional event rows.
+    """Entries, first entries, exits, stays and per-particle summaries of
+    labelled regions, with optional event rows.
 
     Every event is decided from the pre-step and post-hook positions of the
     step (:func:`step_events`) and binned at its instant ``(g, frac)`` into
-    ``entries (region, source, <by>)`` and ``exits (region, cause, <by>)``
-    (or ``entries_outside (region)`` / ``exits_outside (region)`` when a ``by``
-    key is ``-1``).  With ``weighted: true`` the corresponding ``*_weight``
-    twins accumulate the integer particle weight ``q_p``.
+    ``entries (region, source, <by>)``, ``first_entries (region, source, <by>)``
+    (with ``first_entries: true``), ``exits (region, cause, <by>)`` and
+    ``stays (region, cause, duration, <by>)`` (with ``duration_bins``), plus
+    one ``*_outside (region)`` array per dense array for events whose window,
+    age, cohort or duration bin is ``-1``.  With ``weighted: true`` the
+    corresponding ``*_weight`` twins accumulate the integer particle weight
+    ``q_p``.
+
+    Open stays per ``(particle, layer)`` are kept in state (always) and written
+    to the end-of-store table together with the per-particle table
+    (:data:`TABLE_COLUMNS`, dims ``(particle, region)``) when
+    ``per_particle: true``.  Because the release instant is not a step end, a
+    stay that began by release has ``steps_inside`` one less than its duration
+    in steps ``n_exit - n_entry``.
     """
 
     window_rule: ClassVar[str] = "event"
     primary_array: ClassVar[str] = "entries"
+    table_step_rules: ClassVar[Optional[Dict[str, str]]] = {
+        "open_entry_n": "nonneg",
+        "first_entry_n": "nonneg",
+        "first_exit_n": "nonneg",
+        "last_entry_n": "nonneg",
+        "last_exit_n": "nonneg",
+    }
 
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
@@ -235,7 +287,8 @@ class Regions(Statistic):
 
         self._duration_bins: Optional[str] = opts.get("duration_bins")
         self._first_entries: bool = bool(opts.get("first_entries", True))
-        self._first_entry_ages_days = opts.get("first_entry_ages_days")
+        self._first_entry_ages_days: Optional[Tuple[float, float]] = opts.get(
+            "first_entry_ages_days")
         self._per_particle: bool = bool(opts.get("per_particle", False))
         self._log: bool = bool(opts.get("log", False))
         self._has_log_properties: bool = "log_properties" in opts
@@ -248,15 +301,29 @@ class Regions(Statistic):
         self._exits: Optional[np.ndarray] = None
         self._entries_outside: Optional[np.ndarray] = None
         self._exits_outside: Optional[np.ndarray] = None
+        self._first_entries_arr: Optional[np.ndarray] = None
+        self._first_entries_outside: Optional[np.ndarray] = None
+        self._stays: Optional[np.ndarray] = None
+        self._stays_outside: Optional[np.ndarray] = None
         self._entries_weight: Optional[np.ndarray] = None
         self._exits_weight: Optional[np.ndarray] = None
         self._entries_outside_weight: Optional[np.ndarray] = None
         self._exits_outside_weight: Optional[np.ndarray] = None
+        self._first_entries_weight: Optional[np.ndarray] = None
+        self._first_entries_outside_weight: Optional[np.ndarray] = None
+        self._stays_weight: Optional[np.ndarray] = None
+        self._stays_outside_weight: Optional[np.ndarray] = None
         self._ent_stride: Dict[str, int] = {}
         self._ext_stride: Dict[str, int] = {}
+        self._stay_stride: Dict[str, int] = {}
+        self._open_region: Optional[np.ndarray] = None
+        self._open_entry_n: Optional[np.ndarray] = None
+        self._open_source: Optional[np.ndarray] = None
+        self._visited: Optional[np.ndarray] = None
+        self._table: Optional[Dict[str, np.ndarray]] = None
         self._rows: List[Dict[str, np.ndarray]] = []
 
-    # -- sampling & preflight ----------------------------------------------
+    # -- sampling, preflight & memory --------------------------------------
 
     def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
         """The configured ``log_properties`` (start and end) when rows carry
@@ -271,6 +338,18 @@ class Regions(Statistic):
         self._source_layer = label_layer(
             self._source_labels.n_layers, self._source_layer_opt,
             f"{path}.source_labels.layer")
+
+    def state_bytes(self, n_particles: int) -> int:
+        """Bytes of per-particle state: ``16 * P * L`` for open stays, plus
+        ``P * ceil(R / 8)`` with ``first_entries``, plus ``50 * P * R`` with
+        ``per_particle``."""
+        p = int(n_particles)
+        total = 16 * p * self._n_layers
+        if self._first_entries:
+            total += p * ((self._n_regions + 7) // 8)
+        if self._per_particle:
+            total += 50 * p * self._n_regions
+        return total
 
     # -- shapes & headroom -------------------------------------------------
 
@@ -298,8 +377,9 @@ class Regions(Statistic):
     def shapes(self, *, windows: Mapping[str, Windows],
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
-        """Dense array shapes: ``entries``, ``exits``, ``entries_outside``,
-        ``exits_outside`` and, when weighted, their ``*_weight`` twins."""
+        """Dense array shapes: ``entries``, ``exits``, optional
+        ``first_entries`` and ``stays``, their ``*_outside`` arrays and, when
+        weighted, their ``*_weight`` twins."""
         del three_d, track_reason
         by_dims, by_shape = self._by_dims_shape(windows=windows, cohort_table=cohort_table)
         r = self._n_regions
@@ -309,35 +389,50 @@ class Regions(Statistic):
             "entries_outside": (("region",), (r,)),
             "exits_outside": (("region",), (r,)),
         }
+        if self._first_entries:
+            out["first_entries"] = (("region", "source") + by_dims,
+                                    (r, self._n_sources) + by_shape)
+            out["first_entries_outside"] = (("region",), (r,))
+        if self._duration_bins is not None:
+            n_dur = int(self.inputs.age_bins[self._duration_bins].n)
+            out["stays"] = (("region", "cause", "duration") + by_dims,
+                            (r, len(CAUSES), n_dur) + by_shape)
+            out["stays_outside"] = (("region",), (r,))
         if self._weighted:
-            for base in ("entries", "exits", "entries_outside", "exits_outside"):
+            for base in list(out):
                 out[f"{base}_weight"] = out[base]
         return out
 
     def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
         """Count accumulators without clock bounds (preflight uses
         :meth:`accumulators_for`)."""
-        accs = [
+        base = [
             Accumulator("entries", 1, 1),
             Accumulator("exits", 1, 1),
             Accumulator("entries_outside", 1, 1),
             Accumulator("exits_outside", 1, 1),
         ]
+        if self._first_entries:
+            base += [
+                Accumulator("first_entries", 1, 1, step_bound=1),
+                Accumulator("first_entries_outside", 1, 1, step_bound=1),
+            ]
+        if self._duration_bins is not None:
+            base += [
+                Accumulator("stays", 1, 1),
+                Accumulator("stays_outside", 1, 1),
+            ]
         if self._weighted:
             wt = int(weight_term)
-            accs += [
-                Accumulator("entries_weight", 1, wt),
-                Accumulator("exits_weight", 1, wt),
-                Accumulator("entries_outside_weight", 1, wt),
-                Accumulator("exits_outside_weight", 1, wt),
-            ]
-        return accs
+            base += [Accumulator(f"{a.name}_weight", a.multiplicity, wt, step_bound=a.step_bound)
+                     for a in list(base)]
+        return base
 
     def accumulators_for(self, weight_term: int, clock: StatsClock, scope_steps: int,
                          quantities: Mapping[str, Quantity]) -> List[Accumulator]:
-        """Int64 headroom accumulators with the smallest of the window and age
-        step bounds on ``entries`` and ``exits`` (``_outside`` arrays stay
-        unbounded)."""
+        """Int64 headroom accumulators: window/age step bound on ``entries``,
+        ``exits`` and ``stays``, ``step_bound = 1`` on ``first_entries`` and
+        ``first_entries_outside``, unbounded on the other ``_outside`` arrays."""
         del scope_steps, quantities
         sp = self.spec
         bounds: List[int] = []
@@ -352,38 +447,35 @@ class Regions(Statistic):
             Accumulator("entries_outside", 1, 1),
             Accumulator("exits_outside", 1, 1),
         ]
+        if self._first_entries:
+            accs += [
+                Accumulator("first_entries", 1, 1, step_bound=1),
+                Accumulator("first_entries_outside", 1, 1, step_bound=1),
+            ]
+        if self._duration_bins is not None:
+            accs += [
+                Accumulator("stays", 1, 1, step_bound=sb),
+                Accumulator("stays_outside", 1, 1),
+            ]
         if self._weighted:
             wt = int(weight_term)
-            accs += [
-                Accumulator("entries_weight", 1, wt, step_bound=sb),
-                Accumulator("exits_weight", 1, wt, step_bound=sb),
-                Accumulator("entries_outside_weight", 1, wt),
-                Accumulator("exits_outside_weight", 1, wt),
-            ]
+            accs += [Accumulator(f"{a.name}_weight", a.multiplicity, wt, step_bound=a.step_bound)
+                     for a in list(accs)]
         return accs
 
     # -- run ---------------------------------------------------------------
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
-        """Allocate the leg's dense arrays and resolve ``source_labels.layer``."""
-        del state_in
+        """Allocate the leg's dense arrays and initialise or restore per-particle
+        state (open stays, optional visited bits and per-particle table)."""
         self._source_layer = label_layer(
             self._source_labels.n_layers, self._source_layer_opt,
             f"statistics item {self.name!r}: source_labels.layer")
-        for opt_name, active in (
-            ("first_entries", self._first_entries),
-            ("duration_bins", self._duration_bins is not None),
-            ("first_entry_ages_days", self._first_entry_ages_days is not None),
-            ("per_particle", self._per_particle),
-        ):
-            if active:
-                raise NotImplementedError(
-                    f"statistics item {self.name!r}: regions option {opt_name!r} is not "
-                    "implemented yet")
         sh = self.shapes(windows=ctx.windows, cohort_table=ctx.cohort_table,
                          three_d=ctx.three_d, track_reason=ctx.track_reason)
         self._ctx = ctx
         self._dims = {name: dims for name, (dims, _shape) in sh.items()}
+
         ent_dims, ent_shape = sh["entries"]
         ext_dims, ext_shape = sh["exits"]
         out_shape = sh["entries_outside"][1]
@@ -393,17 +485,92 @@ class Regions(Statistic):
         self._exits_outside = np.zeros(out_shape, dtype=np.int64)
         self._ent_stride = dict(zip(ent_dims, _strides(ent_shape)))
         self._ext_stride = dict(zip(ext_dims, _strides(ext_shape)))
+
+        if self._first_entries:
+            self._first_entries_arr = np.zeros(ent_shape, dtype=np.int64)
+            self._first_entries_outside = np.zeros(out_shape, dtype=np.int64)
+        else:
+            self._first_entries_arr = None
+            self._first_entries_outside = None
+
+        if self._duration_bins is not None:
+            stay_dims, stay_shape = sh["stays"]
+            self._stays = np.zeros(stay_shape, dtype=np.int64)
+            self._stays_outside = np.zeros(out_shape, dtype=np.int64)
+            self._stay_stride = dict(zip(stay_dims, _strides(stay_shape)))
+        else:
+            self._stays = None
+            self._stays_outside = None
+            self._stay_stride = {}
+
         if self._weighted:
             _require_weight_q(self.name, ctx)
             self._entries_weight = np.zeros(ent_shape, dtype=np.int64)
             self._exits_weight = np.zeros(ext_shape, dtype=np.int64)
             self._entries_outside_weight = np.zeros(out_shape, dtype=np.int64)
             self._exits_outside_weight = np.zeros(out_shape, dtype=np.int64)
+            if self._first_entries:
+                self._first_entries_weight = np.zeros(ent_shape, dtype=np.int64)
+                self._first_entries_outside_weight = np.zeros(out_shape, dtype=np.int64)
+            else:
+                self._first_entries_weight = None
+                self._first_entries_outside_weight = None
+            if self._duration_bins is not None:
+                self._stays_weight = np.zeros(sh["stays"][1], dtype=np.int64)
+                self._stays_outside_weight = np.zeros(out_shape, dtype=np.int64)
+            else:
+                self._stays_weight = None
+                self._stays_outside_weight = None
         else:
             self._entries_weight = None
             self._exits_weight = None
             self._entries_outside_weight = None
             self._exits_outside_weight = None
+            self._first_entries_weight = None
+            self._first_entries_outside_weight = None
+            self._stays_weight = None
+            self._stays_outside_weight = None
+
+        n_p = int(ctx.n_particles)
+        open_shape = (n_p, self._n_layers)
+        vis_shape = (n_p, (self._n_regions + 7) // 8)
+        tab_shape = (n_p, self._n_regions)
+        specs: List[Tuple[str, type, int, Tuple[int, int], str]] = [
+            (col, dtype, fill, open_shape, "particles, layers")
+            for col, dtype, fill in OPEN_STAY_COLUMNS
+        ]
+        if self._first_entries:
+            specs.append(("visited", np.uint8, 0, vis_shape, "particles, region_bytes"))
+        if self._per_particle:
+            specs.extend(
+                (col, dtype, fill, tab_shape, "particles, regions")
+                for col, dtype, fill in TABLE_COLUMNS
+            )
+        expected_names = [col for col, _, _, _, _ in specs]
+        loaded: Dict[str, np.ndarray] = {}
+        for col, dtype, fill, shape, label in specs:
+            if state_in is None:
+                loaded[col] = np.full(shape, fill, dtype=dtype)
+                continue
+            if col not in state_in:
+                raise ValueError(
+                    f"statistics item {self.name!r}: the restart state has no {col!r}; "
+                    f"valid: {', '.join(expected_names)}")
+            a = np.asarray(state_in[col])
+            if a.shape != shape:
+                raise ValueError(
+                    f"statistics item {self.name!r}: the restart state's {col!r} has the "
+                    f"shape {a.shape}; valid: {shape} ({label})")
+            loaded[col] = np.array(a, dtype=dtype, order="C")
+
+        self._open_region = loaded["open_region"]
+        self._open_entry_n = loaded["open_entry_n"]
+        self._open_source = loaded["open_source"]
+        self._visited = loaded["visited"] if self._first_entries else None
+        self._table = (
+            {col: loaded[col] for col, _, _ in TABLE_COLUMNS}
+            if self._per_particle else None
+        )
         self._rows = []
 
     def _require(self) -> RunContext:
@@ -439,8 +606,134 @@ class Regions(Statistic):
             scatter_add(w_acc, cidx, q)
             scatter_add(w_out_acc, oidx, q)
 
+    def _bin_stays(self, g: int, particle: np.ndarray, region: np.ndarray,
+                   cause: np.ndarray, dur_bin: np.ndarray) -> None:
+        ctx, sp, inp = self._ctx, self.spec, self.inputs
+        stride = self._stay_stride
+        reg64 = region.astype(np.int64)
+        dur64 = np.asarray(dur_bin, dtype=np.int64)
+        flat = (reg64 * stride["region"]
+                + cause.astype(np.int64) * stride["cause"]
+                + dur64 * stride["duration"])
+        bad = dur64 < 0
+        frac = np.ones(particle.size, dtype=np.float64)
+        for key in sp.by:
+            if key == "window":
+                idx = ctx.windows[sp.window].index(ctx.clock.time(g, frac))
+            elif key == "cohort":
+                idx = ctx.cohort[particle]
+            else:  # age
+                idx = inp.age_bins[sp.age_bins].index(
+                    _clock.age_seconds(g, frac, ctx.release_step[particle], ctx.clock.dt))
+            idx64 = np.asarray(idx).astype(np.int64, copy=False)
+            flat += idx64 * stride[key]
+            bad |= idx64 < 0
+        cidx = np.where(bad, -1, flat)
+        oidx = np.where(bad, reg64, -1)
+        scatter_add(self._stays, cidx)
+        scatter_add(self._stays_outside, oidx)
+        if self._weighted:
+            q = ctx.weight_q[particle]
+            scatter_add(self._stays_weight, cidx, q)
+            scatter_add(self._stays_outside_weight, oidx, q)
+
+    def _apply_entries(self, g: int, particle: np.ndarray, layer: np.ndarray,
+                       region: np.ndarray, source: np.ndarray, frac_val: float) -> None:
+        """Apply one pass of entries (all at ``frac_val``: ``0.0`` or ``1.0``).
+
+        Within a pass every ``(particle, layer)`` and ``(particle, region)`` is
+        distinct; two layers of one particle may still share a byte of
+        ``visited``, so bits are set with ``np.bitwise_or.at``.
+        """
+        ctx = self._ctx
+        n = int(particle.size)
+        frac = np.full(n, frac_val, dtype=np.float64)
+        step_end_n = np.int64(g + (0 if frac_val == 0.0 else 1))
+
+        self._bin_events(
+            g, particle, region, source, frac,
+            second_dim="source", stride=self._ent_stride,
+            acc=self._entries, out_acc=self._entries_outside,
+            w_acc=self._entries_weight, w_out_acc=self._entries_outside_weight)
+
+        if self._first_entries:
+            if self._first_entry_ages_days is not None:
+                lo_s = self._first_entry_ages_days[0] * _SECONDS_PER_DAY
+                hi_s = self._first_entry_ages_days[1] * _SECONDS_PER_DAY
+                ages = _clock.age_seconds(g, frac, ctx.release_step[particle], ctx.clock.dt)
+                keep = (ages >= lo_s) & (ages < hi_s)
+                p_c, reg_c, src_c, frac_c = particle[keep], region[keep], source[keep], frac[keep]
+            else:
+                p_c, reg_c, src_c, frac_c = particle, region, source, frac
+            if p_c.size > 0:
+                byte_idx = reg_c >> 3
+                bit_mask = (np.uint8(1) << (reg_c & 7).astype(np.uint8))
+                is_new = (self._visited[p_c, byte_idx] & bit_mask) == 0
+                if is_new.any():
+                    p_n = p_c[is_new]
+                    reg_n = reg_c[is_new]
+                    src_n = src_c[is_new]
+                    frac_n = frac_c[is_new]
+                    np.bitwise_or.at(self._visited, (p_n, byte_idx[is_new]), bit_mask[is_new])
+                    self._bin_events(
+                        g, p_n, reg_n, src_n, frac_n,
+                        second_dim="source", stride=self._ent_stride,
+                        acc=self._first_entries_arr, out_acc=self._first_entries_outside,
+                        w_acc=self._first_entries_weight,
+                        w_out_acc=self._first_entries_outside_weight)
+
+        if self._per_particle:
+            t = self._table
+            is_first = t["entries"][particle, region] == 0
+            if is_first.any():
+                pf, rf, sf = particle[is_first], region[is_first], source[is_first]
+                t["first_entry_n"][pf, rf] = step_end_n
+                t["first_source"][pf, rf] = sf
+            t["last_entry_n"][particle, region] = step_end_n
+            t["entries"][particle, region] += 1
+            t["inside"][particle, region] = 1
+
+        lab = (region - layer.astype(np.int32) * np.int32(self._n_labels)).astype(np.int32)
+        self._open_region[particle, layer] = lab
+        self._open_entry_n[particle, layer] = step_end_n
+        self._open_source[particle, layer] = source
+
+    def _apply_exits(self, g: int, particle: np.ndarray, layer: np.ndarray,
+                     region: np.ndarray, cause: np.ndarray) -> None:
+        """Apply the pass of exits at step end ``n = g + 1``."""
+        ctx = self._ctx
+        step_end_n = np.int64(g + 1)
+        frac = np.ones(particle.size, dtype=np.float64)
+
+        self._bin_events(
+            g, particle, region, cause, frac,
+            second_dim="cause", stride=self._ext_stride,
+            acc=self._exits, out_acc=self._exits_outside,
+            w_acc=self._exits_weight, w_out_acc=self._exits_outside_weight)
+
+        if self._duration_bins is not None:
+            entry_n = self._open_entry_n[particle, layer]
+            dur_s = (step_end_n - entry_n).astype(np.float64) * ctx.clock.dt
+            dur_bin = self.inputs.age_bins[self._duration_bins].index(dur_s)
+            self._bin_stays(g, particle, region, cause, dur_bin)
+
+        if self._per_particle:
+            t = self._table
+            is_first_exit = ((t["entries"][particle, region] == 1)
+                             & (t["first_exit_n"][particle, region] == -1))
+            if is_first_exit.any():
+                pf, rf, cf = particle[is_first_exit], region[is_first_exit], cause[is_first_exit]
+                t["first_exit_n"][pf, rf] = step_end_n
+                t["first_cause"][pf, rf] = cf.astype(np.int8)
+            t["last_exit_n"][particle, region] = step_end_n
+            t["inside"][particle, region] = 0
+
+        self._open_region[particle, layer] = -1
+        self._open_entry_n[particle, layer] = -1
+        self._open_source[particle, layer] = -1
+
     def update(self, view: StepView) -> None:
-        """Account the region entries and exits of one executed step."""
+        """Account the region events, stays and inside-step counts of one step."""
         ctx = self._ctx
         lab0 = view.label0(self._labels_name)
         lab1 = view.label(self._labels_name)
@@ -451,66 +744,81 @@ class Regions(Statistic):
                          self._n_labels, self._n_src)
         p = ev["particle"]
         n = int(p.size)
-        if n == 0:
-            return
+        if n > 0:
+            layer = ev["layer"]
+            region = ev["region"]
+            frac = ev["frac"]
+            kind = ev["kind"]
+            code = ev["code"]
 
-        region = ev["region"]
-        frac = ev["frac"]
-        kind = ev["kind"]
-        code = ev["code"]
+            is_entry = kind == KIND_ENTRY
+            is_rel_entry = is_entry & (frac == 0.0)
+            is_exit = kind == KIND_EXIT
+            is_end_entry = is_entry & (frac == 1.0)
 
-        is_entry = kind == KIND_ENTRY
-        if is_entry.any():
-            self._bin_events(
-                g, p[is_entry], region[is_entry], code[is_entry], frac[is_entry],
-                second_dim="source", stride=self._ent_stride,
-                acc=self._entries, out_acc=self._entries_outside,
-                w_acc=self._entries_weight, w_out_acc=self._entries_outside_weight)
-        is_exit = ~is_entry
-        if is_exit.any():
-            self._bin_events(
-                g, p[is_exit], region[is_exit], code[is_exit], frac[is_exit],
-                second_dim="cause", stride=self._ext_stride,
-                acc=self._exits, out_acc=self._exits_outside,
-                w_acc=self._exits_weight, w_out_acc=self._exits_outside_weight)
+            # Three ordered passes: release entries -> exits -> step-end entries
+            if is_rel_entry.any():
+                self._apply_entries(
+                    g, p[is_rel_entry], layer[is_rel_entry],
+                    region[is_rel_entry], code[is_rel_entry], 0.0)
+            if is_exit.any():
+                self._apply_exits(
+                    g, p[is_exit], layer[is_exit], region[is_exit], code[is_exit])
+            if is_end_entry.any():
+                self._apply_entries(
+                    g, p[is_end_entry], layer[is_end_entry],
+                    region[is_end_entry], code[is_end_entry], 1.0)
 
-        if self._log:
-            at_start = frac == 0.0
-            lon = np.where(at_start, view.lon0[p], view.lon1[p]).astype(np.float64)
-            lat = np.where(at_start, view.lat0[p], view.lat1[p]).astype(np.float64)
-            z = np.where(at_start, view.z0[p], view.z1[p]).astype(np.float64)
-            row: Dict[str, np.ndarray] = {
-                "particle": p + np.int64(ctx.particle_offset),
-                "layer": ev["layer"],
-                "region": region,
-                "g": np.full(n, g, dtype=np.int64),
-                "frac": frac,
-                "ordinal": ev["ordinal"],
-                "kind": kind,
-                "code": code,
-                "lon": lon,
-                "lat": lat,
-                "z": z,
-            }
-            if self._log_properties:
-                n_particles = view.status0.shape[0]
-                need_start = np.zeros(n_particles, dtype=bool)
-                need_end = np.zeros(n_particles, dtype=bool)
-                if at_start.any():
-                    need_start[p[at_start]] = True
-                at_end = ~at_start
-                if at_end.any():
-                    need_end[p[at_end]] = True
-                has_start = bool(need_start.any())
-                has_end = bool(need_end.any())
-                empty_nan = np.full(n_particles, np.nan, dtype=np.float64)
-                for prop_name in self._log_properties:
-                    x0 = view.sample(prop_name, "start", need_start) if has_start else empty_nan
-                    x1 = view.sample(prop_name, "end", need_end) if has_end else empty_nan
-                    row[f"prop_{prop_name}"] = np.where(at_start, x0[p], x1[p])
-            self._rows.append(row)
+            if self._log:
+                at_start = frac == 0.0
+                lon = np.where(at_start, view.lon0[p], view.lon1[p]).astype(np.float64)
+                lat = np.where(at_start, view.lat0[p], view.lat1[p]).astype(np.float64)
+                z = np.where(at_start, view.z0[p], view.z1[p]).astype(np.float64)
+                row: Dict[str, np.ndarray] = {
+                    "particle": p + np.int64(ctx.particle_offset),
+                    "layer": layer,
+                    "region": region,
+                    "g": np.full(n, g, dtype=np.int64),
+                    "frac": frac,
+                    "ordinal": ev["ordinal"],
+                    "kind": kind,
+                    "code": code,
+                    "lon": lon,
+                    "lat": lat,
+                    "z": z,
+                }
+                if self._log_properties:
+                    n_particles = view.status0.shape[0]
+                    need_start = np.zeros(n_particles, dtype=bool)
+                    need_end = np.zeros(n_particles, dtype=bool)
+                    if at_start.any():
+                        need_start[p[at_start]] = True
+                    at_end = ~at_start
+                    if at_end.any():
+                        need_end[p[at_end]] = True
+                    has_start = bool(need_start.any())
+                    has_end = bool(need_end.any())
+                    empty_nan = np.full(n_particles, np.nan, dtype=np.float64)
+                    for prop_name in self._log_properties:
+                        x0 = view.sample(prop_name, "start", need_start) if has_start else empty_nan
+                        x1 = view.sample(prop_name, "end", need_end) if has_end else empty_nan
+                        row[f"prop_{prop_name}"] = np.where(at_start, x0[p], x1[p])
+                self._rows.append(row)
 
-    # -- commit, coords, attrs, stream -------------------------------------
+        if self._per_particle:
+            alive1 = view.status1 == _ALIVE
+            if alive1.any():
+                steps_in = self._table["steps_inside"]
+                nl = np.int32(self._n_labels)
+                for lay in range(self._n_layers):
+                    l1 = lab1[lay]
+                    in_reg = alive1 & (l1 >= 0)
+                    if in_reg.any():
+                        ps = np.flatnonzero(in_reg)
+                        reg = np.int32(lay) * nl + l1[ps]
+                        steps_in[ps, reg] += 1
+
+    # -- commit, state, tables, coords, attrs, stream ----------------------
 
     def commit(self) -> Dict[str, DenseArray]:
         """Copies of the dense int64 arrays accumulated in this leg."""
@@ -523,6 +831,15 @@ class Regions(Statistic):
             "exits_outside": DenseArray(self._exits_outside.copy(),
                                         self._dims["exits_outside"]),
         }
+        if self._first_entries:
+            out["first_entries"] = DenseArray(self._first_entries_arr.copy(),
+                                              self._dims["first_entries"])
+            out["first_entries_outside"] = DenseArray(self._first_entries_outside.copy(),
+                                                      self._dims["first_entries_outside"])
+        if self._duration_bins is not None:
+            out["stays"] = DenseArray(self._stays.copy(), self._dims["stays"])
+            out["stays_outside"] = DenseArray(self._stays_outside.copy(),
+                                              self._dims["stays_outside"])
         if self._weighted:
             out["entries_weight"] = DenseArray(self._entries_weight.copy(),
                                                self._dims["entries_weight"])
@@ -532,10 +849,53 @@ class Regions(Statistic):
                                                        self._dims["entries_outside_weight"])
             out["exits_outside_weight"] = DenseArray(self._exits_outside_weight.copy(),
                                                      self._dims["exits_outside_weight"])
+            if self._first_entries:
+                out["first_entries_weight"] = DenseArray(
+                    self._first_entries_weight.copy(), self._dims["first_entries_weight"])
+                out["first_entries_outside_weight"] = DenseArray(
+                    self._first_entries_outside_weight.copy(),
+                    self._dims["first_entries_outside_weight"])
+            if self._duration_bins is not None:
+                out["stays_weight"] = DenseArray(self._stays_weight.copy(),
+                                                 self._dims["stays_weight"])
+                out["stays_outside_weight"] = DenseArray(
+                    self._stays_outside_weight.copy(), self._dims["stays_outside_weight"])
+        return out
+
+    def state_out(self) -> Dict[str, StateArray]:
+        """Checkpoint state: open stays ``(particle, layer)``, optional
+        packed visited bits ``(particle, region_byte)`` and optional
+        per-particle table ``(particle, region)``."""
+        self._require()
+        out: Dict[str, StateArray] = {
+            "open_region": StateArray(self._open_region.copy(), ("particle", "layer")),
+            "open_entry_n": StateArray(self._open_entry_n.copy(), ("particle", "layer")),
+            "open_source": StateArray(self._open_source.copy(), ("particle", "layer")),
+        }
+        if self._visited is not None:
+            out["visited"] = StateArray(self._visited.copy(), ("particle", "region_byte"))
+        if self._table is not None:
+            for col, _, _ in TABLE_COLUMNS:
+                out[col] = StateArray(self._table[col].copy(), ("particle", "region"))
+        return out
+
+    def write_open_state(self) -> Dict[str, StateArray]:
+        """End-of-store tables: open stays ``(particle, layer)`` always, and
+        the per-particle table ``(particle, region)`` with ``per_particle``."""
+        self._require()
+        out: Dict[str, StateArray] = {
+            "open_region": StateArray(self._open_region.copy(), ("particle", "layer")),
+            "open_entry_n": StateArray(self._open_entry_n.copy(), ("particle", "layer")),
+            "open_source": StateArray(self._open_source.copy(), ("particle", "layer")),
+        }
+        if self._table is not None:
+            for col, _, _ in TABLE_COLUMNS:
+                out[col] = StateArray(self._table[col].copy(), ("particle", "region"))
         return out
 
     def coords(self) -> Dict[str, np.ndarray]:
-        """Coordinates for ``region``, ``source``, ``cause`` and the ``by`` dims."""
+        """Coordinates for ``region``, ``source``, ``cause``, optional
+        ``duration``, and the ``by`` dims."""
         ctx = self._require()
         sp, inp = self.spec, self.inputs
         n_layers, n_labels = self._n_layers, self._n_labels
@@ -560,6 +920,9 @@ class Regions(Statistic):
             "source_name": np.array(base_snames + list(SPECIAL_SOURCES), dtype=str),
             "cause": np.array(CAUSES, dtype=str),
         }
+        if self._duration_bins is not None:
+            de = inp.age_bins[self._duration_bins].edges_days
+            out["duration_lo_days"], out["duration_hi_days"] = de[:-1].copy(), de[1:].copy()
         for key in sp.by:
             if key == "window":
                 w = ctx.windows[sp.window]

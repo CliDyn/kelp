@@ -473,6 +473,53 @@ def _add_age_moments_derived(ds, dense: Dict[str, Tuple[np.ndarray, Tuple[str, .
                 ds[f"wmean_{sym}"] = (dims, wm, dict(var_attrs))
 
 
+def _add_regions_open_stays(
+    ds,
+    item_table: Optional[Dict[str, Tuple[np.ndarray, Tuple[str, ...]]]],
+    set_table: Optional[Dict[str, Tuple[np.ndarray, Tuple[str, ...]]]],
+) -> None:
+    """Attach int64 ``open_stays`` to a ``regions`` dataset from its open-stay table.
+
+    Dims are ``("region", "cohort")`` when ``cohort`` is a dim of ``ds``, else
+    ``("region",)``.  In the cohort form only particles with ``cohort >= 0``
+    are counted so particles without a cohort fall into no column.
+    """
+    if item_table is None or "open_region" not in item_table or "region" not in ds.sizes:
+        return
+    open_reg = np.asarray(item_table["open_region"][0], dtype=np.int64)
+    if open_reg.ndim != 2:
+        return
+    n_regions = int(ds.sizes["region"])
+    n_layers = int(open_reg.shape[1])
+    n_labels = n_regions // n_layers if n_layers > 0 else 0
+    if "cohort" in ds.dims:
+        n_cohorts = int(ds.sizes["cohort"])
+        out = np.zeros((n_regions, n_cohorts), dtype=np.int64)
+        if (set_table is not None and "cohort" in set_table
+                and n_labels > 0 and n_cohorts > 0):
+            cohort = np.asarray(set_table["cohort"][0], dtype=np.int64)
+            valid_c = (cohort >= 0) & (cohort < n_cohorts)
+            for lay in range(n_layers):
+                lab = open_reg[:, lay]
+                ok = valid_c & (lab >= 0) & (lab < n_labels)
+                if ok.any():
+                    reg = lay * n_labels + lab[ok]
+                    flat = reg * n_cohorts + cohort[ok]
+                    out += np.bincount(flat, minlength=n_regions * n_cohorts).astype(
+                        np.int64, copy=False).reshape(n_regions, n_cohorts)
+        ds["open_stays"] = (("region", "cohort"), out)
+    else:
+        out = np.zeros((n_regions,), dtype=np.int64)
+        if n_labels > 0:
+            for lay in range(n_layers):
+                lab = open_reg[:, lay]
+                ok = (lab >= 0) & (lab < n_labels)
+                if ok.any():
+                    reg = lay * n_labels + lab[ok]
+                    out += np.bincount(reg, minlength=n_regions).astype(np.int64, copy=False)
+        ds["open_stays"] = (("region",), out)
+
+
 def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[int, _Job]],
                   item_cfg: dict, age_bins: Dict[str, dict]):
     """The :class:`xarray.Dataset` of one item."""
@@ -499,6 +546,8 @@ def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[i
         _add_sums_derived(ds, dense, attrs, item_cfg)
     if item_cfg.get("type") == "age_moments":
         _add_age_moments_derived(ds, dense, attrs)
+    if item_cfg.get("type") == "regions":
+        _add_regions_open_stays(ds, gen["tables"].get(item), gen["tables"].get("_set"))
     definition = attrs.get("window_definition")
     has_release_step = "release_step" in coords and tuple(coords["release_step"][1]) == ("cohort",)
     # snapshots and age_moments count particles at an age, not particle-steps: no step denominator

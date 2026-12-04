@@ -2459,6 +2459,11 @@ def info_lines(config, ds) -> List[str]:
                 fname = it.options["field"]
                 check_label_per_entry(meta.layers[it.labels], meta.fields[fname][0],
                                       it.labels, fname, f"statistics.items[{i}]")
+        if it.type == "regions":
+            from .grids import label_layer
+            src_opt = it.options["source_labels"]
+            label_layer(meta.layers[src_opt["labels"]], src_opt.get("layer"),
+                        f"statistics.items[{i}].source_labels.layer")
         if it.type == "sums":
             q_str = ", ".join(f"{q} {quants[q].quantum:g}" for q in it.options["quantities"])
             tail += f"; quanta {q_str}"
