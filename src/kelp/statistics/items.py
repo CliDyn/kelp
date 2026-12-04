@@ -616,9 +616,9 @@ class Snapshots(_Binned):
     - else ALIVE (and BEACHED with ``status: alive_and_beached``) adds 1 to
       ``count`` at the post-hook position by the ``by`` keys (label items:
       once per layer; ``window``: the window of the step end), or to
-      ``outside[k(, cohort)(, layer)]`` when a key is -1;
-    - else BEACHED adds 1 to ``ended[k(, cohort), 0]`` and OUTSIDE to
-      ``ended[k(, cohort), 1]`` (:data:`END_STATES`).
+      ``outside[k(, cohort)(, group)(, class)(, layer)]`` when a key is -1;
+    - else BEACHED adds 1 to ``ended[k(, cohort)(, group)(, class), 0]`` and
+      OUTSIDE to ``ended[k(, cohort)(, group)(, class), 1]`` (:data:`END_STATES`).
 
     Each particle meets each age at most once in a run, so the item keeps no
     per-particle state and legs, shards and jobs add exactly.  Row sum: for
@@ -675,7 +675,8 @@ class Snapshots(_Binned):
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
         """``count``: the ``by`` dims (``label`` as ``layer, label``) and
         ``snapshot_age`` last; ``outside``: ``(snapshot_age[, cohort][,
-        layer])``; ``ended``: ``(snapshot_age[, cohort], end_state)``;
+        group][, class][, layer])``; ``ended``: ``(snapshot_age[, cohort][,
+        group][, class], end_state)``;
         ``no_cohort``: ``(snapshot_age,)``, with ``cohort`` in ``by`` only;
         a weighted item adds the twin of each after them."""
         out = super().shapes(windows=windows, cohort_table=cohort_table, three_d=three_d,
