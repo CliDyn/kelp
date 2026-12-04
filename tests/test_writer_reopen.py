@@ -229,6 +229,7 @@ _CASES = [
     pytest.param(True, 8, 10, 8, 9, id="chunk4-8-10-9"),
     pytest.param(False, 2, 2, 0, 3, id="m2-n0"),
     pytest.param(True, 2, 2, 0, 3, id="chunk4-m2-n0"),
+    pytest.param(False, 3, 3, 0, 1, id="m3-n0-f1"),
 ]
 
 
@@ -361,6 +362,59 @@ def test_reopen_netcdf_copy_truncate(tmp_path, flush_every):
         assert_bitwise(np.array(ds.variables["extra"][:]),
                        _extra_values(7), "extra")
     _extra(b, 7)
+    _assert_same_store(a, b)
+
+
+@pytest.mark.parametrize("flush_every", [0, 2])
+@pytest.mark.parametrize("kill_at", ["createVariable", "fsync", "replace"])
+def test_reopen_netcdf_copy_truncate_interrupted(tmp_path, monkeypatch,
+                                                 flush_every, kill_at):
+    """A failure inside NetCDF ``_copy_truncate`` (during variable creation,
+    fsync, or rename) leaves the original file byte-identical and removes the
+    ``.trunc`` sibling; the next ``reopen`` succeeds and continues equal to an
+    uninterrupted run.
+
+    Red on mutants that drop ``_fsync_file(tmp)`` (the ``fsync`` case does not
+    raise), drop ``_remove_quietly(tmp)`` (a ``.trunc`` file stays), or write
+    in place instead of to a sibling (the original file hash changes)."""
+    a, b = tmp_path / "a.nc", tmp_path / "b.nc"
+    _write_store(a, 10, flush_at=7, flush_every=flush_every)
+    h = _hash(a)
+
+    if kill_at == "createVariable":
+        orig_cv = nc4.Dataset.createVariable
+        seen = [0]
+
+        def _bad_cv(self, *args, **kwargs):
+            seen[0] += 1
+            if seen[0] == 4:
+                raise OSError("killed in createVariable")
+            return orig_cv(self, *args, **kwargs)
+
+        monkeypatch.setattr(nc4.Dataset, "createVariable", _bad_cv)
+    elif kill_at == "fsync":
+        def _bad_fsync(path):
+            raise OSError("killed in fsync")
+
+        monkeypatch.setattr(W, "_fsync_file", _bad_fsync)
+    else:
+        def _bad_replace(src, dst):
+            raise OSError("killed in replace")
+
+        monkeypatch.setattr(W.os, "replace", _bad_replace)
+
+    with pytest.raises(OSError, match="killed"):
+        _writer(a, flush_every).reopen(7, run_record=RUN, last_time=_t(6))
+    monkeypatch.undo()
+
+    assert _hash(a) == h
+    assert not [p for p in os.listdir(tmp_path) if ".trunc" in p]
+
+    w = _writer(a, flush_every).reopen(7, run_record=RUN, last_time=_t(6))
+    _setup(w)
+    _append(w, 7, 12)
+    w.close()
+    _write_store(b, 12, flush_every=flush_every)
     _assert_same_store(a, b)
 
 
@@ -605,6 +659,67 @@ def test_mark_complete_killed_keeps_file(tmp_path, monkeypatch):
     monkeypatch.undo()
     assert _hash(p) == h
     assert load_restart(str(p))["run_complete"] is False
+
+
+def test_mark_restart_complete_fsync_idempotent_stats(tmp_path, monkeypatch):
+    """``mark_restart_complete`` fsyncs the temporary copy before
+    ``os.replace``, preserves an embedded ``statistics`` payload bitwise, and
+    is idempotent on a second call.
+
+    Red on a mutant that drops ``_fsync_file(tmp)`` in
+    ``mark_restart_complete`` (no ``os.fsync`` precedes the rename) or drops
+    the statistics variables when rewriting the file."""
+    from kelp.statistics.base import StateArray
+
+    p = tmp_path / "r_stats.nc"
+    vals = np.arange(P, dtype=np.int64) * 3 + 1
+    payload = {
+        "meta": {"store_uuid": "uuid-test-1", "generation": 4},
+        "arrays": {"counts": {"n": StateArray(vals, ("particle",))}},
+    }
+    write_restart_file(str(p), _restart_state(), 4, 1, statistics=payload,
+                       run_record=RUN, n_records=2, sim_time=0.4, t_g0=T_G0)
+
+    calls = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def _fsync(fd):
+        calls.append(("fsync", os.fstat(fd).st_ino))
+        return real_fsync(fd)
+
+    def _replace(src, dst):
+        calls.append(("replace", os.stat(src).st_ino, str(src), str(dst)))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(W.os, "fsync", _fsync)
+    monkeypatch.setattr(W.os, "replace", _replace)
+    mark_restart_complete(str(p))
+    monkeypatch.undo()
+
+    rep = [c for c in calls if c[0] == "replace"]
+    assert len(rep) == 1 and rep[0][3] == str(p)
+    assert ".tmp" in rep[0][2]
+    assert ("fsync", rep[0][1]) in calls[:calls.index(rep[0])]
+
+    r1 = load_restart(str(p))
+    assert r1["run_complete"] is True
+    assert r1["statistics"]["meta"]["store_uuid"] == "uuid-test-1"
+    assert r1["statistics"]["meta"]["generation"] == 4
+    assert_bitwise(r1["statistics"]["arrays"]["counts"]["n"], vals, "stats")
+    g1, v1 = _read_all(p)
+
+    # Idempotent second call
+    mark_restart_complete(str(p))
+    assert not [f for f in os.listdir(tmp_path) if ".tmp" in f]
+    r2 = load_restart(str(p))
+    assert r2["run_complete"] is True
+    assert_bitwise(r2["statistics"]["arrays"]["counts"]["n"], vals, "stats2")
+    g2, v2 = _read_all(p)
+    assert g2 == g1
+    assert sorted(v2) == sorted(v1)
+    for name in v1:
+        assert v2[name][0] == v1[name][0], name
+        assert_bitwise(v2[name][1], v1[name][1], name)
 
 
 # ---------------------------------------------------------------------------
