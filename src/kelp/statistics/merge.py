@@ -75,7 +75,7 @@ from .records import SET_STEP_RULES
 from . import pairs as _pairs
 from .weights import merged_record, record_section
 
-__all__ = ["KINDS", "JOB_TIME_KEYS", "concat_statistics"]
+__all__ = ["KINDS", "JOB_TIME_KEYS", "concat_statistics", "fold_legs"]
 
 #: The merge kinds.
 KINDS = ("shards", "legs", "jobs")
@@ -967,23 +967,22 @@ def _coverage(plan: _Plan) -> Dict[str, List[dict]]:
     return out
 
 
-def _write(plan: _Plan, out: pathlib.Path, chunk_rows: int) -> None:
-    clock = StatsClock.from_attrs(plan.ref.inp.attrs)
-    metas = [_generation_meta(p.inp) for p in plan.parts]
-    cohort_table, cohort_maps = _cohort_union(plan, metas, clock)
-    layout = _dense_layout(plan, metas, cohort_table, cohort_maps)
-    del metas
+def _accumulate(layout: Dict[str, Dict[str, Any]], parts_dense) -> Dict[str, Dict[str, np.ndarray]]:
+    """The int64 sums of the parts' dense arrays on the merged axes.
+
+    ``parts_dense`` yields ``(k, dense)``: the index of the part among the merged inputs
+    and its dense arrays ``{item: {name: (array, dims)}}`` (consumed one part
+    at a time).  Each array is added at the index of its entries on the
+    merged axes (``layout[item]["index"][k]``; ``None``: the same axis).
+    """
     dense = {item: {name: np.zeros(shape, dtype=np.int64)
                     for name, (_dims, shape) in lay["shapes"].items()}
              for item, lay in layout.items()}
-    need_tables = (set(range(len(plan.parts))) if plan.kind != "legs"
-                   else {len(plan.parts) - 1})
-    tables: Dict[int, dict] = {}
-    for k, p in enumerate(plan.parts):
-        gen = _store.read_generation(p.inp.path, p.inp.gen, verify=True)
-        for item, arrays in gen["dense"].items():
+    for k, part in parts_dense:
+        for item, arrays in part.items():
             lay = layout[item]
             for name, (a, dims) in arrays.items():
+                a = np.asarray(a)
                 target = dense[item][name]
                 if a.ndim == 0:
                     target += a
@@ -991,9 +990,119 @@ def _write(plan: _Plan, out: pathlib.Path, chunk_rows: int) -> None:
                 ix = [lay["index"][k][d] if lay["index"][k].get(d) is not None
                       else np.arange(a.shape[ax]) for ax, d in enumerate(dims)]
                 target[np.ix_(*ix)] += a
-        if k in need_tables:
-            tables[k] = gen["tables"]
-        del gen
+    return dense
+
+
+class _FoldInput:
+    """A generation in memory as one input of a two-part legs fold (only the
+    label in messages; no store is read through it)."""
+
+    def __init__(self, label: str) -> None:
+        self.path = label
+        self.covered = (0, -1)
+        self.gen = None
+
+
+def _fold_meta(part: Dict[str, Any]) -> Dict[str, Any]:
+    """:func:`_generation_meta` of a generation given as arrays: the
+    coordinates, dense dims and shapes, item attributes and the cohort table
+    (``part["cohort"]``, else the arrays of ``tables["_set"]`` along the dim
+    ``cohort``)."""
+    items: Dict[str, Any] = {}
+    item_attrs = part.get("item_attrs") or {}
+    names = sorted(set(part.get("dense") or {}) | set(part.get("coords") or {}))
+    for item in names:
+        coords = {name: (np.asarray(a), tuple(dims))
+                  for name, (a, dims) in (part.get("coords") or {}).get(item, {}).items()}
+        arrays = {name: (tuple(dims), tuple(np.shape(a)))
+                  for name, (a, dims) in (part.get("dense") or {}).get(item, {}).items()}
+        items[item] = {"attrs": dict(item_attrs.get(item, {})), "coords": coords,
+                       "arrays": arrays}
+    if "cohort" in part:
+        cohort = {k: np.asarray(v) for k, v in (part["cohort"] or {}).items()}
+    else:
+        cohort = {name: np.asarray(a) for name, (a, dims)
+                  in ((part.get("tables") or {}).get(SET_TABLE) or {}).items()
+                  if tuple(dims) == ("cohort",)}
+    return {"items": items, "cohort": cohort}
+
+
+def fold_legs(base: Dict[str, Any], leg: Dict[str, Any], clock: StatsClock) -> Dict[str, Any]:
+    """The dense content of two consecutive legs of one particle set, folded
+    by the exact rule of a ``legs`` merge.
+
+    Both are generations given as arrays in the layout of
+    :func:`~kelp.statistics.store.read_generation`: ``{"dense": {item:
+    {name: (array, dims)}}, "coords": {item: {name: (array, dims)}},
+    "item_attrs": {item: dict}}``, with the cohort table as ``"cohort":
+    {column: array}`` or, when that key is absent, as the arrays of
+    ``tables["_set"]`` along the dim ``cohort``.  ``base`` holds the steps
+    before ``leg``'s.  The cohort tables are joined (the sorted union of
+    their rows), windows are joined by key and the window that holds the
+    cut is summed, every other dim must be equal; the dense arrays are
+    added in int64.  Item attributes follow the legs rule: those of
+    ``leg``, with ``pending_now`` and ``pending_capacity_records`` from
+    ``leg`` and ``pending_high_water`` the maximum of both.
+
+    Parameters
+    ----------
+    base, leg : dict
+    clock : StatsClock
+        The clock of the run (the cohort table's ``release_time``).
+
+    Returns
+    -------
+    dict
+        ``{"dense", "coords", "item_attrs", "cohort", "coord_dims"}``:
+        ``dense`` and ``coords`` as in the inputs, ``cohort`` the joined
+        cohort table (empty without cohorts), ``coord_dims`` item ->
+        coordinate name -> its dim.
+
+    Raises
+    ------
+    ValueError
+        A coordinate or a dim size that differs between the two (the
+        message names the item).
+    """
+    parts = [_Part(_FoldInput("the base generation")), _Part(_FoldInput("this job"))]
+    plan = _Plan("legs", parts, parts[1])
+    metas = [_fold_meta(base), _fold_meta(leg)]
+    cohort_table, cohort_maps = _cohort_union(plan, metas, clock)
+    layout = _dense_layout(plan, metas, cohort_table, cohort_maps)
+    del metas
+    dense = _accumulate(layout, ((k, part.get("dense") or {})
+                                 for k, part in enumerate((base, leg))))
+    return {
+        "dense": {item: {name: (arr, tuple(layout[item]["shapes"][name][0]))
+                         for name, arr in arrays.items()} for item, arrays in dense.items()},
+        "coords": {item: {name: (np.asarray(c), (lay["coord_dims"][name],))
+                          for name, c in lay["coords"].items()}
+                   for item, lay in layout.items()},
+        "item_attrs": {item: lay["attrs"] for item, lay in layout.items()},
+        "cohort": {} if cohort_table is None else dict(cohort_table),
+        "coord_dims": {item: dict(lay["coord_dims"]) for item, lay in layout.items()},
+    }
+
+
+def _write(plan: _Plan, out: pathlib.Path, chunk_rows: int) -> None:
+    clock = StatsClock.from_attrs(plan.ref.inp.attrs)
+    metas = [_generation_meta(p.inp) for p in plan.parts]
+    cohort_table, cohort_maps = _cohort_union(plan, metas, clock)
+    layout = _dense_layout(plan, metas, cohort_table, cohort_maps)
+    del metas
+    need_tables = (set(range(len(plan.parts))) if plan.kind != "legs"
+                   else {len(plan.parts) - 1})
+    tables: Dict[int, dict] = {}
+
+    def parts_dense():
+        for k, p in enumerate(plan.parts):
+            gen = _store.read_generation(p.inp.path, p.inp.gen, verify=True)
+            if k in need_tables:
+                tables[k] = gen["tables"]
+            part = gen["dense"]
+            del gen
+            yield k, part
+    dense = _accumulate(layout, parts_dense())
     merged_tables = _merge_tables(plan, tables, cohort_table, cohort_maps,
                                   _item_types(plan.ref.inp))
     del tables

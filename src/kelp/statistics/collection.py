@@ -14,6 +14,9 @@ per-particle state for the standalone restart), and ``retire_previous``
 removes the generation before it.  A resumed call (``start_step_i > 0``) takes
 its clock origin, its cohorts and every item's state from the restart's
 statistics state; ``preflight`` checks that the restart belongs to the run.
+A resumed call of a set built with ``continue_store=True`` reopens the store
+its restart names instead of creating one, folds the restart's generation
+into every commit and removes it with ``retire_base`` after its last restart.
 
 Nothing here is imported by a run without a ``statistics:`` section.
 """
@@ -367,6 +370,12 @@ class StatisticsSet:
         True when the set was built for a run with ``time.max_age_days``
         (every item's ``expiry`` flag and the end record's codes follow it);
         :meth:`begin` refuses a call whose ``max_age_steps`` disagrees.
+    continue_store : bool
+        True for a resumed call that continues the store its restart names
+        (:meth:`begin` reopens it from the restart's generation G, every
+        :meth:`commit` folds G with the call's own counts, :meth:`retire_base`
+        removes G after the call's last restart); False (the default) for a
+        set that creates its store.
     """
 
     def __init__(self, cfg: StatisticsConfig, inputs: ResolvedInputs,
@@ -381,8 +390,13 @@ class StatisticsSet:
                  variable_units: Optional[Mapping[str, str]] = None,
                  read_vars: Optional[List[str]] = None,
                  variable_bytes: Optional[Mapping[str, int]] = None,
-                 sample_dump: Optional[list] = None, expiry: bool = False) -> None:
+                 sample_dump: Optional[list] = None, expiry: bool = False,
+                 continue_store: bool = False) -> None:
         self.cfg = cfg
+        self.continue_store = bool(continue_store)
+        #: The generation of the reopened store a continued call started from
+        #: (set by ``begin``; None for a created store, or once retired).
+        self._base_generation: Optional[int] = None
         self.expiry = bool(expiry)
         self.inputs = inputs
         self.store_path = store_path
@@ -494,11 +508,14 @@ class StatisticsSet:
 
     @staticmethod
     def _call_origin(*, ds, sim_time_start, start_time_idx, file_times, n_time_total,
-                     on_exhausted, temporal_interp, dt, direction, start_step_i
+                     on_exhausted, temporal_interp, dt, direction, start_step_i,
+                     record_t_g0: Optional[float] = None
                      ) -> Tuple[float, Optional[Tuple[str, str]]]:
         """The origin ``t_g0`` and the epoch of a fresh call, by the rules of
         ``run_single_realization`` (record times, initial ``sim_time``,
-        ``tracking._record_clock_origin``)."""
+        ``tracking._record_clock_origin``).  ``record_t_g0`` (the exact origin
+        a restart stores) is the origin when given; the epoch is decided as
+        without it."""
         from .. import tracking as _tr
         from ..readers import exact_cycle, extract_time_info, time_axis_epoch
 
@@ -536,6 +553,8 @@ class StatisticsSet:
             use_tinterp=use_tinterp, sim_time=sim_time, start_time_idx=int(start_time_idx),
             axis=axis, n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt,
             direction=direction, start_step_i=start_step_i)
+        if record_t_g0 is not None:
+            t_g0 = record_t_g0
         return float(t_g0), (time_axis_epoch(ds) if on_axis else None)
 
     @staticmethod
@@ -797,7 +816,8 @@ class StatisticsSet:
     def preflight(self, *, state, mesh, mode, numerics, ds, sim_time_start: Optional[float],
                   start_time_idx: int, file_times, n_time_total: int, on_exhausted: str,
                   temporal_interp: bool, dt: float, direction: int, start_step_i: int,
-                  n_steps: int, particle_offset: int, realization_id: int) -> None:
+                  n_steps: int, particle_offset: int, realization_id: int,
+                  record_t_g0: Optional[float] = None) -> None:
         """Make every statistics check of a call before anything is written.
 
         In this order: the clock (the origin and epoch the step loop will use
@@ -832,6 +852,17 @@ class StatisticsSet:
         origin; the arguments of the leg itself (``start_time_idx``,
         ``sim_time_start``, ``n_steps``) may differ from the first leg's.
 
+        ``record_t_g0`` is the exact record clock origin a restart stores: the
+        call's origin is then that value (the step loop of the call uses it
+        too), not the one recomputed from the call's start.
+
+        A continued set (``continue_store``) adds the part ``base
+        generation`` to the memory estimate and to the working set: twice the
+        bytes of the dense arrays of the generation its restart names, read
+        from the store's array metadata (each commit reads that generation and
+        sums it with the call's counts); a generation whose metadata cannot be
+        read is refused.
+
         Raises
         ------
         ValueError
@@ -846,7 +877,7 @@ class StatisticsSet:
             ds=ds, sim_time_start=sim_time_start, start_time_idx=start_time_idx,
             file_times=file_times, n_time_total=n_time_total, on_exhausted=on_exhausted,
             temporal_interp=temporal_interp, dt=float(dt), direction=int(direction),
-            start_step_i=int(start_step_i))
+            start_step_i=int(start_step_i), record_t_g0=record_t_g0)
         clock = StatsClock(t_g0=t_g0, dt=float(dt), direction=int(direction),
                            units=None if epoch is None else epoch[0],
                            calendar=None if epoch is None else epoch[1])
@@ -854,6 +885,13 @@ class StatisticsSet:
             clock = self._resume_clock(clock, int(start_step_i))
         plan = self._make_plan(clock=clock, state=state, mesh=mesh, mode=mode,
                                numerics=numerics, start_step_i=start_step_i, n_steps=n_steps)
+        if self.continue_store:
+            base = 2 * self._base_generation_bytes()
+            mem = list(self.memory)
+            at = next((i for i, (k, _v) in enumerate(mem) if k == "total"), len(mem))
+            mem.insert(at, ("base generation", base))
+            self.memory = [(k, v + base) if k == "total" else (k, v) for k, v in mem]
+            plan = dataclasses.replace(plan, nbytes_working=int(plan.nbytes_working) + base)
         # the memory cap, stage 2: the call's working set once the inputs are decoded
         need = int(self.inputs.nbytes) + plan.nbytes_working + plan.nbytes_plan
         cap = float(self.cfg.max_memory_gb) * 2 ** 30
@@ -883,6 +921,30 @@ class StatisticsSet:
                 "valid: a larger statistics.max_memory_gb, or fewer bins")
         self._call_t_g0 = float(t_g0)
         self.plan = plan
+
+    def _base_generation_bytes(self) -> int:
+        """The bytes of the dense arrays (coordinates left out) of the
+        generation the restart of a continued set names, from the array
+        metadata of the store at :attr:`store_path`."""
+        import zarr
+
+        from .store import _gen_name
+
+        meta = (self.restart or {}).get("meta") or {}
+        gen = meta.get("generation")
+        try:
+            grp = zarr.open_group(str(self.store_path), mode="r")[_gen_name(int(gen))]["dense"]
+            total = 0
+            for _item, g in grp.groups():
+                for _name, arr in g.arrays():
+                    if arr.attrs.get("kelp_role") != "coordinate":
+                        total += math.prod(int(n) for n in arr.shape) * int(arr.dtype.itemsize)
+        except Exception as exc:  # no store, no such generation, unreadable metadata
+            raise ValueError(
+                f"statistics: the base generation {gen} of the store {self.store_path} cannot "
+                f"be read ({type(exc).__name__}: {exc}); the continued call sums it with its "
+                "counts; valid: the store and the restart of the interrupted run") from None
+        return int(total)
 
     # -- summary -----------------------------------------------------------
 
@@ -1019,7 +1081,13 @@ class StatisticsSet:
         per-particle cohorts and the cohort table from the restart and hands
         every item its restart state (``start(ctx, state_in)``); its store
         records ``resumed_from = {"store_uuid", "generation", "step"}`` of
-        the restart.
+        the restart.  A continued set (``continue_store``) creates no store:
+        it reopens the store at :attr:`store_path` from the generation G its
+        restart names (``StatisticsStore.reopen``, refused when the store's
+        ``store_uuid`` differs or G is not complete; the other generations
+        and the row parts G does not list are removed, the streams continue
+        from G's parts), writes no root attribute and leaves the restart file
+        in place; :attr:`generation` starts at G.
 
         ``max_age_steps`` is the run's resolved maximum particle age in steps
         (None without ``time.max_age_days``).  Before any other work a call
@@ -1134,13 +1202,23 @@ class StatisticsSet:
             item.start(self.ctx, restart_arrays.get(name, {}) if resumed else None)
         self.generation = 0
         self._to_retire = None
+        self._base_generation = None
         self._streams = {}
         self.store = None
         if self.store_path is not None:
-            if not resumed and restart_path is not None and os.path.lexists(restart_path):
-                os.remove(restart_path)
-            self.store = StatisticsStore.create(self.store_path, self._root_attrs(),
-                                                fmt=store_format(self.cfg))
+            if self.continue_store:
+                meta = (self.restart or {}).get("meta") or {}
+                base = int(meta["generation"])
+                self.store = StatisticsStore.reopen(self.store_path,
+                                                    store_uuid=meta.get("store_uuid"),
+                                                    generation=base)
+                self.generation = base
+                self._base_generation = base
+            else:
+                if not resumed and restart_path is not None and os.path.lexists(restart_path):
+                    os.remove(restart_path)
+                self.store = StatisticsStore.create(self.store_path, self._root_attrs(),
+                                                    fmt=store_format(self.cfg))
             for name, item in self._items.items():
                 for sname, spec in item.streams().items():
                     subkey = spec.subkey if isinstance(spec.subkey, str) else list(spec.subkey)
@@ -1288,6 +1366,16 @@ class StatisticsSet:
         particle and the cohort table) and the record.  Without a store
         nothing is written.
 
+        A continued set (``continue_store``) folds the generation G it
+        started from with the call's own contents: the dense snapshot,
+        coordinates and item attributes are ``merge.fold_legs`` of G (read
+        again at every commit, checksums verified) and of the call's snapshot
+        (its windows trimmed by the call's own coverage); the rows are G's
+        parts and the call's; the tables are the call's; the covered steps
+        and every item's coverage start at the store's first step
+        (``StatisticsStore.first_step``), so the record equals the record of
+        the uncut run.
+
         Returns
         -------
         dict
@@ -1314,7 +1402,9 @@ class StatisticsSet:
             raise ValueError(f"statistics: commit({g_last}) before the call's first step "
                              f"{g_first}")
         n = self.generation + 1
+        continued = self._base_generation is not None
         if self.store is not None:
+            g_store = self.store.first_step if continued else g_first
             self._take_rows()
             dense: Dict[str, Dict[str, DenseArray]] = {}
             coords: Dict[str, Dict[str, np.ndarray]] = {}
@@ -1323,7 +1413,8 @@ class StatisticsSet:
             coverage: Dict[str, dict] = {}
             for name, item in self._items.items():
                 cov = self._coverage(name, item, g_first, g_end)
-                coverage[name] = dataclasses.asdict(cov)
+                coverage[name] = dataclasses.asdict(
+                    self._coverage(name, item, g_store, g_end) if continued else cov)
                 d = item.commit()
                 c = item.coords()
                 cd_fn = getattr(item, "coord_dims", None)
@@ -1348,7 +1439,10 @@ class StatisticsSet:
                 t = item.write_open_state()
                 if t:
                     tables[name] = t
-            self.store.commit_generation(n, covered=(g_first, g_end), dense=dense,
+            if continued:
+                dense, coords, coord_dims, item_attrs = self._fold_base(
+                    dense, coords, coord_dims, item_attrs, tables)
+            self.store.commit_generation(n, covered=(g_store, g_end), dense=dense,
                                          coords=coords, item_attrs=item_attrs, tables=tables,
                                          coverage=coverage, coord_dims=coord_dims)
             del dense, tables                   # one copy of the state at a time
@@ -1367,7 +1461,7 @@ class StatisticsSet:
             out = item.state_out()
             if out:
                 arrays[name] = dict(out)
-        if self.generation > 0:
+        if self.generation > 0 and self.generation != self._base_generation:
             self._to_retire = self.generation
         self.generation = n
         clock = ctx.clock
@@ -1385,6 +1479,33 @@ class StatisticsSet:
                       "calendar": clock.calendar, "t_g0_hex": float.hex(clock.t_g0)},
         }
         return {"meta": meta, "arrays": arrays}
+
+    def _fold_base(self, dense, coords, coord_dims, item_attrs, tables):
+        """The call's dense snapshot folded with the base generation by the
+        legs rule (``merge.fold_legs``); returns ``(dense, coords, coord_dims,
+        item_attrs)`` in the form :meth:`StatisticsStore.commit_generation`
+        takes."""
+        from .merge import fold_legs
+        from .store import read_generation
+
+        base = read_generation(self.store.path, self._base_generation, verify=True)
+        leg = {
+            "dense": {item: {name: (np.asarray(da.data), tuple(da.dims))
+                             for name, da in arrays.items()} for item, arrays in dense.items()},
+            "coords": {item: {name: (np.asarray(c),
+                                     (str(coord_dims.get(item, {}).get(name, name)),))
+                              for name, c in cs.items()} for item, cs in coords.items()},
+            "item_attrs": item_attrs,
+            "tables": {"_set": {name: (np.asarray(sa.data), tuple(sa.dims))
+                                for name, sa in tables["_set"].items()}},
+        }
+        folded = fold_legs(base, leg, self.ctx.clock)
+        del base, leg
+        out_dense = {item: {name: DenseArray(a, dims) for name, (a, dims) in arrays.items()}
+                     for item, arrays in folded["dense"].items()}
+        out_coords = {item: {name: a for name, (a, _dims) in cs.items()}
+                      for item, cs in folded["coords"].items()}
+        return out_dense, out_coords, folded["coord_dims"], folded["item_attrs"]
 
     def _writes_release_columns(self) -> bool:
         """True when any ``snapshots`` item sets ``per_particle: true``."""
@@ -1414,11 +1535,22 @@ class StatisticsSet:
 
     def retire_previous(self) -> None:
         """Remove the generation before the last committed one (nothing when
-        there is none, or it was removed already)."""
+        there is none, or it was removed already).  The base generation of a
+        continued set is never removed here (every commit of the call reads
+        it): :meth:`retire_base` removes it."""
         n = self._to_retire
         if n is not None and self.store is not None:
             self.store.retire_generation(n)
         self._to_retire = None
+
+    def retire_base(self) -> None:
+        """Remove the base generation of a continued set after the call's
+        last restart (when a later generation was committed), then forget it;
+        nothing for a set that created its store or committed nothing."""
+        n = self._base_generation
+        if n is not None and self.store is not None and self.generation > n:
+            self.store.retire_generation(n)
+            self._base_generation = None
 
     def generation_lines(self) -> List[str]:
         """Status lines to print after a generation commit (e.g. pending buffer
@@ -1992,7 +2124,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          particle_pairs: Union[np.ndarray, ParticlePairs, None] = None,
                          particle_groups: Optional[Any] = None,
                          variable_bytes: Optional[Mapping[str, int]] = None,
-                         sample_dump: Optional[list] = None
+                         sample_dump: Optional[list] = None,
+                         continue_store: bool = False
                          ) -> StatisticsSet:
     """The statistics set of one realization.
 
@@ -2036,6 +2169,12 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         quantity (``StatisticsSet.sample_dump``; see
         :class:`~kelp.statistics.sampler.EndpointSampler`), for checks of
         the samples.
+    continue_store : bool
+        Continue the store the restart names (``StatisticsSet.continue_store``:
+        reopened by ``begin``, every commit folds its base generation with the
+        call's counts) instead of creating a store; needs ``restart`` and a
+        store path.  Default False: a fresh set creates its store, a resumed
+        one writes a new store (a leg) with ``resumed_from``.
 
     The set carries the store's compatibility record (:func:`compat_record`,
     with the resolved diffusion composition and time averaging of the run,
@@ -2068,6 +2207,11 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     stats: StatisticsConfig = config.statistics
     if stats is None:
         raise ValueError("build_statistics_set: the config has no statistics section")
+    if continue_store and restart is None:
+        raise ValueError(
+            "build_statistics_set: continue_store needs the statistics state of the restart "
+            "it continues from (restart=load_restart(path)['statistics']); a fresh set "
+            "creates its store")
     mode, numerics = config.mode, config.numerics
     _config_refusals(stats, mode, numerics, ds, mesh=mesh)
     expected = _expected_particles(config, particle_offset, n_particles)
@@ -2106,6 +2250,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     store_path = output_path
     if store_path is None and (stats.output_path or trajectory_path):
         store_path = resolve_destination(stats, trajectory_path, realization_id, num_runs)
+    if continue_store and store_path is None:
+        raise ValueError(
+            "build_statistics_set: continue_store needs the statistics store it continues "
+            "(output_path, statistics.output_path or a trajectory path)")
     tinterp = bool(numerics.temporal_interp if temporal_interp is None else temporal_interp)
     composition = None
     if numerics.diffusion.enabled:
@@ -2125,7 +2273,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          particle_groups=pg,
                          variable_units=_variable_units(stats, ds),
                          read_vars=added_read_vars(config), variable_bytes=variable_bytes,
-                         sample_dump=sample_dump, expiry=expiry)
+                         sample_dump=sample_dump, expiry=expiry,
+                         continue_store=continue_store)
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

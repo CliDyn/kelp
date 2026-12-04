@@ -23,6 +23,9 @@ its record file exists, parses and holds its own number; readers use a store
 only through one complete generation, and row parts that its record does not
 list are ignored.  :meth:`StatisticsStore.retire_generation` removes the
 record of an older generation first, then its tree.
+:meth:`StatisticsStore.reopen` continues a store from one complete
+generation: every other generation and every row part it does not list are
+removed, and the streams continue from its parts.
 
 Row parts are sorted by the canonical key ``(particle, *subkey, g, ordinal)``
 (a jobs-merged store: by job first, each part holding the rows of one job);
@@ -258,6 +261,23 @@ def _dim_names(arr) -> Tuple[str, ...]:
     return tuple(str(d) for d in names) if names is not None else ()
 
 
+def _remove_tree(directory: str) -> None:
+    """Remove ``directory`` and everything below it (files first, bottom up)."""
+    for dirpath, _dirnames, filenames in os.walk(directory, topdown=False):
+        for f in filenames:
+            os.remove(os.path.join(dirpath, f))
+        os.rmdir(dirpath)
+
+
+def _remove_generation_dir(gdir: str) -> None:
+    """Remove a ``gen_<N>`` directory: its record file first (the generation
+    is then no longer complete), then its tree."""
+    rec = os.path.join(gdir, "record", _RECORD_FILE)
+    if os.path.lexists(rec):
+        os.remove(rec)
+    _remove_tree(gdir)
+
+
 def _record_path(path: str, n: int) -> str:
     return os.path.join(path, _gen_name(n), "record", _RECORD_FILE)
 
@@ -444,8 +464,9 @@ class EventStream:
 class StatisticsStore:
     """A statistics store being written by one run.
 
-    Create it with :meth:`create`; :meth:`stream` registers the event rows of
-    an item, :meth:`commit_generation` writes a generation and
+    Create it with :meth:`create`, or continue an existing one from a
+    complete generation with :meth:`reopen`; :meth:`stream` registers the
+    event rows of an item, :meth:`commit_generation` writes a generation and
     :meth:`retire_generation` removes an older one.
 
     Attributes
@@ -460,6 +481,75 @@ class StatisticsStore:
         self.uuid = str(store_uuid)
         self._root = root
         self._streams: Dict[str, EventStream] = {}
+        #: The record of the generation a reopened store continues (None for a
+        #: created store): the streams registered later start from its parts.
+        self._seed: Optional[dict] = None
+
+    @property
+    def first_step(self) -> int:
+        """The store's first global step: its root attribute ``leg_first_step`` (0 without it)."""
+        return int(self._root.attrs.get("leg_first_step", 0))
+
+    @classmethod
+    def reopen(cls, path: str, *, store_uuid: str, generation: int) -> "StatisticsStore":
+        """The store at ``path``, reopened to continue from its complete
+        generation ``generation``.
+
+        Refused (``ValueError``, before anything is removed) when the store's
+        ``store_uuid`` is not ``store_uuid`` or generation ``generation`` is
+        not complete.  Then every other ``gen_<N>`` directory is removed (its
+        record file first, then its tree: the later ones a killed job
+        committed after the checkpoint, and the older ones), and every row
+        part directory that the generation's record does not list.  The
+        streams registered later (:meth:`stream`) start from the parts the
+        record lists, and their next part number follows the largest listed
+        one.  The root attributes are not rewritten.  A kill during the
+        removals leaves the generation as it was; reopening again repeats
+        them.
+        """
+        import zarr
+
+        path = str(path)
+        n = int(generation)
+        try:
+            root = zarr.open_group(path, mode="r+")
+            attrs = dict(root.attrs)
+        except Exception as exc:  # no store at the path
+            raise ValueError(f"statistics store {path}: cannot be reopened "
+                             f"({type(exc).__name__}: {exc}); valid: the store the checkpoint "
+                             "names") from None
+        fmt = attrs.get("kelp_statistics_format")
+        if not is_supported_format(fmt):
+            raise ValueError(f"statistics store {path}: {format_refusal(fmt)}")
+        got = attrs.get("store_uuid")
+        if got != str(store_uuid):
+            raise ValueError(f"statistics store {path}: not the store of this checkpoint (its "
+                             f"store_uuid {got}, the checkpoint names {store_uuid}); valid: "
+                             "the store the checkpoint was written with")
+        record = read_record(path, n)
+        keep = _gen_name(n)
+        for name in sorted(os.listdir(path)):
+            digits = name[len(_GEN_PREFIX):]
+            if (name == keep or not name.startswith(_GEN_PREFIX) or len(digits) != 6
+                    or not digits.isdigit()):
+                continue
+            _remove_generation_dir(os.path.join(path, name))
+        listed = {str(sid): {str(e[0]) for e in entries}
+                  for sid, entries in (record.get("rows") or {}).items()}
+        rows_dir = os.path.join(path, "rows")
+        if os.path.isdir(rows_dir):
+            for sid in sorted(os.listdir(rows_dir)):
+                sdir = os.path.join(rows_dir, sid)
+                if not os.path.isdir(sdir):
+                    continue
+                own = listed.get(sid, set())
+                for part in sorted(os.listdir(sdir)):
+                    pdir = os.path.join(sdir, part)
+                    if part not in own and os.path.isdir(pdir):
+                        _remove_tree(pdir)
+        st = cls(path, str(got), root)
+        st._seed = record
+        return st
 
     @classmethod
     def create(cls, path: str, root_attrs: Dict[str, object], *,
@@ -512,6 +602,10 @@ class StatisticsStore:
             raise ValueError(f"statistics store: item {item!r} already has {what} ({sid!r})")
         s = EventStream(self, item, columns, subkey, name=name, step_columns=step_columns)
         self._group(f"rows/{sid}")
+        entries = (self._seed.get("rows") or {}).get(sid) if self._seed is not None else None
+        if entries:
+            s.parts = [(str(e[0]),) + tuple(int(x) for x in e[1:]) for e in entries]
+            s._seq = max(int(str(e[0])[1:]) for e in entries)
         self._streams[sid] = s
         return s
 
@@ -688,14 +782,7 @@ class StatisticsStore:
             raise ValueError(f"statistics store {self.path}: generation {n} is the last "
                              "complete generation; a generation is retired only after a "
                              "later one is complete")
-        gdir = os.path.join(self.path, _gen_name(n))
-        rec = os.path.join(gdir, "record", _RECORD_FILE)
-        if os.path.lexists(rec):
-            os.remove(rec)
-        for dirpath, _dirnames, filenames in os.walk(gdir, topdown=False):
-            for f in filenames:
-                os.remove(os.path.join(dirpath, f))
-            os.rmdir(dirpath)
+        _remove_generation_dir(os.path.join(self.path, _gen_name(n)))
 
 
 # ---------------------------------------------------------------------------
