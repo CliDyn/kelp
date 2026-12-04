@@ -52,6 +52,18 @@ def _sep(lon_a: float, lat_a: float, lon_b: float, lat_b: float) -> float:
     return 2.0 * _R_ARC * math.asin(math.sqrt(h))
 
 
+def _comp(lon_a: float, lat_a: float, lon_b: float, lat_b: float) -> Tuple[float, float]:
+    """Reference scalar local Cartesian separation components (dx, dy) in metres."""
+    w = lon_b - lon_a
+    if w >= 180.0:
+        w -= 360.0
+    elif w < -180.0:
+        w += 360.0
+    dx = w * math.cos(0.5 * (lat_a + lat_b) * _DEG2RAD) * _M_PER_DEG
+    dy = (lat_b - lat_a) * _M_PER_DEG
+    return dx, dy
+
+
 def _hand_run(
     tmp_path: Path,
     section: Dict[str, Any],
@@ -821,3 +833,335 @@ def test_fsle_of_an_exponential_separation(tmp_path):
     # Ordering: a finer step gives a strictly smaller error than a coarser step
     assert float(err_f_fine.max()) < float(err_f_coarse.min())
     assert float(err_g_fine.max()) < float(err_g_coarse.min())
+
+
+def test_relative_dispersion_and_fsle_with_custom_separation_quantum(tmp_path):
+    q_sep = 25.0
+    ages_steps = [2, 4]
+    scales_km = [0.5, 1.0, 2.0, 4.0, 10.0]
+    scales_m = [s * 1000.0 for s in scales_km]
+
+    # Three pairs: pair 0 meridional, pair 1 diagonal (non-zero dx, dy, dx*dy),
+    # pair 2 starts above 0.5 km and closes by beaching at step 2.
+    lon0 = [4.2, 4.2, 4.3, 4.303, 4.4, 4.4]
+    lat0 = [5.0, 5.004, 5.0, 5.002, 5.0, 5.006]
+    track = [
+        (
+            [4.2, 4.2, 4.3, 4.307, 4.4, 4.4],
+            [5.0, 5.007, 5.0, 5.005, 5.0, 5.008],
+            [ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, ALIVE],
+        ),
+        (
+            [4.2, 4.2, 4.3, 4.313, 4.4, 4.4],
+            [5.0, 5.012, 5.0, 5.009, 5.0, 5.014],
+            [ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, ALIVE],
+        ),
+        (
+            [4.2, 4.2, 4.3, 4.324, 4.4, 4.4],
+            [5.0, 5.020, 5.0, 5.016, 5.0, 5.014],
+            [ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, BEACHED],
+        ),
+        (
+            [4.2, 4.2, 4.3, 4.336, 4.4, 4.4],
+            [5.0, 5.026, 5.0, 5.024, 5.0, 5.014],
+            [ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, BEACHED],
+        ),
+    ]
+
+    store = tmp_path / "custom_q25.zarr"
+    section = {
+        "quantities": {"separation": {"quantum": q_sep}},
+        "pairs": {"max_cluster": 2},
+        "items": [{
+            "name": "ps",
+            "type": "pair_separation",
+            "ages_days": [s / 24.0 for s in ages_steps],
+            "moments": True,
+            "scales_km": scales_km,
+        }],
+    }
+    _hand_run(
+        tmp_path, section, lon0, lat0, [0] * 6, [1, 1, 2, 2, 3, 3],
+        track, output_path=str(store),
+    )
+
+    # Independent computation directly from the trajectory coordinates
+    indep_n = np.zeros(len(ages_steps), dtype=np.int64)
+    indep_closed = np.zeros(len(ages_steps), dtype=np.int64)
+    indep_sd = np.zeros(len(ages_steps), dtype=np.int64)
+    indep_sd2 = np.zeros(len(ages_steps), dtype=np.int64)
+    indep_sdx2 = np.zeros(len(ages_steps), dtype=np.int64)
+    indep_sdy2 = np.zeros(len(ages_steps), dtype=np.int64)
+    indep_sdxdy = np.zeros(len(ages_steps), dtype=np.int64)
+    indep_sd_q100 = np.zeros(len(ages_steps), dtype=np.int64)
+
+    indep_reached = np.zeros(len(scales_m), dtype=np.int64)
+    indep_completed = np.zeros(len(scales_m), dtype=np.int64)
+    indep_sum_tau = np.zeros(len(scales_m), dtype=np.int64)
+
+    for a, b in ((0, 1), (2, 3), (4, 5)):
+        closed = False
+        k = 0
+        last_g = -1
+        last_frac = 0.0
+        d_rel = _sep(lon0[a], lat0[a], lon0[b], lat0[b])
+        while k < len(scales_m) and scales_m[k] <= d_rel:
+            k += 1
+        prev_lon, prev_lat, prev_st = lon0, lat0, [ALIVE] * 6
+        for g, (cur_lon, cur_lat, cur_st) in enumerate(track):
+            if not closed:
+                if (
+                    prev_st[a] == ALIVE
+                    and prev_st[b] == ALIVE
+                    and cur_st[a] == ALIVE
+                    and cur_st[b] == ALIVE
+                ):
+                    d0 = _sep(prev_lon[a], prev_lat[a], prev_lon[b], prev_lat[b])
+                    d1 = _sep(cur_lon[a], cur_lat[a], cur_lon[b], cur_lat[b])
+                    while k < len(scales_m) and d1 >= scales_m[k]:
+                        s_val = scales_m[k]
+                        frac = 0.0 if d0 >= s_val else (s_val - d0) / (d1 - d0)
+                        indep_reached[k] += 1
+                        if last_g >= 0:
+                            tau_s = (float(g - last_g) + (frac - last_frac)) * DT
+                            indep_completed[k - 1] += 1
+                            indep_sum_tau[k - 1] += int(np.rint(tau_s))
+                        last_g, last_frac = g, frac
+                        k += 1
+                else:
+                    closed = True
+            age = g + 1
+            if age in ages_steps:
+                j = ages_steps.index(age)
+                if closed:
+                    indep_closed[j] += 1
+                else:
+                    d1 = _sep(cur_lon[a], cur_lat[a], cur_lon[b], cur_lat[b])
+                    dx, dy = _comp(cur_lon[a], cur_lat[a], cur_lon[b], cur_lat[b])
+                    id_ = int(np.rint(d1 / q_sep))
+                    idx_ = int(np.rint(dx / q_sep))
+                    idy_ = int(np.rint(dy / q_sep))
+                    indep_n[j] += 1
+                    indep_sd[j] += id_
+                    indep_sd2[j] += id_ * id_
+                    indep_sdx2[j] += idx_ * idx_
+                    indep_sdy2[j] += idy_ * idy_
+                    indep_sdxdy[j] += idx_ * idy_
+                    indep_sd_q100[j] += int(np.rint(d1 / 100.0))
+            prev_lon, prev_lat, prev_st = cur_lon, cur_lat, cur_st
+
+    assert indep_closed.tolist() == [0, 1]
+    assert indep_completed[:3].tolist() == [2, 2, 1]
+    assert indep_reached[-1] == 0
+
+    res = open_statistics(str(store))
+    rd = analysis.relative_dispersion(res, "ps")
+    f = analysis.fsle(res, "ps", estimator="mean_tau")
+
+    assert rd.attrs["rounding_term"] == pytest.approx(q_sep ** 2 / 12.0, rel=0.0, abs=0.0)
+    np.testing.assert_array_equal(rd["n"].values, indep_n)
+    np.testing.assert_array_equal(rd["closed"].values, indep_closed)
+    for var, num, factor in (
+        ("mean_d", indep_sd, q_sep),
+        ("mean_d2", indep_sd2, q_sep ** 2),
+        ("mean_dx2", indep_sdx2, q_sep ** 2),
+        ("mean_dy2", indep_sdy2, q_sep ** 2),
+        ("mean_dxdy", indep_sdxdy, q_sep ** 2),
+    ):
+        expected = (num / indep_n) * factor
+        np.testing.assert_allclose(rd[var].values, expected, rtol=1e-14)
+    # Confirm the 25 m quantum produces a measurably distinct mean_d from default 100 m
+    assert not np.allclose(rd["mean_d"].values, (indep_sd_q100 / indep_n) * 100.0)
+
+    exp_cens = indep_reached - indep_completed
+    exp_cens[-1] = 0
+    np.testing.assert_array_equal(f["reached"].values, indep_reached)
+    np.testing.assert_array_equal(f["completed"].values, indep_completed)
+    np.testing.assert_array_equal(f["censored"].values, exp_cens)
+    for k in range(len(scales_km) - 1):
+        r_k = scales_km[k + 1] / scales_km[k]
+        np.testing.assert_allclose(float(f["ratio"][k]), r_k, rtol=1e-14)
+        if indep_completed[k] > 0:
+            exp_mt = indep_sum_tau[k] / indep_completed[k]
+            np.testing.assert_allclose(float(f["mean_tau_s"][k]), exp_mt, rtol=1e-14)
+            np.testing.assert_allclose(
+                float(f["fsle_per_s"][k]), math.log(r_k) / exp_mt, rtol=1e-14
+            )
+        else:
+            assert np.isnan(float(f["mean_tau_s"][k]))
+            assert np.isnan(float(f["fsle_per_s"][k]))
+    assert np.isnan(float(f["ratio"][-1]))
+    assert np.isnan(float(f["mean_tau_s"][-1]))
+    assert np.isnan(float(f["fsle_per_s"][-1]))
+
+
+def test_by_cohort_and_group_transpose_symmetry(tmp_path):
+    # 6 pairs across 2 release-label cohorts (south, north) and 3 groups (10, 20, 30);
+    # (north, 10) is empty so NaN alignment is checked alongside asymmetric counts/values.
+    n_p = 12
+    ids = [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6]
+    grp = [10, 10, 10, 10, 20, 20, 20, 20, 30, 30, 30, 30]
+
+    # Base latitudes: south=4.0 (pairs 0, 1, 2, 5), north=6.0 (pairs 3, 4)
+    base_lon = [4.0, 4.3, 4.6, 5.0, 5.4, 5.8]
+    base_lat = [4.0, 4.0, 4.0, 6.0, 6.0, 4.0]
+    init_dlon = [0.000, 0.002, 0.000, 0.003, 0.001, 0.000]
+    init_dlat = [0.004, 0.003, 0.004, 0.003, 0.004, 0.004]
+
+    lon0 = [v for x, dx in zip(base_lon, init_dlon) for v in (x, x + dx)]
+    lat0 = [v for y, dy in zip(base_lat, init_dlat) for v in (y, y + dy)]
+
+    # Per-step separation offsets (dlon, dlat) for each of the 6 pairs
+    step_offsets = [
+        [(0.000, 0.012), (0.005, 0.010), (0.000, 0.011), (0.010, 0.008), (0.004, 0.010), (0.000, 0.011)],
+        [(0.000, 0.022), (0.012, 0.015), (0.000, 0.016), (0.018, 0.014), (0.009, 0.017), (0.000, 0.013)],
+        [(0.000, 0.040), (0.018, 0.020), (0.000, 0.016), (0.032, 0.024), (0.014, 0.022), (0.000, 0.014)],
+        [(0.000, 0.044), (0.022, 0.024), (0.000, 0.016), (0.040, 0.030), (0.016, 0.025), (0.000, 0.015)],
+    ]
+    track = []
+    for step_i, offsets in enumerate(step_offsets):
+        cur_lon = [v for x, (dx, _) in zip(base_lon, offsets) for v in (x, x + dx)]
+        cur_lat = [v for y, (_, dy) in zip(base_lat, offsets) for v in (y, y + dy)]
+        st = [ALIVE] * n_p
+        if step_i >= 2:
+            # Close pair 2 (south, group 20) by beaching
+            st[5] = BEACHED
+        track.append((cur_lon, cur_lat, st))
+
+    common = {
+        "type": "pair_separation",
+        "ages_days": [2.0 / 24.0, 4.0 / 24.0],
+        "moments": True,
+        "scales_km": [1.0, 2.0, 4.0, 8.0],
+    }
+    base_sec = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "labels": {"reg": {"grid": "g", "boxes": {
+            "south": [3.0, 7.0, 3.0, 5.0],
+            "north": [3.0, 7.0, 5.0, 7.0],
+        }}},
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "reg"}},
+        "pairs": {"max_cluster": 2},
+    }
+
+    store_plain = tmp_path / "by_plain.zarr"
+    _hand_run(
+        tmp_path,
+        {**base_sec, "items": [{"name": "ps_plain", **common}]},
+        lon0, lat0, [0] * n_p, ids, track, output_path=str(store_plain),
+    )
+    res_plain = open_statistics(str(store_plain))
+    gfile = tmp_path / "groups.nc"
+    analysis.write_groups(gfile, res_plain, grp)
+
+    store = tmp_path / "by_order.zarr"
+    section = {
+        **base_sec,
+        "groups": {"file": str(gfile), "var": "group"},
+        "items": [
+            {"name": "ps_cg", "by": ["cohort", "group"], **common},
+            {"name": "ps_gc", "by": ["group", "cohort"], **common},
+        ],
+    }
+    _hand_run(tmp_path, section, lon0, lat0, [0] * n_p, ids, track, output_path=str(store))
+    res = open_statistics(str(store))
+
+    rd_plain = analysis.relative_dispersion(res_plain, "ps_plain")
+    rd_cg = analysis.relative_dispersion(res, "ps_cg")
+    rd_gc = analysis.relative_dispersion(res, "ps_gc")
+
+    assert rd_cg.coords["group"].values.tolist() == [10, 20, 30]
+    assert rd_gc.coords["group"].values.tolist() == [10, 20, 30]
+    assert int(rd_cg["n"].sel(group=10).isel(cohort=1).sum()) == 0
+    assert np.isnan(rd_cg["mean_d2"].sel(group=10).isel(cohort=1).values).all()
+    assert int(rd_cg["closed"].sum()) == 1
+
+    for var in ("n", "closed", "mean_d", "mean_d2", "mean_dx2", "mean_dy2", "mean_dxdy"):
+        assert rd_cg[var].dims == ("pair_age", "cohort", "group")
+        assert rd_gc[var].dims == ("pair_age", "group", "cohort")
+        assert rd_cg[var].shape == (2, 2, 3)
+        assert rd_gc[var].shape == (2, 3, 2)
+        np.testing.assert_allclose(
+            rd_cg[var].values,
+            rd_gc[var].transpose("pair_age", "cohort", "group").values,
+            rtol=1e-14,
+            equal_nan=True,
+        )
+    np.testing.assert_array_equal(rd_cg["n"].sum(("cohort", "group")).values, rd_plain["n"].values)
+    np.testing.assert_array_equal(
+        rd_cg["closed"].sum(("cohort", "group")).values, rd_plain["closed"].values
+    )
+
+    f_plain = analysis.fsle(res_plain, "ps_plain", estimator="mean_tau")
+    f_cg = analysis.fsle(res, "ps_cg", estimator="mean_tau")
+    f_gc = analysis.fsle(res, "ps_gc", estimator="mean_tau")
+
+    assert f_cg["ratio"].dims == ("scale",)
+    assert f_gc["ratio"].dims == ("scale",)
+    assert int(f_cg["completed"].sum()) > 0
+    assert np.isnan(f_cg["fsle_per_s"].sel(group=10).isel(cohort=1).values).all()
+
+    for var in ("reached", "completed", "censored", "mean_tau_s", "fsle_per_s"):
+        assert f_cg[var].dims == ("scale", "cohort", "group")
+        assert f_gc[var].dims == ("scale", "group", "cohort")
+        assert f_cg[var].shape == (4, 2, 3)
+        assert f_gc[var].shape == (4, 3, 2)
+        np.testing.assert_allclose(
+            f_cg[var].values,
+            f_gc[var].transpose("scale", "cohort", "group").values,
+            rtol=1e-14,
+            equal_nan=True,
+        )
+    for var in ("reached", "completed", "censored"):
+        np.testing.assert_array_equal(
+            f_cg[var].sum(("cohort", "group")).values, f_plain[var].values
+        )
+
+
+def test_zero_passage_rows_log_true_returns_empty_and_nan_without_warning(tmp_path):
+    cases = [
+        # No pairs at all (every cluster id is 0)
+        ("no_pairs", [0, 0], [1.0, 2.0, 4.0]),
+        # One active pair that never reaches the smallest scale
+        ("unreached", [1, 1], [100.0, 200.0, 400.0]),
+    ]
+    track = _meridian_track([0.008, 0.010, 0.012])
+
+    for tag, cids, scales_km in cases:
+        store = tmp_path / f"empty_rows_{tag}.zarr"
+        section = {
+            "pairs": {"max_cluster": 2},
+            "items": [{
+                "name": "ps",
+                "type": "pair_separation",
+                "scales_km": scales_km,
+                "log": True,
+            }],
+        }
+        _hand_run(
+            tmp_path, section, [0.0, 0.0], [0.0, 0.005], [0, 0], cids,
+            track, output_path=str(store),
+        )
+        res = open_statistics(str(store))
+        assert sum(int(blk["particle"].size) for blk in res.rows("ps")) == 0
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            et = analysis.exit_times(res, "ps")
+            g = analysis.fsle(res, "ps", estimator="mean_inverse_tau")
+
+        assert set(et) == {"job", "particle", "partner", "scale", "tau_s"}
+        assert et["job"].dtype == np.int64 and et["job"].size == 0
+        assert et["particle"].dtype == np.int64 and et["particle"].size == 0
+        assert et["partner"].dtype == np.int64 and et["partner"].size == 0
+        assert et["scale"].dtype == np.int16 and et["scale"].size == 0
+        assert et["tau_s"].dtype == np.float64 and et["tau_s"].size == 0
+
+        assert g["fsle_per_s"].dims == ("scale",)
+        assert g["reached"].values.tolist() == [0, 0, 0]
+        assert g["completed"].values.tolist() == [0, 0, 0]
+        assert g["censored"].values.tolist() == [0, 0, 0]
+        assert int(g["zero_tau"]) == 0
+        assert np.isnan(g["fsle_per_s"].values).all()
+        np.testing.assert_allclose(g["ratio"].values[:2], [2.0, 2.0], rtol=1e-14)
+        assert np.isnan(float(g["ratio"][-1]))
