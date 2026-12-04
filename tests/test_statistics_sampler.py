@@ -263,8 +263,9 @@ def test_alpha_0_and_1_take_one_snapshot_bit_for_bit(alpha):
 
 
 @pytest.mark.parametrize("variant", ["2d_element", "2d_node", "3d_layer", "3d_linear",
-                                     "sigma"])
+                                     "sigma", "sigma_linear"])
 def test_start_sample_equals_the_unfused_euler_stamp(variant, tmp_path):
+    from kelp.core.mesh import find_containing_elements, find_nearest_nodes
     from kelp.numerics.integrators import _euler_step_unfused
     lon, lat, z = LON, LAT, Z
     if variant == "2d_element":
@@ -284,8 +285,9 @@ def test_start_sample_equals_the_unfused_euler_stamp(variant, tmp_path):
     else:
         from tests.test_fesomc_w_contract import SIG_U, _grid, _mode, _write
         from kelp.readers import get_reader
+        from kelp.tracking import _mark_depth_linear
         from types import SimpleNamespace
-        glon, glat, tris, _nv = _grid(lat0=5.0)
+        glon, glat, tris, _nv = _grid()                  # the mesh _write writes: lat -1..1
         E, K, N = tris.shape[0], SIG_U.size, glon.size
         rng = np.random.default_rng(3)
         u = 0.2 + 0.05 * rng.standard_normal((2, E, K - 1))
@@ -298,13 +300,21 @@ def test_start_sample_equals_the_unfused_euler_stamp(variant, tmp_path):
         reader = get_reader("fesomc")
         mesh = reader.load_mesh(SimpleNamespace(meshpath=str(p)))
         ds = reader.open_dataset(str(p))
-        mode = _mode()
-        snap = reader.read_velocities(ds, 1, mesh, mode)
+        if variant == "sigma":
+            mode = _mode()
+            snap = reader.read_velocities(ds, 1, mesh, mode)
+        else:
+            mode = _mode(uv_vertical="linear")
+            snap = _mark_depth_linear(reader.read_velocities(ds, 1, mesh, mode), "linear", mesh)
+            assert snap.uv_vertical == "layer_linear"
         ds.close()
         case = SimpleNamespace(mesh=mesh)
         num, three_d = _numerics(uv_interp="leastsq", w_interp="leastsq"), True
-        lon, lat = LON, LAT
+        lon, lat = LON, LAT - 5.0                       # inside the mesh
         z = np.array([3.0, 12.0, 20.0, 7.0, 30.0, 1.0])
+    _e, inside = find_containing_elements(case.mesh, lon, lat,
+                                          find_nearest_nodes(case.mesh, lon, lat))
+    assert inside.all()                                 # interpolation, not extrapolation
     st = _state(lon, lat, z)
     st = st.replace(status=np.where(np.arange(st.n_particles) == 2, NOT_RELEASED,
                                     ALIVE).astype(st.status.dtype))
@@ -317,7 +327,7 @@ def test_start_sample_equals_the_unfused_euler_stamp(variant, tmp_path):
     assert np.isfinite(u[mask]).all() and np.isnan(u[~mask]).all()
     assert_bitwise(u[mask], np.asarray(out.u)[mask], "u")
     assert_bitwise(v[mask], np.asarray(out.v)[mask], "v")
-    if three_d and variant != "sigma":
+    if three_d and not variant.startswith("sigma"):
         assert_bitwise(s.sample("w", "start", mask)[mask], np.asarray(out.w)[mask], "w")
 
 
@@ -451,6 +461,84 @@ def test_a_snapshot_without_a_listed_variable_is_refused(tmp_path):
                  numerics=num, section={"variables": ["thetao"]})
     with pytest.raises(ValueError, match=r"holds no scalar 'thetao' \(statistics.variables\)"):
         _run(case, st, num, n_steps=2, stats=stats, mode=mode)
+
+
+# ---------------------------------------------------------------------------
+# The view's samples of a step
+# ---------------------------------------------------------------------------
+
+def _view(st, sampler):
+    from types import SimpleNamespace
+    from kelp.statistics.base import StepView
+    ctx = SimpleNamespace(release_step=np.zeros(st.n_particles, dtype=np.int64))
+    return StepView(3, ctx, st, st, st.lon, st.lat, st.lon, st.lat, sampler=sampler)
+
+
+def test_step_view_samples_each_particle_once_per_end():
+    """A later call samples only the particles of its mask not sampled yet
+    (overlapping, disjoint and empty masks); u and v share one computation;
+    the start and the end are separate; a caller writing into a returned
+    array changes nothing the view keeps."""
+    case, mode = _case_lin(2)
+    num = _numerics()
+    st = _state(LON, LAT)
+    a, b = _snap(case, 1, mode), _snap(case, 2, mode)
+    dump = []
+    view = _view(st, _bound(_sampler(case, num, mode=mode, dump=dump), st, st, _bracket(a),
+                            _bracket(a, b, 0.5), g=3))
+    ref = _bound(_sampler(case, num, mode=mode), st, st, _bracket(a), _bracket(a, b, 0.5), g=3)
+    full = np.ones(LON.size, dtype=bool)
+    want = {(q, w): ref.sample(q, w, full) for q in ("u", "v", "thetao")
+            for w in ("start", "end")}
+    m1 = np.array([True, True, False, False, False, False])
+    m2 = np.array([False, True, True, True, False, False])          # overlaps m1 at 1
+    m3 = np.array([False, False, False, False, True, True])         # disjoint from both
+    n = [0]
+
+    def new_calls():
+        out = [(r["where"], r["quantity"], r["index"].tolist()) for r in dump[n[0]:]]
+        n[0] = len(dump)
+        return out
+
+    def check(got, q, where, m):
+        assert_bitwise(got[m], want[(q, where)][m], f"{q} {where}")
+        assert np.isnan(got[~m]).all(), f"{q} {where}"
+
+    u1 = view.sample("u", "end", m1)
+    check(u1, "u", "end", m1)
+    assert new_calls() == [("end", "u", [0, 1]), ("end", "v", [0, 1])]
+    u1[:] = 999.0                                   # the caller writes into the result
+    check(view.sample("v", "end", m2), "v", "end", m2)
+    assert new_calls() == [("end", "u", [2, 3]), ("end", "v", [2, 3])]
+    check(view.sample("u", "end", m2), "u", "end", m2)
+    assert new_calls() == []
+    check(view.sample("u", "end", m3), "u", "end", m3)
+    assert new_calls() == [("end", "u", [4, 5]), ("end", "v", [4, 5])]
+    empty = np.zeros(LON.size, dtype=bool)
+    assert np.isnan(view.sample("v", "end", empty)).all()
+    assert new_calls() == []
+    check(view.sample("u", "start", m1), "u", "start", m1)
+    assert new_calls() == [("start", "u", [0, 1]), ("start", "v", [0, 1])]
+    check(view.sample("thetao", "end", m1), "thetao", "end", m1)
+    check(view.sample("thetao", "end", m2), "thetao", "end", m2)
+    assert new_calls() == [("end", "thetao", [0, 1]), ("end", "thetao", [2, 3])]
+    for q in ("u", "v", "thetao"):
+        check(view.sample(q, "end", full), q, "end", full)
+    assert new_calls() == [("end", "thetao", [4, 5])]
+
+
+def test_step_view_without_forcing_samples_z_and_age_only():
+    st = _state(LON, LAT, Z)
+    view = _view(st, None)
+    m = np.array([True, False, True, True, False, True])
+    z = view.sample("z", "end", m)
+    assert_bitwise(z[m], Z[m], "z")
+    assert np.isnan(z[~m]).all()
+    age = view.sample("age", "end", m)
+    assert (age[m] == 4.0).all() and np.isnan(age[~m]).all()
+    for q in ("u", "thetao"):
+        with pytest.raises(RuntimeError, match=rf"step 3 has no forcing to sample '{q}'"):
+            view.sample(q, "end", m)
 
 
 # ---------------------------------------------------------------------------
@@ -825,20 +913,15 @@ def test_format1_set_gets_no_fields(tmp_path, monkeypatch):
     assert stats._sampler is None
 
 
-def test_rotated_frame_matches_the_unrotated_run(tmp_path):
-    """At the mesh nodes the interpolation gives the node values in both
-    frames, so the geographic samples of the rotated mesh equal those of the
-    geographic mesh to rounding; a sample left in the rotated frame differs
-    by the angle between the frames."""
+def _rotated_files(tmp_path, n_time):
+    """A FESOM2 mesh of 3 x 3 nodes around (0 E, 5 N) and node fields
+    ``unod``, ``vnod``, ``thetao`` linear in lon, lat and time (zero ssh):
+    ``(mesh path, data path)``."""
     import pandas as pd
     import xarray as xr
-    from kelp.core.config import MeshConfig, ModeConfig
-    from kelp.core.rotation import euler_matrix
-    from kelp.readers import get_reader
     from tests.test_rotated_frame import _GRID_ELEMS_0, _grid_coords, _make_fesom2_diag
     lon, lat = _grid_coords(lat_centre=5.0, lon_centre=0.0)
     mp = _make_fesom2_diag(tmp_path, lon, lat, _GRID_ELEMS_0, tag="rot")
-    n_time = 3
     t = np.arange(n_time, dtype=np.float64) * FILE_DT
     data = {name: (("time", "nod2"), synth.linear_value(name, lon[None, :], lat[None, :] ,
                                                         0.0, t[:, None]))
@@ -847,6 +930,18 @@ def test_rotated_frame_matches_the_unrotated_run(tmp_path):
     dp = tmp_path / "rot_data.nc"
     xr.Dataset(data, coords={"time": pd.date_range("2001-01-01", periods=n_time,
                                                    freq="3600s")}).to_netcdf(dp)
+    return mp, dp
+
+
+def test_rotated_frame_matches_the_unrotated_run(tmp_path):
+    """At the mesh nodes the interpolation gives the node values in both
+    frames, so the geographic samples of the rotated mesh equal those of the
+    geographic mesh to rounding; a sample left in the rotated frame differs
+    by the angle between the frames."""
+    from kelp.core.config import MeshConfig, ModeConfig
+    from kelp.core.rotation import euler_matrix
+    from kelp.readers import get_reader
+    mp, dp = _rotated_files(tmp_path, 3)
     reader = get_reader("fesom2")
     mode = ModeConfig(Fdrift2D=True, Fdrift3D=False, var_u="unod", var_v="vnod",
                       sample_vars=["thetao"])
@@ -868,6 +963,51 @@ def test_rotated_frame_matches_the_unrotated_run(tmp_path):
     for q in ("u", "v", "thetao"):
         np.testing.assert_allclose(out["fesom2"][q], out[None][q], rtol=0, atol=1e-9,
                                    err_msg=q)
+
+
+def _rotated_run_checks(dump, rec, n_steps, quantities):
+    """Step 0's start samples of u, v equal the run's first recorded
+    velocity (geographic, flow sense) within 1e-12, and differ from the
+    values in the mesh frame; the start of step g is the end of step g - 1
+    bit for bit."""
+    by = {(r["g"], r["where"], r["quantity"]): r for r in dump}
+    for q, recorded in (("u", rec.us[0]), ("v", rec.vs[0])):
+        r = by[(0, "start", q)]
+        assert r["index"].tolist() == list(range(len(recorded))) and r["xb"] is None, q
+        assert np.isfinite(recorded).all(), q
+        np.testing.assert_allclose(r["value"], recorded, rtol=0, atol=1e-12, err_msg=q)
+        assert np.abs(r["xa"] - r["value"]).max() > 1e-3 * np.abs(r["value"]).max(), q
+    for g in range(1, n_steps):
+        for q in quantities:
+            assert_bitwise(by[(g, "start", q)]["value"], by[(g - 1, "end", q)]["value"],
+                           f"{q} at {g}")
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_rotated_run_samples_the_recorded_geographic_velocity(direction, tmp_path):
+    """Through the statistics set and the step loop on a rotated mesh."""
+    from kelp.core.config import MeshConfig, ModeConfig
+    from kelp.core.rotation import euler_matrix, rotate_lonlat
+    from kelp.readers import get_reader
+    n_time, n_steps = 5, 4
+    mp, dp = _rotated_files(tmp_path, n_time)
+    reader = get_reader("fesom2")
+    mesh = reader.load_mesh(MeshConfig(type="fesom2", meshpath=str(mp), rotation="fesom2"))
+    ds = reader.open_dataset(str(dp))
+    mode = ModeConfig(Fdrift2D=True, Fdrift3D=False, var_u="unod", var_v="vnod",
+                      sample_vars=["thetao"])
+    case = synth.Case(mesh=mesh, ds=ds, reader=reader, mode=mode,
+                      file_times=np.arange(n_time, dtype=np.float64) * FILE_DT, file_dt=FILE_DT)
+    num = _numerics(dt=FILE_DT / 2.0)
+    g_lon, g_lat = np.array([-0.2, 0.0, 0.2, 0.1]), np.array([4.8, 5.0, 5.1, 4.9])
+    r_lon, r_lat = rotate_lonlat(g_lon, g_lat, euler_matrix(*mesh.rotation_angles))
+    dump = []
+    stats = _set(case, tmp_path, ["u", "v", "thetao"], n_particles=g_lon.size,
+                 planned_steps=n_steps, numerics=num, sample_dump=dump)
+    rec = _run(case, _state(r_lon, r_lat), num, n_steps=n_steps, stats=stats,
+               direction=direction, sample_vars=["thetao"])
+    ds.close()
+    _rotated_run_checks(dump, rec, n_steps, ("u", "v", "thetao"))
 
 
 # ---------------------------------------------------------------------------
@@ -1079,19 +1219,11 @@ def test_cgrid_cells_are_searched_for_the_sampled_particles_only(cgrid3d, monkey
     assert sizes == {"nearest": [2], "cells": [2]}       # once per step and end
 
 
-def test_cgrid_rotated_mesh_is_refused():
-    from kelp.core.rotation import euler_matrix
-    from tests.test_nemo_cgrid3d import _box
-    mesh, *_ = _box()
-    mesh.rotation_angles = [50.0, 15.0, -90.0]
-    with pytest.raises(NotImplementedError, match=r"rotated NEMO C-grid mesh.*mesh\.rotation"):
-        _cg_sampler(mesh, R=euler_matrix(*mesh.rotation_angles))
-
-
-def test_cgrid_3d_run_samples_both_ends_of_every_step(tmp_path):
-    """Through the step loop on files read by the NEMO reader: every sample is
-    finite, the start of step g is the end of step g - 1 bit for bit, and w is
-    the depth change of the Euler step (m/s, positive down)."""
+def _cg_reader_case(tmp_path, *, three_d=True, rotation=None):
+    """NEMO files on the closed box (full columns, a random flow closed at the
+    walls and the floor, ``thetao`` by level; three hourly records, all
+    alike), read by the NEMO reader as a run reads them (``mesh.rotation``
+    as given)."""
     from kelp.core.config import MeshConfig, ModeConfig
     from kelp.readers import extract_time_info, get_reader
     from tests.test_nemo_cgrid3d import DZ, K, NX, NY, _write_case
@@ -1105,13 +1237,42 @@ def test_cgrid_3d_run_samples_both_ends_of_every_step(tmp_path):
     v[:, :-1] *= kk < np.minimum(nl[:-1], nl[1:])
     thetao = np.where(kk < nl, 10.0 + kk, 0.0) + 0.0 * u
     gt, mm = _write_case(tmp_path, nl, np.full((NY, NX), DZ), u, v, thetao=thetao, n_time=3)
-    mode = ModeConfig(Fdrift2D=False, Fdrift3D=True, sample_vars=["thetao"])
+    mode = ModeConfig(Fdrift2D=not three_d, Fdrift3D=three_d, sample_vars=["thetao"])
     reader = get_reader("nemo")
-    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"))
+    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid",
+                                       rotation=rotation))
     ds = reader.open_dataset(gt, mode_cfg=mode)
     file_times, file_dt = extract_time_info(ds)
-    case = synth.Case(mesh=mesh, ds=ds, reader=reader, mode=mode,
+    return synth.Case(mesh=mesh, ds=ds, reader=reader, mode=mode,
                       file_times=np.asarray(file_times), file_dt=float(file_dt))
+
+
+@pytest.mark.parametrize("three_d", [False, True])
+def test_cgrid_rotated_run_samples_the_recorded_geographic_velocity(three_d, tmp_path):
+    """On a rotated C-grid mesh the interpolated u, v are in the rotated frame;
+    the samples are geographic, as the trajectory output is."""
+    from kelp.core.rotation import euler_matrix, rotate_lonlat
+    case = _cg_reader_case(tmp_path, three_d=three_d, rotation="fesom2")
+    assert case.mesh.rotation_angles is not None
+    lon, lat, z, _cells = _cg_points()
+    r_lon, r_lat = rotate_lonlat(lon, lat, euler_matrix(*case.mesh.rotation_angles))
+    num = _numerics(dt=case.file_dt / 4.0, uv_interp="nemo_cgrid")
+    needs = ("u", "v", "w", "thetao") if three_d else ("u", "v", "thetao")
+    dump = []
+    stats = _set(case, tmp_path, needs, n_particles=lon.size, planned_steps=4, numerics=num,
+                 sample_dump=dump)
+    rec = _run(case, _state(r_lon, r_lat, z if three_d else None), num, n_steps=4,
+               stats=stats, sample_vars=["thetao"])
+    case.ds.close()
+    _rotated_run_checks(dump, rec, 4, needs)
+
+
+def test_cgrid_3d_run_samples_both_ends_of_every_step(tmp_path):
+    """Through the step loop on files read by the NEMO reader: every sample is
+    finite, the start of step g is the end of step g - 1 bit for bit, and w is
+    the depth change of the Euler step (m/s, positive down)."""
+    case = _cg_reader_case(tmp_path)
+    ds, file_dt = case.ds, case.file_dt
     num = _numerics(dt=float(file_dt) / 4.0, uv_interp="nemo_cgrid")
     lon, lat, z, _cells = _cg_points()
     needs = ("u", "v", "w", "thetao")

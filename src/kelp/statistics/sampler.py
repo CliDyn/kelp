@@ -39,7 +39,9 @@ A sample is a function of the sampled point and the instant alone:
   (m/s, positive down; a level at or below the column's floor is land,
   zero velocity) — computed on the sampled particles alone; a scalar is
   the value of the containing cell (and level).  A point outside every
-  cell samples NaN.  A rotated C-grid mesh is refused.
+  cell samples NaN.  On a rotated C-grid mesh the interpolated ``u``, ``v``
+  are in the rotated frame and turned to geographic like those of every
+  rotated mesh; ``w`` and the scalars need no turn.
 
 The cost is one interpolation per quantity, sampled particle and snapshot
 of the bracket, never a whole-field blend.  The module imports the
@@ -93,24 +95,12 @@ class EndpointSampler:
         (geographic).
     variables : sequence of str
         ``statistics.variables``: the scalars every snapshot must hold.
-
-    Raises
-    ------
-    NotImplementedError
-        A rotated mesh of the NEMO C-grid path.
     """
 
     def __init__(self, *, mesh: Any, mode: Any, numerics: Any, three_d: bool,
                  R: Optional[np.ndarray] = None, dump: Optional[list] = None,
                  variables: Sequence[str] = ()) -> None:
         self.cgrid = bool(getattr(mesh, "_nemo_cgrid", False))
-        if self.cgrid and (R is not None
-                           or getattr(mesh, "rotation_angles", None) is not None):
-            raise NotImplementedError(
-                "statistics: endpoint samples on a rotated NEMO C-grid mesh (mesh.nemo_grid: "
-                "cgrid with mesh.rotation) are not available in this version; valid: "
-                "mesh.rotation: null on this mesh, or statistics items that sample no forcing "
-                "quantity")
         self.mesh = mesh
         self.mode = mode
         self.numerics = numerics
