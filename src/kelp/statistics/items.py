@@ -21,8 +21,9 @@ particle in one step by the item's ``by`` keys, in the listed order:
 tracks failure reasons).  A contribution with any key ``-1`` (outside every
 bin) adds 1 to ``outside`` instead, per layer for a label item, so nothing is
 dropped.  Each step builds one flat int64 bin index per contribution with
-NumPy and adds them serially (:func:`~kelp.statistics.base.scatter_add`), so
-the result does not depend on the thread count.
+NumPy and accumulates them with exact integer arithmetic
+(:func:`~kelp.statistics.base.scatter_add`), so the result does not depend on
+the thread count.
 
 ``snapshots`` (where the particles are at given ages) bins by the same keys
 (not ``age``) plus its own dim ``snapshot_age``: each particle is counted

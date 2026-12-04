@@ -55,8 +55,8 @@ import numpy as np
 
 from ..core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from ..core.particles import ParticleStatus
-from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, register_item, scatter_add)
+from .base import (Accumulator, DenseArray, PARTIAL_MAX_TOTAL_BYTES, ResolvedInputs, RunContext,
+                   StateArray, Statistic, StepView, _use_partials, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, check_along_across, snapshot_steps
 from .fields import REFERENCE_INVALID
@@ -81,10 +81,14 @@ __all__ = ["AgeMoments", "RELEASE_INVALID", "RELEASE_BEYOND", "DISPLACEMENT_CONV
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
-#: Maximum ``n_bins * n_slots`` per thread for per-thread partial accumulation.
+#: Maximum ``n_bins * n_slots`` per thread for per-thread partial accumulation
+#: (additionally bounded across all threads by :data:`PARTIAL_MAX_TOTAL_BYTES`).
 _AGE_MOMENTS_PARTIAL_MAX_ELEMS = 262144
 _N_UNWEIGHTED_SLOTS = 48
 _N_WEIGHTED_SLOTS = 96
+#: Per-particle scratch of the striped block accumulation path
+#: (``out_ints (n_sel, 8)`` int64 + ``out_flags (n_sel, 3)`` int8).
+_STRIPED_SCRATCH_BYTES = 8 * 8 + 3 * 1
 
 #: Reserved int32 value for a release velocity sample that is not finite.
 RELEASE_INVALID = -2 ** 31
@@ -966,8 +970,11 @@ class AgeMoments(Statistic):
         return (2 * n if self._displacement else 0) + (8 * n if self._velocity else 0)
 
     def scratch_bytes(self, n_particles: int) -> int:
-        """``20 * P`` bytes for ``k0``, ``c_r`` and ``a_r`` when ``across`` is on, else 0."""
-        return 20 * int(n_particles) if self._across is not None else 0
+        """``20 * P`` bytes for ``k0``, ``c_r`` and ``a_r`` when ``across`` is on,
+        plus ``67 * P`` bytes for the striped block-accumulation scratch
+        (``out_ints`` and ``out_flags``)."""
+        n = int(n_particles)
+        return (20 * n if self._across is not None else 0) + _STRIPED_SCRATCH_BYTES * n
 
     def shapes(self, *, windows: Mapping[str, Windows],
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
@@ -1875,7 +1882,7 @@ class AgeMoments(Statistic):
             ref_iu = ref_iv = self._dummy_i32_2d
 
         n_slots = _N_WEIGHTED_SLOTS if weighted else _N_UNWEIGHTED_SLOTS
-        use_partials = (n_bins > 0) and (n_bins * n_slots <= _AGE_MOMENTS_PARTIAL_MAX_ELEMS)
+        use_partials = _use_partials(n_bins, n_slots, n_threads, _AGE_MOMENTS_PARTIAL_MAX_ELEMS)
         t_first_bey = np.empty((n_threads, 6), dtype=np.int64)
 
         def _check_refusal() -> None:
@@ -1945,7 +1952,9 @@ class AgeMoments(Statistic):
                 t_acc, t_first_bey,
             )
             _check_refusal()
-            reduced = t_acc.sum(axis=0)
+            for t in range(1, n_threads):
+                t_acc[0] += t_acc[t]
+            reduced = t_acc[0]
             for s_idx, flat_v in self._slot_targets:
                 flat_v += reduced[:, s_idx]
         else:

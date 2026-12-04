@@ -933,6 +933,8 @@ class StatisticsSet:
             shared_parts.append(f"sampler scratch {format_bytes(mem['sampler scratch'])}")
         if "resident snapshots" in mem:
             shared_parts.append(f"resident snapshots {format_bytes(mem['resident snapshots'])}")
+        if "parallel partials" in mem:
+            shared_parts.append(f"parallel partials {format_bytes(mem['parallel partials'])}")
         out.append("    shared: " + ", ".join(shared_parts))
         out.append(f"    write volume: {format_bytes(mem['write volume'])} "
                    f"({n_gen} generation{'s' if n_gen != 1 else ''})")

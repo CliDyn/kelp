@@ -2425,7 +2425,8 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         ``q_p`` and the group index, which are formed again by every leg and
         never written to a checkpoint, and one of the dense snapshot);
         ``sampler scratch`` (when non-zero); ``resident snapshots`` (when
-        non-zero).  Then ``total``, the sum of every entry
+        non-zero); ``parallel partials`` (fixed ceiling across threads when
+        any item can allocate per-thread partial buffers).  Then ``total``, the sum of every entry
         before it, and ``write volume`` = the dense snapshot times
         ``n_generations`` (bytes written, not memory).
     """
@@ -2466,6 +2467,10 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         parts.append(("sampler scratch", int(sampler_bytes)))
     if int(variable_bytes):
         parts.append(("resident snapshots", int(variable_bytes)))
+    from .base import PARTIAL_MAX_TOTAL_BYTES, _SCATTER_PARALLEL_MIN_N
+    has_direct_partials = any(it.type in ("sums", "age_moments") for it in stats.items)
+    if stats.items and (p >= _SCATTER_PARALLEL_MIN_N or (p > 0 and has_direct_partials)):
+        parts.append(("parallel partials", int(PARTIAL_MAX_TOTAL_BYTES)))
     parts.append(("total", sum(v for _, v in parts)))
     parts.append(("write volume", snapshot * max(int(n_generations), 0)))
     return parts
@@ -2874,7 +2879,7 @@ def info_lines(config, ds) -> List[str]:
             cohorts = None
 
     from . import item_types as _registered_item_types  # noqa: F401  (registers the item types)
-    from .base import ITEM_TYPES
+    from .base import ITEM_TYPES, PARTIAL_MAX_TOTAL_BYTES
 
     three_d = bool(getattr(config.mode, "Fdrift3D", False))
     track_reason = bool(getattr(config.mode, "track_failure_reason", False))
@@ -3114,6 +3119,11 @@ def info_lines(config, ds) -> List[str]:
                    "(resident snapshots: known at run start)")
     if seed_grid_line is not None:
         out.append(seed_grid_line)
+    if stats.items:
+        out.append(
+            f"    parallel partials: up to {format_bytes(PARTIAL_MAX_TOTAL_BYTES)} "
+            f"({PARTIAL_MAX_TOTAL_BYTES} B, shared across threads)"
+        )
     if n_steps is None:
         out.append("    peak memory: printed by the run (needs time.n_steps)")
     else:

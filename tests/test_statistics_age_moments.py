@@ -2105,7 +2105,7 @@ def test_age_moments_memory_parts(tmp_path):
                                  particle_offset=0)
     item = stats.item("disp")
     assert item.state_bytes(p) == 10 * p
-    assert item.scratch_bytes(p) == 20 * p
+    assert item.scratch_bytes(p) == (20 + 67) * p
 
     init = make_state(np.full(p, 4.5), np.full(p, 4.5))
     stats.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
@@ -2125,8 +2125,8 @@ def test_age_moments_memory_parts(tmp_path):
     assert mem["particle state"] == 10 * p + 8 * p + 4 * p
     # checkpoint copies: particle state (no uncheckpointed part) + dense snapshot
     assert mem["checkpoint copies"] == 10 * p + 8 * p + 4 * p + want_dense
-    # scratch: item generic p*(8 + 4*1) + item.scratch_bytes(p) (20*P)
-    assert mem["scratch"] == p * (8 + 4 * 1) + 20 * p
+    # scratch: item generic p*(8 + 4*1) + item.scratch_bytes(p) (20*P across + 67*P striped)
+    assert mem["scratch"] == p * (8 + 4 * 1) + (20 + 67) * p
     # sampler scratch: u, v start+end -> 8 * 2 * P * 2
     assert mem["sampler scratch"] == 8 * 2 * p * 2
 

@@ -7,9 +7,9 @@ Tests cover:
 - ``Sums.update`` (fused parallel quantization, reference lookup, eddy
   differences, integer-sample products, weighted and unweighted, labelled and
   unlabelled, small and large bin targets, ``beyond_max`` count and refuse);
-- ``field_events`` (parallel ``band_of``, order-preserving parallel pending
-  scan, and full multi-step ``FieldEvents.update`` with holds, gaps, streams,
-  labels, weights and row properties);
+- ``field_events`` (parallel ``band_of``, and full multi-step
+  ``FieldEvents.update`` with holds, gaps, streams, labels, weights and row
+  properties);
 - ``AgeMoments.update`` (parallel per-step ``turns`` and age-match pass,
   antimeridian wrapping, fused parallel moment accumulation across all four
   blocks, weighted and unweighted, small and large bin targets, ``beyond_max``);
@@ -1624,15 +1624,172 @@ def test_sums_beyond_max_refuse_matches_reference():
         _with_threads(n_threads, _run)
 
 
+def _sums_10q_10prod_setup(
+    *, large_bins: bool, weighted: bool, beyond_max: str = "count",
+    refuse_extra_only: bool = False, seed: int = 210,
+):
+    rng = np.random.default_rng(seed)
+    n_p = 3000
+    clock = StatsClock(t_g0=0.0, dt=3600.0, direction=1, calendar=None)
+    if large_bins:
+        # 180 * 60 = 10800 cells * 2 depths * 2 windows = 43200 bins;
+        # n_slots = 23 (unw) / 46 (w) -> n_bins * n_slots >> SCATTER_PARTIAL_MAX_BINS
+        grid = build_grid(GridSpec("g", "lonlat", lon=(-180.0, 180.0, 2.0),
+                                   lat=(-60.0, 60.0, 2.0)))
+    else:
+        # 6 * 2 = 12 cells * 2 depths * 2 windows = 48 bins;
+        # n_slots = 46 -> 48 * 46 = 2208 <= SCATTER_PARTIAL_MAX_BINS (partials path)
+        grid = build_grid(GridSpec("g", "lonlat", lon=(-180.0, 180.0, 60.0),
+                                   lat=(-60.0, 60.0, 60.0)))
+    dbins = DepthBins("d", (0.0, 200.0, 5000.0))
+    wspec = WindowSpec("w", every_days=2.0 / 24.0)
+    win = clock_mod.resolve_windows(wspec, clock, 0, 4)
+
+    n_cells = int(grid.n_cells)
+    iu_ref = rng.integers(-400, 400, size=(2, n_cells), dtype=np.int32)
+    iv_ref = rng.integers(-400, 400, size=(2, n_cells), dtype=np.int32)
+    if not refuse_extra_only:
+        iu_ref[:, ::11] = REFERENCE_INVALID
+    ref = ReferenceInput("mean_uv", "g", "d", iu_ref, iv_ref)
+
+    inputs = ResolvedInputs(
+        grids={"g": grid}, labels={}, depth_bins={"d": dbins},
+        age_bins={}, window_specs={"w": wspec}, line_sets={},
+        provenance={}, nbytes=0, references={"mean_uv": ref},
+    )
+    qnames = ("u", "v", "w", "z", "age", "u_eddy", "v_eddy", "s1", "s2", "s3")
+    prods = (
+        ("u", "u"), ("v", "v"), ("u", "v"), ("u_eddy", "u_eddy"), ("v_eddy", "v_eddy"),
+        ("u_eddy", "v_eddy"), ("s1", "s2"), ("s2", "s3"), ("s3", "s3"), ("s1", "age"),
+    )
+    quantities = {
+        "u": Quantity("u", "m s-1", 1e-3, 6.0, 6000),
+        "v": Quantity("v", "m s-1", 1e-3, 6.0, 6000),
+        "w": Quantity("w", "m s-1", 2e-6, 1e-2, 5000),
+        "z": Quantity("z", "m", 2.0, 12000.0, 6000),
+        "age": Quantity("age", "steps", 1.0, 100.0, 100),
+        "u_eddy": Quantity("u_eddy", "m s-1", 1e-3, 12.0, 12000),
+        "v_eddy": Quantity("v_eddy", "m s-1", 1e-3, 12.0, 12000),
+        "s1": Quantity("s1", "x", 1e-2, 50.0, 5000),
+        "s2": Quantity("s2", "x", 1e-3, 50.0, 50000),
+        "s3": Quantity("s3", "x", 1e-6, 10.0, 10000000),
+    }
+
+    rel_step = np.zeros(n_p, dtype=np.int64) if refuse_extra_only else rng.integers(0, 2, size=n_p, dtype=np.int64)
+    weight_q = rng.integers(1, 40, size=n_p, dtype=np.int64) if weighted else None
+    ctx = RunContext(
+        clock=clock, n_particles=n_p, particle_offset=50,
+        start_step=0, n_steps=4, planned_steps=4, three_d=True, track_reason=True,
+        release_step=rel_step, cohort=None, cohort_table=None,
+        windows={"w": win}, inputs=inputs, weight_q=weight_q,
+        quantities=quantities, beyond_max=beyond_max, variable_units={},
+    )
+    spec = ItemSpec(
+        name="s10", type="sums", by=("cell", "depth", "window"),
+        grid="g", depth_bins="d", window="w",
+        options={
+            "quantities": qnames,
+            "products": prods,
+            "reference": "mean_uv",
+            "weighted": weighted,
+        },
+    )
+
+    lon = rng.uniform(-180.0, 180.0, n_p)
+    lat = rng.uniform(-65.0, 65.0, n_p)
+    z = np.full(n_p, 50.0) if refuse_extra_only else rng.uniform(-10.0, 5500.0, n_p)
+    status = (np.full(n_p, _ALIVE, dtype=np.int8) if refuse_extra_only
+              else rng.choice([_ALIVE, _ALIVE, _ALIVE, _BEACHED], size=n_p).astype(np.int8))
+
+    if refuse_extra_only:
+        vals = {k: np.zeros(n_p, dtype=np.float64) for k in ("u", "v", "w", "s1", "s2", "s3")}
+        # Trigger beyond_max on quantity index 9 ("s3") across distinct thread chunks
+        vals["s3"][1100] = 1e308
+        vals["s3"][2400] = 15.0
+    else:
+        vals = {
+            "u": rng.uniform(-2.0, 2.0, n_p),
+            "v": rng.uniform(-2.0, 2.0, n_p),
+            "w": rng.uniform(-5e-3, 5e-3, n_p),
+            "s1": rng.uniform(-30.0, 30.0, n_p),
+            "s2": rng.uniform(-30.0, 30.0, n_p),
+            "s3": rng.uniform(-5.0, 5.0, n_p),
+        }
+        status[:30] = _ALIVE
+        vals["u"][:8] = [0.0005, 0.0015, -0.0005, 6.0, -6.0, 6.001, np.nan, np.inf]
+        vals["s2"][8:14] = [0.0005, 0.0015, 50.0, 50.001, np.nan, -np.inf]
+        vals["s3"][14:22] = [1e308, -1e308, 10.0, -10.0, 10.0000005, 10.000001, -0.0, np.nan]
+
+    prev = _make_state(lon, lat, z, status)
+    state = _make_state(lon, lat, z, status)
+    view = StepView(1, ctx, prev, state, lon, lat, lon, lat, sampler=_MockSampler(vals, vals))
+    return spec, inputs, ctx, view
+
+
+@pytest.mark.parametrize("large_bins", [False, True])
+@pytest.mark.parametrize("weighted", [False, True])
+def test_sums_10q_10prod_parallel_matches_reference(large_bins, weighted):
+    """Multi-chunk ``Sums.update`` (10 quantities, 10 products) matches reference in partials and stripes."""
+    assert hasattr(sums_mod, "_sums_prepare_extra_q_kernel")
+    spec, inputs, ctx, view = _sums_10q_10prod_setup(
+        large_bins=large_bins, weighted=weighted, beyond_max="count",
+        seed=210 + int(large_bins) * 2 + int(weighted),
+    )
+    ref_item = Sums(spec, inputs)
+    ref_item.start(ctx, None)
+    _ref_sums_update(ref_item, view)
+    ref_out = ref_item.commit()
+
+    for n_threads in _thread_counts():
+        def _run():
+            item = Sums(spec, inputs)
+            item.start(ctx, None)
+            item.update(view)
+            got_out = item.commit()
+            assert set(got_out) == set(ref_out)
+            for name in ref_out:
+                assert np.array_equal(got_out[name].data, ref_out[name].data), (
+                    large_bins, weighted, n_threads, name)
+        _with_threads(n_threads, _run)
+
+
+def test_sums_beyond_max_refuse_extra_quantity_index():
+    """``beyond_max: refuse`` on quantity index >= 8 matches exact message and mutates nothing."""
+    spec, inputs, ctx, view = _sums_10q_10prod_setup(
+        large_bins=False, weighted=True, beyond_max="refuse",
+        refuse_extra_only=True, seed=215,
+    )
+    ref_item = Sums(spec, inputs)
+    ref_item.start(ctx, None)
+    with pytest.raises(ValueError) as ref_exc:
+        _ref_sums_update(ref_item, view)
+    ref_msg = str(ref_exc.value)
+    assert "quantity 's3'" in ref_msg
+    assert "particle 1150" in ref_msg
+
+    for n_threads in _thread_counts():
+        def _run():
+            item = Sums(spec, inputs)
+            item.start(ctx, None)
+            with pytest.raises(ValueError) as got_exc:
+                item.update(view)
+            assert str(got_exc.value) == ref_msg
+            for da in item.commit().values():
+                assert np.all(da.data == 0)
+        _with_threads(n_threads, _run)
+
+
 # ---------------------------------------------------------------------------
 # 3. FieldEvents
 # ---------------------------------------------------------------------------
 
-def test_field_events_band_of_and_pending_scan_parallel():
-    """Parallel ``band_of`` and parallel pending-slot scan match serial references bit for bit."""
+def test_field_events_band_of_parallel():
+    """Parallel ``band_of`` matches the serial reference bit for bit."""
     assert hasattr(fe_mod, "_band_of_kernel")
-    assert hasattr(fe_mod, "_scan_slots_mark")
-    assert hasattr(fe_mod, "_scan_slots_gather")
+    assert not hasattr(fe_mod, "_scan_pending_end_dispatch")
+    assert not hasattr(fe_mod, "_scan_slots_mark")
+    assert not hasattr(fe_mod, "_scan_slots_gather")
+    assert not hasattr(fe_mod, "_unlink_slots_serial")
 
     rng = np.random.default_rng(301)
     vals = np.linspace(-10.0, 10.0, 41, dtype=np.float64)
@@ -1652,78 +1809,6 @@ def test_field_events_band_of_and_pending_scan_parallel():
             empty_ref = _ref_band_of(np.empty(0, dtype=np.float64), F[:100])
             assert np.array_equal(empty_got, empty_ref)
         _with_threads(n_threads, _run_band)
-
-    # Synthetic pending pool test for order-preserving parallel scan
-    P = 2000
-    cap = 4 * P
-    n_live = 2500
-    n_hp = 2
-    p_part_0 = np.full(cap, -1, dtype=np.int64)
-    p_fld_0 = rng.integers(0, 2, size=cap, dtype=np.int16)
-    p_lvl_0 = rng.integers(0, 5, size=cap, dtype=np.int16)
-    p_hld_0 = rng.integers(0, 4, size=cap, dtype=np.int8)
-    p_dir_0 = rng.integers(0, 2, size=cap, dtype=np.int8)
-    p_g_0 = rng.integers(0, 6, size=cap, dtype=np.int64)
-    p_fr_0 = rng.random(cap)
-    p_ord_0 = rng.integers(0, 10, size=cap, dtype=np.int32)
-    p_lon_0 = rng.uniform(-180.0, 180.0, cap)
-    p_lat_0 = rng.uniform(-60.0, 60.0, cap)
-    p_z_0 = rng.uniform(0.0, 1000.0, cap)
-    p_pr_0 = rng.normal(size=(cap, n_hp))
-    head_0 = np.full(P, -1, dtype=np.int32)
-    nxt_0 = np.full(cap, -1, dtype=np.int32)
-    hold_T = np.array([1.0, 2.5, 4.0, 6.0], dtype=np.float64)
-
-    live_slots = rng.choice(cap, size=n_live, replace=False)
-    live_parts = rng.integers(0, P, size=n_live, dtype=np.int64)
-    for k_i in range(n_live):
-        s = int(live_slots[k_i])
-        p_i = int(live_parts[k_i])
-        p_part_0[s] = p_i
-        nxt_0[s] = head_0[p_i]
-        head_0[p_i] = s
-    free_slots = np.setdiff1d(np.arange(cap, dtype=np.int32), live_slots)
-    fstack_0 = np.empty(cap, dtype=np.int32)
-    fstack_0[:free_slots.size] = free_slots
-    pmeta_0 = np.array([free_slots.size, n_live], dtype=np.int32)
-
-    # Reference serial scan
-    r_pp, r_hd, r_nx = p_part_0.copy(), head_0.copy(), nxt_0.copy()
-    r_fs, r_pm = fstack_0.copy(), pmeta_0.copy()
-    r_out = [
-        np.empty(n_live, dtype=np.int64), np.empty(n_live, dtype=np.int16),
-        np.empty(n_live, dtype=np.int16), np.empty(n_live, dtype=np.int8),
-        np.empty(n_live, dtype=np.int8), np.empty(n_live, dtype=np.int64),
-        np.empty(n_live, dtype=np.float64), np.empty(n_live, dtype=np.int32),
-        np.empty(n_live, dtype=np.float64), np.empty(n_live, dtype=np.float64),
-        np.empty(n_live, dtype=np.float64), np.empty((n_live, n_hp), dtype=np.float64),
-    ]
-    n_ref = _ref_scan_pending_end(
-        6, hold_T, r_pp, p_fld_0, p_lvl_0, p_hld_0, p_dir_0,
-        p_g_0, p_fr_0, p_ord_0, p_lon_0, p_lat_0, p_z_0, p_pr_0,
-        r_hd, r_nx, r_fs, r_pm, *r_out,
-    )
-    assert n_ref > 0
-
-    for n_threads in _thread_counts():
-        def _run_scan():
-            g_pp, g_hd, g_nx = p_part_0.copy(), head_0.copy(), nxt_0.copy()
-            g_fs, g_pm = fstack_0.copy(), pmeta_0.copy()
-            g_out = [np.empty_like(a) for a in r_out]
-            n_got = fe_mod._scan_pending_end_dispatch(
-                6, hold_T, g_pp, p_fld_0, p_lvl_0, p_hld_0, p_dir_0,
-                p_g_0, p_fr_0, p_ord_0, p_lon_0, p_lat_0, p_z_0, p_pr_0,
-                g_hd, g_nx, g_fs, g_pm, *g_out,
-            )
-            assert n_got == n_ref
-            for a, b in zip(g_out, r_out):
-                assert np.array_equal(a[:n_got], b[:n_ref])
-            assert np.array_equal(g_pp, r_pp)
-            assert np.array_equal(g_hd, r_hd)
-            assert np.array_equal(g_nx, r_nx)
-            assert np.array_equal(g_pm, r_pm)
-            assert np.array_equal(g_fs[:g_pm[0]], r_fs[:r_pm[0]])
-        _with_threads(n_threads, _run_scan)
 
 
 def _fe_synthetic_setup(*, weighted: bool, label_per_entry: bool, seed: int = 302):
@@ -2048,54 +2133,135 @@ def test_age_moments_parallel_matches_reference():
             _with_threads(n_threads, _run)
 
 
-def test_age_moments_beyond_max_refuse_matches_reference():
-    """``AgeMoments`` under ``beyond_max: refuse`` matches exact error and mutates nothing."""
+@pytest.mark.parametrize("target_q", ["dx", "dy", "c_fld", "a_fld", "u_eddy", "v_eddy"])
+def test_age_moments_beyond_max_refuse_matches_reference(target_q):
+    """``AgeMoments`` under ``beyond_max: refuse`` matches exact error and accumulator state
+    across all six refusal quantities in both partials and striped paths."""
     assert hasattr(am_mod, "_age_moments_accum_partials_kernel")
+    rng = np.random.default_rng(405)
+    n_p = 2500
+    clock = StatsClock(t_g0=0.0, dt=3600.0, direction=1, calendar=None)
+    grid = build_grid(GridSpec("g", "lonlat", lon=(-180.0, 180.0, 30.0),
+                               lat=(-60.0, 60.0, 30.0)))
+    lon_c, lat_c = grid.lon_centres(), grid.lat_centres()
+    X, Y = np.meshgrid(lon_c, lat_c)
+    c_arr = (0.1 * Y)[None, :, :].astype(np.float64)
+    c_arr[0, 0, :] = np.nan
+    across = FieldInput("c_fld", grid, c_arr)
+    along = FieldInput("a_fld", grid, (0.05 * X)[None, :, :].astype(np.float64))
+    dbins = DepthBins("d", (0.0, 200.0, 2000.0))
+    iu = rng.integers(-300, 300, size=(2, int(grid.n_cells)), dtype=np.int32)
+    iv = rng.integers(-300, 300, size=(2, int(grid.n_cells)), dtype=np.int32)
+    ref = ReferenceInput("mean_uv", "g", "d", iu, iv)
+    inputs = ResolvedInputs(
+        grids={"g": grid}, labels={}, depth_bins={"d": dbins}, age_bins={},
+        window_specs={}, line_sets={}, provenance={}, nbytes=0,
+        fields={"c_fld": across, "a_fld": along}, references={"mean_uv": ref},
+    )
+    base_quantities = {
+        "dx": Quantity("dx", "m", 100.0, 5.0e7, 500000),
+        "dy": Quantity("dy", "m", 100.0, 5.0e7, 500000),
+        "u": Quantity("u", "m s-1", 1e-3, 6.0, 6000),
+        "v": Quantity("v", "m s-1", 1e-3, 6.0, 6000),
+        "u_eddy": Quantity("u_eddy", "m s-1", 1e-3, 12.0, 12000),
+        "v_eddy": Quantity("v_eddy", "m s-1", 1e-3, 12.0, 12000),
+        "c_fld": Quantity("c_fld", None, 1e-2, 50.0, 5000),
+        "a_fld": Quantity("a_fld", None, 1e-2, 50.0, 5000),
+    }
+    tight = {
+        "dx": Quantity("dx", "m", 100.0, 1000.0, 10),
+        "dy": Quantity("dy", "m", 100.0, 1000.0, 10),
+        "c_fld": Quantity("c_fld", None, 1e-2, 0.05, 5),
+        "a_fld": Quantity("a_fld", None, 1e-2, 0.05, 5),
+        "u_eddy": Quantity("u_eddy", "m s-1", 1e-3, 0.5, 500),
+        "v_eddy": Quantity("v_eddy", "m s-1", 1e-3, 0.5, 500),
+    }
+    q_mod = dict(base_quantities)
+    q_mod[target_q] = tight[target_q]
+
+    lon_r = rng.uniform(-170.0, 170.0, n_p)
+    lat_r = rng.uniform(-50.0, 50.0, n_p)
+    lat_r[:20] = -58.0
+    z_r = rng.uniform(10.0, 150.0, n_p)
+    rel_step = np.zeros(n_p, dtype=np.int64)
+
+    lon1 = lon_r.copy()
+    lat1 = lat_r.copy()
+    # Displace particles in separate thread chunks so earliest-particle reduction is checked
+    lon1[500] += 2.0
+    lat1[500] += 2.0
+    lon1[1500] += 3.0
+    lat1[1500] += 3.0
+    cells_r = grid.cell_of(lon_r, lat_r)
+    u0 = iu[0, cells_r] * 1e-3
+    v0 = iv[0, cells_r] * 1e-3
+    u1 = u0.copy()
+    v1 = v0.copy()
+    if target_q == "u_eddy":
+        u1[500] = u0[500] + 3.0
+        u1[1500] = u0[1500] + 4.0
+    elif target_q == "v_eddy":
+        v1[500] = v0[500] + 3.0
+        v1[1500] = v0[1500] + 4.0
+
+    s0 = np.full(n_p, _ALIVE, dtype=np.int8)
+    s1 = np.full(n_p, _ALIVE, dtype=np.int8)
+    s1[25:35] = _BEACHED
+    st0 = _make_state(lon_r, lat_r, z_r, s0)
+    st1 = _make_state(lon1, lat1, z_r, s1)
+    side_arrays = {"ended", "ended_weight", "no_cohort", "no_cohort_weight",
+                   "no_field", "no_field_weight"}
+
     for large_bins in (False, True):
-        spec, inputs, ctx, views = _am_synthetic_setup(
-            weighted=False, with_reference=True, with_along=True,
-            beyond_max="refuse", large_bins=large_bins, seed=405,
+        n_cohorts = 3000 if large_bins else 2
+        cohort = rng.integers(-1, n_cohorts, size=n_p, dtype=np.int32)
+        cohort[500] = 0
+        cohort[1500] = 0
+        ctx = RunContext(
+            clock=clock, n_particles=n_p, particle_offset=20,
+            start_step=0, n_steps=1, planned_steps=1, three_d=True, track_reason=True,
+            release_step=rel_step, cohort=cohort,
+            cohort_table={"release_step": np.arange(n_cohorts, dtype=np.int64)},
+            windows={}, inputs=inputs, weight_q=np.ones(n_p, dtype=np.int64),
+            quantities=q_mod, beyond_max="refuse", variable_units={},
+            release_lon=lon_r, release_lat=lat_r, release_z=z_r,
         )
-        # Keep release velocities clean so refusal triggers on age step
+        spec = ItemSpec(
+            name="am_ref", type="age_moments", by=("cohort",),
+            options={
+                "ages_days": (1.0 / 24.0,),
+                "displacement": True, "across": "c_fld", "along": "a_fld",
+                "velocity": True, "davis": True, "reference": "mean_uv",
+                "weighted": True,
+            },
+        )
+        view = StepView(0, ctx, st0, st1, lon_r, lat_r, lon1, lat1,
+                        sampler=_MockSampler({"u": u0, "v": v0}, {"u": u1, "v": v1}))
+
         ref_item = AgeMoments(spec, inputs)
         ref_item.start(ctx, None)
-        ref_msg = None
-        ref_step = None
-        for v in views:
-            try:
-                _ref_age_moments_update(ref_item, v)
-            except ValueError as exc:
-                ref_msg = str(exc)
-                ref_step = v.g
-                break
-        assert ref_msg is not None
+        with pytest.raises(ValueError) as ref_exc:
+            _ref_age_moments_update(ref_item, view)
+        ref_msg = str(ref_exc.value)
+        assert f"quantity {target_q!r}" in ref_msg, ref_msg
+        assert "particle 520" in ref_msg, ref_msg
         ref_after = ref_item.commit()
-        side_arrays = {"ended", "ended_weight", "no_cohort", "no_cohort_weight",
-                       "no_field", "no_field_weight"}
 
         for n_threads in _thread_counts():
             def _run():
                 item = AgeMoments(spec, inputs)
                 item.start(ctx, None)
-                got_msg = None
-                got_step = None
-                before_fail = None
-                for v in views:
-                    if v.g == ref_step:
-                        before_fail = {k: da.data.copy() for k, da in item.commit().items()}
-                    try:
-                        item.update(v)
-                    except ValueError as exc:
-                        got_msg = str(exc)
-                        got_step = v.g
-                        break
-                assert got_step == ref_step
-                assert got_msg == ref_msg
+                before_fail = {k: da.data.copy() for k, da in item.commit().items()}
+                with pytest.raises(ValueError) as got_exc:
+                    item.update(view)
+                assert str(got_exc.value) == ref_msg
                 after_fail = item.commit()
-                for k in before_fail:
-                    assert np.array_equal(after_fail[k].data, ref_after[k].data), k
+                for k in ref_after:
+                    assert np.array_equal(after_fail[k].data, ref_after[k].data), (
+                        target_q, large_bins, n_threads, k)
                     if k not in side_arrays:
-                        assert np.array_equal(after_fail[k].data, before_fail[k]), k
+                        assert np.array_equal(after_fail[k].data, before_fail[k]), (
+                            target_q, large_bins, n_threads, k)
             _with_threads(n_threads, _run)
 
 
@@ -2239,3 +2405,290 @@ def test_regions_step_events_and_update_parallel_matches_reference():
                 assert np.array_equal(got_rows[col], ref_rows[col], equal_nan=True), (
                     n_threads, col)
         _with_threads(n_threads, _run)
+
+
+# ---------------------------------------------------------------------------
+# 6. Total partial-buffer byte cap, thread-count switch, and memory estimate
+# ---------------------------------------------------------------------------
+
+def test_large_thread_count_switches_to_stripes(monkeypatch):
+    """When ``n_threads`` pushes total partial bytes above ``PARTIAL_MAX_TOTAL_BYTES``,
+    ``scatter_add``, ``Sums`` and ``AgeMoments`` switch to disjoint bin stripes and stay
+    bit-for-bit equal to their references."""
+    if not _HAVE_NUMBA:
+        pytest.skip("requires Numba")
+
+    assert base_mod.PARTIAL_MAX_TOTAL_BYTES == 32 * 2 ** 20
+    big_threads = 128
+
+    # 1. base.scatter_add: n_bins = 40000 <= SCATTER_PARTIAL_MAX_BINS,
+    #    but 128 * 40000 * 8 = 40.96 MB > 32 MiB -> stripes path.
+    rng = np.random.default_rng(601)
+    n_bins = 40000
+    assert n_bins <= base_mod.SCATTER_PARTIAL_MAX_BINS
+    assert big_threads * n_bins * 8 > base_mod.PARTIAL_MAX_TOTAL_BYTES
+    n_items = 4096
+    idx = rng.integers(-2, n_bins, size=n_items, dtype=np.int64)
+    w = rng.integers(-100, 100, size=n_items, dtype=np.int64)
+
+    ref_u = np.zeros(n_bins, dtype=np.int64)
+    ref_w = np.zeros(n_bins, dtype=np.int64)
+    _ref_scatter_add(ref_u, idx)
+    _ref_scatter_add(ref_w, idx, w)
+
+    stripe_calls = {"u": 0, "w": 0}
+    orig_su = base_mod._scatter_add_striped_kernel
+    orig_sw = base_mod._scatter_add_weighted_striped_kernel
+
+    def _forbid(*_a, **_kw):
+        raise AssertionError("partials kernel must not run above PARTIAL_MAX_TOTAL_BYTES")
+
+    def _spy_su(*a, **kw):
+        stripe_calls["u"] += 1
+        return orig_su(*a, **kw)
+
+    def _spy_sw(*a, **kw):
+        stripe_calls["w"] += 1
+        return orig_sw(*a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(base_mod, "get_num_threads", lambda: big_threads)
+        mp.setattr(base_mod, "_scatter_add_partials_kernel", _forbid)
+        mp.setattr(base_mod, "_scatter_add_weighted_partials_kernel", _forbid)
+        mp.setattr(base_mod, "_scatter_add_striped_kernel", _spy_su)
+        mp.setattr(base_mod, "_scatter_add_weighted_striped_kernel", _spy_sw)
+
+        got_u = np.zeros(n_bins, dtype=np.int64)
+        base_mod.scatter_add(got_u, idx)
+        assert np.array_equal(got_u, ref_u)
+
+        got_w = np.zeros(n_bins, dtype=np.int64)
+        base_mod.scatter_add(got_w, idx, w)
+        assert np.array_equal(got_w, ref_w)
+    assert stripe_calls == {"u": 1, "w": 1}
+
+    # 2. Sums: 2160 bins * 26 slots = 56160 <= SCATTER_PARTIAL_MAX_BINS,
+    #    but 128 * 56160 * 8 = 57.5 MB > 32 MiB -> stripes path.
+    clock = StatsClock(t_g0=0.0, dt=3600.0, direction=1, calendar=None)
+    grid_s = build_grid(GridSpec("gs", "lonlat", lon=(-180.0, 180.0, 10.0),
+                                 lat=(-60.0, 60.0, 12.0)))  # 36 * 10 = 360 cells
+    dbins_s = DepthBins("d", (0.0, 200.0, 5000.0))          # 2 depth bins
+    wspec_s = WindowSpec("w", every_days=2.0 / 24.0)
+    win_s = clock_mod.resolve_windows(wspec_s, clock, 0, 4)  # 3 windows -> 2160 bins
+    iu_s = rng.integers(-400, 400, size=(2, int(grid_s.n_cells)), dtype=np.int32)
+    iv_s = rng.integers(-400, 400, size=(2, int(grid_s.n_cells)), dtype=np.int32)
+    ref_s = ReferenceInput("mean_uv", "gs", "d", iu_s, iv_s)
+    inputs_s = ResolvedInputs(
+        grids={"gs": grid_s}, labels={}, depth_bins={"d": dbins_s},
+        age_bins={}, window_specs={"w": wspec_s}, line_sets={},
+        provenance={}, nbytes=0, references={"mean_uv": ref_s},
+    )
+    q_s = {
+        "u": Quantity("u", "m s-1", 1e-3, 6.0, 6000),
+        "v": Quantity("v", "m s-1", 1e-3, 6.0, 6000),
+        "u_eddy": Quantity("u_eddy", "m s-1", 1e-3, 12.0, 12000),
+        "v_eddy": Quantity("v_eddy", "m s-1", 1e-3, 12.0, 12000),
+        "thetao": Quantity("thetao", "degC", 1e-2, 40.0, 4000),
+        "so": Quantity("so", "psu", 1e-2, 45.0, 4500),
+    }
+    n_ps = 2500
+    ctx_s = RunContext(
+        clock=clock, n_particles=n_ps, particle_offset=0,
+        start_step=0, n_steps=4, planned_steps=4, three_d=True, track_reason=False,
+        release_step=np.zeros(n_ps, dtype=np.int64), cohort=None, cohort_table=None,
+        windows={"w": win_s}, inputs=inputs_s,
+        weight_q=rng.integers(1, 20, size=n_ps, dtype=np.int64),
+        quantities=q_s, beyond_max="count", variable_units={},
+    )
+    spec_s = ItemSpec(
+        name="s_cap", type="sums", by=("cell", "depth", "window"),
+        grid="gs", depth_bins="d", window="w",
+        options={
+            "quantities": ("u", "v", "thetao", "so", "u_eddy", "v_eddy"),
+            "products": (("u_eddy", "u_eddy"), ("v_eddy", "v_eddy"),
+                         ("u_eddy", "v_eddy"), ("thetao", "so")),
+            "reference": "mean_uv", "weighted": True,
+        },
+    )
+    lon_s = rng.uniform(-180.0, 180.0, n_ps)
+    lat_s = rng.uniform(-60.0, 60.0, n_ps)
+    z_s = rng.uniform(0.0, 4000.0, n_ps)
+    st_s = _make_state(lon_s, lat_s, z_s, np.full(n_ps, _ALIVE, dtype=np.int8))
+    vals_s = {
+        "u": rng.uniform(-1.0, 1.0, n_ps), "v": rng.uniform(-1.0, 1.0, n_ps),
+        "thetao": rng.uniform(0.0, 20.0, n_ps), "so": rng.uniform(30.0, 38.0, n_ps),
+    }
+    view_s = StepView(1, ctx_s, st_s, st_s, lon_s, lat_s, lon_s, lat_s,
+                      sampler=_MockSampler(vals_s, vals_s))
+    ref_sum = Sums(spec_s, inputs_s)
+    ref_sum.start(ctx_s, None)
+    assert ref_sum._n.size * 26 <= base_mod.SCATTER_PARTIAL_MAX_BINS
+    assert big_threads * ref_sum._n.size * 26 * 8 > base_mod.PARTIAL_MAX_TOTAL_BYTES
+    _ref_sums_update(ref_sum, view_s)
+    ref_sum_out = ref_sum.commit()
+
+    sums_striped = {"calls": 0}
+    orig_sums_st = sums_mod._sums_scatter_striped_kernel
+
+    def _spy_sums_st(*a, **kw):
+        sums_striped["calls"] += 1
+        return orig_sums_st(*a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(sums_mod, "get_num_threads", lambda: big_threads)
+        mp.setattr(sums_mod, "_sums_scatter_partials_kernel", _forbid)
+        mp.setattr(sums_mod, "_sums_scatter_striped_kernel", _spy_sums_st)
+        it_s = Sums(spec_s, inputs_s)
+        it_s.start(ctx_s, None)
+        it_s.update(view_s)
+        got_sum_out = it_s.commit()
+    assert sums_striped["calls"] == 2  # unweighted + weighted passes
+    for k in ref_sum_out:
+        assert np.array_equal(got_sum_out[k].data, ref_sum_out[k].data), k
+
+    # 3. AgeMoments: 1000 bins * 96 slots = 96000 <= _AGE_MOMENTS_PARTIAL_MAX_ELEMS,
+    #    but 128 * 96000 * 8 = 98.3 MB > 32 MiB -> stripes path.
+    n_pa = 1000
+    n_coh = 1000
+    grid_a = build_grid(GridSpec("ga", "lonlat", lon=(-180.0, 180.0, 60.0),
+                                 lat=(-60.0, 60.0, 60.0)))
+    inputs_a = ResolvedInputs(
+        grids={"ga": grid_a}, labels={}, depth_bins={}, age_bins={},
+        window_specs={}, line_sets={}, provenance={}, nbytes=0,
+    )
+    q_a = {
+        "dx": Quantity("dx", "m", 100.0, 5.0e7, 500000),
+        "dy": Quantity("dy", "m", 100.0, 5.0e7, 500000),
+    }
+    lon_r = rng.uniform(-170.0, 170.0, n_pa)
+    lat_r = rng.uniform(-50.0, 50.0, n_pa)
+    z_r = np.zeros(n_pa)
+    ctx_a = RunContext(
+        clock=clock, n_particles=n_pa, particle_offset=0,
+        start_step=0, n_steps=1, planned_steps=1, three_d=False, track_reason=False,
+        release_step=np.zeros(n_pa, dtype=np.int64),
+        cohort=np.arange(n_pa, dtype=np.int32) % n_coh,
+        cohort_table={"release_step": np.arange(n_coh, dtype=np.int64)},
+        windows={}, inputs=inputs_a,
+        weight_q=rng.integers(1, 20, size=n_pa, dtype=np.int64),
+        quantities=q_a, beyond_max="count", variable_units={},
+        release_lon=lon_r, release_lat=lat_r, release_z=z_r,
+    )
+    spec_a = ItemSpec(
+        name="am_cap", type="age_moments", by=("cohort",),
+        options={"ages_days": (1.0 / 24.0,), "displacement": True, "weighted": True},
+    )
+    lon1 = lon_r + rng.normal(0.0, 1.0, n_pa)
+    lat1 = lat_r + rng.normal(0.0, 1.0, n_pa)
+    st0_a = _make_state(lon_r, lat_r, z_r, np.full(n_pa, _ALIVE, dtype=np.int8))
+    st1_a = _make_state(lon1, lat1, z_r, np.full(n_pa, _ALIVE, dtype=np.int8))
+    view_a = StepView(0, ctx_a, st0_a, st1_a, lon_r, lat_r, lon1, lat1)
+
+    ref_am = AgeMoments(spec_a, inputs_a)
+    ref_am.start(ctx_a, None)
+    n_bins_a = ref_am._arrays[ref_am.primary_array].size
+    assert n_bins_a * am_mod._N_WEIGHTED_SLOTS <= am_mod._AGE_MOMENTS_PARTIAL_MAX_ELEMS
+    assert big_threads * n_bins_a * am_mod._N_WEIGHTED_SLOTS * 8 > base_mod.PARTIAL_MAX_TOTAL_BYTES
+    _ref_age_moments_update(ref_am, view_a)
+    ref_am_out = ref_am.commit()
+
+    am_striped = {"calls": 0}
+    orig_am_prep = am_mod._age_moments_prepare_large_kernel
+
+    def _spy_am_prep(*a, **kw):
+        am_striped["calls"] += 1
+        return orig_am_prep(*a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(am_mod, "get_num_threads", lambda: big_threads)
+        mp.setattr(am_mod, "_age_moments_accum_partials_kernel", _forbid)
+        mp.setattr(am_mod, "_age_moments_prepare_large_kernel", _spy_am_prep)
+        it_a = AgeMoments(spec_a, inputs_a)
+        it_a.start(ctx_a, None)
+        it_a.update(view_a)
+        got_am_out = it_a.commit()
+    assert am_striped["calls"] == 1
+    for k in ref_am_out:
+        assert np.array_equal(got_am_out[k].data, ref_am_out[k].data), k
+
+
+def test_parallel_partials_in_memory_estimate_preflight_and_info(tmp_path):
+    """``PARTIAL_MAX_TOTAL_BYTES`` is counted once as ``parallel partials`` in
+    ``memory_estimate``, preflight and ``info_lines``, and ``AgeMoments.scratch_bytes``
+    counts the 67 B per particle striped scratch."""
+    from kelp.core.config import AppConfig, DataConfig, MeshConfig, NumericsConfig, TimeConfig
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import (
+        format_bytes, info_lines, memory_estimate, parse_statistics,
+    )
+    from tests import _stats_synth as synth
+
+    cap_bytes = base_mod.PARTIAL_MAX_TOTAL_BYTES
+    assert cap_bytes == 32 * 2 ** 20
+
+    # 1. memory_estimate: counts parallel partials once for P >= 2048 or sums/age_moments
+    section_counts = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "items": [{"name": "c", "type": "counts", "by": ["cell"], "grid": "g"}],
+    }
+    parsed_c = parse_statistics(section_counts, tmp_path)
+    shapes_c = {"c": {"count": (("cell",), (16,)), "outside": ((), ())}}
+
+    parts_big = memory_estimate(parsed_c, n_particles=2048, shapes=shapes_c,
+                                n_generations=1, inputs_bytes=0)
+    d_big = dict(parts_big)
+    assert d_big["parallel partials"] == cap_bytes
+    assert [k for k, _ in parts_big].count("parallel partials") == 1
+    idx_tot = [k for k, _ in parts_big].index("total")
+    assert d_big["total"] == sum(v for _, v in parts_big[:idx_tot])
+    assert d_big["checkpoint copies"] < cap_bytes
+    assert d_big["write volume"] < cap_bytes
+
+    # 2. preflight cap check counts parallel partials and summary_lines prints it
+    case = synth.case_2d(n_time=4)
+    num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    p = 2048
+    init = _make_state(np.full(p, 5.0), np.full(p, 5.0), np.zeros(p),
+                       np.full(p, _ALIVE, dtype=np.int8))
+    tight_sec = dict(section_counts, max_memory_gb=16.0 / 1024.0)  # 16 MiB < 32 MiB
+    st_tight = synth.stats_for(tight_sec, case, tmp_path / "tight", n_particles=p,
+                               planned_steps=2, numerics=num)
+    with pytest.raises(ValueError, match="parallel partials"):
+        st_tight.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num,
+                           ds=case.ds, sim_time_start=None, start_time_idx=0,
+                           file_times=case.file_times, n_time_total=4, on_exhausted="stop",
+                           temporal_interp=True, dt=3600.0, direction=1, start_step_i=0,
+                           n_steps=2, particle_offset=0, realization_id=0)
+
+    ok_sec = dict(section_counts, max_memory_gb=1.0)
+    st_ok = synth.stats_for(ok_sec, case, tmp_path / "ok", n_particles=p,
+                            planned_steps=2, numerics=num)
+    st_ok.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num,
+                    ds=case.ds, sim_time_start=None, start_time_idx=0,
+                    file_times=case.file_times, n_time_total=4, on_exhausted="stop",
+                    temporal_interp=True, dt=3600.0, direction=1, start_step_i=0,
+                    n_steps=2, particle_offset=0, realization_id=0)
+    assert dict(st_ok.memory)["parallel partials"] == cap_bytes
+    assert any(f"parallel partials {format_bytes(cap_bytes)}" in ln
+               for ln in st_ok.summary_lines())
+
+    # 3. info_lines prints the parallel partials ceiling
+    cfg = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                    time=TimeConfig(start_time_idx=0, n_steps=2),
+                    data=DataConfig(output_path=str(tmp_path / "traj.nc")),
+                    statistics=parsed_c)
+    ilines = info_lines(cfg, case.ds)
+    assert any("parallel partials:" in ln and f"{cap_bytes} B" in ln for ln in ilines), ilines
+
+    # 4. AgeMoments.scratch_bytes counts the 67 B striped scratch with and without across
+    sec_am = {
+        "items": [{"name": "disp", "type": "age_moments", "by": [],
+                   "ages_days": [1.0 / 24.0], "displacement": True}],
+    }
+    cfg_am = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                       time=TimeConfig(start_time_idx=0, n_steps=2),
+                       data=DataConfig(output_path=str(tmp_path / "am.nc")),
+                       statistics=parse_statistics(sec_am, tmp_path))
+    st_am = build_statistics_set(cfg_am, case.mesh, case.ds, n_particles=100,
+                                 planned_steps=2, particle_offset=0)
+    assert st_am.item("disp").scratch_bytes(100) == 67 * 100

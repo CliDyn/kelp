@@ -44,8 +44,8 @@ import numpy as np
 
 from ..core.particles import ParticleStatus
 from . import clock as _clock
-from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext,
-                   SCATTER_PARTIAL_MAX_BINS, StepView, register_item, scatter_add)
+from .base import (Accumulator, DenseArray, PARTIAL_MAX_TOTAL_BYTES, ResolvedInputs, RunContext,
+                   SCATTER_PARTIAL_MAX_BINS, StepView, _use_partials, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec
 from .fields import REFERENCE_INVALID
@@ -966,13 +966,15 @@ class Sums(Counts):
         n_bins = int(acc_n.size)
         n_slots = (3 + n_q + n_prod) * (2 if self._weighted else 1)
         if n_bins > 0:
-            if n_threads > 1 and n_bins * n_slots <= SCATTER_PARTIAL_MAX_BINS:
+            if n_threads > 1 and _use_partials(n_bins, n_slots, n_threads):
                 partials = np.zeros((n_threads, n_bins, n_slots), dtype=np.int64)
                 _sums_scatter_partials_kernel(
                     sel, out_bidx, out_flag, out_iq,
                     n_q, n_prod, self._prod_a, self._prod_b, self._weighted, weight_q, partials,
                 )
-                reduced = partials.sum(axis=0)
+                for t in range(1, n_threads):
+                    partials[0] += partials[t]
+                reduced = partials[0]
                 half = 3 + n_q + n_prod
                 acc_n += reduced[:, 0]
                 acc_inv += reduced[:, 1]

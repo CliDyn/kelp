@@ -48,7 +48,8 @@ except ImportError:  # pragma: no cover - the environment ships numba
 __all__ = ["DenseArray", "StateArray", "StreamSpec", "Accumulator", "ResolvedInputs", "RunPlan",
            "RunContext", "Bracket", "StepFields", "StepView", "Statistic", "ITEM_TYPES",
            "register_item", "SET_TABLE", "TABLE_STEP_RULES", "table_class", "table_step_rules",
-           "SCATTER_PARTIAL_MAX_BINS", "scatter_add", "check_headroom", "LOCAL_QUANTITIES"]
+           "SCATTER_PARTIAL_MAX_BINS", "PARTIAL_MAX_TOTAL_BYTES", "scatter_add",
+           "check_headroom", "LOCAL_QUANTITIES"]
 
 #: Every integer accumulator must stay below this bound over the declared scope.
 INT64_BOUND = 2 ** 63
@@ -971,11 +972,28 @@ def table_step_rules(cls: Type[Statistic], group: str, *, context: str) -> Dict[
 # ---------------------------------------------------------------------------
 
 #: Target size threshold for :func:`scatter_add`: targets with at most this
-#: many bins accumulate into per-thread partial arrays and reduce; larger
+#: many bins accumulate into per-thread partial arrays and reduce while the
+#: total across threads stays within :data:`PARTIAL_MAX_TOTAL_BYTES`; larger
 #: targets partition bins into disjoint stripes across threads.
 SCATTER_PARTIAL_MAX_BINS = 65536
+#: Hard byte ceiling across all threads for per-thread int64 partial buffers
+#: (shared by :func:`scatter_add`, ``sums`` and ``age_moments``).  Targets
+#: whose per-thread partials would exceed this total switch to disjoint bin
+#: stripes instead.
+PARTIAL_MAX_TOTAL_BYTES = 32 * 2 ** 20
 #: Minimum number of indices before :func:`scatter_add` launches parallel work.
 _SCATTER_PARALLEL_MIN_N = 2048
+
+
+def _use_partials(n_bins: int, n_slots: int, n_threads: int,
+                  max_per_thread_elems: int = SCATTER_PARTIAL_MAX_BINS) -> bool:
+    """Return True when per-thread int64 partials fit within both
+    ``max_per_thread_elems`` per thread and :data:`PARTIAL_MAX_TOTAL_BYTES`
+    across all threads."""
+    elems = int(n_bins) * int(n_slots)
+    return (elems > 0
+            and elems <= int(max_per_thread_elems)
+            and int(n_threads) * elems * 8 <= PARTIAL_MAX_TOTAL_BYTES)
 
 if _HAVE_NUMBA:
     @njit(cache=True, nogil=True)
@@ -1114,7 +1132,8 @@ def scatter_add(acc: np.ndarray, flat_index: np.ndarray,
     """``acc.reshape(-1)[i] += 1`` (or ``+= w``) for every ``i >= 0`` of
     ``flat_index``, with exact integer parallel accumulation.
 
-    Small targets (``acc.size <= SCATTER_PARTIAL_MAX_BINS``) accumulate into
+    Small targets (``acc.size <= SCATTER_PARTIAL_MAX_BINS`` and total partial
+    bytes across threads ``<= PARTIAL_MAX_TOTAL_BYTES``) accumulate into
     per-thread partial arrays and reduce; larger targets partition bins into
     disjoint stripes owned by separate threads.
 
@@ -1164,7 +1183,7 @@ def scatter_add(acc: np.ndarray, flat_index: np.ndarray,
     n_threads = int(get_num_threads()) if _HAVE_NUMBA else 1
     if _HAVE_NUMBA and n_threads > 1 and n_bins > 0 and n_items >= _SCATTER_PARALLEL_MIN_N:
         bad_flags = np.empty(n_threads, dtype=np.int64)
-        if n_bins <= SCATTER_PARTIAL_MAX_BINS:
+        if _use_partials(n_bins, 1, n_threads):
             partials = np.zeros((n_threads, n_bins), dtype=np.int64)
             if w_1d is None:
                 _scatter_add_partials_kernel(idx_1d, partials, bad_flags)
