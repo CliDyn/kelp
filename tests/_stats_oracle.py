@@ -897,7 +897,15 @@ def _resolve_quantities(section: dict, scope_steps: int) -> Dict[str, _Quantity]
         out[eddy] = _Quantity(eddy, base.quantum, m)
     for name, ov in cfg_q.items():
         if name not in out:
+            if name == "separation":
+                continue
             out[name] = _Quantity(name, float(ov["quantum"]), float(ov["max"]))
+    ov_sep = cfg_q.get("separation", {}) or {}
+    out["separation"] = _Quantity(
+        "separation",
+        float(ov_sep["quantum"]) if ov_sep.get("quantum") is not None else 100.0,
+        float(ov_sep["max"]) if ov_sep.get("max") is not None else 2.1e7,
+    )
     return out
 
 
@@ -1178,7 +1186,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
            particle_offset: int, three_d: bool, reason: Optional[np.ndarray],
            particle_weights: Optional[np.ndarray] = None,
            samples: Optional[Sequence[dict]] = None,
-           store_values: Optional[Dict[str, np.ndarray]] = None) -> dict:
+           store_values: Optional[Dict[str, np.ndarray]] = None,
+           pair_ids: Optional[np.ndarray] = None,
+           n_pulses: int = 1) -> dict:
     """Every item of a ``statistics:`` section from the every-step view.
 
     Parameters
@@ -1208,6 +1218,11 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
     store_values : dict of str to numpy.ndarray, optional
         Optional ``{item_name: value_coord}`` read from the store for
         ``field_events`` items.
+    pair_ids : numpy.ndarray, optional
+        Per-particle cluster ids (tiled across pulses) for ``pair_separation``
+        items.
+    n_pulses : int, default 1
+        Number of release pulses when resolving clusters from ``pair_ids``.
 
     Returns
     -------
@@ -1236,6 +1251,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
     beyond_max = str(section.get("beyond_max", "refuse"))
     job_id = int(section.get("job", 0))
     cohort, cohort_table = _cohorts(section.get("cohorts"), steps, clock, labels)
+    group_idx, group_values = _load_oracle_groups(
+        section.get("groups"), job_id=job_id,
+        particle_offset=particle_offset, n_part=n_part,
+    )
     r_all = np.maximum(steps["release_step"], 0)
     sample_idx = _SampleIndex(samples, steps, r_all)
     g_last = n_steps - 1
@@ -1317,6 +1336,24 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         n_cohorts = 0 if cohort_table is None else len(next(iter(cohort_table.values())))
         if "cohort" in by:
             item_coords.update({k: v.copy() for k, v in cohort_table.items()})
+        if "group" in by:
+            if group_values is None:
+                raise ValueError(f"oracle: item {name!r} uses by 'group' without statistics.groups")
+            item_coords["group"] = group_values.copy()
+
+        # ---- pair_separation -----------------------------------------------
+        if typ == "pair_separation":
+            _oracle_pair_separation(
+                it, steps=steps, clock=clock,
+                cohort=cohort, n_cohorts=n_cohorts,
+                group_idx=group_idx, group_values=group_values,
+                r_all=r_all, quantities=quantities, beyond_max=beyond_max,
+                particle_offset=particle_offset, pair_ids=pair_ids,
+                n_pulses=n_pulses,
+                dense=dense, coords=coords, rows=rows, tables=tables,
+                item_coords=item_coords,
+            )
+            continue
 
         # ---- regions -------------------------------------------------------
         if typ == "regions":
@@ -3210,3 +3247,469 @@ def _oracle_age_moments(
 
     dense[name] = out_dense
     coords[name] = item_coords
+
+
+# ---------------------------------------------------------------------------
+# Groups and pair_separation oracle
+# ---------------------------------------------------------------------------
+
+_PAIR_DEG2RAD = math.pi / 180.0
+_PAIR_M_PER_DEG = 111120.0
+_PAIR_R_ARC = _PAIR_M_PER_DEG * 180.0 / math.pi
+_PAIR_CLOSE_CAUSES = ("beached", "outside")
+_PAIR_ROW_COLUMNS = (
+    ("particle", np.int64),
+    ("partner", np.int64),
+    ("scale", np.int16),
+    ("g", np.int64),
+    ("frac", np.float64),
+    ("ordinal", np.int32),
+    ("tau_valid", np.int8),
+)
+
+
+def _load_oracle_groups(
+    spec: Optional[dict],
+    *,
+    job_id: int,
+    particle_offset: int,
+    n_part: int,
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Load per-particle group indices (int32) and sorted group values (int32)."""
+    if spec is None:
+        return None, None
+    import xarray as xr
+
+    with xr.open_dataset(spec["file"], decode_times=False, mask_and_scale=False) as ds:
+        all_vals = np.asarray(ds[spec["var"]].values, dtype=np.int64)
+        values = np.unique(all_vals).astype(np.int32)
+        part = np.asarray(ds["particle"].values, dtype=np.int64)
+        if "job" in ds.variables:
+            mask = np.asarray(ds["job"].values, dtype=np.int64) == int(job_id)
+            part = part[mask]
+            all_vals = all_vals[mask]
+    val_to_idx = {int(v): i for i, v in enumerate(values.tolist())}
+    idx = np.full(n_part, -1, dtype=np.int32)
+    for gp, gv in zip(part.tolist(), all_vals.tolist()):
+        loc = gp - int(particle_offset)
+        if 0 <= loc < n_part:
+            idx[loc] = val_to_idx[gv]
+    if np.any(idx < 0):
+        raise ValueError("oracle: groups file misses particles in this run's range")
+    return idx, values
+
+
+def _pair_separation(lon_a: float, lat_a: float, lon_b: float, lat_b: float) -> float:
+    """Great-circle separation in metres on the 111 120 m/deg arc sphere."""
+    w = lon_b - lon_a
+    if w >= 180.0:
+        w -= 360.0
+    elif w < -180.0:
+        w += 360.0
+    pa = lat_a * _PAIR_DEG2RAD
+    pb = lat_b * _PAIR_DEG2RAD
+    sp = math.sin(0.5 * (pb - pa))
+    sl = math.sin(0.5 * (w * _PAIR_DEG2RAD))
+    h = sp * sp + math.cos(pa) * math.cos(pb) * (sl * sl)
+    if h > 1.0:
+        h = 1.0
+    return 2.0 * _PAIR_R_ARC * math.asin(math.sqrt(h))
+
+
+def _pair_components(lon_a: float, lat_a: float, lon_b: float, lat_b: float) -> Tuple[float, float]:
+    """Zonal and meridional separation components (m) for members ``a < b``."""
+    w = lon_b - lon_a
+    if w >= 180.0:
+        w -= 360.0
+    elif w < -180.0:
+        w += 360.0
+    dx = w * math.cos((0.5 * (lat_a + lat_b)) * _PAIR_DEG2RAD) * _PAIR_M_PER_DEG
+    dy = (lat_b - lat_a) * _PAIR_M_PER_DEG
+    return dx, dy
+
+
+def _pair_list_from_ids(pair_ids: np.ndarray, *, n_part: int, n_pulses: int) -> List[Tuple[int, int]]:
+    """Every pair ``(a, b)`` with ``a < b`` inside each pulse block, by double loop."""
+    ids = np.asarray(pair_ids, dtype=np.int64)
+    if ids.shape != (n_part,):
+        raise ValueError(f"oracle: {ids.size} pair_ids for {n_part} particles")
+    if n_pulses < 1 or n_part % n_pulses != 0:
+        raise ValueError(f"oracle: n_part={n_part} is not a multiple of n_pulses={n_pulses}")
+    block = n_part // n_pulses
+    pairs_ab: List[Tuple[int, int]] = []
+    for pulse in range(n_pulses):
+        base = pulse * block
+        end = base + block
+        for i in range(base, end):
+            cid = int(ids[i])
+            if cid <= 0:
+                continue
+            for j in range(i + 1, end):
+                if int(ids[j]) == cid:
+                    pairs_ab.append((i, j))
+    return pairs_ab
+
+
+def _oracle_pair_separation(
+    it: dict,
+    *,
+    steps: dict,
+    clock: _Clock,
+    cohort: Optional[np.ndarray],
+    n_cohorts: int,
+    group_idx: Optional[np.ndarray],
+    group_values: Optional[np.ndarray],
+    r_all: np.ndarray,
+    quantities: Dict[str, _Quantity],
+    beyond_max: str,
+    particle_offset: int,
+    pair_ids: Optional[np.ndarray],
+    n_pulses: int,
+    dense: dict,
+    coords: dict,
+    rows: dict,
+    tables: dict,
+    item_coords: Dict[str, np.ndarray],
+) -> None:
+    """Every-step oracle for a ``pair_separation`` item.
+
+    Forms pairs by a double loop inside each pulse block, finds each pair's
+    active span and closure from its first inactive step, and reconstructs FSLE
+    passages per scale as the first passage over the active span.
+    """
+    if pair_ids is None:
+        raise ValueError("oracle: pair_separation requires pair_ids")
+
+    name = it["name"]
+    by = list(it.get("by") or ())
+    by_cohort = "cohort" in by
+
+    n_steps, n_part = steps["status1"].shape
+    pairs_ab = _pair_list_from_ids(pair_ids, n_part=n_part, n_pulses=n_pulses)
+    n_pairs = len(pairs_ab)
+
+    by_sizes: List[Tuple[str, int]] = []
+    for key in by:
+        if key == "cohort":
+            by_sizes.append(("cohort", n_cohorts))
+        elif key == "group":
+            if group_values is None:
+                raise ValueError(f"oracle: pair_separation {name!r} uses by 'group' without groups")
+            by_sizes.append(("group", int(group_values.size)))
+        else:
+            raise NotImplementedError(f"oracle: pair_separation by key {key!r}")
+    by_dims = tuple(d for d, _ in by_sizes)
+    by_shape = tuple(n for _, n in by_sizes)
+
+    ages_raw = it.get("ages_days")
+    has_ages = ages_raw is not None
+    ages_days: List[float] = []
+    n_k: List[int] = []
+    if has_ages:
+        ages_days = [float(a) for a in ages_raw]
+        n_k = [int(round(a * 86400.0 / clock.dt)) for a in ages_days]
+        if any(abs(n * clock.dt - a * 86400.0) > 1e-6 * clock.dt
+               for n, a in zip(n_k, ages_days)):
+            raise NotImplementedError("oracle: pair_separation ages off the step grid")
+    n_ages = len(ages_days)
+
+    sep_raw = it.get("separation_bins_km")
+    has_hist = sep_raw is not None
+    sep_edges_km = np.asarray(sep_raw, dtype=np.float64) if has_hist else np.empty(0, dtype=np.float64)
+    sep_edges_m = sep_edges_km * 1000.0
+    n_sep = max(sep_edges_km.size - 1, 0)
+
+    has_moments = bool(it.get("moments", False))
+    q_sep = quantities["separation"]
+
+    scales_raw = it.get("scales_km")
+    has_scales = scales_raw is not None
+    scales_km = np.asarray(scales_raw, dtype=np.float64) if has_scales else np.empty(0, dtype=np.float64)
+    scales_m = scales_km * 1000.0
+    n_scales = int(scales_km.size)
+
+    tau_raw = it.get("tau_bins_days")
+    has_tau = tau_raw is not None
+    tau_edges_days = np.asarray(tau_raw, dtype=np.float64) if has_tau else np.empty(0, dtype=np.float64)
+    tau_edges_s = tau_edges_days * 86400.0
+    n_tau = max(tau_edges_days.size - 1, 0)
+
+    log = bool(it.get("log", False))
+
+    # Allocate dense arrays
+    if has_ages:
+        invalid = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+        closed = np.zeros((n_ages, 2) + by_shape, dtype=np.int64)
+        no_cohort = np.zeros((n_ages,), dtype=np.int64) if by_cohort else None
+    if has_hist:
+        hist = np.zeros((n_ages, n_sep) + by_shape, dtype=np.int64)
+        hist_outside = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+    if has_moments:
+        n_arr = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+        beyond = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+        sum_d = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+        sum_d__d = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+        sum_dx__dx = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+        sum_dy__dy = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+        sum_dx__dy = np.zeros((n_ages,) + by_shape, dtype=np.int64)
+    if has_scales:
+        reached = np.zeros((n_scales,) + by_shape, dtype=np.int64)
+        completed = np.zeros((n_scales,) + by_shape, dtype=np.int64)
+        sum_tau = np.zeros((n_scales,) + by_shape, dtype=np.int64)
+        no_cohort_reached = np.zeros((n_scales,), dtype=np.int64) if by_cohort else None
+    if has_tau:
+        hist_tau = np.zeros((n_scales, n_tau) + by_shape, dtype=np.int64)
+        tau_outside = np.zeros((n_scales,) + by_shape, dtype=np.int64)
+
+    # Allocate pair table
+    tab_a = np.empty(n_pairs, dtype=np.int64)
+    tab_b = np.empty(n_pairs, dtype=np.int64)
+    tab_k = np.zeros(n_pairs, dtype=np.int16)
+    tab_last_g = np.full(n_pairs, -1, dtype=np.int64)
+    tab_last_frac = np.zeros(n_pairs, dtype=np.float64)
+    tab_started = np.zeros(n_pairs, dtype=np.uint8)
+    tab_closed_n = np.full(n_pairs, -1, dtype=np.int64)
+    tab_cause = np.full(n_pairs, -1, dtype=np.int8)
+
+    logged: List[tuple] = []
+
+    for m, (a, b) in enumerate(pairs_ab):
+        ga = particle_offset + a
+        gb = particle_offset + b
+        tab_a[m] = ga
+        tab_b[m] = gb
+
+        ra = int(r_all[a])
+        rb = int(r_all[b])
+        if ra != rb:
+            raise ValueError(f"oracle: pair ({ga}, {gb}) has mismatched release steps {ra} vs {rb}")
+        r = ra
+
+        coh = -1
+        if cohort is not None:
+            ca, cb = int(cohort[a]), int(cohort[b])
+            if ca != cb:
+                raise ValueError(f"oracle: pair ({ga}, {gb}) has mismatched cohorts {ca} vs {cb}")
+            coh = ca
+        grp = -1
+        if group_idx is not None:
+            gpa, gpb = int(group_idx[a]), int(group_idx[b])
+            if gpa != gpb:
+                raise ValueError(f"oracle: pair ({ga}, {gb}) has mismatched groups {gpa} vs {gpb}")
+            grp = gpa
+        by_vals = tuple(coh if key == "cohort" else grp for key in by)
+
+        if r >= n_steps:
+            continue
+
+        tab_started[m] = 1
+        s0a_r = int(steps["status0"][r, a])
+        s0b_r = int(steps["status0"][r, b])
+
+        if not (s0a_r == ALIVE and s0b_r == ALIVE):
+            closed_n = r
+            cause = 1 if (s0a_r == OUTSIDE or s0b_r == OUTSIDE) else 0
+            k0 = 0
+            active_steps: List[int] = []
+        else:
+            k0 = 0
+            if has_scales:
+                d_rel = _pair_separation(
+                    float(steps["lon0"][r, a]), float(steps["lat0"][r, a]),
+                    float(steps["lon0"][r, b]), float(steps["lat0"][r, b]),
+                )
+                for sc in range(n_scales):
+                    if float(scales_m[sc]) <= d_rel:
+                        k0 += 1
+
+            closed_n = -1
+            cause = -1
+            g_close = n_steps
+            for g in range(r, n_steps):
+                s0a = int(steps["status0"][g, a])
+                s0b = int(steps["status0"][g, b])
+                s1a = int(steps["status1"][g, a])
+                s1b = int(steps["status1"][g, b])
+                if not (s0a == ALIVE and s0b == ALIVE and s1a == ALIVE and s1b == ALIVE):
+                    g_close = g
+                    closed_n = g + 1
+                    cause = 1 if (s1a == OUTSIDE or s1b == OUTSIDE) else 0
+                    break
+            active_steps = list(range(r, g_close))
+
+        tab_closed_n[m] = closed_n
+        tab_cause[m] = cause
+
+        # FSLE: first passage per scale over the active span
+        if has_scales:
+            span_d: List[Tuple[int, float, float]] = [
+                (
+                    g,
+                    _pair_separation(
+                        float(steps["lon0"][g, a]), float(steps["lat0"][g, a]),
+                        float(steps["lon0"][g, b]), float(steps["lat0"][g, b]),
+                    ),
+                    _pair_separation(
+                        float(steps["lon1"][g, a]), float(steps["lat1"][g, a]),
+                        float(steps["lon1"][g, b]), float(steps["lat1"][g, b]),
+                    ),
+                )
+                for g in active_steps
+            ]
+            passages: List[Tuple[int, int, float]] = []
+            for sc in range(k0, n_scales):
+                sm = float(scales_m[sc])
+                hit = None
+                for g, d0, d1 in span_d:
+                    if d1 >= sm:
+                        frac = 0.0 if d0 >= sm else (sm - d0) / (d1 - d0)
+                        hit = (sc, g, frac)
+                        break
+                if hit is None:
+                    break
+                passages.append(hit)
+
+            tab_k[m] = k0 + len(passages)
+            if passages:
+                tab_last_g[m] = passages[-1][1]
+                tab_last_frac[m] = passages[-1][2]
+
+            for idx_p, (sc, g_sc, frac_sc) in enumerate(passages):
+                valid = idx_p > 0
+                if by_cohort and coh == -1:
+                    no_cohort_reached[sc] += 1
+                else:
+                    reached[(sc,) + by_vals] += 1
+                    if valid:
+                        _prev_sc, prev_g, prev_frac = passages[idx_p - 1]
+                        tau = (float(g_sc - prev_g) + (frac_sc - prev_frac)) * clock.dt
+                        completed[(sc - 1,) + by_vals] += 1
+                        sum_tau[(sc - 1,) + by_vals] += int(np.rint(np.float64(tau)))
+                        if has_tau:
+                            t_bin = int(np.searchsorted(tau_edges_s, tau, side="right")) - 1
+                            if 0 <= t_bin < n_tau:
+                                hist_tau[(sc - 1, t_bin) + by_vals] += 1
+                            else:
+                                tau_outside[(sc - 1,) + by_vals] += 1
+
+            if log and passages:
+                by_g: Dict[int, List[Tuple[float, int, int]]] = {}
+                for idx_p, (sc, g_sc, frac_sc) in enumerate(passages):
+                    by_g.setdefault(g_sc, []).append((frac_sc, sc, 1 if idx_p > 0 else 0))
+                for g_sc in sorted(by_g):
+                    evs = sorted(by_g[g_sc], key=lambda e: (e[0], e[1]))
+                    for ordinal, (frac_sc, sc, tv) in enumerate(evs):
+                        logged.append((ga, gb, sc, g_sc, frac_sc, ordinal, tv))
+        else:
+            tab_k[m] = 0
+
+        # Ages block
+        if has_ages:
+            for j, age_step in enumerate(n_k):
+                g_age = r + age_step - 1
+                if g_age < 0 or g_age >= n_steps:
+                    continue
+                if by_cohort and coh == -1:
+                    no_cohort[j] += 1
+                    continue
+                if closed_n >= 0 and closed_n <= g_age + 1:
+                    closed[(j, cause) + by_vals] += 1
+                    continue
+                la = float(steps["lon1"][g_age, a])
+                pha = float(steps["lat1"][g_age, a])
+                lb = float(steps["lon1"][g_age, b])
+                phb = float(steps["lat1"][g_age, b])
+                d = _pair_separation(la, pha, lb, phb)
+                if not math.isfinite(d):
+                    invalid[(j,) + by_vals] += 1
+                    continue
+                if has_hist:
+                    s_bin = int(np.searchsorted(sep_edges_m, d, side="right")) - 1
+                    if 0 <= s_bin < n_sep:
+                        hist[(j, s_bin) + by_vals] += 1
+                    else:
+                        hist_outside[(j,) + by_vals] += 1
+                if has_moments:
+                    dx, dy = _pair_components(la, pha, lb, phb)
+                    id_v, fd, bd = q_sep.integer_sample(d)
+                    idx_v, fdx, bdx = q_sep.integer_sample(dx)
+                    idy_v, fdy, bdy = q_sep.integer_sample(dy)
+                    if not (fd and fdx and fdy):
+                        invalid[(j,) + by_vals] += 1
+                    elif bd or bdx or bdy:
+                        if beyond_max == "refuse":
+                            raise ValueError(
+                                f"oracle: {name} separation beyond max at step {g_age} "
+                                f"for pair ({ga}, {gb})"
+                            )
+                        beyond[(j,) + by_vals] += 1
+                    else:
+                        idx_t = (j,) + by_vals
+                        n_arr[idx_t] += 1
+                        sum_d[idx_t] += id_v
+                        sum_d__d[idx_t] += id_v * id_v
+                        sum_dx__dx[idx_t] += idx_v * idx_v
+                        sum_dy__dy[idx_t] += idy_v * idy_v
+                        sum_dx__dy[idx_t] += idx_v * idy_v
+
+    # Coordinates
+    if has_ages:
+        item_coords["ages_days"] = np.array(ages_days, dtype=np.float64)
+        item_coords["cause"] = np.array(_PAIR_CLOSE_CAUSES)
+    if has_hist:
+        item_coords["separation_lo_km"] = sep_edges_km[:-1].copy()
+        item_coords["separation_hi_km"] = sep_edges_km[1:].copy()
+    if has_scales:
+        item_coords["scale_km"] = scales_km.copy()
+    if has_tau:
+        item_coords["tau_lo_days"] = tau_edges_days[:-1].copy()
+        item_coords["tau_hi_days"] = tau_edges_days[1:].copy()
+
+    # Dense outputs
+    out_dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]] = {}
+    if has_hist:
+        out_dense["hist"] = (hist, ("pair_age", "separation") + by_dims)
+        out_dense["hist_outside"] = (hist_outside, ("pair_age",) + by_dims)
+    if has_moments:
+        age_dims = ("pair_age",) + by_dims
+        out_dense["n"] = (n_arr, age_dims)
+        out_dense["beyond"] = (beyond, age_dims)
+        out_dense["sum_d"] = (sum_d, age_dims)
+        out_dense["sum_d__d"] = (sum_d__d, age_dims)
+        out_dense["sum_dx__dx"] = (sum_dx__dx, age_dims)
+        out_dense["sum_dy__dy"] = (sum_dy__dy, age_dims)
+        out_dense["sum_dx__dy"] = (sum_dx__dy, age_dims)
+    if has_ages:
+        out_dense["invalid"] = (invalid, ("pair_age",) + by_dims)
+        out_dense["closed"] = (closed, ("pair_age", "cause") + by_dims)
+        if by_cohort:
+            out_dense["no_cohort"] = (no_cohort, ("pair_age",))
+    if has_scales:
+        scale_dims = ("scale",) + by_dims
+        out_dense["reached"] = (reached, scale_dims)
+        out_dense["completed"] = (completed, scale_dims)
+        out_dense["sum_tau"] = (sum_tau, scale_dims)
+        if by_cohort:
+            out_dense["no_cohort_reached"] = (no_cohort_reached, ("scale",))
+    if has_tau:
+        out_dense["hist_tau"] = (hist_tau, ("scale", "tau_bin") + by_dims)
+        out_dense["tau_outside"] = (tau_outside, ("scale",) + by_dims)
+
+    dense[name] = out_dense
+    coords[name] = item_coords
+    tables[name] = {
+        "a": tab_a,
+        "b": tab_b,
+        "k": tab_k,
+        "last_g": tab_last_g,
+        "last_frac": tab_last_frac,
+        "started": tab_started,
+        "closed_n": tab_closed_n,
+        "cause": tab_cause,
+    }
+    if log:
+        logged.sort(key=lambda row: (row[0], row[1], row[3], row[5]))
+        rows[name] = {
+            c: np.array([row[i] for row in logged], dtype=dt)
+            for i, (c, dt) in enumerate(_PAIR_ROW_COLUMNS)
+        }
