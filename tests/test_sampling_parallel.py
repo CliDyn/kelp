@@ -34,7 +34,6 @@ from kelp.numerics.sampling import (
     _combine_horizontal,
     _interp_mid_linear_single,
 )
-from kelp.numerics.vertical import _collect_neighbour_nodes
 from tests._bitwise import assert_bitwise
 
 try:
@@ -70,6 +69,37 @@ def _run_at_threads(n_threads: int, fn):
 # Private copies of the original reference implementations (bit-for-bit oracle)
 # ---------------------------------------------------------------------------
 
+_REF_MAX_NEIGHBOURS = 64
+
+
+def _ref_collect_neighbour_nodes(node_idx, node_to_elems, node_to_elems_count, elem_nodes):
+    """Original allocating 1-ring helper (centre first, linear dedup, at most
+    64 nodes), in plain Python so the oracle shares no code with the
+    scratch-taking kernel."""
+    buf = np.empty(_REF_MAX_NEIGHBOURS, dtype=np.int32)
+    buf[0] = node_idx
+    count = 1
+    n_elems = int(node_to_elems_count[node_idx])
+    max_v = elem_nodes.shape[1]
+    for k in range(n_elems):
+        e = int(node_to_elems[node_idx, k])
+        if e < 0:
+            continue
+        for v in range(max_v):
+            nd = int(elem_nodes[e, v])
+            if nd < 0:
+                continue
+            found = False
+            for j in range(count):
+                if buf[j] == nd:
+                    found = True
+                    break
+            if not found and count < _REF_MAX_NEIGHBOURS:
+                buf[count] = nd
+                count += 1
+    return buf, count
+
+
 def _ref_loop_sample_2d(
     values, lons, lats, nearest, alive, method_code,
     nodes_lon, nodes_lat, elem_nodes, node_to_elems, node_to_elems_count, out,
@@ -80,7 +110,7 @@ def _ref_loop_sample_2d(
             out[i] = np.nan
             continue
         nn = int(nearest[i])
-        buf, count = _collect_neighbour_nodes(
+        buf, count = _ref_collect_neighbour_nodes(
             nn, node_to_elems, node_to_elems_count, elem_nodes
         )
         node_vals = np.empty(count, dtype=np.float64)
@@ -107,7 +137,7 @@ def _ref_loop_sample_mid_3d(
             continue
         nn = int(nearest[i])
         z_p = zs[i]
-        buf, count = _collect_neighbour_nodes(
+        buf, count = _ref_collect_neighbour_nodes(
             nn, node_to_elems, node_to_elems_count, elem_nodes
         )
         node_vals = np.empty(count, dtype=np.float64)
@@ -137,7 +167,7 @@ def _ref_loop_sample_mid_sigma(
             continue
         nn = int(nearest[i])
         z_p = zs[i]
-        buf, count = _collect_neighbour_nodes(
+        buf, count = _ref_collect_neighbour_nodes(
             nn, node_to_elems, node_to_elems_count, elem_nodes
         )
         node_vals = np.empty(count, dtype=np.float64)
@@ -338,7 +368,7 @@ def test_collect_neighbour_nodes_into_matches_original_and_ignores_stale_tail(ki
     # Visit highest-degree nodes first, then lowest-degree nodes, reusing buf
     order = np.argsort(-mesh.node_to_elems_count)
     for nd in order:
-        ref_buf, ref_cnt = _collect_neighbour_nodes(
+        ref_buf, ref_cnt = _ref_collect_neighbour_nodes(
             int(nd), mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes
         )
         got_cnt = _collect_neighbour_nodes_into(
@@ -346,6 +376,151 @@ def test_collect_neighbour_nodes_into_matches_original_and_ignores_stale_tail(ki
         )
         assert got_cnt == ref_cnt
         np.testing.assert_array_equal(buf[:got_cnt], ref_buf[:ref_cnt])
+
+
+def _make_star_mesh(degree: int = 80, *, vertical: str = "zlevel") -> Mesh:
+    """Fan of ``degree`` triangles around node 0: its 1-ring holds
+    ``degree + 1`` nodes, more than the 64-node stencil cap."""
+    N = degree + 1
+    ang = np.linspace(0.0, 2.0 * np.pi, degree, endpoint=False)
+    lon = np.empty(N, dtype=np.float64)
+    lat = np.empty(N, dtype=np.float64)
+    lon[0], lat[0] = 10.0, 45.0
+    lon[1:] = 10.0 + 0.5 * np.cos(ang)
+    lat[1:] = 45.0 + 0.5 * np.sin(ang)
+    elems = np.empty((degree, 3), dtype=np.int32)
+    for k in range(degree):
+        elems[k] = (0, 1 + k, 1 + (k + 1) % degree)
+    n2e, n2e_count = build_node_to_elems(N, elems)
+    depth = np.linspace(5.0, 120.0, N, dtype=np.float64)
+    if vertical == "zlevel":
+        sigma = np.array([0.0, 10.0, 30.0, 60.0, 100.0], dtype=np.float64)
+    else:
+        sigma = np.array([1.0, 0.75, 0.5, 0.2, 0.0], dtype=np.float64)
+    mesh = Mesh(
+        name=f"star{degree}_{vertical}",
+        nodes_lon=lon,
+        nodes_lat=lat,
+        depth=depth,
+        elem_nodes=elems,
+        elem_center_lon=lon[elems].mean(axis=1),
+        elem_center_lat=lat[elems].mean(axis=1),
+        node_to_elems=n2e,
+        node_to_elems_count=n2e_count,
+        sigma=sigma,
+        vertical_coord=vertical,
+    )
+    build_search(mesh)
+    return mesh
+
+
+def _star_particles(mesh: Mesh, n_particles: int = 240, *, seed: int = 1):
+    """Particles around the hub; nearest alternates between the hub (degree
+    80) and a rim node (degree 2), so one thread switches stencil sizes."""
+    rng = np.random.default_rng(seed)
+    ang = rng.uniform(0.0, 2.0 * np.pi, n_particles)
+    rad = rng.uniform(0.0, 0.45, n_particles)
+    lons = 10.0 + rad * np.cos(ang)
+    lats = 45.0 + rad * np.sin(ang)
+    zs = rng.uniform(-5.0, 130.0, n_particles)
+    nearest = find_nearest_nodes(mesh, lons, lats).astype(np.int32)
+    nearest[0::2] = 0
+    nearest[1::2] = 75
+    nearest[5::37] = -1
+    alive = np.ones(n_particles, dtype=np.bool_)
+    alive[::19] = False
+    return lons, lats, zs, nearest, alive
+
+
+def test_collect_neighbour_nodes_into_degree_above_cap_matches_original():
+    from kelp.numerics.vertical import _MAX_NEIGHBOURS, _collect_neighbour_nodes_into
+
+    mesh = _make_star_mesh(80)
+    assert int(mesh.node_to_elems_count[0]) == 80
+    buf = np.full(_MAX_NEIGHBOURS, -777, dtype=np.int32)
+    for nd in (0, 1, 40, 80, 0, 2, 0):
+        ref_buf, ref_cnt = _ref_collect_neighbour_nodes(
+            nd, mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes
+        )
+        got_cnt = _collect_neighbour_nodes_into(
+            nd, mesh.node_to_elems, mesh.node_to_elems_count, mesh.elem_nodes, buf
+        )
+        assert got_cnt == ref_cnt, nd
+        np.testing.assert_array_equal(buf[:got_cnt], ref_buf[:ref_cnt])
+        if nd == 0:
+            assert got_cnt == 64  # 81 ring nodes truncated at the cap
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("n_threads", THREAD_COUNTS)
+def test_sampling_loops_degree_above_cap_match_reference_bitwise(method, n_threads):
+    from kelp.numerics.sampling import (
+        _loop_sample_2d,
+        _loop_sample_mid_3d,
+        _loop_sample_mid_sigma,
+        sample_scalars_bracketed,
+    )
+
+    mcode = _METHOD_CODES[method]
+    mesh = _make_star_mesh(80, vertical="zlevel")
+    lons, lats, zs, nearest, alive = _star_particles(mesh, seed=1)
+    z_levels = mesh.z_levels
+    z_mids = 0.5 * (z_levels[:-1] + z_levels[1:])
+    f2a = _make_field((mesh.n_nodes,), seed=121, nan_frac=0.15)
+    f2b = _make_field((mesh.n_nodes,), seed=122, nan_frac=0.15)
+    f3a = _make_field((z_mids.size, mesh.n_nodes), seed=123, nan_frac=0.15)
+    f3b = _make_field((z_mids.size, mesh.n_nodes), seed=124, nan_frac=0.15)
+    grid = (mesh.nodes_lon, mesh.nodes_lat,
+            mesh.elem_nodes, mesh.node_to_elems, mesh.node_to_elems_count)
+
+    def ref2(vals):
+        out = np.empty(lons.size, dtype=np.float64)
+        _ref_loop_sample_2d(vals, lons, lats, nearest, alive, mcode, *grid, out)
+        return out
+
+    def ref3(field):
+        out = np.empty(lons.size, dtype=np.float64)
+        _ref_loop_sample_mid_3d(field, z_mids, zs, lons, lats, nearest, alive, mcode,
+                                mesh.depth, *grid, out)
+        return out
+
+    def run():
+        o2 = np.empty(lons.size, dtype=np.float64)
+        _loop_sample_2d(f2a, lons, lats, nearest, alive, mcode, *grid, o2)
+        o3 = np.empty(lons.size, dtype=np.float64)
+        _loop_sample_mid_3d(f3a, z_mids, zs, lons, lats, nearest, alive, mcode,
+                            mesh.depth, *grid, o3)
+        fused = sample_scalars_bracketed(
+            (f2a, f3a), (f2b, f3b), 0.37, mesh, lons, lats, zs,
+            nearest=nearest, alive=alive, method=method,
+        )
+        return o2, o3, fused
+
+    o2, o3, (g2, g3) = _run_at_threads(n_threads, run)
+    r2a, r3a = ref2(f2a), ref3(f3a)
+    assert_bitwise(o2, r2a, f"star 2d {method} t={n_threads}")
+    assert_bitwise(o3, r3a, f"star mid3d {method} t={n_threads}")
+    assert_bitwise(g2, _ref_blend(r2a, ref2(f2b), 0.37), f"star fused 2d {method}")
+    assert_bitwise(g3, _ref_blend(r3a, ref3(f3b), 0.37), f"star fused 3d {method}")
+
+    mesh_s = _make_star_mesh(80, vertical="sigma")
+    lons, lats, zs, nearest, alive = _star_particles(mesh_s, seed=2)
+    fs = _make_field((mesh_s.sigma.size - 1, mesh_s.n_nodes), seed=125, nan_frac=0.15)
+    eta = np.random.default_rng(126).uniform(-0.8, 0.8, size=mesh_s.n_nodes)
+    grid_s = (mesh_s.nodes_lon, mesh_s.nodes_lat,
+              mesh_s.elem_nodes, mesh_s.node_to_elems, mesh_s.node_to_elems_count)
+    ref_s = np.empty(lons.size, dtype=np.float64)
+    _ref_loop_sample_mid_sigma(fs, mesh_s.sigma, zs, lons, lats, nearest, alive, mcode,
+                               mesh_s.depth, eta, 0.5, *grid_s, ref_s)
+
+    def run_s():
+        out = np.empty(lons.size, dtype=np.float64)
+        _loop_sample_mid_sigma(fs, mesh_s.sigma, zs, lons, lats, nearest, alive, mcode,
+                               mesh_s.depth, eta, 0.5, *grid_s, out)
+        return out
+
+    assert_bitwise(_run_at_threads(n_threads, run_s), ref_s,
+                   f"star sigma {method} t={n_threads}")
 
 
 # ---------------------------------------------------------------------------
@@ -641,6 +816,105 @@ def test_sample_scalars_bracketed_single_snapshot_and_same_object():
     assert_bitwise(got_same, ref, "fields_b is fields_a")
 
 
+@pytest.mark.parametrize("method", METHODS)
+def test_sample_scalars_bracketed_sigma_same_array_distinct_eta_blends(method):
+    """On a sigma mesh the column height depends on eta: the same (K-1, N)
+    array with eta_a != eta_b is two different samples, so the result is the
+    blend of two ``sample_field`` calls, not a single snapshot."""
+    from kelp.numerics.sampling import (
+        sample_field,
+        sample_scalars_bracketed,
+        sample_scalars_bracketed_compact,
+    )
+
+    mesh = _make_mesh("tri", vertical="sigma")
+    lons, lats, zs, nearest, alive = _make_particles(mesh, 120, seed=45)
+    K1 = mesh.sigma.size - 1
+    fa = np.random.default_rng(4).uniform(0.0, 20.0, size=(K1, mesh.n_nodes))
+    eta_a = np.full(mesh.n_nodes, -5.0)
+    eta_b = np.full(mesh.n_nodes, +5.0)
+    alpha = 0.5
+
+    xa = sample_field(fa, mesh, lons, lats, zs=zs, nearest=nearest, alive=alive,
+                      eta=eta_a, method=method)
+    xb = sample_field(fa, mesh, lons, lats, zs=zs, nearest=nearest, alive=alive,
+                      eta=eta_b, method=method)
+    ref = _ref_blend(xa, xb, alpha)
+    # The two etas really give different samples (the case is not vacuous)
+    assert not np.array_equal(xa, xb, equal_nan=True)
+
+    (got,) = sample_scalars_bracketed(
+        (fa,), (fa,), alpha, mesh, lons, lats, zs,
+        nearest=nearest, alive=alive, eta_a=eta_a, eta_b=eta_b, method=method,
+    )
+    assert_bitwise(got, ref, f"sigma same array, distinct eta {method}")
+
+    idx = np.flatnonzero(alive).astype(np.int64)
+    (got_c,) = sample_scalars_bracketed_compact(
+        (fa,), (fa,), alpha, mesh, lons, lats, idx, zs,
+        nearest=nearest, eta_a=eta_a, eta_b=eta_b, method=method,
+    )
+    assert_bitwise(got_c, ref[idx], f"compact sigma same array, distinct eta {method}")
+
+    # The same array AND the same eta object stay a single snapshot
+    (got_one,) = sample_scalars_bracketed(
+        (fa,), (fa,), alpha, mesh, lons, lats, zs,
+        nearest=nearest, alive=alive, eta_a=eta_a, eta_b=eta_a, method=method,
+    )
+    assert_bitwise(got_one, xa, f"sigma same array, same eta {method}")
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("alpha", [0.0, 0.33, 1.0])
+@pytest.mark.parametrize("n_threads", THREAD_COUNTS)
+def test_sample_scalars_bracketed_zlevel_interface_scalar_bitwise(method, alpha, n_threads):
+    """A z-level interface (K, N) scalar, alone and next to a mid-layer one,
+    equals the blend of two single-snapshot ``sample_field`` calls."""
+    from kelp.numerics.sampling import sample_field, sample_scalars_bracketed
+
+    mesh = _make_mesh("tri", vertical="zlevel", lon0=178.0)
+    lons, lats, zs, nearest, alive = _make_particles(mesh, 120, seed=44)
+    K = mesh.z_levels.size
+    fa_if = _make_field((K, mesh.n_nodes), seed=111, nan_frac=0.08)
+    fb_if = _make_field((K, mesh.n_nodes), seed=112, nan_frac=0.08)
+    fa_mid = _make_field((K - 1, mesh.n_nodes), seed=113, nan_frac=0.08)
+    fb_mid = _make_field((K - 1, mesh.n_nodes), seed=114, nan_frac=0.08)
+
+    def ref_of(fa, fb):
+        xa = sample_field(fa, mesh, lons, lats, zs=zs, nearest=nearest, alive=alive,
+                          method=method)
+        xb = sample_field(fb, mesh, lons, lats, zs=zs, nearest=nearest, alive=alive,
+                          method=method)
+        return _ref_blend(xa, xb, alpha)
+
+    ref_if = ref_of(fa_if, fb_if)
+    ref_mid = _ref_sample_one_old(fa_mid, mesh, lons, lats, zs, nearest, alive, None, method)
+    ref_mid = _ref_blend(
+        ref_mid,
+        _ref_sample_one_old(fb_mid, mesh, lons, lats, zs, nearest, alive, None, method),
+        alpha,
+    )
+
+    (got_if,) = _run_at_threads(
+        n_threads,
+        lambda: sample_scalars_bracketed(
+            (fa_if,), (fb_if,), alpha, mesh, lons, lats, zs,
+            nearest=nearest, alive=alive, method=method,
+        ),
+    )
+    assert_bitwise(got_if, ref_if, f"z interface {method} a={alpha} t={n_threads}")
+
+    got_if2, got_mid = _run_at_threads(
+        n_threads,
+        lambda: sample_scalars_bracketed(
+            (fa_if, fa_mid), (fb_if, fb_mid), alpha, mesh, lons, lats, zs,
+            nearest=nearest, alive=alive, method=method,
+        ),
+    )
+    assert_bitwise(got_if2, ref_if, f"z interface mixed {method} a={alpha} t={n_threads}")
+    assert_bitwise(got_mid, ref_mid, f"z mid mixed {method} a={alpha} t={n_threads}")
+
+
 # ---------------------------------------------------------------------------
 # 4. Compact variant over an index array: sample_scalars_bracketed_compact
 # ---------------------------------------------------------------------------
@@ -784,6 +1058,47 @@ def test_ffill_columns_matches_reference_bitwise(n_threads, order):
     assert got_ip is inp_c
     assert got_ip.flags.c_contiguous
     assert_bitwise(got_ip, ref, f"ffill inplace t={n_threads}")
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("shape", [(0, 10), (6, 0), (1, 17), (12, 33)])
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_ffill_columns_float32_and_empty_bitwise(dtype, shape, order):
+    """float32 keeps its dtype and bits; empty (0, N) and (K, 0) arrays pass
+    through; both modes match the original helper."""
+    from kelp.readers.healpix import _ffill_columns
+
+    rng = np.random.default_rng(203)
+    arr = rng.uniform(-5.0, 5.0, size=shape).astype(dtype)
+    if arr.size:
+        arr[rng.random(shape) < 0.35] = np.nan
+        if shape[0] >= 2 and shape[1] >= 4:
+            arr[:, 0] = np.nan
+            arr[0, 1] = -0.0
+            arr[1:, 1] = np.nan
+            arr[0, 2] = np.inf
+            arr[1:, 2] = np.nan
+            arr[0, 3] = 1.5
+            arr[1, 3] = -np.inf
+    inp = np.array(arr, order=order, copy=True)
+    inp_orig = inp.copy()
+    ref = _ref_ffill_columns(inp)
+    assert ref.dtype == dtype
+
+    got = _ffill_columns(inp)
+    assert got.dtype == dtype
+    assert got.shape == shape
+    assert got.flags.c_contiguous
+    assert_bitwise(got, ref, f"ffill {np.dtype(dtype).name} {shape} {order}")
+    assert_bitwise(inp, inp_orig, "ffill input untouched")
+
+    inp_ip = np.array(arr, order=order, copy=True)
+    got_ip = _ffill_columns(inp_ip, inplace=True)
+    assert got_ip.dtype == dtype
+    assert got_ip.flags.c_contiguous
+    assert_bitwise(got_ip, ref, f"ffill inplace {np.dtype(dtype).name} {shape} {order}")
+    if inp_ip.flags.c_contiguous:
+        assert got_ip is inp_ip
 
 
 # ---------------------------------------------------------------------------

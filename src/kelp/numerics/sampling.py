@@ -2378,7 +2378,10 @@ def sample_scalars_bracketed_compact(
         eff_b = None
         eff_eta_a = eta_b
         eff_eta_b = None
-    elif all(a is b for a, b in zip(raw_a, raw_b)):
+    elif (all(a is b for a, b in zip(raw_a, raw_b))
+          and (mesh.vertical_coord != "sigma" or eta_a is eta_b)):
+        # One snapshot only when both samples are the same: on a sigma mesh
+        # the column height depth + eta also depends on the snapshot's eta.
         use_two = False
         eff_a = raw_a
         eff_b = None
