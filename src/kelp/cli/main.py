@@ -3,6 +3,9 @@
 Usage::
 
     kelp run config.yaml          # run tracking from a YAML config
+    kelp run config.yaml --resume --max-wall 55m
+                                  # continue from the last checkpoint, stop
+                                  # before 55 min (exit 75: run again)
     kelp info config.yaml         # show mesh stats and time range
     kelp --version
 """
@@ -17,7 +20,16 @@ from .. import __version__
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    """Execute ``kelp run config.yaml``."""
+    """Execute ``kelp run config.yaml``.
+
+    Returns 0, or :data:`kelp.resume.EXIT_BUDGET` (75) when the run stopped
+    at its wall budget after writing a checkpoint (the next ``kelp run
+    --resume`` continues it).  With a wall budget (``--max-wall`` or
+    ``numerics.max_wall_minutes``) the budget counts from the start of this
+    function, and SIGTERM asks the run to stop at the next step boundary.
+    """
+    import time
+    t0 = time.monotonic()           # the wall budget counts from here
     from ..core.config import load_config
     from ..tracking import run_tracking
 
@@ -43,14 +55,45 @@ def _cmd_run(args: argparse.Namespace) -> int:
         config.numerics = replace(
             config.numerics, output_flush_every=args.flush_every,
         )
-    run_tracking(
-        config,
-        output_path=output,
-        verbose=args.verbose,
-        checkpoint_freq=args.checkpoint_freq,
-        temporal_interp=args.temporal_interp,
-    )
+    if args.resume:
+        from dataclasses import replace
+        config.numerics = replace(config.numerics, resume="auto")
+    if args.max_wall is not None:
+        from dataclasses import replace
+        config.numerics = replace(config.numerics,
+                                  max_wall_minutes=args.max_wall)
+    extra = {}
+    restore = None
+    if config.numerics.max_wall_minutes is not None:
+        from ..resume import WallBudget, install_sigterm
+        budget = WallBudget(config.numerics.max_wall_minutes, start=t0)
+        extra["budget"] = budget
+        restore = install_sigterm(budget)
+    try:
+        records = run_tracking(
+            config,
+            output_path=output,
+            verbose=args.verbose,
+            checkpoint_freq=args.checkpoint_freq,
+            temporal_interp=args.temporal_interp,
+            **extra,
+        )
+    finally:
+        if restore is not None:
+            restore()
+    if any(r.stopped_by_budget for r in records):
+        from ..resume import EXIT_BUDGET
+        return EXIT_BUDGET
     return 0
+
+
+def _wall_minutes(text: str) -> float:
+    """The ``--max-wall`` value in minutes (argparse type: exit 2 on a bad value)."""
+    from ..resume import parse_wall
+    try:
+        return parse_wall(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
 
 
 #: Pulse rows printed in full by ``kelp info``; a longer table prints the
@@ -177,6 +220,131 @@ def _check_particle_offset(config) -> None:
     from ..core.release import resolve_particle_offset
     resolve_particle_offset(inicloud if has_file else None, cfg_offset,
                             n_pulses=int(config.time.n_pulses))
+
+
+def _info_resume(config, ds) -> list:
+    """The ``Resume:`` block of ``kelp info``: the resume keys, the restart
+    file, the last checkpoint with the steps done and left, the records the
+    trajectory store holds at it, the statistics generation it names, and
+    the state of the run.
+
+    The state is one of ``resumable``, ``run complete (exit 0 without
+    work)``, ``no checkpoint: the next run starts at step 0`` and ``not
+    resumable: <reason>`` (a refusal of resume mode, an incomplete
+    checkpoint, stores that do not agree with it, or the first key of the
+    ``run``, ``data_stat`` and ``outputs`` sections of the run record that
+    differs from the checkpoint's; it wins over ``run complete``).  The step
+    count is the one of :func:`kelp.statistics.config._info_steps`.  Nothing
+    is written and the tracking loop is not imported.
+    """
+    import os
+
+    from .. import resume as R
+    from ..statistics.config import _info_steps
+
+    num = config.numerics
+    mw = num.max_wall_minutes
+    head = f"numerics.resume {num.resume}, " + (
+        f"max wall {_num(mw)} min" if mw is not None else "no max wall")
+    if num.resume != "auto":
+        head += " (a run without --resume starts at step 0)"
+    lines = [f"  {'Resume:':<19}{head}"]
+
+    def row(label: str, value: str) -> None:
+        lines.append(f"    {label + ':':<17}{value}")
+
+    def state(text: str) -> list:
+        row("state", text)
+        return lines
+
+    n_runs = int(config.time.num_runs)
+    if n_runs > 1:
+        return state(
+            "not resumable: resume mode (numerics.resume / "
+            "numerics.max_wall_minutes) runs one realization per command, "
+            f"time.num_runs is {n_runs}; valid: time.num_runs: 1")
+    stats = config.statistics
+    output_path = config.data.output_path or None
+    writes_traj = stats is None or stats.trajectories.kind != "none"
+    try:
+        dests = R.run_destinations(config, output_path, trajectories=writes_traj)
+    except ValueError as exc:
+        return state(f"not resumable: {exc}")
+    row("restart file", dests.restart)
+
+    problem = None
+    try:
+        ref = R.find_checkpoint([dests.restart])
+    except ValueError as exc:
+        ref, problem = None, str(exc)
+    if ref is not None:
+        n_steps, _dt = _info_steps(config, ds)
+        done = ref.step_i + 1
+        steps = (f"steps done {done}, left unknown" if n_steps is None else
+                 f"steps done {done} of {n_steps}, left {max(n_steps - done, 0)}")
+        row("last checkpoint", f"global step {ref.step_i} ({steps})")
+    else:
+        row("last checkpoint", "not complete" if problem else "none")
+
+    if dests.trajectory is not None:
+        text = dests.trajectory
+        if ref is not None:
+            text += f", {ref.n_records} records at the checkpoint"
+            held = None
+            if os.path.exists(dests.trajectory):
+                try:
+                    held = R._trajectory_header(dests.trajectory)[0]
+                except Exception:          # the summary only: the state says why
+                    held = None
+            else:
+                text += " (the store is missing)"
+            if held is not None and held > ref.n_records:
+                text += f" (the store holds {held}; the next run truncates it)"
+            elif held is not None and held < ref.n_records:
+                text += f" (the store holds {held})"
+        row("trajectories", text)
+    if dests.statistics is not None:
+        text = dests.statistics
+        if ref is not None and ref.generation is not None:
+            from ..statistics.store import read_record
+            try:
+                read_record(dests.statistics, ref.generation)
+                done_gen = "complete"
+            except Exception:
+                done_gen = "not complete"
+            text += f", generation {ref.generation} ({done_gen})"
+        row("statistics", text)
+
+    if problem is not None:
+        return state(f"not resumable: {problem}")
+    if ref is None:
+        return state("no checkpoint: the next run starts at step 0")
+    try:
+        R.verify_checkpoint(ref, dests)
+    except ValueError as exc:
+        return state(f"not resumable: {exc}")
+    try:
+        from ..core.release import resolve_particle_offset
+        inicloud = config.data.inicloud
+        offset = resolve_particle_offset(
+            inicloud if inicloud and os.path.isfile(inicloud) else None,
+            getattr(config.data, "particle_offset", None),
+            n_pulses=int(config.time.n_pulses))
+        outputs = R.outputs_section(config, output_path=output_path,
+                                    particle_offset=offset,
+                                    temporal_interp=bool(num.temporal_interp))
+        record = R.run_record(config, None, selection={}, outputs=outputs)
+    except ValueError as exc:
+        return state(f"not resumable: {exc}")
+    diff = R.first_difference(ref.run_record, record,
+                              sections=("run", "data_stat", "outputs"))
+    if diff is not None:
+        key, then, now = diff
+        return state(f"not resumable: {key} is {then!r} at the checkpoint, "
+                     f"{now!r} in this configuration")
+    if ref.run_complete:
+        return state("run complete (exit 0 without work)")
+    return state("resumable")
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
@@ -308,6 +476,10 @@ def _cmd_info(args: argparse.Namespace) -> int:
                 return 1
             for line in lines:
                 print(line)
+        from ..resume import resume_mode
+        if args.resume or resume_mode(config.numerics):
+            for line in _info_resume(config, ds):
+                print(line)
     finally:
         ds.close()
     return 0
@@ -357,12 +529,30 @@ def main(argv: Sequence[str] | None = None) -> int:
              "the file is readable mid-run (default: use config; 0 = keep "
              "file open the whole run)",
     )
+    p_run.add_argument(
+        "--resume", action="store_true",
+        help="continue from the latest complete checkpoint of this run, or "
+             "start at step 0 when there is none (sets numerics.resume: auto)",
+    )
+    p_run.add_argument(
+        "--max-wall", type=_wall_minutes, default=None, metavar="TIME",
+        help="wall budget of this job: '<N>m', '<N>h' or plain minutes "
+             "(e.g. 55m, 1.5h); the run stops at a step boundary before it "
+             "with a complete checkpoint and exit status 75 (sets "
+             "numerics.max_wall_minutes)",
+    )
     p_run.set_defaults(func=_cmd_run)
 
     p_info = sub.add_parser(
         "info", help="show mesh stats and time range for a config",
     )
     p_info.add_argument("config", help="path to YAML config file")
+    p_info.add_argument(
+        "--resume", action="store_true",
+        help="print the resume state (checkpoint, steps done and left) even "
+             "when the config sets neither numerics.resume nor "
+             "numerics.max_wall_minutes",
+    )
     p_info.set_defaults(func=_cmd_info)
 
     args = parser.parse_args(argv)

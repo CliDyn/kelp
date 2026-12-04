@@ -72,6 +72,8 @@ class TrajectoryRecord:
     release_lon, release_lat, release_z, release_time : np.ndarray or None
         Per-particle release position (geographic) and instant, set by
         :meth:`set_release`.
+    stopped_by_budget : bool
+        True when the run stopped at the wall-clock budget after writing a checkpoint
 
     Notes
     -----
@@ -92,6 +94,7 @@ class TrajectoryRecord:
     release_lat: Optional[np.ndarray] = None
     release_z: Optional[np.ndarray] = None
     release_time: Optional[np.ndarray] = None
+    stopped_by_budget: bool = False
 
     def append(self, state: ParticleState, t: float,
                sampled: Optional[Dict[str, np.ndarray]] = None) -> None:
