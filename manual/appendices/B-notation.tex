@@ -41,5 +41,11 @@ $n_{\mathrm{d}},\ n_{\mathrm{s}},\ D_{\mathrm{f}}$ & Length of a fixed window in
 $d(u,v),\ e(V)$ & Side function of a line piece, and side of a vertex of the piece against the step (\cref{eq:stats-side,eq:stats-vertex}). \\
 $z_{\mathrm{h}}$ & Depth of a horizon of the in-run statistics (\cref{eq:stats-horizon}). \\
 $P_s,\ S_s$ & Particle and step scope of the int64 overflow check (\cref{eq:stats-headroom}). \\
+$m_{\text{turn}}$ & Signed antimeridian turn counter (\code{turns}) of a particle in \code{age\_moments} (\cref{eq:stats-disp}). \\
+$\Delta x,\ \Delta y$ & Physical zonal and meridional displacement from release in metres (\cref{eq:stats-disp}). \\
+$k_0$ & Release field entry index minimizing $|F_k(\pos_r)|$ in \code{age\_moments} (\cref{sec:stats-age-moments}). \\
+$K_k$ & Finite-difference Lagrangian diffusivity at listed age $t_k$ (\cref{eq:stats-diffusivity}). \\
+$K^{\text{end}}_{ij},\ K^{\text{release}}_{ij}$ & Davis (1991) Lagrangian diffusivity tensors (\cref{eq:stats-davis}). \\
+$R_{ab},\ \rho_{ab},\ T_{L,a}$ & Lagged velocity autocovariance, autocorrelation and integral time scale (\cref{eq:stats-velac}). \\
 \bottomrule
 \end{longtable}

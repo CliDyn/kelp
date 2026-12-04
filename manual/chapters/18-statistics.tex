@@ -5,17 +5,20 @@ counts where the particles were, which sections they crossed and when they stran
 particles followed over years the trajectory file becomes the largest cost of the experiment, and it still
 holds the positions only at the record steps. The optional sixth section of a configuration,
 \conf{statistics}, moves this counting into the run. After every step, and for every particle, the engine bins
-the particles by position, time, release cohort and age, it counts their status changes and their
-crossings of section lines, depth horizons and level sets of static fields (with optional hold durations
-decided inside the run), it accumulates fixed-point sums and products of velocities, eddy velocities and
-sampled scalars, and it records where each particle is at chosen ages after its
-release; each count or sum may be accompanied by an exact sum of particle weights. The result is a set of small arrays of exact integer counts and fixed-point sums,
-optionally accompanied by one row per event (with properties interpolated to the event instant), written into a \emph{statistics store} beside the trajectory
-output; the trajectory file itself may then be thinned or left out. This chapter describes where the
-statistics sit in the step and which particles they see, the clock they use, the grids, labels, static
-fields, reference velocities, endpoint samples, fixed-point quantities, lines and
-horizons that define their bins and values, the seven item types, the particle weights, the store with its commit
-protocol, checkpoints and merges, the reading of a store and its post-run analysis helpers, the memory and the measured cost, and the limits of this version. We
+the particles by position, time, release cohort, age and optional per-particle group, it counts their status
+changes, their entries, exits and stays in labelled regions, and their crossings of section lines, depth horizons
+and level sets of static fields (with optional hold durations decided inside the run), it accumulates fixed-point
+sums and products of velocities, eddy velocities and sampled scalars, and it records positions and fixed-point
+dispersion, cross-field and lagged velocity moments at chosen ages after release; each count or sum may be
+accompanied by an exact sum of particle weights. The result is a set of small arrays of exact integer counts and
+fixed-point sums, optionally accompanied by one row per event (with properties interpolated to the event instant)
+and end-of-store tables, written into a \emph{statistics store} beside the trajectory output; the trajectory file
+itself may then be thinned or left out. This chapter describes where the statistics sit in the step and which
+particles they see, the clock they use, the grids, labels, static fields, reference velocities, endpoint samples,
+fixed-point quantities, lines and horizons that define their bins and values, the nine item types, the particle
+weights, per-particle groups and two-pass runs, the store with its commit protocol, checkpoints and merges, the
+reading of a store and its post-run analysis helpers, the memory and the measured cost, and the limits of this
+version. We
 characterize what the engine computes; the user-level description, with its worked cases, is
 \code{docs/statistics.md}, and every key with its form and default is listed in
 \code{docs/configuration.md}, section~7, and in \cref{app:config}.
@@ -138,9 +141,12 @@ wrong type, an explicit \code{null}, a reference to a definition that does not e
 without the \conf{by} key it belongs to, and a \conf{by} key without its option, are refused at load by
 \code{kelp run} and \code{kelp info} alike. Each message starts with the dotted path of the key
 (\code{statistics.items[2].grid: \dots}) and ends with the valid values. The references go with their
-\conf{by} keys: \conf{cell} with \conf{grid}, \conf{label} with \conf{labels}, \conf{depth} with
-\conf{depth\_bins}, \conf{window} with \conf{window}, \conf{age} with \conf{age\_bins}, and \conf{cohort} needs
-the \conf{cohorts} definition. Definitions that no item uses are allowed at load.
+\conf{by} keys: \conf{cell} with \conf{grid}, \conf{label} with \conf{labels} (a \code{regions} item requires
+\conf{labels} independently of \conf{by}), \conf{depth} with \conf{depth\_bins}, \conf{window} with \conf{window},
+\conf{age} with \conf{age\_bins} (an \code{age\_moments} item accepts \conf{age\_bins} to name its sampling ages
+without \code{age} in \conf{by}), \conf{cohort} needs the \conf{cohorts} definition, \conf{group} needs
+\conf{statistics.groups}, and \conf{field\_index} on \code{age\_moments} needs \conf{across}. Definitions that no
+item uses are allowed at load.
 
 \section{The step hook and the status contract}\label{sec:stats-hook}
 
@@ -190,6 +196,13 @@ the post-step position, at the step end; forcing quantities sampled at the step 
 \code{field\_events} & \code{ALIVE} before the step, \code{ALIVE} or \code{BEACHED} after it, and moved (for
 crossings); also status transitions and every live pending pass at the step end (\cref{sec:stats-field-events}) &
 crossings at the crossing point and instant $(g,f)$; hold outcomes binned at the pass position and instant \\
+\code{regions} & \code{ALIVE} before the step (for release entries and exits) and \code{ALIVE} after the step (for
+step-end entries and inside-step counts); \code{BEACHED} and \code{OUTSIDE} are in no region (\cref{sec:stats-regions}) &
+release entries at pre-step position and $(r,0)$; exits and step-end entries at post-step position and $(g,1)$ \\
+\code{age\_moments} & every particle whose age reaches a listed age at the end of the step (\code{ALIVE} in the
+enabled blocks; others in \code{ended}); all \code{ALIVE} steps update the zonal turn counter; release steps sample
+release velocity (\cref{sec:stats-age-moments}) &
+the post-step position and forcing sample at the step end; release velocity at the start of the release step \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -243,7 +256,9 @@ same step can therefore fall into different windows (dashed boundary).}
 \codeanchor{\raggedright The hook sites are in the loop of \fn{run\_single\_realization} (\srcfile{tracking.py}):
 \fn{StatisticsSet.begin} after the release arrays, the pre-step state after \fn{activate\_released}, and
 \fn{StatisticsSet.update} after the beaching hook and the clock advance (\srcfile{statistics/collection.py});
-the view and forcing record are \fn{StepView}, \fn{StepFields} and \fn{Bracket} (\srcfile{statistics/base.py});
+the view, run context and forcing record are \fn{StepView} (including cached pre-step lookups \fn{cell0} and
+\fn{label0}), \fn{RunContext} (including \code{group} and geographic release positions \code{release\_lon},
+\code{release\_lat}, \code{release\_z}), \fn{StepFields} and \fn{Bracket} (\srcfile{statistics/base.py});
 the transitions are \code{TRANSITIONS} and the crossing eligibility \fn{\_crossing\_eligible} in
 \srcfile{statistics/items.py}.}
 
@@ -379,9 +394,10 @@ antimeridian is written with $\text{lon1}>180$.
 \section{Static fields and reference velocities}\label{sec:stats-fields}
 
 Besides integer labels, a \conf{statistics} section can bind static gridded arrays to its grids: scalar
-\emph{fields} (\conf{statistics.fields}), whose level sets are followed by \code{field\_events}, and mean-flow
-\emph{reference velocities} (\conf{statistics.references}), against which \code{sums} forms exact eddy
-velocities. Both follow the coordinate contract of the label files (\cref{sec:stats-where}): on a lon-lat
+\emph{fields} (\conf{statistics.fields}), whose level sets are followed by \code{field\_events} and whose
+release-referenced increments are accumulated by \code{age\_moments} (\conf{across}, \conf{along}), and mean-flow
+\emph{reference velocities} (\conf{statistics.references}), against which \code{sums} and \code{age\_moments} form
+exact eddy velocities. Both follow the coordinate contract of the label files (\cref{sec:stats-where}): on a lon-lat
 grid the file's \code{lon} and \code{lat} coordinates must equal the grid's cell centres to $10^{-9}$ relative
 and are never reordered (a file on another longitude branch or with descending latitude is refused at start);
 on a HEALPix grid the \code{cell} dimension must have the full length $12\,\text{nside}^2$ in ascending NEST
@@ -412,8 +428,8 @@ evaluated particle by particle in a compiled loop without fast-math. A non-finit
 the hull of the cell centres (in latitude, or in longitude on a regional grid), or a \code{NaN} at any of the
 four corners --- including a corner whose weight is zero --- returns \code{NaN}. On a HEALPix grid, evaluation
 returns the value of the pixel containing the position (\code{NaN} outside a \code{box}). Because a piecewise-constant
-pixel field jumps across every pixel boundary, \code{field\_events} refuses a field on a HEALPix grid and
-instructs that the field be regridded to a lon-lat grid.
+pixel field jumps across every pixel boundary, both \code{field\_events} and \code{age\_moments} refuse a field on
+a HEALPix grid and instruct that the field be regridded to a lon-lat grid.
 
 \paragraph{Reference velocities.} An entry \code{\{grid, depth\_bins, file, u, v\}} supplies geographic eastward
 and northward mean velocity components in \si{m\,s^{-1}}. In a three-dimensional run \conf{depth\_bins} is
@@ -435,9 +451,10 @@ the grid or depth bins, or a cell holding $-2^{31}$ in either component, makes t
 
 \section{The endpoint sample and the read set}\label{sec:stats-sampler}
 
-Items that accumulate forcing quantities (\code{sums}) or attach forcing properties to event rows
-(\conf{log\_properties}) read velocities and scalars at the start and end of a step through one shared
-definition: the \emph{endpoint sample}.
+Items that accumulate forcing quantities (\code{sums}, and \code{age\_moments} with \conf{velocity: true}) or
+attach forcing properties to event rows (\conf{log\_properties} on \code{crossings}, \code{horizon\_crossings},
+\code{field\_events} and \code{regions}) read velocities and scalars at the start and end of a step through one
+shared definition: the \emph{endpoint sample}.
 
 \paragraph{The read set.} Velocities ($u$, $v$, and $\Wvel$ in three dimensions) are already read by the step
 loop. Additional forcing scalars are declared under \conf{statistics.variables} (a list of variable names
@@ -534,8 +551,8 @@ interpolation is undefined) that is a pure function of the sampled point and ins
 \section{Quantities and fixed-point rules}\label{sec:stats-quantities}
 
 To keep sums and products across particles exact, associative and independent of thread count, shard layout and
-leg cuts, every quantity entering a \code{sums} item is converted to a signed 64-bit integer multiple of a
-declared \emph{quantum} $q>0$, bounded in magnitude by a declared maximum $Q_{\max}>0$
+leg cuts, every quantity entering a \code{sums} or \code{age\_moments} item is converted to a signed 64-bit
+integer multiple of a declared \emph{quantum} $q>0$, bounded in magnitude by a declared maximum $Q_{\max}>0$
 (\conf{statistics.quantities: \{<name>: \{quantum: q, max: m\}\}}).
 
 \paragraph{Rounding and the bound test.} For a quantity with quantum $q$ and bound $Q_{\max}$, the integer
@@ -544,8 +561,9 @@ bound is
   I_{\max} = \operatorname{int}\bigl(\operatorname{rint}(Q_{\max}/q)\bigr),
 \end{equation}
 with $\operatorname{rint}$ rounding halves to even. Every configured quantity must satisfy
-$1 \le I_{\max} < 2^{53}$ (refused at start otherwise; quantities stored as \code{int32} in a reference
-velocity additionally require $I_{\max} < 2^{31}-1$). Given a sample $x$, the rounded value
+$1 \le I_{\max} < 2^{53}$ (refused at start otherwise; quantities stored as \code{int32} --- the components of a
+reference velocity and the release velocity of an \code{age\_moments} item with \conf{velocity: true} ---
+additionally require $I_{\max} < 2^{31}-1$). Given a sample $x$, the rounded value
 $r = \operatorname{rint}(x/q)$ is formed in \code{float64}, and the bound test $|r| \le I_{\max}$ is performed
 \emph{in \code{float64} before any cast to \code{int64}}. Because $I_{\max} < 2^{53}$, every integer inside
 $[-I_{\max}, I_{\max}]$ is represented exactly in \code{float64}, while a sample whose quotient $x/q$ exceeds
@@ -563,27 +581,35 @@ Quantity & Units & Default $q$ & Default $Q_{\max}$ & Notes \\
 \code{u}, \code{v} & \si{m\,s^{-1}} & \num{1e-3} & \num{6} & flow velocity, geographic east/north \\
 \code{w} & \si{m\,s^{-1}} & \num{2e-6} & \num{1e-2} & 3-D z-level runs only, positive down \\
 \code{z} & \si{m} & \num{2} & \num{12000} & 3-D runs only \\
+\code{dx}, \code{dy} & \si{m} & \num{100} & \num{5.0e7} & \code{age\_moments} displacement only; refused in \code{sums}, \conf{log\_properties} and \conf{variables} \\
 \code{age} & steps & \num{1} (exact) & scope steps & exact integer $g - r + 1$; no \conf{quantities} entry allowed \\
 \code{u\_eddy}, \code{v\_eddy} & \si{m\,s^{-1}} & locked to \code{u}, \code{v} & $2\,Q_{\max}$ of \code{u}, \code{v} & exact integer difference $I(u) - I(u_{\mathrm{ref}})$; \code{max} may be set \\
 \conf{statistics.}\allowbreak\conf{variables} scalar & variable's \code{units} attr & none & none & both \conf{quantum} and \conf{max} required in \conf{quantities} when used in \code{sums}; not required for \conf{log\_properties} \\
+\conf{statistics.}\allowbreak\conf{fields} entry & file's units (\code{null} in metadata) & none & none & both \conf{quantum} and \conf{max} required in \conf{quantities} when named by \conf{across} or \conf{along} in \code{age\_moments} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-\Cref{tab:stats-quantities} lists the built-in quantities and their defaults. The quantum of \code{u\_eddy}
+\Cref{tab:stats-quantities} lists the built-in quantities and their defaults. The displacement names \code{dx} and
+\code{dy} are kept separate from the sampled quantities (\code{DISPLACEMENT\_QUANTITIES} rather than
+\code{BUILTIN\_QUANTITIES}), so \code{sums}, \conf{log\_properties} and \conf{statistics.variables} refuse them.
+The quantum of a static field named in \conf{across} or \conf{along} is given in the field file's own units
+(metadata records \code{units: null} because \fn{FieldInput} keeps no unit string). The quantum of \code{u\_eddy}
 (\code{v\_eddy}) is locked to that of \code{u} (\code{v}) so that the difference $I(u) - I(u_{\mathrm{ref}})$ is
 exact without re-rounding; setting \code{quantum} on \code{u\_eddy} or \code{v\_eddy} is refused, while
 \code{max} may be overridden. Quantization at step $q$ adds an expected variance of $q^2/12$ to a mean square
-for a smooth distribution; each \code{sums} item writes $q^2/12$ per quantity into its \code{rounding\_term}
-attribute, and no reader or helper subtracts it.
+for a smooth distribution; each \code{sums} and \code{age\_moments} item writes $q^2/12$ per quantity into its
+\code{rounding\_term} attribute, and no reader or helper subtracts it.
 
 \paragraph{Samples beyond the bound.} The top-level key \conf{statistics.beyond\_max} selects what happens when
-a finite sample of a listed quantity violates $|r| \le I_{\max}$:
+a finite sample of a listed quantity violates $|r| \le I_{\max}$ in \code{sums} or \code{age\_moments}:
 \begin{description}[font=\normalfont\bfseries,nosep,leftmargin=1.5em]
   \item[refuse] (default) stops the run at that step with the item name, quantity, sample value, global step and
-    particle identifier, naming a larger \code{max} or \code{beyond\_max: count} as remedies;
-  \item[count] excludes that particle-step from every sum of the item and increments the item's \code{beyond}
-    counter for its bin, keeping exclusions visible without terminating a long leg on a single outlier.
+    particle identifier, naming a larger \code{max} or \code{beyond\_max: count} as remedies (for \code{age\_moments}
+    with \conf{velocity: true}, a release velocity beyond its bound stops the run at the particle's release step);
+  \item[count] excludes that particle-step from every sum of the item (or of the affected block in
+    \code{age\_moments}) and increments the \code{beyond} (or \code{beyond\_<block>}) counter for its bin, keeping
+    exclusions visible without terminating a long leg on a single outlier.
 \end{description}
 Because both rules decide per sample, neither depends on summation order or sharding.
 
@@ -751,24 +777,24 @@ pairs, the exact signs and the shift in the compiled \fn{\_scan}, \fn{\_orient\_
 \fn{find\_horizon\_crossings} in \srcfile{statistics/lines.py}; \code{HORIZON\_ROW\_COLUMNS} and the physical
 direction \fn{\_physical\_direction} in \srcfile{statistics/items.py}.}
 
-\section{The seven items}\label{sec:stats-items}
+\section{The nine items}\label{sec:stats-items}
 
-All seven item types keep int64 accumulators with one dimension per \conf{by} key, in the listed order, plus
-their \code{outside} counter (\cref{tab:stats-items}); with \conf{weighted: true} every count array gets a
-weighted twin (\cref{sec:stats-weights}) and every fixed-point sum gets a weighted sum twin. Each step builds
-one flat bin index per contribution and adds the contributions serially, so the result does not depend on the
-thread count.
+All nine item types keep int64 accumulators with one dimension per \conf{by} key, in the listed order, plus
+their \code{outside} or block validity counters (\cref{tab:stats-items}); with \conf{weighted: true} every count
+array gets a weighted twin (\cref{sec:stats-weights}) and every fixed-point sum gets a weighted sum twin. Each
+step builds one flat bin index per contribution and adds the contributions serially, so the result does not depend
+on the thread count.
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
-\caption{The seven item types: their \conf{by} keys, what one contribution is, and the further products and
+\caption{The nine item types: their \conf{by} keys, what one contribution is, and the further products and
 attributes they write.}
 \label{tab:stats-items}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{23mm}>{\raggedright\arraybackslash}p{33mm}>{\raggedright\arraybackslash}p{27mm}>{\raggedright\arraybackslash}X@{}}
 \toprule
 Type & \conf{by} keys & One contribution & Further products and attributes \\
 \midrule
-\code{counts} & \code{cell}, \code{label}, \code{depth}, \code{window}, \code{cohort}, \code{age} &
+\code{counts} & \code{cell}, \code{label}, \code{depth}, \code{window}, \code{cohort}, \code{age}, \code{group} &
 a particle-step (a particle-sample with \conf{every\_steps} $>1$) &
 attributes \code{status}, \code{every\_steps}, \code{sample\_phase}, \code{min\_follow\_up\_days},
 \code{last\_counted\_g}, \code{measure} \\
@@ -777,26 +803,36 @@ a transition &
 \code{transition} = \code{alive\_to\_beached}, \code{alive\_to\_outside}, \code{beached\_to\_alive};
 \code{reason} = the failure-reason code 0--4 (\cref{sec:life-reason}) \\
 \code{crossings} & \code{line}, \code{line\_segment}, \code{direction}, \code{depth}, \code{window},
-\code{cohort}, \code{age} & a crossing of a line &
+\code{cohort}, \code{age}, \code{group} & a crossing of a line &
 \conf{per\_particle}: per particle and line \code{count}, \code{net}, \code{first\_g}, \code{first\_frac},
 \code{first\_direction}, \code{first\_segment} and the same for the last crossing (\SI{58}{B} per particle and
 line); \conf{log}: one row per crossing, with optional \conf{log\_properties} \\
-\code{horizon\_}\allowbreak\code{crossings} & \code{label}, \code{direction}, \code{window}, \code{cohort}, \code{age} &
+\code{horizon\_}\allowbreak\code{crossings} & \code{label}, \code{direction}, \code{window}, \code{cohort}, \code{age}, \code{group} &
 a crossing of the horizon & \conf{area} restricts the item; \conf{log}: one row per crossing (\SI{53}{B} + properties), with optional \conf{log\_properties} \\
-\code{snapshots} & \code{cell}, \code{label}, \code{depth}, \code{window}, \code{cohort} &
+\code{snapshots} & \code{cell}, \code{label}, \code{depth}, \code{window}, \code{cohort}, \code{group} &
 a particle at one of the ages \conf{ages\_days} &
 arrays \code{ended} and, by cohort, \code{no\_cohort}; dimension \code{snapshot\_age}; attributes \code{status},
 \code{snapshot\_steps}, \code{measure} \\
-\code{sums} & \code{cell}, \code{label}, \code{depth}, \code{window}, \code{cohort}, \code{age} &
+\code{sums} & \code{cell}, \code{label}, \code{depth}, \code{window}, \code{cohort}, \code{age}, \code{group} &
 a valid particle-step (or particle-sample) &
 int64 \code{n}, \code{invalid}, \code{beyond}, \code{sum\_<q>}, \code{sum\_<a>\_\_<b>} (and weighted twins
 \code{wsum\_*}); decoded \code{mean\_*}, \code{moment\_*}, \code{cov\_*}; attributes \code{quantities},
 \code{rounding\_term}, \code{beyond\_max}, \code{reference}, \code{measure} (\cref{sec:stats-sums}) \\
 \code{field\_events} & \code{hold}, \code{field}, \code{level}, \code{direction}, \code{depth}, \code{label},
-\code{window}, \code{cohort}, \code{age} & a hold event binned at its pass &
+\code{window}, \code{cohort}, \code{age}, \code{group} & a hold event binned at its pass &
 int64 \code{count}, \code{failed}, \code{unresolved} (dim \code{cause}), \code{from\_start} and their
 \code{*\_outside} arrays; \code{pending} table; named streams \code{holds}, \code{values}, \code{status}
 (\cref{sec:stats-field-events}) \\
+\code{regions} & \code{cohort}, \code{window}, \code{age}, \code{group} (optional, default \code{[]}) &
+a region entry, exit or completed stay &
+int64 \code{entries}, \code{first\_entries}, \code{exits}, \code{stays} and their \code{*\_outside} arrays;
+open-stay table \code{(particle, layer)}; optional \conf{per\_particle} table (\SI{50}{B} per particle and region);
+optional \conf{log} rows (\SI{63}{B} + properties; \cref{sec:stats-regions}) \\
+\code{age\_moments} & \code{cohort}, \code{group}, \code{field\_index} (optional, default \code{[]}) &
+a particle at one of the listed ages &
+per-block \code{n\_*}, \code{invalid\_*}, \code{beyond\_*}, fixed-point \code{sum\_*} (and \code{wsum\_*}),
+\code{ended}, \code{no\_cohort}, \code{no\_field}; dimension \code{moment\_age}; derived \code{mean\_*} /
+\code{wmean\_*} (\cref{sec:stats-age-moments}) \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -816,18 +852,18 @@ counts nor the parity follow from the first and last crossing alone. An entry is
 segment and piece, $g$, $f$, the \code{ordinal} (the rank among the particle's crossings of this item in the
 step), the direction and the position $(\lonx,\latx,\depx)$ of the crossing, followed by any configured
 \conf{log\_properties}. A \code{horizon\_crossings} item bins every crossing by the area label, direction,
-window, cohort and age, and optionally writes crossing rows with \conf{log} and \conf{log\_properties}. The
-remaining three item types --- \code{snapshots}, \code{sums} and \code{field\_events} --- and the row-property
-rule are developed in the subsections below.
+window, cohort, age and group, and optionally writes crossing rows with \conf{log} and \conf{log\_properties}. The
+remaining five item types --- \code{snapshots}, \code{sums}, \code{field\_events}, \code{regions} and
+\code{age\_moments} --- and the row-property rule are developed in the subsections below.
 
 \subsection{Row properties at events}\label{sec:stats-row-props}
 
 Every item that writes event rows (\code{crossings} with \conf{log: true}, \code{horizon\_crossings} with
-\conf{log: true}, and \code{field\_events} with \conf{log: true} or \conf{stream}) accepts
-\conf{log\_properties: [<names>]} drawn without duplicates from \code{u}, \code{v}, \code{w} and
-\conf{statistics.variables} (giving \conf{log\_properties} without a row stream is refused). Each name adds one
-\code{float64} column \code{prop\_<name>} (\SI{8}{B} per row) to the item's rows; rows already carry depth
-\code{z}.
+\conf{log: true}, \code{field\_events} with \conf{log: true} or \conf{stream}, and \code{regions} with
+\conf{log: true}) accepts \conf{log\_properties: [<names>]} drawn without duplicates from \code{u}, \code{v},
+\code{w} and \conf{statistics.variables} (giving \conf{log\_properties} without a row stream is refused). Each
+name adds one \code{float64} column \code{prop\_<name>} (\SI{8}{B} per row) to the item's rows; rows already
+carry depth \code{z}.
 
 For an event at step fraction $f\in[0,1]$, the sampler evaluates the property at the step start ($X_0$) and at
 the step end ($X_1$) for \emph{only the particles that produce a row in that step}, whatever their post-hook
@@ -843,7 +879,9 @@ matching the exact-endpoint rule of event positions (a \code{NaN} at either end 
 $0<f<1$, while $f=0$ and $f=1$ return the respective endpoint directly). Because properties are sampled in flow
 sense (\cref{sec:stats-sampler}), velocities do not flip sign in a backward run. On a \code{field\_events} item
 with holds, the properties are sampled at the pass instant and stored in the pending record so that a later
-confirmed or unresolved row carries the value at the pass. When \conf{log\_properties} is set, the item
+confirmed or unresolved row carries the value at the pass. On a \code{regions} item, $f$ is always $0$ (entry by
+release) or $1$ (exit or step-end entry), so \cref{eq:stats-row-prop} returns the step-start or step-end sample
+directly with no interpolation. When \conf{log\_properties} is set, the item
 attribute \code{log\_properties} records each \code{[name, units]} pair (with \code{m s-1} for velocities and
 the dataset variable's \code{units} attribute, or \code{null}, for scalars); without the key, no attribute is
 added and format-1 crossing rows remain unchanged.
@@ -879,16 +917,17 @@ outside the mesh. The state counted is the one at the age: a particle beached at
 stays in \code{beached} for that age.
 
 The array \code{count} has the \conf{by} dimensions (a label item \code{layer}, \code{label}) and
-\code{snapshot\_age} last; \code{outside} has the dimensions (\code{snapshot\_age}[, \code{cohort}][,
-\code{layer}]), \code{ended} (\code{snapshot\_age}[, \code{cohort}], \code{end\_state}), and \code{no\_cohort}
-(\code{snapshot\_age}). For every age $k$ and cohort $c$, and per layer for a label item, the \emph{row sum}
-\begin{equation}
-R_{c,k} = \sum_{\text{other dims}} \code{count}_{\dots,c,k} + \code{outside}_{k,c} + \sum_{e} \code{ended}_{k,c,e}
+\code{snapshot\_age} last; \code{outside} has the dimensions (\code{snapshot\_age}[, \code{cohort}][, \code{group}][,
+\code{layer}]), \code{ended} (\code{snapshot\_age}[, \code{cohort}][, \code{group}], \code{end\_state}), and \code{no\_cohort}
+(\code{snapshot\_age}). Carrying \code{group} on both side arrays preserves a per-group denominator: for every age
+$k$, cohort $c$ and group $m$ (when present), and per layer for a label item, the \emph{row sum}
+\begin{equation}\label{eq:stats-rowsum}
+R_{c,m,k} = \sum_{\text{other dims}} \code{count}_{\dots,c,m,k} + \code{outside}_{k,c,m} + \sum_{e} \code{ended}_{k,c,m,e}
 \end{equation}
-is the number of particles of cohort $c$ that reached age $a_k$ within the run; the sum over the cohorts plus
-$\code{no\_cohort}_k$ is every particle that reached it. Particles released too late to reach the age before
+is the number of particles of cohort $c$ and group $m$ that reached age $a_k$ within the run; the sum over cohorts
+and groups plus $\code{no\_cohort}_k$ is every particle that reached it. Particles released too late to reach the age before
 the run ends are in none of these arrays: they are right-censored, their state at that age being unknown. A
-fraction at age $a_k$ therefore divides by $R_{c,k}$, never by the number of particles released.
+fraction at age $a_k$ therefore divides by $R_{c,m,k}$, never by the number of particles released.
 
 With the cohorts keyed by the release label (the sources), the item's \conf{labels} naming the destinations
 and \conf{by: [cohort, label]}, the item is the connectivity matrix at each age
@@ -1179,6 +1218,261 @@ differs on curved contours by the difference between the traced polyline and the
 \fn{hash\_sampled} and \code{PURPOSE\_STREAM} in \srcfile{statistics/hashing.py}; \fn{check\_label\_per\_entry}
 in \srcfile{statistics/config.py}.}
 
+\subsection{Labelled regions: entries, exits and stays}\label{sec:stats-regions}
+
+A \code{regions} item tracks entries, first entries, exits and stays of particles in labelled ocean regions.
+Regions are the \code{(layer, label)} pairs of the required \conf{labels} definition (rasterised from boxes,
+polygons or a label file on a grid, \cref{sec:stats-where}), flattened onto one \code{region} dimension with
+index
+\begin{equation}\label{eq:stats-region-idx}
+  \text{region} = \text{layer} \cdot n_{\text{labels}} + \text{label}, \qquad
+  0 \le \text{region} < R = n_{\text{layers}} \cdot n_{\text{labels}},
+\end{equation}
+carrying the coordinates \code{region\_layer}, \code{region\_label} (\code{int32}) and \code{region\_name} (the
+label name when the definition has names, else its decimal string). The \conf{by} list is optional (default
+\code{[]}) and accepts \code{cohort}, \code{window}, \code{age} and \code{group}; the dimensions \code{region},
+\code{source}, \code{cause} and \code{duration} belong to the item's arrays themselves.
+
+\paragraph{Occupancy and the events of a step.} Occupancy is decided at step ends: a particle is inside region
+$L \ge 0$ of a layer when its status is \code{ALIVE} and its label on that layer is $L$; \code{BEACHED} and
+\code{OUTSIDE} particles are in no region, and a step that skips across a region with both ends outside emits no
+event. In global step $g$, let $L_0$ be the pre-step region (from the pre-step geographic position via
+\fn{StepView.label0} if the pre-step status is \code{ALIVE}, else none) and $L_1$ the post-hook region (from the
+post-hook position if the post-hook status is \code{ALIVE}, else none). Every event is decided from the step pair
+alone (\cref{tab:stats-region-events}), never from a carried ``inside'' flag: an entry by release occurs at
+$(r, 0)$ with step end $n = r$, and every exit and step-end entry occurs at $(g, 1)$ with step end $n = g + 1$.
+Representing event times by the integer step end $n = g + \operatorname{int}(f)$ places both release entries and
+step-end events on one scale. For each particle, events of step $g$ are ordered by
+\code{(layer, frac, exit before entry)}, and state and table updates run in three vectorised passes in that order
+(release entries, exits, step-end entries), followed by adding $1$ to \code{steps\_inside} at every inside step
+end.
+
+\begin{table}[t]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\caption{The three events of a \code{regions} item per particle and layer in global step $g$. $L_0$ and $L_1$ are
+the pre-step and post-hook labels when the respective status is \code{ALIVE}, else none; $r$ is the particle's
+release step.}
+\label{tab:stats-region-events}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{26mm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{16mm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Event & Condition in step $g$ & Instant / $n$ & Code carried \\
+\midrule
+Entry by release & $g = r$ and $L_0 \ge 0$ & $(r, 0)$ / $r$ & source \code{released\_inside} \\
+Exit & $L_0 \ge 0$ and $L_1 \ne L_0$ & $(g, 1)$ / $g+1$ & cause \code{left} (post-hook \code{ALIVE}), \code{beached} (\code{BEACHED}) or \code{outside} (\code{OUTSIDE}) \\
+Step-end entry & $L_1 \ge 0$ and $L_1 \ne L_0$ & $(g, 1)$ / $g+1$ & source \code{resuspended} (pre-step \code{BEACHED}), else pre-step label on \conf{source\_labels} (\code{none} if $-1$) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The entry side is tagged by \conf{source\_labels} (a label definition name or \code{\{labels: name, layer: k\}},
+defaulting to layer 0 of the item's \conf{labels}): the \code{source} dimension holds the $S$ source labels
+$0 \dots S-1$ followed by the three special codes \code{none} ($S$, coordinate \code{source\_label} $= -1$),
+\code{released\_inside} ($S+1$, $-2$) and \code{resuspended} ($S+2$, $-3$), with \code{source\_name}. Because
+\conf{source\_labels} may live on another grid than \conf{labels}, the pre-step source lookup always uses the
+grid of \conf{source\_labels}. The \code{cause} dimension holds the three exit causes \code{left} ($0$),
+\code{beached} ($1$) and \code{outside} ($2$). The item sets \code{window\_rule = "event"} so that a window
+holding an entry by release at $(r, 0)$ (for example a release at 23:00 with daily windows, or a backward run
+starting at midnight) is kept on the \code{window} axis even if that window contains no counted step end.
+
+\paragraph{Dense arrays and competency windows.} The item accumulates up to four dense \code{int64} arrays, each
+with its own \code{*\_outside (region)} array for events whose window, age, cohort or duration bin is $-1$:
+\begin{itemize}[nosep]
+  \item \code{entries (region, source, <by>)}: every entry, binned by the window and age of the entry instant
+    $(g, f)$;
+  \item \code{first\_entries (region, source, <by>)} (when \conf{first\_entries: true}, the default): the first
+    entry of each particle into each region, binned at the entry instant. When \conf{first\_entry\_ages\_days}
+    \code{[lo, hi]} ($0 \le \text{lo} < \text{hi}$; refused with \conf{first\_entries: false}) is set, only entries
+    satisfying $\text{lo}\cdot 86400 \le a(g, f) < \text{hi}\cdot 86400$ count and set the particle's visited bit;
+    a particle that entered before \code{lo}, left and re-entered inside $[\text{lo}, \text{hi})$ is therefore
+    counted at that re-entry, modelling a competency window without altering the per-particle table below;
+  \item \code{exits (region, cause, <by>)}: every exit, binned at the exit instant $(g, 1)$;
+  \item \code{stays (region, cause, duration, <by>)} (when \conf{duration\_bins} names an \conf{age\_bins}
+    definition): every completed stay, binned at the \emph{exit} instant $(g, 1)$ by its duration
+    \begin{equation}\label{eq:stats-stay-dur}
+      d = (n_{\text{exit}} - n_{\text{entry}})\,\dt ,
+    \end{equation}
+    evaluated with the integer step difference first, on the \code{duration} dimension (coordinates
+    \code{duration\_lo\_days}, \code{duration\_hi\_days}).
+\end{itemize}
+With \conf{weighted: true}, each of these arrays and its \code{*\_outside} partner gets a \code{*\_weight} twin.
+Time spent inside each region by origin is not duplicated in \code{regions}: a \code{counts} item with
+\code{by: [label, cohort]} and a \code{release\_label} cohort already supplies it, and the sum of
+\code{steps\_inside} over particles equals that \code{counts} array.
+
+\paragraph{State, open stays, per-particle table and rows.} Even though events come from the step pair alone, the
+item keeps state wherever a result depends on earlier steps, carried in the standalone restart
+(\cref{sec:stats-restart}):
+\begin{itemize}[nosep]
+  \item \emph{Open stays} (always kept; dims \code{(particle, layer)}, \SI{16}{B} per particle and layer):
+    \code{open\_region} (\code{int32}), \code{open\_entry\_n} (\code{int64}) and \code{open\_source}
+    (\code{int32}), each $-1$ when no stay is open on that layer. Keeping the open stay provides $n_{\text{entry}}$
+    for \code{stays} and lets the end-of-store table be written from state alone after a resume or an empty leg.
+  \item \emph{Visited bits} (when \conf{first\_entries: true}): packed \code{uint8} array \code{visited} of shape
+    $(P, \lceil R/8 \rceil)$ in little-endian bit order (region $k$ in byte $\lfloor k/8 \rfloor$, bit $k \bmod 8$).
+  \item \emph{Per-particle table} (when \conf{per\_particle: true}; dims \code{(particle, region)}, \SI{50}{B} per
+    particle and region): \code{first\_entry\_n} (\code{int64}), \code{first\_source} (\code{int32}),
+    \code{first\_exit\_n} (\code{int64}), \code{first\_cause} (\code{int8}), \code{last\_entry\_n} (\code{int64}),
+    \code{last\_exit\_n} (\code{int64}), \code{steps\_inside} (\code{int64}), \code{entries} (\code{int32}) and
+    \code{inside} (\code{int8}). An entry is missing exactly when \code{entries} $= 0$; step, source and cause
+    columns hold $-1$ for ``none'', and \code{first\_*} always records the particle's true first stay regardless of
+    \conf{first\_entry\_ages\_days}. Because the release instant $(r, 0)$ is not a step end, a stay that began by
+    release has \code{steps\_inside} one step shorter than its stay duration in steps $n_{\text{exit}} - n_{\text{entry}}$.
+\end{itemize}
+At the end of a store, \fn{write\_open\_state} writes the open-stay arrays (always) and the per-particle table
+(with \conf{per\_particle: true}) into \code{tables/<item>}. Stays still open at the end of a run (where
+\code{open\_region} $\ge 0$, or \code{first\_exit\_n} $= -1$ with \code{entries} $> 0$) are \emph{right-censored}
+at the store's last covered step (per job in a jobs-merged store); \fn{open\_statistics} derives
+\code{open\_stays} (\code{(region, cohort)} with \code{cohort} in \conf{by}, counting only particles with
+\code{cohort} $\ge 0$, else \code{(region,)}) from the open-stay table, and the post-run helpers of
+\cref{sec:stats-analysis} report the censored counts and fractions alongside every residence or transit estimate.
+
+With \conf{log: true}, the item writes one row per entry and per exit to its unnamed row stream (subkey
+\code{("layer", "region")}, step column \code{g}, \SI{63}{B} per row plus \SI{8}{B} per \conf{log\_properties}
+entry): \code{particle} (global), \code{layer}, \code{region}, \code{g}, \code{frac} ($0$ for a release entry,
+$1$ otherwise), \code{ordinal} (rank within the particle's events of step $g$), \code{kind} ($0$ entry, $1$ exit),
+\code{code} (source or cause), \code{lon}, \code{lat}, \code{z} (pre-step position for a release entry, post-hook
+otherwise) and any \code{prop\_<name>} columns. In a backward run, entry, exit, first and last follow the run's
+step order --- so an entry is water leaving the region in physical time (recorded in the item attributes
+\code{entry\_sense} and \code{first\_last\_order}). Measuring total exposure time (including re-entries) requires a
+domain larger than the region and depends on where \code{OUTSIDE} particles leave.
+
+\codeanchor{\raggedright \fn{Regions}, \fn{step\_events}, \code{CAUSES}, \code{SPECIAL\_SOURCES}, \code{ENTRY\_SENSE},
+\code{ROW\_COLUMNS}, \code{OPEN\_STAY\_COLUMNS} and \code{TABLE\_COLUMNS} in \srcfile{statistics/regions.py}.}
+
+\subsection{Dispersion and velocity moments at listed ages}\label{sec:stats-age-moments}
+
+An \code{age\_moments} item accumulates fixed-point sums and cross-products of displacement, cross-field
+coordinates and velocities at listed particle ages $\tau_k$, enabling post-run estimation of single-particle
+dispersion, finite-difference diffusivity, lagged velocity autocovariance and Davis diffusivity tensors
+(\cref{sec:stats-analysis}). Like \code{snapshots}, each particle contributes at most once per listed age, at the
+end of the global step $g$ where $(g + 1) - r = n_k = \tau_k \cdot 86400 / \dt$ ($r = \max(\text{release step}, 0)$).
+Ages are given by \emph{either} \conf{ages\_days} (1 to \num{4096} strictly increasing ages,
+\code{AGE\_MOMENTS\_MAX\_AGES}) \emph{or} \conf{age\_bins} (whose bin upper edges
+$\text{every\_days}\cdot(k + 1)$ become the listed ages, under the same cap); every age must be a whole, distinct
+number of steps to $10^{-9}$ relative (refused at preflight, and in \code{kelp info} when \conf{numerics.dt} is
+set). Sampling once per age avoids mixing drift across an age bin into the variance and sets
+\code{step\_bound} $= 1$ on every accumulator (\cref{sec:stats-memory}). The optional \conf{by} list (default
+\code{[]}) accepts \code{cohort}, \code{group} and \code{field\_index} (the last requires \conf{across}); at least
+one of \conf{displacement}, \conf{across} and \conf{velocity} must be enabled.
+
+\paragraph{Eligibility and the denominator identity.} At the step end where a particle reaches age $\tau_k$, it is
+routed in strict precedence:
+\begin{enumerate}[nosep]
+  \item with \code{cohort} in \conf{by}, a particle without a cohort ($-1$) adds $1$ to \code{no\_cohort}$[k]$
+    (dim \code{moment\_age});
+  \item with \code{field\_index} in \conf{by}, a particle without a finite field entry at release ($k_0 = -1$)
+    adds $1$ to \code{no\_field}$[k]$ (dim \code{moment\_age});
+  \item a particle whose post-hook status is not \code{ALIVE} adds $1$ to \code{ended}$[k, e, \langle\text{by}\rangle]$
+    along \code{end\_state} $=$ (\code{beached}, \code{outside}); a particle \code{BEACHED} at one age and
+    resuspended before a later age appears in \code{ended} at the first age and in the active blocks at the later
+    age;
+  \item otherwise each enabled block independently tests matched validity across all quantities of the block: if
+    every quantity is finite and within its bound, the particle adds $1$ to \code{n\_<block>} and its integer
+    values and products to every sum of the block; if any value is non-finite, it adds $1$ to
+    \code{invalid\_<block>}; if all values are finite and any exceeds its bound, \conf{beyond\_max: refuse} stops
+    the run immediately, while \conf{beyond\_max: count} adds $1$ to \code{beyond\_<block>}.
+\end{enumerate}
+For every age $k$ and every enabled block $B$, the denominator identity
+\begin{equation}\label{eq:stats-am-denom}
+  \sum_{\langle\text{by}\rangle}\bigl(\code{n\_}B + \code{invalid\_}B + \code{beyond\_}B\bigr)
+  + \sum_{e,\langle\text{by}\rangle}\code{ended} + \code{no\_field} + \code{no\_cohort} = N_{\text{reached},k}
+\end{equation}
+holds exactly, where $N_{\text{reached},k}$ is the number of particles that reached age $\tau_k$ before the run
+ended (omitting \code{no\_cohort} and \code{no\_field} when those keys are absent from \conf{by}). Late-released
+particles that never reach $\tau_k$ are right-censored out of $N_{\text{reached},k}$.
+
+\paragraph{The four blocks.} \Cref{tab:stats-am-blocks} lists the arrays of each block, all with dimensions
+\code{(moment\_age, <by>)} and coordinate \code{ages\_days} on \code{moment\_age}.
+
+\begin{table}[t]
+\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\caption{Blocks of an \code{age\_moments} item and their \code{int64} arrays on \code{(moment\_age, <by>)}. With
+\conf{weighted: true}, every count, \code{invalid}, \code{beyond}, \code{ended}, \code{no\_cohort} and
+\code{no\_field} array gains a \code{*\_weight} twin and every \code{sum\_*} array gains a \code{wsum\_*} twin.}
+\label{tab:stats-am-blocks}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{24mm}>{\raggedright\arraybackslash}p{31mm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+Block (config key) & Validity counters & Fixed-point sums \\
+\midrule
+\conf{displacement} & \code{n\_disp}, \code{invalid\_disp}, \code{beyond\_disp} &
+\code{sum\_dx}, \code{sum\_dy}, \code{sum\_dx\_\_dx}, \code{sum\_dy\_\_dy}, \code{sum\_dx\_\_dy} \\
+\conf{across} (+ \conf{along}) & \code{n\_field}, \code{invalid\_field}, \code{beyond\_field} &
+\code{sum\_c}, \code{sum\_c\_\_c}; with \conf{along}: \code{sum\_a}, \code{sum\_a\_\_a}, \code{sum\_a\_\_c} \\
+\conf{velocity} (+ \conf{reference}) & \code{n\_vel}, \code{invalid\_vel}, \code{beyond\_vel} &
+\code{sum\_ur}, \code{sum\_ut}, \code{sum\_ur\_\_ur}, \code{sum\_ut\_\_ut}, \code{sum\_ur\_\_ut},
+\code{sum\_vr}, \code{sum\_vt}, \code{sum\_vr\_\_vr}, \code{sum\_vt\_\_vt}, \code{sum\_vr\_\_vt},
+\code{sum\_ur\_\_vt}, \code{sum\_vr\_\_ut} \\
+\conf{davis} & \code{n\_davis}, \code{invalid\_davis}, \code{beyond\_davis} &
+\code{sum\_ut\_\_dx}, \code{sum\_ut\_\_dy}, \code{sum\_vt\_\_dx}, \code{sum\_vt\_\_dy},
+\code{sum\_ur\_\_dx}, \code{sum\_ur\_\_dy}, \code{sum\_vr\_\_dx}, \code{sum\_vr\_\_dy}, plus marginals
+\code{sum\_davis\_ut}, \code{sum\_davis\_vt}, \code{sum\_davis\_ur}, \code{sum\_davis\_vr},
+\code{sum\_davis\_dx}, \code{sum\_davis\_dy} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{itemize}[nosep]
+  \item \emph{Displacement (\conf{displacement: true}).} From each particle's geographic release position
+    $(\lonx_r, \latx_r)$ (provided by \fn{RunContext.release\_lon} and \fn{release\_lat} whenever an item sets
+    \code{needs\_release\_positions} $= \text{\code{True}}$) and post-hook geographic position $(\lonx, \latx)$,
+    \begin{equation}\label{eq:stats-disp}
+      \Delta x = \bigl((\lonx + 360\,m_{\text{turn}}) - \lonx_r\bigr)\cos(\latx_r\,\pi/180)\,\Mlat, \qquad
+      \Delta y = (\latx - \latx_r)\,\Mlat ,
+    \end{equation}
+    in metres (east and north, also in backward runs; attribute \code{displacement\_convention}). Here
+    $m_{\text{turn}}$ (\code{turns}, \code{int16} per particle, checkpointed) counts signed circuits across the
+    antimeridian: in every step with pre-step status \code{ALIVE}, post-hook status \code{ALIVE} or
+    \code{BEACHED} and both longitudes finite, $m_{\text{turn}}$ changes by $+1$ when $\lonx_1 - \lonx_0 < -180^\circ$
+    and $-1$ when $\lonx_1 - \lonx_0 > 180^\circ$, using an exact integer branch rather than a rounded quotient.
+    This rule relies on the engine's folding of longitudes into $[-180^\circ, 180^\circ)$ and on a resuspension
+    step moving no particle. Displacements are quantized with \code{dx} and \code{dy} (\cref{tab:stats-quantities},
+    default $q = \SI{100}{m}$, $Q_{\max} = \SI{5.0e7}{m}$, covering more than one equatorial circumference).
+  \item \emph{Cross-field and along-field coordinates (\conf{across}, optional \conf{along}).} Both name static
+    lon-lat fields in \conf{statistics.fields} (HEALPix fields are refused; \conf{along} requires \conf{across}
+    with the same number of field entries $E$, checked at start and in \code{kelp info}). At every start, for each
+    particle the release field index $k_0 \in \{0, \dots, E-1\}$ is chosen as the finite entry minimising
+    $|F_k(\lonx_r, \latx_r)|$ (the smallest $k$ wins a tie; $k_0 = -1$ if all entries are \code{NaN} at release),
+    and the release values $c_r = F_{k_0}(\lonx_r, \latx_r)$ and $a_r = A_{k_0}(\lonx_r, \latx_r)$ are evaluated
+    once and kept as transient scratch (\SI{20}{B} per particle, never checkpointed). At age $\tau_k$,
+    $c = F_{k_0}(\lonx, \latx) - c_r$ and $a = A_{k_0}(\lonx, \latx) - a_r$ are quantized with the entries for
+    those field names in \conf{statistics.quantities} (both \conf{quantum} and \conf{max} required).
+  \item \emph{Velocity (\conf{velocity: true}, optional \conf{reference}).} For each particle, the release
+    velocity $(u_r, v_r)$ is the \emph{step-start} endpoint sample (\cref{sec:stats-sampler}) of its release step
+    $g = r$ (pre-step status \code{ALIVE}, across initial releases, pulses and resumed legs), converted to integer
+    samples of \code{u}, \code{v} (attribute \code{velocity = "plain"}) or, when \conf{reference} is set, exact
+    integer eddy differences $I(u) - I(u_{\mathrm{ref}})$ (\code{velocity = "eddy"}), and stored in \code{int32}
+    arrays \code{u\_release} and \code{v\_release} (\SI{8}{B} per particle, checkpointed). Both arrays start at
+    the sentinel \code{RELEASE\_INVALID} $= -2^{31}$ (so a particle never sampled or with a non-finite release
+    sample is invalid at every age), and under \conf{beyond\_max: count} a release velocity beyond its bound is
+    stored as \code{RELEASE\_BEYOND} $= -2^{31} + 1$ (refused at the release step under \conf{beyond\_max: refuse}).
+    Because two \code{int32} values are reserved, $I_{\max} \ge 2^{31}-1$ on the velocity quantities is refused at
+    preflight and in \code{kelp info} before any output exists. At age $\tau_k$, $(u_t, v_t)$ is the step-end
+    sample (or eddy difference against \conf{reference}).
+  \item \emph{Davis block (\conf{davis: true}, requires \conf{displacement} and \conf{velocity}).} Evaluates
+    matched validity across both the displacement and velocity blocks (\code{n\_davis}) and accumulates the eight
+    cross-products between $(u_t, v_t, u_r, v_r)$ and $(\Delta x, \Delta y)$ together with all six marginal sums
+    over the exact Davis sample set, so \fn{davis\_diffusivity} removes means on one common denominator.
+\end{itemize}
+
+\paragraph{State, attributes, merging and backward runs.} Per-particle state is at most \SI{10}{B} per particle
+(\SI{2}{B} for \code{turns} with \conf{displacement}, \SI{8}{B} for \code{u\_release} and \code{v\_release} with
+\conf{velocity}), carried in the standalone restart; the item writes no tables and no event rows, and merges by
+addition across legs, shards and jobs. Store attributes record \code{measure = "particles at age"},
+\code{moment\_steps}, \code{blocks}, \code{symbols} (mapping each sum symbol such as \code{dx}, \code{c},
+\code{ur}, \code{davis\_ut} to its quantity name), \code{quantities}, \code{rounding\_term} ($q^2/12$, never
+subtracted, which cancels in finite differences of variance), \code{beyond\_max}, \code{displacement\_convention}
+and, with \conf{velocity}, \code{velocity} and \code{reference}. When opened with \fn{open\_statistics}, the
+reader attaches float64 single-quantity means \code{mean\_<sym>} (and \code{wmean\_<sym>} from the raw integer
+count twin so the weight quantum cancels); second moments, variances, diffusivities and autocovariances are
+computed by the helpers of \cref{sec:stats-analysis}. In a backward run, ages advance in step order,
+displacements remain physical east and north, and velocities keep flow sense so the lag is negative in physical
+time \citep{davis1991observing}.
+
+\codeanchor{\raggedright \fn{AgeMoments}, \fn{release\_field\_index}, \code{RELEASE\_INVALID},
+\code{RELEASE\_BEYOND} and \code{DISPLACEMENT\_CONVENTION} in \srcfile{statistics/age\_moments.py};
+\code{AGE\_MOMENTS\_MAX\_AGES}, \code{DISPLACEMENT\_QUANTITIES} and \fn{check\_along\_across} in
+\srcfile{statistics/config.py}; derived means in \fn{\_add\_age\_moments\_derived} (\srcfile{statistics/read.py}).}
+
 \section{Particle weights}\label{sec:stats-weights}
 
 Section transports, mass budgets and transport-weighted maps need a weight per particle
@@ -1202,12 +1496,17 @@ that round to zero (their number and the smallest of them are named). The headro
 Every count array of a weighted item gets an int64 twin with the same dimensions: \code{weight} beside
 \code{count}, \code{outside\_weight}, for a \code{snapshots} item \code{ended\_weight} and
 \code{no\_cohort\_weight}, for a \code{sums} item \code{n\_weight}, \code{invalid\_weight}, \code{beyond\_weight}
-and \code{outside\_weight}, and for a \code{field\_events} item \code{weight}, \code{failed\_weight},
-\code{unresolved\_weight}, \code{from\_start\_weight} and their \code{*\_outside\_weight} twins. A fixed-point
-sum array of a \code{sums} item instead gets an integer twin named \code{wsum\_<q>} or \code{wsum\_<a>\_\_<b>}
+and \code{outside\_weight}, for a \code{field\_events} item \code{weight}, \code{failed\_weight},
+\code{unresolved\_weight}, \code{from\_start\_weight} and their \code{*\_outside\_weight} twins, for a
+\code{regions} item \code{entries\_weight}, \code{first\_entries\_weight}, \code{exits\_weight},
+\code{stays\_weight} and their \code{*\_outside\_weight} twins, and for an \code{age\_moments} item
+\code{<count>\_weight} for every count, \code{invalid}, \code{beyond}, \code{ended}, \code{no\_cohort} and
+\code{no\_field} array. A fixed-point sum array of a \code{sums} or \code{age\_moments} item instead gets an
+integer twin named \code{wsum\_<q>} or \code{wsum\_<a>\_\_<b>}
 (adding $q_p\,I(q)$ or $q_p\,I(a)\,I(b)$), never \code{\_weight}, because \fn{open\_statistics} decodes every
 \code{weight} or \code{*\_weight} array as $\text{raw}\times\code{weight\_quantum}$ with the weight's units,
-whereas weighted means derive directly from \code{wsum\_*} and raw \code{n\_weight} (\cref{sec:stats-sums}). A
+whereas weighted means and moments derive directly from \code{wsum\_*} and the raw integer count twin
+(\cref{sec:stats-sums,sec:stats-age-moments}). A
 label item adds $q_p$ once per layer (or once per field entry under \conf{label\_per\_entry: true}), as it adds
 the count, and a crossing item once per crossing. The item attributes \code{weight\_quantum} and, when a unit is
 set, \code{weight\_units} record the quantum and the unit, and the reader returns the count twins decoded as
@@ -1229,6 +1528,74 @@ realizations forms the integer weights once and shares them.
 abstract contract is \fn{Statistic} and the serial accumulation \fn{scatter\_add} in
 \srcfile{statistics/base.py}.}
 
+\section{Per-particle groups and two-pass runs}\label{sec:stats-groups}
+
+Some Lagrangian diagnostics condition the entire history of a particle on a fate that is known only after the run
+finishes --- for example, splitting presence maps, section crossings or eddy momentum fluxes by which ocean basin
+a particle eventually reached, whether it stranded, or whether it crossed a front and held there. Rather than
+retaining full trajectories for millions of particles, \conf{statistics.groups: \{file: path, var: name\}} enables
+a deterministic \emph{two-pass} workflow: pass~1 computes each particle's fate (from \code{regions},
+\code{crossings} or \code{field\_events}), writes an integer group label per particle to a NetCDF file, and
+pass~2 replays the exact same trajectories while splitting any dense item by \code{by: group}.
+
+\paragraph{The groups file and \code{by: group}.} A groups file is a NetCDF dataset with one 1-D row dimension
+(of any name), an integer \code{particle} variable (global particle index in its run, pulses included), an
+optional integer \code{job} variable (when absent, every row belongs to the reading run's job), and the named
+integer group variable taking values $\ge 0$ that fit in \code{int32}. Every particle in the run's range
+$[\text{particle\_offset}, \text{particle\_offset} + P)$ for its job must appear in the file \emph{exactly once}
+(missing or duplicate rows are refused with both counts). A shard loads only its own particle range, while the
+\code{group} coordinate of every item is always the sorted distinct group values of the \emph{whole} file
+(\fn{read\_group\_values}), so shards and jobs align even when one shard contains only a subset of the groups.
+With \conf{statistics.groups} set, \code{group} is a valid \conf{by} key on all nine item types (refused without
+\conf{statistics.groups}); on \code{snapshots} it also enters \code{outside} and \code{ended} so that the
+per-group row sum of \cref{eq:stats-rowsum} holds.
+
+\paragraph{Writing a groups file and verifying the two passes.} The post-run helper
+\fn{kelp.statistics.analysis.}\allowbreak\fn{write\_groups}\code{(path,} \code{result,} \code{values,}
+\code{var="group")} pairs each row of \code{result.table("\_set")} (one row per particle, or per
+\code{(job, particle)} in a jobs-merged store) with its caller-supplied non-negative integer group value and
+writes four verification attributes into the NetCDF file:
+\begin{itemize}[nosep]
+  \item \code{group\_values}: the sorted distinct \code{int32} group values of the whole file (read back with
+    \fn{np.atleast\_1d} so a single-group file is preserved); \code{kelp info} reads this attribute without loading
+    row data, and \fn{read\_group\_values} verifies it matches the variable at run start;
+  \item \code{trajectory\_key}: the SHA-256 hex digest (\fn{trajectory\_key}) of the canonical JSON of the
+    compatibility sections \code{run}, \code{resolved} and \code{data\_stat} restricted to what determines the
+    trajectories across jobs --- stripping \code{merge.}\allowbreak\code{JOB\_TIME\_KEYS},
+    \code{mode.}\allowbreak\code{sample\_vars}, \code{numerics.}\allowbreak\code{sample\_interp},
+    \code{resolved.}\allowbreak\code{kelp\_version}, and (unless \conf{numerics.}\allowbreak\conf{beaching.}\allowbreak\conf{enabled}
+    is true with \conf{dry\_mask\_var} set, the one scalar that enters the step)
+    \code{data.}\allowbreak\code{ncinput\_scalars}. Thus a
+    second pass may change job windows, sampled scalars or statistics items, while any change to the mesh,
+    velocity stores, $\dt$, integrator, temporal settings, \conf{on\_exhausted}, diffusion and its seed, beaching
+    and its dry mask, or rotation changes the key;
+  \item \code{kelp\_version}: the engine version that wrote the first pass;
+  \item \code{jobs}: a JSON list of per-job entries \code{\{job,} \code{n\_particles,} \code{t\_g0\_hex[,}
+    \code{release\_fingerprint]\}}.
+    For every full format-2 job, the engine computes a \emph{release fingerprint} (\fn{release\_fingerprint}) at
+    preflight as the SHA-256 over the contiguous little-endian \code{float64} arrays
+    \code{(release\_lon,} \code{release\_lat,} \code{release\_z,} \code{release\_time)} in global particle order
+    and records it in the store root attributes (and per-job entries of a jobs merge); \fn{write\_groups} copies it
+    into \code{jobs}.
+\end{itemize}
+At build and preflight of pass~2, before any output exists, the engine checks the groups file: a differing
+\code{trajectory\_key}, a missing entry for the run's \conf{statistics.job}, a differing \code{n\_particles}
+(when the full particle range is known), a differing \code{t\_g0\_hex} or a differing \code{release\_fingerprint}
+are all refused. A differing \code{kelp\_version} is \emph{not} refused: it emits one \code{RuntimeWarning} naming
+both versions so a rerun after an engine upgrade remains possible. A hand-written groups file lacking
+\code{trajectory\_key} is accepted with one \code{RuntimeWarning}.
+
+\paragraph{State, provenance and reproducibility.} Like particle weights, the per-particle group index
+(\code{int32}, $4\,P$ bytes) is read from the groups file on every leg (loaded once per \fn{run\_tracking} call
+and shared across realizations) and is never written into a checkpoint. The file's SHA-256 digest enters
+\code{input\_provenance}, so resuming a leg or merging stores with a different groups file is refused. Because
+statistics never touch the particle state, pass~2 reproduces the trajectories of pass~1 bit for bit.
+
+\codeanchor{\raggedright \fn{ParticleGroups}, \fn{read\_group\_values}, \fn{groups\_meta}, \fn{load\_groups},
+\fn{trajectory\_key} and \fn{release\_fingerprint} in \srcfile{statistics/groups.py}; \fn{GroupsSpec} in
+\srcfile{statistics/config.py}; \fn{\_particle\_groups} and \fn{StatisticsSet.preflight} in
+\srcfile{statistics/collection.py}; \fn{write\_groups} in \srcfile{statistics/analysis.py}.}
+
 \section{The statistics store}\label{sec:stats-store}
 
 \paragraph{Layout.} The store is a Zarr version-3 directory of parts that are never written over:
@@ -1239,7 +1606,8 @@ abstract contract is \fn{Statistic} and the serial accumulation \fn{scatter\_add
                                <stream> is <item> or <item>__<stream_name>
   gen_<N>/dense/<item>/        the counts, sums and coordinates of generation N
   gen_<N>/tables/<item>/       the tables at the end of N (_set: the particles and
-                               their cohorts; crossing summaries; pending passes)
+                               their cohorts; crossing summaries; pending passes;
+                               region open stays and optional per-particle tables)
   gen_<N>/record/zarr.json     the record of generation N
 \end{lstlisting}
 By default the store lies beside the trajectory file and takes its stem with the suffix \code{\_stats.zarr}:
@@ -1250,26 +1618,30 @@ file. The store, its restart file and the trajectory files of every realization 
 file system resolves them, and none may lie inside another. The root attributes describe the run: the format
 (\code{kelp\_statistics\_format} $= 1$ or $2$), a unique identifier, the canonical configuration text (every mapping
 sorted, every list in its given order, since boxes, lines, items and cohort keys are order-sensitive; optional
-keys enter the text only when set), the SHA-256 of every statistics input file (including \conf{fields} and
-\conf{references}), the clock, the job key, the realization, the particle range, the first
+keys enter the text only when set), the SHA-256 of every statistics input file (including \conf{fields},
+\conf{references} and \conf{groups}), the clock, the job key, the realization, the particle range, the first
 step of the leg, the planned steps, the overflow scope, the engine version, the compatibility record of
-\cref{sec:stats-restart} and, for a resumed leg, the store and generation it continues.
+\cref{sec:stats-restart}, \code{release\_fingerprint} on full format-2 jobs (\cref{sec:stats-groups}) and, for a
+resumed leg, the store and generation it continues.
 
 \paragraph{Store formats 1 and 2, and named row streams.} A configuration that uses only \code{counts},
 \code{failures}, \code{crossings} (without \conf{log\_properties}), \code{horizon\_crossings} (without \conf{log}
 or \conf{log\_properties}) and \code{snapshots}, with none of \conf{variables}, \conf{quantities},
-\conf{beyond\_max}, \conf{fields} or \conf{references}, writes \code{kelp\_statistics\_format} $= 1$ and produces
+\conf{beyond\_max}, \conf{fields}, \conf{references}, \conf{groups} or \code{by: group}, writes
+\code{kelp\_statistics\_format} $= 1$ and produces
 byte-identical stores, summaries and row-part layouts to the format-1 schema. Any configuration that sets one of
-those keys or item types writes format~2 (\fn{store\_format}), which keeps the same directory layout while
+those keys or item types (\code{sums}, \code{field\_events}, \code{regions}, \code{age\_moments}) writes format~2
+(\fn{store\_format}), which keeps the same directory layout while
 admitting named row streams (\code{rows/<item>\_\_<name>/}), list-valued subkeys in the generation record
 (format-1 records keep a single subkey string), multiple step columns per stream (\code{g} and \code{at\_g} in
 \code{field\_events}'s \code{holds} stream) and sparse tables with row dimensions other than \code{particle}
 (\code{pending} in \code{field\_events}). Each part of event rows is sorted by the canonical key
 \code{(particle, *subkey, g, ordinal)} (by \code{job} first in a jobs-merged store), where \code{subkey} is zero,
 one or more columns (\code{("line",)} for \code{crossings}, \code{()} for \code{horizon\_crossings},
-\code{("field", "level", "hold")} for \code{field\_events} \code{holds}, and \code{("field",)} for
-\code{values} and \code{status}). Readers and merges accept formats~1 and~2 (\code{SUPPORTED\_FORMATS}); every
-process that runs, merges or reads imports \srcfile{statistics/item\_types.py} so all item types are registered.
+\code{("layer", "region")} for \code{regions}, \code{("field", "level", "hold")} for \code{field\_events}
+\code{holds}, and \code{("field",)} for \code{values} and \code{status}). Readers and merges accept formats~1 and~2
+(\code{SUPPORTED\_FORMATS}); every process that runs, merges or reads imports \srcfile{statistics/item\_types.py}
+so all item types are registered.
 
 \paragraph{Generations and the commit protocol.} The store grows in \emph{generations}. Generation $N$ is written
 in a fixed order (\cref{fig:stats-commit}): the event rows buffered since generation $N-1$, as new parts; the
@@ -1343,7 +1715,8 @@ steps would be lost. Before the resumed leg opens any output it compares, in thi
     so on), \code{data\_stat} (name, size and modification time of the mesh and of every input file),
     \code{statistics} (the section without its destination, memory cap, trajectory selection, job key and
     \conf{pending\_capacity}, so a resumed leg may raise \conf{pending\_capacity} after a capacity stop),
-    \code{provenance} (the SHA-256 of every statistics input, including \conf{fields} and \conf{references}) and, only in a run with
+    \code{provenance} (the SHA-256 of every statistics input, including \conf{fields}, \conf{references} and
+    \conf{groups}) and, only in a run with
     \conf{statistics.weights}, a sixth section \code{weights} (the quantum, the units, the particle count, the
     exact sum $\sum_p q_p$ and the SHA-256 digest of the $q_p$; \cref{sec:stats-weights}), so a resume with
     another weight column --- other values, or the same values in another order --- is refused although the seed
@@ -1354,11 +1727,16 @@ steps would be lost. Before the resumed leg opens any output it compares, in thi
   \item the clock: $\dt$, the direction, the time units and the calendar, and the start of step zero within
     \SI{1e-6}{s}, after which the restart's $\tau_{\text{run}}$ is reused;
   \item that the statistics state holds every array the items need: a per-particle crossing summary without the
-    column \code{net}, or a \code{field\_events} item with holds lacking any of \code{band}, \code{band\_lo},
+    column \code{net}, a \code{field\_events} item with holds lacking any of \code{band}, \code{band\_lo},
     \code{band\_hi}, \code{done} or its \code{pending\_*} arrays (stored sorted along the \code{pending}
-    dimension, including zero-length pending arrays and any logged property columns), is refused before the leg's
-    store is created; a restart whose pending count exceeds the leg's \conf{pending\_capacity} is refused with
-    the required value. The pending lookup arrays are rebuilt from the sorted pending arrays at resume.
+    dimension, including zero-length pending arrays and any logged property columns), a \code{regions} item
+    lacking any of \code{open\_region}, \code{open\_entry\_n}, \code{open\_source}, \code{visited} (with
+    \conf{first\_entries}) or the nine \conf{per\_particle} columns, or an \code{age\_moments} item lacking
+    \code{turns} (with \conf{displacement}) or \code{u\_release}/\code{v\_release} (with \conf{velocity}) is
+    refused before the leg's store is created; a restart whose pending count exceeds the leg's
+    \conf{pending\_capacity} is refused with the required value. The pending lookup arrays are rebuilt from the
+    sorted pending arrays at resume, while per-particle groups, \code{age\_moments} release field indices $k_0$
+    and release field values $c_r, a_r$ are never checkpointed and are recomputed or re-read on every leg.
 \end{itemize}
 The input files must therefore be the same unchanged files, and the engine version the same. Each leg writes its
 own store, whose attribute \code{resumed\_from} names the store and generation it continues, and the legs are
@@ -1442,9 +1820,12 @@ $1 + 2{,}000{,}000/\text{\code{chunk\_rows}}$ times (roughly $1.5$ at the defaul
 reduces passes on large raw streams when memory allows.
 
 End-of-store tables follow each item class's declared row dimension (\code{table\_row\_dim}: \code{particle} for
-\code{\_set} and per-particle crossing summaries, \code{pending} for \code{field\_events}'s sorted pending table)
+\code{\_set}, per-particle crossing summaries and \code{regions} open-stay \code{(particle, layer)} and
+per-particle \code{(particle, region)} tables; \code{pending} for \code{field\_events}'s sorted pending table)
 and per-column step rebase rules (\code{table\_step\_rules}: \code{"count"} rebases crossing-summary steps where
-\code{count} $> 0$; \code{"nonneg"} rebases where the step is $\ge 0$, leaving $-1$ untouched). Under
+\code{count} $> 0$; \code{"nonneg"} rebases where the step is $\ge 0$, leaving $-1$ untouched --- applied to
+\code{field\_events} pending steps and the five \code{regions} step columns \code{open\_entry\_n},
+\code{first\_entry\_n}, \code{first\_exit\_n}, \code{last\_entry\_n} and \code{last\_exit\_n}). Under
 \code{legs} the last leg's table is kept; under \code{shards} and \code{jobs} tables concatenate along their row
 dimension in particle-range (or job-key) order, with \code{jobs} attaching \code{job} and
 \code{last\_covered\_step} per row. Pending-buffer attributes of a \code{field\_events} item combine by merge
@@ -1479,46 +1860,57 @@ xarray dataset per item with its dense arrays (\code{count}, \code{outside}; for
 \code{beyond}, \code{sum\_*} and \code{wsum\_*} together with the derived float64 \code{mean\_*},
 \code{moment\_*}, \code{cov\_*}, \code{wmean\_*}, \code{wmoment\_*} and \code{wcov\_*} of
 \cref{eq:stats-sums-derived}; for \code{field\_events} \code{count}, \code{failed}, \code{unresolved},
-\code{from\_start} and their \code{*\_outside} arrays), the decoded weight twins of a weighted item, the
-coordinates, the item attributes and the derived variables below; \code{rows(item, stream=None, chunk\_rows=...)},
-the event rows of an unnamed stream (\code{stream=None}) or a named stream (\code{"holds"}, \code{"values"},
+\code{from\_start} and their \code{*\_outside} arrays; for \code{regions} \code{entries}, \code{exits}, optional
+\code{first\_entries} and \code{stays}, their \code{*\_outside} arrays and the derived \code{open\_stays}; for
+\code{age\_moments} the per-block counts and integer \code{sum\_*} / \code{wsum\_*} arrays, \code{ended},
+\code{no\_cohort}, \code{no\_field} and the derived float64 \code{mean\_*} / \code{wmean\_*}), the decoded weight
+twins of a weighted item, the coordinates, the item attributes and the derived variables below;
+\code{rows(item, stream=None, chunk\_rows=...)}, the event rows of an unnamed stream (\code{stream=None}, used by
+\code{crossings}, \code{horizon\_crossings} and \code{regions}) or a named stream (\code{"holds"}, \code{"values"},
 \code{"status"}) in canonical order in blocks that never split one particle's rows, each with a derived
 \code{time} column; \code{table(item)}, the end-of-store tables, attaching \code{last\_covered\_step} along the
-item's declared row dimension (\code{particle} for \code{\_set} and crossing summaries, \code{pending} for
-\code{field\_events}, also when empty; a crossing summary also carries \code{valid} $=$ \code{count} $>0$);
-\code{calendar\_day(item)}; and \code{attrs}, the root attributes with the generation, the covered steps and the
-coverage. The item attributes keep the store's JSON values and must be serialised before an item is written to
-NetCDF. The count weight twins (\code{weight} and \code{*\_weight}) are returned decoded, as float64 values of
-the integer sums times \code{weight\_quantum}, with the attribute \code{units} when a unit is set, while counts
-and \code{sums} integer accumulators (\code{sum\_*}, \code{wsum\_*}) stay \code{int64}; the exact integer sums
-of any array remain readable through \fn{read\_generation} in \srcfile{statistics/store.py}, which gives each
-array as a pair of the array and its dimension names.
+item's declared row dimension (\code{particle} for \code{\_set}, crossing summaries and \code{regions} open-stay
+and per-particle tables; \code{pending} for \code{field\_events}, also when empty; a crossing summary also carries
+\code{valid} $=$ \code{count} $>0$); \code{calendar\_day(item)}; and \code{attrs}, the root attributes with the
+generation, the covered steps and the coverage. The item attributes keep the store's JSON values and must be
+serialised before an item is written to NetCDF. The count weight twins (\code{weight} and \code{*\_weight}) are
+returned decoded, as float64 values of the integer sums times \code{weight\_quantum}, with the attribute
+\code{units} when a unit is set, while counts and integer accumulators (\code{sum\_*}, \code{wsum\_*}) stay
+\code{int64}; the exact integer sums of any array remain readable through \fn{read\_generation} in
+\srcfile{statistics/store.py}, which gives each array as a pair of the array and its dimension names.
 
-\paragraph{Dimensions and coordinates.} The dimensions of an item are named after its \conf{by} keys. A
-\code{cell} dimension carries \code{cell\_lon} and \code{cell\_lat} (the cell centres of a lon-lat grid) or
-\code{pixel} (the NEST identifier of a HEALPix pixel); \code{label} carries \code{label} and, for boxes and
-polygons, \code{label\_name}; \code{depth} carries the bin edges \code{depth\_lo} and \code{depth\_hi} (metres,
-positive down); \code{window} carries the window keys of \cref{sec:stats-clock} (\code{YYYYMMDD}, \code{YYYYMM}
-or the index $k$ of a fixed window) with their bounds \code{window\_start} and \code{window\_end} (seconds on the
-clock axis); \code{age} carries the bin edges \code{age\_lo\_days} and \code{age\_hi\_days}; \code{cohort} carries
-the columns of the cohort table. In \code{counts}, \code{failures}, \code{snapshots} and \code{sums} items (and in \code{field\_events} without
-\conf{label\_per\_entry: true}) a \code{label} key gives the two dimensions \code{layer} and \code{label}, and
-\code{outside} (or each \code{*\_outside} array) gains the dimension \code{layer}; in \code{crossings},
-\code{horizon\_crossings} and \code{field\_events} with \conf{label\_per\_entry: true} every \conf{by} key is
-one dimension of its own name and \code{outside} is a scalar. An item with a \conf{window} key carries the
-attribute \code{window\_definition} (the name and kind of the definition and, for fixed windows, the origin in
-seconds and the width in days), from which the reader rebuilds the windows for \code{steps\_in\_window} and
-which a jobs merge compares.
+\paragraph{Dimensions and coordinates.} The dimensions of an item are named after its \conf{by} keys (plus the
+item's own structural dimensions). A \code{cell} dimension carries \code{cell\_lon} and \code{cell\_lat} (the cell
+centres of a lon-lat grid) or \code{pixel} (the NEST identifier of a HEALPix pixel); \code{label} carries
+\code{label} and, for boxes and polygons, \code{label\_name}; \code{depth} carries the bin edges \code{depth\_lo}
+and \code{depth\_hi} (metres, positive down); \code{window} carries the window keys of \cref{sec:stats-clock}
+(\code{YYYYMMDD}, \code{YYYYMM} or the index $k$ of a fixed window) with their bounds \code{window\_start} and
+\code{window\_end} (seconds on the clock axis); \code{age} carries the bin edges \code{age\_lo\_days} and
+\code{age\_hi\_days}; \code{cohort} carries the columns of the cohort table; \code{group} carries the sorted
+distinct \code{int32} values of the groups file. On a \code{regions} item, \code{region} carries
+\code{region\_layer}, \code{region\_label} and \code{region\_name}, \code{source} carries \code{source\_label}
+and \code{source\_name}, \code{cause} carries the cause strings, and \code{duration} carries
+\code{duration\_lo\_days} and \code{duration\_hi\_days}; on an \code{age\_moments} item, \code{moment\_age}
+carries \code{ages\_days}, \code{end\_state} carries the end-state strings, and \code{field\_index} carries
+$0 \dots E-1$. In \code{counts}, \code{failures}, \code{snapshots} and \code{sums} items (and in
+\code{field\_events} without \conf{label\_per\_entry: true}) a \code{label} key gives the two dimensions
+\code{layer} and \code{label}, and \code{outside} (or each \code{*\_outside} array) gains the dimension
+\code{layer}; in \code{crossings}, \code{horizon\_crossings} and \code{field\_events} with
+\conf{label\_per\_entry: true} every \conf{by} key is one dimension of its own name and \code{outside} is a
+scalar. An item with a \conf{window} key carries the attribute \code{window\_definition} (the name and kind of the
+definition and, for fixed windows, the origin in seconds and the width in days), from which the reader rebuilds
+the windows for \code{steps\_in\_window} and which a jobs merge compares.
 
 \paragraph{Denominators.} \code{steps\_in\_window} (dimension \code{window}) is the number of covered step ends
 per window that the item counts --- sampled, and not after the follow-up cutoff --- and is the denominator of a
 particle-step count per window; in a merged store it is the union of the covered steps on the common grid, a
 step covered twice counting once. \code{steps\_in\_window\_cohort} (dimensions \code{window}, \code{cohort}, with
 release-step cohorts) counts the same from each cohort's release on, so that a cohort released late is not
-diluted by the windows before it existed. A \code{snapshots} item has neither: it counts particles at an age,
-not particle-steps, and its denominator is the row sum of \cref{sec:stats-snapshots}. A weight twin shares the
-denominators of its count: the weight over \code{steps\_in\_window} is the mean weight present per bin and
-window, the weight over the count the mean weight of a counted particle.
+diluted by the windows before it existed. \code{snapshots} and \code{age\_moments} items have neither: they count
+particles at listed ages, not particle-steps, and their denominators are their per-age row sums
+(\cref{eq:stats-rowsum,eq:stats-am-denom}). A weight twin shares the denominators of its count: the weight over
+\code{steps\_in\_window} is the mean weight present per bin and window, the weight over the count the mean weight
+of a counted particle.
 
 \paragraph{Age and calendar.} With release-step cohorts the coordinates \code{age\_interval\_start} and
 \code{age\_interval\_end} give the instants at which age bin $k$ of each cohort starts and ends,
@@ -1529,11 +1921,13 @@ bins in a forward run on a calendar axis; \fn{calendar\_day} then returns it as 
 refuses otherwise, and calendar-day totals need a \conf{window} axis in the item's \conf{by}.
 
 \paragraph{Censoring.} Nothing in a store knows whether the run ended at its last step, so per-particle state
-that is still open --- a crossing summary, or the \code{pending} table of a \code{field\_events} item --- is the
-state at the store's last covered step and is to be read as \emph{censored} there: a particle without a crossing
-may cross later, and a pending pass may confirm, fail or close unresolved in a later leg. In a jobs store every
-table row is censored at the last covered step of its own job, particles are keyed by the pair (job, particle),
-and the time of a row is that of its own job's clock, bit for bit the time of the same row in the job's own store.
+that is still open --- a crossing summary, the \code{pending} table of a \code{field\_events} item, or the
+open-stay and per-particle tables of a \code{regions} item --- is the state at the store's last covered step and
+is to be read as \emph{censored} there: a particle without a crossing may cross later, a pending pass may confirm,
+fail or close unresolved in a later leg, and an open region stay (counted in \code{open\_stays}) may end in a
+later leg. In a jobs store every table row is censored at the last covered step of its own job, particles are
+keyed by the pair (job, particle), and the time of a row is that of its own job's clock, bit for bit the time of
+the same row in the job's own store.
 
 \codeanchor{\raggedright \fn{open\_statistics} and \fn{StatisticsResult} (\fn{rows}, \fn{table}, \fn{calendar\_day}) in
 \srcfile{statistics/read.py}; \fn{steps\_in\_window} and \fn{Coverage} in \srcfile{statistics/clock.py}.}
@@ -1601,6 +1995,102 @@ selected by \code{about="reference"} and \code{about="lagrangian\_mean"} respect
 Because the rounding terms $q_u^2/12$ and $q_v^2/12$ are not subtracted (\cref{sec:stats-quantities}),
 \code{rounding\_term} records their magnitude.
 
+\paragraph{Region residence, connectivity and transit times.} Four helpers operate on \code{regions} items (and
+companion \code{counts} or \code{snapshots} items), treating open stays at the end of a run as right-censored at
+each track's \code{last\_covered\_step} $+ 1$ (per job in a jobs-merged store):
+\begin{itemize}[nosep]
+  \item \fn{first\_stay\_survival}\code{(result, item, region, by="cohort")}: computes the Kaplan--Meier
+    product-limit survival curve (\cref{eq:stats-km}, \citealt{kaplan1958nonparametric}) of first-stay durations
+    $(n_{\text{exit}} - n_{\text{entry}})\,\dt$ (seconds) in \code{region} (an integer region index or
+    \code{(layer, label)} pair), reading the \conf{per\_particle} table when present and otherwise reconstructing
+    first stays from the event rows and open-stay table (\conf{log: true}). The denominator \code{n} is the tracks
+    that entered \code{region} at least once (per cohort with \code{cohort} $\ge 0$ when \code{by="cohort"}, or
+    pooled for \code{by=None}). A first stay is an uncensored event \emph{only} when it ended with cause
+    \code{left}; stays still open at the end of the run (duration to \code{last\_covered\_step} $+ 1$) or ended by
+    \code{beached} or \code{outside} are right-censored, and the counts \code{censored\_open},
+    \code{censored\_beached} and \code{censored\_outside} are returned alongside \code{censored\_fraction} and
+    \code{n}.
+  \item \fn{stays}\code{(result,} \code{item,} \code{min\_days=None)}: pairs each track's canonical entry and exit rows with the
+    open-stay table (\conf{log: true}) into stays with \code{duration\_days} $= (n_{\text{exit}} - n_{\text{entry}})\,\dt/86400$.
+    As in \fn{first\_stay\_survival}, \code{censored} is \code{False} only for cause \code{left}; open stays
+    (\code{exit\_n} $= -1$, \code{cause} $= -1$, lower-bound duration measured to \code{last\_covered\_step} $+ 1$)
+    and stays ended by \code{beached} or \code{outside} carry \code{censored = True}. With \code{min\_days} set,
+    returns the first stay per track and region reaching \code{duration\_days} $\ge \text{\code{min\_days}}$
+    (including open stays whose lower-bound duration already meets the threshold, with \code{censored = True}).
+  \item \fn{transit\_times}\code{(result,} \code{item,} \code{origin,} \code{destination,} \code{which="last")}: orders each track's
+    \code{origin} exits and \code{destination} entries by step end $n = g + \operatorname{int}(f)$ independently of
+    the canonical region-grouped stream order (\conf{log: true}). With $n_{o,\text{first}}$ the track's first exit
+    of \code{origin} and $n_d$ its first entry into \code{destination} with $n_d \ge n_{o,\text{first}}$, the
+    transit time is $(n_d - n_o)\,\dt$, where $n_o$ is the \emph{last} exit of \code{origin} with $n_o \le n_d$
+    (\code{which="last"}, default) or $n_{o,\text{first}}$ (\code{which="first"}); an exit of \code{origin} and an
+    entry into \code{destination} in the same step share one step end and give time \num{0.0}. The denominator is
+    \code{n\_exited} (all tracks with at least one exit of \code{origin}); tracks with no arrival are right-censored
+    and returned under \code{not\_arrived} with their lower-bound elapsed time to \code{last\_covered\_step} $+ 1$,
+    alongside \code{censored\_fraction}.
+  \item \fn{connectivity}\code{(result,} \code{item,} \code{kind="first\_entry",} \code{counts\_item=None,}
+    \code{snapshots\_item=None)}: returns a float64 \code{xarray.DataArray} for three connectivity definitions:
+    \code{kind="first\_entry"} divides $\sum_{\text{source}}\code{first\_entries}$ of a \code{regions} item by the
+    cohort sizes from \code{tables/\_set} (dimensionless); \code{kind="time"} returns
+    $\code{count}\cdot\dt\cdot\text{\code{every\_steps}} / N_{\text{cohort}}$ (seconds per released particle) from
+    a \code{counts} item by \code{[label, cohort]}, reading \code{every\_steps} from the item attributes; and
+    \code{kind="at\_age"} divides \code{count} of a \code{snapshots} item by its row sum (\cref{eq:stats-rowsum})
+    per age, cohort, optional group and layer, censoring late-released particles out of the denominator while
+    keeping \code{outside} and \code{ended} in it \citep{mitarai2009connectivity,froyland2014connected}.
+\end{itemize}
+
+\paragraph{Dispersion, diffusivity and velocity autocovariance.} Four helpers operate on \code{age\_moments} items
+and return \code{xarray.Dataset} objects. Each accepts \code{weighted=True} to form particle-weighted moments from
+\code{wsum\_*} and the raw integer count twin read directly from the store generation (so the weight quantum cancels
+exactly, returning decoded \code{weight\_*} alongside), and none subtracts the quantization rounding term $q^2/12$
+or clips negative diffusivities:
+\begin{itemize}[nosep]
+  \item \fn{dispersion}\code{(result, item, weighted=False)}: returns the block counts (\code{n\_disp},
+    \code{n\_field}) and the mean displacements and variance/covariance tensors with the means removed ---
+    \code{mean\_dx}, \code{mean\_dy}, \code{var\_xx}, \code{var\_yy}, \code{cov\_xy} over \code{n\_disp}, and
+    \code{mean\_c}, \code{var\_cc} (plus \code{mean\_a}, \code{var\_aa}, \code{cov\_ac} with \conf{along}) over
+    \code{n\_field}.
+  \item \fn{diffusivity}\code{(result, item, component, plateau\_days=None, *, weighted=False)}: computes the half
+    growth rate of the variance \citep{taylor1921diffusion} for
+    \code{component} $\in\{\text{\code{xx}}, \text{\code{yy}}, \text{\code{cc}}, \text{\code{aa}}\}$ on the $M \ge 2$
+    listed ages $t_k = \tau_k\cdot 86400$ (evenly spaced or uneven; differentiated with respect to $|\tau|$ in
+    backward runs):
+    \begin{equation}\label{eq:stats-diffusivity}
+      K_k = \begin{cases}
+        \dfrac{\sigma^2_1 - \sigma^2_0}{2\,(t_1 - t_0)}, & k = 0, \\[6pt]
+        \dfrac{\sigma^2_{k+1} - \sigma^2_{k-1}}{2\,(t_{k+1} - t_{k-1})}, & 0 < k < M - 1, \\[6pt]
+        \dfrac{\sigma^2_{M-1} - \sigma^2_{M-2}}{2\,(t_{M-1} - t_{M-2})}, & k = M - 1.
+      \end{cases}
+    \end{equation}
+    The constant rounding term $q^2/12$ cancels in the variance differences, and negative values of a contracting
+    ensemble are returned unclipped. When \code{plateau\_days = (lo, hi)} is set, \code{plateau\_mean} and
+    \code{plateau\_std} (population standard deviation, \code{ddof=0}) over all listed ages with
+    $\text{lo} \le \tau_k \le \text{hi}$ are attached.
+  \item \fn{davis\_diffusivity}\code{(result, item, *, weighted=False)}: computes the Lagrangian diffusivity
+    tensors of \citet{davis1991observing} in \si{m^2\,s^{-1}} over \code{n\_davis} (means removed using the Davis
+    block's own marginal sums \code{sum\_davis\_*}, never clipped):
+    \begin{equation}\label{eq:stats-davis}
+      K^{\text{end}}_{ij}(\tau_k) = \operatorname{cov}\bigl(u_{t,i}(\tau_k),\,\Delta x_j(\tau_k)\bigr), \qquad
+      K^{\text{release}}_{ij}(\tau_k) = \operatorname{cov}\bigl(u_{r,i},\,\Delta x_j(\tau_k)\bigr),
+    \end{equation}
+    returned as \code{K\_end\_xx}, \code{K\_end\_xy}, \code{K\_end\_yx}, \code{K\_end\_yy} and the corresponding
+    \code{K\_release\_*} arrays.
+  \item \fn{velocity\_autocovariance}\code{(result, item, *, weighted=False)}: computes the lagged velocity
+    autocovariance and correlation over \code{n\_vel},
+    \begin{equation}\label{eq:stats-velac}
+      R_{ab}(\tau_k) = \operatorname{cov}(a_r,\, b_t), \qquad
+      \rho_{ab}(\tau_k) = \frac{R_{ab}(\tau_k)}{\sqrt{\operatorname{var}(a_r)\,\operatorname{var}(b_t)}},
+    \end{equation}
+    for $ab \in \{uu, vv, uv, vu\}$ (\code{R\_*} in \si{m^2\,s^{-2}}, \code{rho\_*} dimensionless). For $uu$ and
+    $vv$ only, the Lagrangian integral time scale $T_{L,a}$ (\code{integral\_time\_uu\_days},
+    \code{integral\_time\_vv\_days}, in days) is the trapezoidal integral of $\rho_{aa}$ starting from $(0, 1)$
+    over the listed ages up to the first age with $\rho_{aa}(\tau_k) \le 0$, placing the zero by linear
+    interpolation between the last positive point (including $(0, 1)$ when $\rho_{aa}(\tau_0) \le 0$) and $\tau_k$;
+    if $\rho_{aa}$ remains positive through the last listed age, the integral runs to the last age with
+    \code{reached\_zero\_uu} / \code{reached\_zero\_vv} $= \text{\code{False}}$.
+\end{itemize}
+\fn{write\_groups}\code{(path, result, values, var="group")} writes the per-particle NetCDF groups file for a
+two-pass run (\cref{sec:stats-groups}).
+
 \paragraph{Comparing forcing variants.} The helper \fn{compare\_statistics} (arguments \code{paths}, optional
 \code{names} and keyword-only \code{items}) opens several statistics stores (formats~1 and~2 may be mixed),
 verifies that they share the same statistical definitions, aligns each item dataset by coordinate value (outer join, filling bins
@@ -1610,10 +2100,13 @@ absent from a store with \code{NaN}), and stacks them along a new \code{run} dim
 \conf{weights} (\code{quantum} and \code{units}), \conf{quantities}, \conf{beyond\_max}, \conf{fields},
 \conf{references}, and the SHA-256 provenance of every file-backed input (ignoring the file paths themselves).
 It never compares \conf{output\_path}, \conf{max\_memory\_gb}, \conf{trajectories}, \conf{job}, \conf{headroom},
-\conf{pending\_capacity}, the run configuration or the forcing data. Any mismatch raises \code{ValueError}
-naming the dotted key and both values.
+\conf{pending\_capacity}, \conf{groups} (the groups file path and SHA-256; differing \code{group} coordinate values
+on an item are refused on coordinate alignment), the run configuration or the forcing data. Any mismatch raises
+\code{ValueError} naming the dotted key and both values.
 
-\codeanchor{\raggedright \fn{field\_intervals}, \fn{dt\_crossings}, \fn{excursions}, \fn{survival}, \fn{eke} and
+\codeanchor{\raggedright \fn{field\_intervals}, \fn{dt\_crossings}, \fn{excursions}, \fn{survival}, \fn{eke},
+\fn{first\_stay\_survival}, \fn{stays}, \fn{transit\_times}, \fn{connectivity}, \fn{dispersion},
+\fn{diffusivity}, \fn{davis\_diffusivity}, \fn{velocity\_autocovariance}, \fn{write\_groups} and
 \fn{compare\_statistics} in \srcfile{statistics/analysis.py}.}
 
 \section{Trajectories beside the statistics}\label{sec:stats-traj}
@@ -1643,12 +2136,16 @@ realization's start. What the configuration alone decides is refused there too (
 \conf{by}, a \code{horizon\_crossings} item, a line with a depth range, \conf{release\_depth} cohorts, \code{w}
 or \code{z} in \conf{quantities} or \conf{log\_properties}, and \conf{depth\_bins} on a \conf{reference} in a
 two-dimensional run (conversely, a \conf{reference} without \conf{depth\_bins} in three dimensions); \code{w} on
-a sigma mesh; a \code{crossings}, \code{horizon\_crossings} or \code{field\_events} item together with
-\conf{numerics.periodic\_lon} or \conf{periodic\_lat}, because the periodic fold moves a particle without a path
-between its two positions; a calendar window or an ISO origin on a time axis without calendar epoch;
-\conf{every\_steps} $>1$ off the sampling grid; \conf{label\_per\_entry: true} when the label layer count does
-not match the field entry count; an \code{int32} reference quantity with $I_{\max} \ge 2^{31}-1$; and grid,
-label, field or reference files that do not fit their grid or bounds.
+a sigma mesh; a \code{crossings}, \code{horizon\_crossings}, \code{field\_events}, \code{regions} or
+\code{age\_moments} item together with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}, because the periodic
+fold moves a particle without a path between its two positions; a calendar window or an ISO origin on a time axis
+without calendar epoch; \conf{every\_steps} $>1$ off the sampling grid; \conf{label\_per\_entry: true} when the
+label layer count does not match the field entry count; a \code{regions} item whose \conf{source\_labels.layer} is
+missing or out of range; an \code{age\_moments} item whose \conf{along} and \conf{across} fields differ in entry
+count, or whose ages are not whole, distinct steps of $\dt$; an \code{int32} reference or \code{age\_moments}
+release-velocity quantity with $I_{\max} \ge 2^{31}-1$; grid, label, field or reference files that do not fit their
+grid or bounds; and a \conf{groups} file whose \code{trajectory\_key}, job entry, particle count, clock origin
+\code{t\_g0\_hex}, \code{release\_fingerprint} or per-particle rows do not match the run.
 
 A calendar window is refused on such an axis even when no item uses it (\fn{\_config\_refusals}), in
 \code{kelp run} and in \code{kelp info} alike.
@@ -1656,16 +2153,22 @@ A calendar window is refused on such an axis even when no item uses it (\fn{\_co
 \paragraph{Memory.} The estimate is made part by part: the decoded inputs (grids, labels, lines, fields and
 int32 references; shared by every realization), every dense array (its bins times \SI{8}{B}), the per-step
 scratch ($P\,(8+4k)$ bytes per item for $P$ particles and $k$ its \conf{by} keys times its label layers, plus
-$48\,P$ on a rotated mesh, $8\,Q\,P$ for a \code{sums} item's $Q$ integer sample arrays, and
-$8\,E\,P + 4\,P + 8\,C$ for a \code{field\_events} item's field scratch and pending lookup), the sampler scratch
+$48\,P$ on a rotated mesh, $8\,Q\,P$ for a \code{sums} item's $Q$ integer sample arrays,
+$8\,E\,P + 4\,P + 8\,C$ for a \code{field\_events} item's field scratch and pending lookup,
+$4\,P\,(L + L_{\text{source}} + 2)$ for a \code{regions} item's pre-step cells and labels, and $20\,P$ for an
+\code{age\_moments} item with \conf{across} holding $k_0$, $c_r$ and $a_r$), the sampler scratch
 when any item samples forcing quantities ($16\,P$ per distinct quantity in \code{sample\_needs}, for two bracket
 snapshots), the resident snapshots of \conf{statistics.variables} not already read by the run (two snapshots per
 added variable), the pre-step state the loop already holds ($32\,P$), the event buffers (up to one million rows
-per stream, about \SI{62}{MiB} for a crossings item with \conf{log}, \SI{75}{B} + \SI{8}{B} per property for
-\code{field\_events} \code{holds}), the per-particle state (the crossing summaries, the \code{field\_events}
-bands, \code{done} bits and pending buffer at capacity $C$, the release steps and the cohorts, and with
-\conf{statistics.weights} the integer weights, $8\,P$) and one checkpoint copy of the state and of the snapshot
-(without the integer weights, the sampler scratch or the resident snapshots, which no checkpoint holds). A
+per stream, about \SI{62}{MiB} for a crossings item with \conf{log}, \SI{63}{B} + \SI{8}{B} per property for
+\code{regions} with \conf{log}, \SI{75}{B} + \SI{8}{B} per property for \code{field\_events} \code{holds}), the
+per-particle state (the crossing summaries, the \code{field\_events} bands, \code{done} bits and pending buffer at
+capacity $C$, the \code{regions} open stays $16\,P\,L$, visited bits $P\,\lceil R/8 \rceil$ with
+\conf{first\_entries} and per-particle table $50\,P\,R$ with \conf{per\_particle}, the \code{age\_moments} turn
+counter $2\,P$ and release velocities $8\,P$, the release steps and the cohorts, with \conf{statistics.weights}
+the integer weights $8\,P$, and with \conf{statistics.groups} the per-particle group index $4\,P$) and one
+checkpoint copy of the state and of the snapshot (without the integer weights, the group index, the sampler
+scratch or the resident snapshots, which no checkpoint holds). A
 weighted item's twins double its dense bytes and add $8\,P$ of scratch, and a \code{snapshots} item adds
 $25\,P$ of scratch for its pass over the particles. The crossing events
 of one step are not in the estimate: while they are found and binned they need about \SI{90}{B} each (up to
@@ -1692,8 +2195,11 @@ for \code{1M}, 1~day for \code{1D}, $N$~days for \code{every\_days: N}, as $\lce
 when widths, $\dt$, $\tau_{\text{run}}$ and window edges are whole seconds (one more otherwise when a window
 holds a whole number of steps; \fn{window\_step\_bound}) --- so every leg passes the same bound regardless of
 which months it spans; an \code{age} axis bounds similarly by its bin width (\fn{age\_step\_bound}); and
-\conf{every\_steps: N} bounds by $\lceil S_s / N \rceil + 1$ (\fn{every\_steps\_bound}). The smallest applicable
-bound is used, and arrays without those axes (such as \code{outside}) keep $S_s$. Here $\mu$ is the
+\conf{every\_steps: N} bounds by $\lceil S_s / N \rceil + 1$ (\fn{every\_steps\_bound}). Every accumulator of an
+\code{age\_moments} item, and \code{first\_entries} and \code{first\_entries\_outside} of a \code{regions} item,
+carries $S_{\text{bound}} = 1$ (at most one contribution per particle per bin over the whole run), while
+\code{entries}, \code{exits} and \code{stays} of \code{regions} inherit their window or age bounds. The smallest
+applicable bound is used, and arrays without those axes (such as \code{outside}) keep $S_s$. Here $\mu$ is the
 multiplicity per particle and step (the label layers of a label item; the pieces of a crossings item's lines; for
 \code{field\_events} hold arrays the product of the sizes of \code{hold}, \code{field}, \code{level} and
 \code{direction} omitted from \conf{by}, times label layers unless \conf{label\_per\_entry: true}, and
@@ -1705,23 +2211,32 @@ to \code{u}/\code{v}), a bounding axis, a smaller scope or a coarser weights qua
 into a larger store declares the merged scope in every run.
 
 \paragraph{\texttt{kelp info}.} With a \conf{statistics} section \code{kelp info config.yaml} prints the items
-with their number of bins (from each item's primary array, \code{n} for \code{sums} and \code{0 bins} for
-stream-only \code{field\_events}) and bytes, the quanta of \code{sums} items, the field/level/hold counts,
-distinct values, state bytes per particle, row size and \conf{pending\_capacity} of \code{field\_events} items,
-any \conf{log\_properties} (and \SI{53}{B} per row for logged \code{horizon\_crossings}), the shapes, dtypes and
-bytes of \conf{fields} and \conf{references} estimated from metadata, and the list of \conf{statistics.variables}
-(whose resident snapshot bytes are reported as known at run start). It reads no label, field or reference data
-values and imports neither \srcfile{kelp.tracking} nor \srcfile{kelp.statistics.sampler}, so sizes that depend
-on label values or on the release are reported as known only at run start, and others as upper bounds; the peak
-memory is printed by the run. An error in the section, and what the configuration and the dataset's time
-axis already decide (including \code{w} on a sigma mesh via \conf{mesh.type}, \code{label\_per\_entry} layer
-mismatches, and reference \code{int32} bounds), are printed as \code{error: statistics: \dots} with exit
-status~1. The byte counts of a weighted item include its twins. The ages of a \code{snapshots} item are checked
-only against a \conf{numerics.dt} set in the configuration, which must then be a finite number greater than
-zero; with a time step taken from the dataset the run checks them. With \conf{statistics.weights},
-\code{kelp info} reads the fifth column of the seed file as the run does, refuses what the run would refuse and
-prints the run's \code{weights:} line; without a seed file it prints the quantum and the units and says that
-the weight column is known at run start.
+with their number of bins (from each item's primary array: \code{n} for \code{sums}, \code{entries} for
+\code{regions}, the first enabled block's count for \code{age\_moments}, and \code{0 bins} for stream-only
+\code{field\_events}) and bytes, the quanta of \code{sums} and \code{age\_moments} items, the field/level/hold
+counts, distinct values, state bytes per particle, row size and \conf{pending\_capacity} of \code{field\_events}
+items, the regions $\times$ sources count (or \code{bins: known at run start} when either \conf{labels} or
+\conf{source\_labels} is file-backed), per-particle state terms (\SI{16}{B} per layer, \SI{1}{B} per 8 regions
+with \conf{first\_entries}, \SI{50}{B} per region with \conf{per\_particle}) and row size (\SI{63}{B} +
+properties) of \code{regions} items, the age count, enabled blocks, array count and state bytes per particle (2 or
+\SI{10}{B}) of \code{age\_moments} items, any \conf{log\_properties} (and \SI{53}{B} per row for logged
+\code{horizon\_crossings}), the shapes, dtypes and bytes of \conf{fields} and \conf{references} estimated from
+metadata, the \code{groups:} line (reporting the number of groups from the \code{group\_values} attribute, or
+\code{known at run start} without it), and the list of \conf{statistics.variables}
+(whose resident snapshot bytes are reported as known at run start). It reads no label, field, reference or groups
+row data and imports neither \srcfile{kelp.tracking} nor \srcfile{kelp.statistics.sampler}, so sizes that depend
+on label values, unattributed group files or the release are reported as known only at run start, and others as
+upper bounds; the peak memory is printed by the run. An error in the section, and what the configuration and the
+dataset's time axis already decide (including \code{w} on a sigma mesh via \conf{mesh.type},
+\code{label\_per\_entry} layer mismatches, \code{regions} \conf{source\_labels.layer} checks, \code{age\_moments}
+\conf{along}/\conf{across} entry mismatches, and reference or release-velocity \code{int32} bounds), are printed
+as \code{error: statistics: \dots} with exit status~1. The byte counts of a weighted item include its twins. The
+ages of a \code{snapshots} or \code{age\_moments} item (including the upper edges of \conf{age\_bins} on
+\code{age\_moments}) are checked only against a \conf{numerics.dt} set in the configuration, which must then be a
+finite number greater than zero; with a time step taken from the dataset the run checks them. With
+\conf{statistics.weights}, \code{kelp info} reads the fifth column of the seed file as the run does, refuses what
+the run would refuse and prints the run's \code{weights:} line; without a seed file it prints the quantum and the
+units and says that the weight column is known at run start.
 
 \codeanchor{\raggedright \fn{\_build\_run\_statistics} (\srcfile{tracking.py}); \fn{inputs\_estimate}, \fn{memory\_estimate}
 and \fn{info\_lines} (\srcfile{statistics/config.py}); \fn{\_config\_refusals}, \fn{resolve\_inputs},
@@ -1753,31 +2268,38 @@ lookup (\fn{ang2pix\_nest}), the bilinear field kernel (\fn{\_bilinear\_kernel})
 (\fn{geographic\_positions}, \fn{geographic\_vectors}) are compiled parallel loops. Endpoint sampling in
 \code{sums} runs one interpolation per sampled quantity and eligible particle on sampled steps
 (\conf{every\_steps} divides this work proportionally), whereas \conf{log\_properties} samples only particles
-that emit a row in that step.
+that emit a row in that step. A \code{regions} item adds one pre-step cell-and-label lookup (sharing the
+post-hook lookup with other items on the same grid), an \code{age\_moments} item tests particle ages and updates
+the integer turn counter on every step while evaluating fields and velocities only for particles at a listed age
+(and at release for release velocities), and \code{by: group} adds one index term to the flat bin index.
 
 \section{Verification}\label{sec:stats-tests}
 
 Five groups of tests carry the claims of this chapter:
 \begin{itemize}[nosep]\raggedright
   \item \emph{Every-step oracles.} The helper \code{tests/\_stats\_oracle.py} re-implements the counting,
-    fixed-point sum, row-property and \code{field\_events} hold rules with NumPy and plain loops from the
-    trajectory records of a run written at every step (plus the sampler's test dump for forcing quantities,
-    verified separately against direct interpolator calls). The suites \code{tests/test\_statistics\_oracle.py}
-    and \code{tests/test\_statistics\_oracle\_format2.py} require the run's store to equal the oracle exactly in
+    fixed-point sum, row-property, \code{field\_events} hold, \code{regions} and \code{age\_moments} rules with
+    NumPy and plain loops from the trajectory records of a run written at every step (plus the sampler's test dump
+    for forcing quantities, verified separately against direct interpolator calls). The suites
+    \code{tests/test\_statistics\_oracle.py}, \code{tests/test\_statistics\_oracle\_format2.py} and
+    \code{tests/test\_statistics\_regions\_oracle.py} require the run's store to equal the oracle exactly in
     two and three dimensions, forward and backward, across record cadences, thread counts (one and eight threads)
     and rotated frames.
   \item \emph{Byte identity.} Format-1 stores, their printed summaries and the shared-fields cache tag without
     \conf{statistics.variables} are pinned against a committed golden manifest
     (\code{tests/test\_statistics\_golden.py}), alongside the dormant baseline
-    (\code{tests/test\_statistics\_hook.py}) and proof that trajectories with \conf{statistics.variables} match
-    runs without statistics byte for byte.
+    (\code{tests/test\_statistics\_hook.py}) and proof that trajectories with \conf{statistics.variables} or
+    \conf{statistics.groups} match runs without statistics byte for byte.
   \item \emph{Per-subsystem suites.} Dedicated files pin the endpoint sampler on standard, rotated and 3-D NEMO
     C-grid meshes (\code{test\_statistics\_sampler.py}), the multi-reader read set
     (\code{test\_statistics\_readset.py}), fixed-point quantities and \code{step\_bound} headroom
     (\code{test\_statistics\_quantities.py}), bilinear fields and int32 references
     (\code{test\_statistics\_fields.py}), row properties (\code{test\_statistics\_properties.py}), \code{sums}
     (\code{test\_statistics\_sums.py}), \code{field\_events} levels, holds, pending-capacity stops and resumes
-    (\code{test\_statistics\_field\_events.py}), SplitMix64 hash vectors (\code{test\_statistics\_hashing.py}),
+    (\code{test\_statistics\_field\_events.py}), \code{regions} events, stays, tables and open stays
+    (\code{test\_statistics\_regions.py}), \code{age\_moments} blocks, turns and release velocities
+    (\code{test\_statistics\_age\_moments.py}), \code{groups} loading, trajectory keys and two-pass equivalence
+    (\code{test\_statistics\_groups.py}), SplitMix64 hash vectors (\code{test\_statistics\_hashing.py}),
     post-run analysis helpers (\code{test\_statistics\_analysis.py}), \code{kelp info} import isolation and
     memory estimates (\code{test\_statistics\_info\_keys.py}), snapshots (\code{test\_statistics\_snapshots.py})
     and weights (\code{test\_statistics\_weights.py}), all under \code{tests/}.
@@ -1785,7 +2307,8 @@ Five groups of tests carry the claims of this chapter:
     row dimensions, two legs, two and three shards, two jobs, multi-realization runs and every kill point of the
     commit protocol are pinned under \code{tests/} by \code{test\_statistics\_streams.py},
     \code{test\_statistics\_merge.py}, \code{test\_statistics\_format2\_chain.py},
-    \code{test\_statistics\_store.py} and \code{test\_statistics\_restart.py}.
+    \code{test\_statistics\_regions\_chain.py}, \code{test\_statistics\_store.py} and
+    \code{test\_statistics\_restart.py}.
   \item \emph{Exact crossing predicate.} The section-line crossing rule is pinned in
     \code{tests/test\_statistics\_lines.py} against exact rational arithmetic on the displaced positions: every
     ordered pair of a lattice with half of its points on a line, steps through and within rounding of vertices,
@@ -1805,7 +2328,14 @@ Five groups of tests carry the claims of this chapter:
     vertical velocity there is the dia-sigma flux rather than $\dd\depx/\dd t$.
   \item In \code{field\_events}, crossing fractions are interpolated linearly between the two step-end field
     values (not the true passage along a curved field), and two crossings of the same threshold inside one step
-    cancel unseen; fields on a HEALPix grid are refused and must be regridded to a lon-lat grid.
+    cancel unseen; static fields on a HEALPix grid are refused for both \code{field\_events} and
+    \code{age\_moments} and must be regridded to a lon-lat grid.
+  \item In \code{regions}, occupancy is decided at step ends: a step that jumps across a region with both ends
+    outside emits no event, and measuring exposure time (including re-entries) requires a domain larger than the
+    region and depends on where \code{OUTSIDE} particles leave.
+  \item In \code{age\_moments}, the zonal turn counter assumes no single step spans $180^\circ$ of longitude or
+    more, and \fn{diffusivity} and \fn{davis\_diffusivity} never clip negative values or subtract the quantization
+    rounding term $q^2/12$ (which cancels in variance differences).
   \item A single particle with more than \code{chunk\_rows} logged events in one store is held in memory as one
     block when rows are read or merged; merging an unmerged raw store with interleaved parts reads each part
     roughly $2 \times \text{rows}/\text{\code{chunk\_rows}}$ times (\cref{sec:stats-merge}).

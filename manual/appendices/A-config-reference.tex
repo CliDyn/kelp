@@ -205,55 +205,70 @@ windows & map & --- & Named windows: \code{\{every: 1D\}}, \code{\{every: 1M\}} 
 cohorts & map & --- & \code{by}: a non-empty list of \code{release\_time}, \code{release\_depth}, \code{release\_label}, and the definition of each listed key: \code{release\_time: \{bins\_days, origin\}} (without it one cohort per release step), \code{release\_depth: \{edges\_m\}} (without it one cohort per distinct depth; 3-D only), \code{release\_label: \{labels, layer\}} (required with that key). \\
 weights & map & --- & \code{\{quantum: q, units: text\}}: particle weights from the fifth seed column, summed as integer multiples $\operatorname{rint}(w/q)$ of the quantum $q$ (a finite number $>0$); \code{units} optional. Needs an item with \conf{weighted: true}, and that item needs it (\cref{sec:stats-weights}). \\
 variables & list & \code{[]} & Forcing scalar variable names read into every snapshot for statistics items (\code{sums}, \conf{log\_properties}) without writing them to trajectories; each name once, distinct from built-in quantities (\cref{sec:stats-sampler}). \\
-quantities & map & built-in defaults & \code{\{<name>: \{quantum: q, max: m\}\}} (either or both, finite $>0$) setting the fixed-point rule $I(x)=\operatorname{rint}(x/q)$ with $1 \le I_{\max} < 2^{53}$ for \code{u}, \code{v}, \code{w}, \code{z}, \code{u\_eddy}/\code{v\_eddy} (\code{max} only; quantum locked to \code{u}/\code{v}) and scalars of \conf{variables} (both required when used in \code{sums}); \code{age} takes no entry (\cref{sec:stats-quantities}). \\
-beyond\_max & str & \code{refuse} & What a finite sample beyond its quantity's \code{max} does in \code{sums}: \code{refuse} (stop the run at that step) or \code{count} (exclude from sums and increment \code{beyond}; \cref{sec:stats-quantities}). \\
-fields & map & --- & Named static scalar fields \code{\{grid, file, var\}} on a grid: dims \code{(field, lat, lon)} or \code{(lat, lon)} on lon-lat (at least $2 \times 2$ centres, bilinear), or \code{(field, cell)} / \code{(cell,)} on HEALPix (full NEST length; refused by \code{field\_events}; \cref{sec:stats-fields}). \\
+quantities & map & built-in defaults & \code{\{<name>: \{quantum: q, max: m\}\}} (either or both, finite $>0$) setting the fixed-point rule $I(x)=\operatorname{rint}(x/q)$ with $1 \le I_{\max} < 2^{53}$ for \code{u}, \code{v}, \code{w}, \code{z}, \code{dx}, \code{dy} (\code{age\_moments} displacement only), \code{u\_eddy}/\code{v\_eddy} (\code{max} only; quantum locked to \code{u}/\code{v}), scalars of \conf{variables} (both required when used in \code{sums}) and fields of \conf{fields} named by \conf{across} or \conf{along} in \code{age\_moments} (both required; in the file's units); \code{age} takes no entry (\cref{sec:stats-quantities}). \\
+beyond\_max & str & \code{refuse} & What a finite sample beyond its quantity's \code{max} does in \code{sums} and \code{age\_moments} (including release velocity at the release step): \code{refuse} (stop the run at that step) or \code{count} (exclude from the item or block sums and increment \code{beyond} / \code{beyond\_<block>}; \cref{sec:stats-quantities}). \\
+fields & map & --- & Named static scalar fields \code{\{grid, file, var\}} on a grid: dims \code{(field, lat, lon)} or \code{(lat, lon)} on lon-lat (at least $2 \times 2$ centres, bilinear), or \code{(field, cell)} / \code{(cell,)} on HEALPix (full NEST length; refused by \code{field\_events} and \code{age\_moments}; \cref{sec:stats-fields}). \\
 references & map & --- & Named static mean-velocity fields \code{\{grid, depth\_bins, file, u, v\}} (\si{m\,s^{-1}}, east/north), decoded once to \code{int32} with the quanta and bounds of \code{u}, \code{v} (\code{REFERENCE\_INVALID} $= -2^{31}$); \conf{depth\_bins} required in 3-D and refused in 2-D (\cref{sec:stats-fields}). \\
+groups & map & --- & \code{\{file: path, var: name\}}: NetCDF file of per-particle non-negative integer group values (\code{particle}, optional \code{job}, and \code{var}), read on every leg, never checkpointed; required for \code{by: group} (\cref{sec:stats-groups}). \\
 headroom & map & the run & \code{\{particles: P, steps: S\}}, both $\ge1$: the scope of the largest merged store this run will become part of, for the int64 overflow check (\cref{sec:stats-memory}); default the run's expected particle range (the whole release for a shard with \code{shards\_meta.npz}) times its planned steps. \\
 items & list & required & The non-empty list of items (below). \\
 \bottomrule
 \end{longtable}
 
 \noindent Every item has a unique \conf{name}, a \conf{type} and \conf{by} (optional, default \code{[]}, for
-\code{field\_events}), the dimensions of its dense arrays in the listed order. The \conf{by} keys are, per type:
+\code{field\_events}, \code{regions} and \code{age\_moments}), the dimensions of its dense arrays in the listed
+order. The \conf{by} keys are, per type:
 \code{counts}, \code{failures} and \code{sums} --- \code{cell}, \code{label}, \code{depth}, \code{window},
-\code{cohort}, \code{age}; \code{crossings} --- \code{line}, \code{line\_segment}, \code{direction},
-\code{depth}, \code{window}, \code{cohort}, \code{age}; \code{horizon\_crossings} --- \code{label},
-\code{direction}, \code{window}, \code{cohort}, \code{age}; \code{snapshots} --- \code{cell}, \code{label},
-\code{depth}, \code{window}, \code{cohort} (its ages are a dimension of their own, \code{snapshot\_age});
-\code{field\_events} --- \code{hold}, \code{field}, \code{level}, \code{direction}, \code{depth}, \code{label},
-\code{window}, \code{cohort}, \code{age}. The references go with their keys (\code{cell} with \conf{grid},
+\code{cohort}, \code{age}, \code{group}; \code{crossings} --- \code{line}, \code{line\_segment}, \code{direction},
+\code{depth}, \code{window}, \code{cohort}, \code{age}, \code{group}; \code{horizon\_crossings} --- \code{label},
+\code{direction}, \code{window}, \code{cohort}, \code{age}, \code{group}; \code{snapshots} --- \code{cell},
+\code{label}, \code{depth}, \code{window}, \code{cohort}, \code{group} (its ages are a dimension of their own,
+\code{snapshot\_age}); \code{field\_events} --- \code{hold}, \code{field}, \code{level}, \code{direction},
+\code{depth}, \code{label}, \code{window}, \code{cohort}, \code{age}, \code{group}; \code{regions} ---
+\code{cohort}, \code{window}, \code{age}, \code{group}; \code{age\_moments} --- \code{cohort}, \code{group},
+\code{field\_index}. The references go with their keys (\code{cell} with \conf{grid},
 \code{label} with \conf{labels}, \code{depth} with \conf{depth\_bins}, \code{window} with \conf{window},
-\code{age} with \conf{age\_bins}; \code{cohort} needs \conf{cohorts}), and \code{cell} and \code{label} cannot
-split one item.
+\code{age} with \conf{age\_bins}; \code{cohort} needs \conf{cohorts}; \code{group} needs \conf{statistics.groups};
+\code{field\_index} needs \conf{across}), \code{regions} requires \conf{labels} independently of \conf{by},
+\code{age\_moments} accepts \conf{age\_bins} without \code{age} in \conf{by}, and \code{cell} and \code{label}
+cannot split one item.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.2\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.08\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.475\linewidth}@{}}
 \toprule
 \normalfont Item key & Types & Default & Description \\
 \midrule \endhead
-grid, labels, depth\_bins, window, age\_bins & as their \conf{by} key & --- & The named definitions the item uses. \\
+grid, labels, depth\_bins, window, age\_bins & as their \conf{by} key (plus \conf{labels} required on \code{regions}; \conf{age\_bins} on \code{age\_moments}) & --- & The named definitions the item uses. On \code{age\_moments}, \conf{age\_bins} supplies the bin upper edges (1 to \num{4096} ages, mutually exclusive with \conf{ages\_days}). \\
 status & \code{counts}, \code{snapshots} & \code{alive} & Particles counted as present: \code{alive}, or \code{alive\_and\_beached}; in a \code{snapshots} item every other particle that reaches an age goes to \code{ended}. \\
-ages\_days & \code{snapshots} & required & 1 to 256 ages in days after the release, strictly increasing, each a whole number of steps ($a\cdot86400/\dt$ to $10^{-9}$ relative) on its own step (\cref{sec:stats-snapshots}); \conf{age\_bins}, \conf{every\_steps} and \conf{min\_follow\_up\_days} are refused on this type. \\
-weighted & every type & \code{false} & Also sum the integer particle weights: an int64 twin of every count array (\code{weight}, \code{outside\_weight}, \code{ended\_weight}, \code{no\_cohort\_weight}, \code{n\_weight}, \dots) and \code{wsum\_*} twins of fixed-point sums; needs \conf{statistics.weights} (refused on stream-only \code{field\_events}). \\
+ages\_days & \code{snapshots}, \code{age\_moments} & none (req.\ on \code{snapshots}) & Strictly increasing ages in days after release (1 to 256 for \code{snapshots}, 1 to \num{4096} for \code{age\_moments}, where it is mutually exclusive with \conf{age\_bins}), each a whole number of steps ($a\cdot86400/\dt$ to $10^{-9}$ relative) on its own step (\cref{sec:stats-snapshots,sec:stats-age-moments}); \conf{age\_bins}, \conf{every\_steps} and \conf{min\_follow\_up\_days} are refused on \code{snapshots}. \\
+weighted & every type & \code{false} & Also sum the integer particle weights: an int64 twin of every count array (\code{weight}, \code{outside\_weight}, \code{ended\_weight}, \code{no\_cohort\_weight}, \code{n\_weight}, \code{entries\_weight}, \dots) and \code{wsum\_*} twins of fixed-point sums; needs \conf{statistics.weights} (refused on stream-only \code{field\_events}). \\
 every\_steps & \code{counts}, \code{sums} & \code{1} & Count or sum only the step ends on the grid \conf{every\_steps\_origin} $+\,k\,N\,\dt$ (particle-samples); $N>1$ needs a run on that grid (\cref{sec:stats-clock}). \\
 every\_steps\_origin & \code{counts}, \code{sums} & none & ISO date of the sampling grid; without it time zero of the clock axis, the epoch of its time units (not a calendar epoch). \\
 min\_follow\_up\_days & \code{counts}, \code{sums} & none & Count or sum only the step ends that leave at least this many days to the planned end of the run. \\
 lines & \code{crossings} & required & \code{\{file: path.geojson\}} (\code{LineString} features with \code{properties.name}, optional \code{depth\_range}, \code{segment\_ids}) or \code{\{inline: [\{name, coords, depth\_range, segment\_ids\}]\}}; \code{depth\_range} (3-D only) restricts a line to depths in $[\text{lo},\text{hi})$ (\cref{sec:stats-lines}). \\
 max\_piece\_km & \code{crossings} & \code{5.0} & Lines are cut into pieces of at most this length at start. \\
-per\_particle & \code{crossings} & \code{false} & Keep per particle and line the number of crossings, the net count (direction 0 minus direction 1) and the first and last crossing (\SI{58}{B} per particle and line). \\
-log & \code{crossings}, \code{horizon\_}\allowbreak\code{crossings}, \code{field\_events} & \code{false} & Write event rows into the store (unnamed stream for crossings and horizons; \code{holds} stream for \code{field\_events}, requires \conf{holds}). \\
-log\_properties & \code{crossings}, \code{horizon\_}\allowbreak\code{crossings}, \code{field\_events} & none & List of names from \code{u}, \code{v}, \code{w} and \conf{statistics.variables} (each once), interpolated linearly from step-start and step-end samples to the event instant and written as \code{prop\_<name>} (\SI{8}{B} per row); needs \conf{log: true} (or \conf{stream} on \code{field\_events}; \cref{sec:stats-row-props}). \\
+per\_particle & \code{crossings}, \code{regions} & \code{false} & Per-particle table: for \code{crossings}, count, net count and first/last crossing per line (\SI{58}{B} per particle and line); for \code{regions}, first/last entry and exit steps, sources, causes, \code{steps\_inside}, \code{entries} and \code{inside} per region (\SI{50}{B} per particle and region; \cref{sec:stats-regions}). \\
+log & \code{crossings}, \code{horizon\_}\allowbreak\code{crossings}, \code{field\_events}, \code{regions} & \code{false} & Write event rows into the store (unnamed stream for crossings, horizons and regions; \code{holds} stream for \code{field\_events}, requires \conf{holds}). \\
+log\_properties & \code{crossings}, \code{horizon\_}\allowbreak\code{crossings}, \code{field\_events}, \code{regions} & none & List of names from \code{u}, \code{v}, \code{w} and \conf{statistics.variables} (each once), evaluated from step-start and step-end samples at the event instant and written as \code{prop\_<name>} (\SI{8}{B} per row); needs \conf{log: true} (or \conf{stream} on \code{field\_events}; \cref{sec:stats-row-props}). \\
 depth & \code{horizon\_}\allowbreak\code{crossings} & required & Depth of the horizon, metres positive down (3-D only). \\
 area & \code{horizon\_}\allowbreak\code{crossings} & none & \code{\{labels: name, layer: k\}} or \code{\{boxes: \{\dots\}\}}; a crossing outside it adds to \code{outside}; \code{by: label} needs it. \\
 quantities & \code{sums} & required & 1 to 16 distinct quantity names from \code{u}, \code{v}, \code{w}, \code{z}, \code{age}, \code{u\_eddy}, \code{v\_eddy} and \conf{statistics.variables} (\cref{sec:stats-sums}). \\
 products & \code{sums} & \code{[]} & Unique unordered pairs \code{[a, b]} of names listed in \conf{quantities} (a square is \code{[a, a]}), accumulated as \code{sum\_<a>\_\_<b>}. \\
-reference & \code{sums} & none & Reference velocity from \conf{statistics.references}; required when \code{u\_eddy} or \code{v\_eddy} is in \conf{quantities} and refused otherwise. \\
+reference & \code{sums}, \code{age\_moments} & none & Reference velocity from \conf{statistics.references}; on \code{sums} required with \code{u\_eddy}/\code{v\_eddy} and refused otherwise; on \code{age\_moments} optional with \conf{velocity: true} (refused without it) to use eddy velocities. \\
 field & \code{field\_events} & required & Name of a field in \conf{statistics.fields} on a lon-lat grid (HEALPix fields refused; \cref{sec:stats-field-events}). \\
 levels & \code{field\_events} & \code{[0.0]} & 1 to 1024 strictly increasing finite threshold levels in the field's units; distinct values with offsets formed in exact decimal arithmetic ($V \le 32766$). \\
 holds & \code{field\_events} & none & 1 to 16 entries \code{\{offset: D >= 0, days: T >= 0, hold: side | offset, candidate: first | any, log: true | false\}} (defaults \code{side}, \code{first}, \code{true}); at least one of \conf{holds} and \conf{stream} required; entries must be distinct in the first four keys; \code{hold: offset} needs $D > 0$, \code{candidate: any} needs \code{hold: offset}. \\
 pending\_capacity & \code{field\_events} & \code{1.0} & Pending-pass buffer capacity in records per particle ($C = \lceil\text{cap}\cdot P\rceil$, 0 when all holds have \code{days: 0}); omitted from the compatibility record so a resume after a capacity stop may raise it (\cref{sec:stats-field-events}). \\
 stream & \code{field\_events} & \code{false} & \code{false}, \code{true}, or \code{\{offsets: [...], sample: p, seed: s\}} for the exploratory \code{values} and \code{status} streams; $0 < p \le 1$, integer \code{seed} $\ge 0$ required when $p < 1$ and refused when $p = 1$ (SplitMix64 hash of global particle index). \\
 label\_per\_entry & \code{field\_events} & \code{false} & Read the label of field entry $k$ from label layer $k$ alone (requires \conf{holds}, \code{label} in \conf{by}, and a label definition with as many layers as field entries), dropping the \code{layer} dimension. \\
+source\_labels & \code{regions} & layer 0 of \conf{labels} & Label definition name or \code{\{labels: name, layer: k\}} providing the pre-step entry source label (may live on another grid than \conf{labels}; \cref{sec:stats-regions}). \\
+duration\_bins & \code{regions} & none & Name of an \conf{age\_bins} definition; adds the \code{stays} array binning completed stay durations $(n_{\text{exit}} - n_{\text{entry}})\,\dt$ at the exit instant. \\
+first\_entries & \code{regions} & \code{true} & Keep packed visited bits and accumulate \code{first\_entries} and \code{first\_entries\_outside}. \\
+first\_entry\_\allowbreak ages\_days & \code{regions} & none & \code{[lo, hi]} in days ($0 \le \text{lo} < \text{hi}$): only entries with age in $[\text{lo}, \text{hi})$ count in \code{first\_entries} and set the visited bit (does not alter \conf{per\_particle}); refused with \conf{first\_entries: false}. \\
+displacement & \code{age\_moments} & \code{false} & Enable the displacement block (\code{dx}, \code{dy} with antimeridian turn counter; at least one of \conf{displacement}, \conf{across} and \conf{velocity} required; \cref{sec:stats-age-moments}). \\
+across & \code{age\_moments} & none & Static lon-lat field in \conf{statistics.fields} (HEALPix refused; name must not collide with any quantity or variable); enables the cross-field block $F_{k_0}(\pos) - F_{k_0}(\pos_r)$ (both \conf{quantum} and \conf{max} required in \conf{quantities}). \\
+along & \code{age\_moments} & none & Static lon-lat field in \conf{statistics.fields} with the same entry count as \conf{across} (requires \conf{across}; both \conf{quantum} and \conf{max} required in \conf{quantities}). \\
+velocity & \code{age\_moments} & \code{false} & Enable the lagged velocity block (release velocity sampled at release-step start, step-end velocity at each listed age). \\
+davis & \code{age\_moments} & \code{false} & Enable the Davis cross-product block; requires \conf{displacement: true} and \conf{velocity: true}. \\
 \bottomrule
 \end{longtable}
 
@@ -262,22 +277,29 @@ configuration and the dataset's time axis decide): \code{depth} in a \conf{by}, 
 line with \code{depth\_range}, \code{release\_depth} cohorts, \code{w} or \code{z} in \conf{quantities} or
 \conf{log\_properties}, and \conf{depth\_bins} on a \conf{reference} in a two-dimensional run (and a
 \conf{reference} without \conf{depth\_bins} in 3-D); \code{w} on a sigma mesh; a \code{crossings},
-\code{horizon\_crossings} or \code{field\_events} item with \conf{numerics.periodic\_lon} or \conf{periodic\_lat};
+\code{horizon\_crossings}, \code{field\_events}, \code{regions} or \code{age\_moments} item with
+\conf{numerics.periodic\_lon} or \conf{periodic\_lat};
 a calendar window --- defined, even if no item uses it --- or an ISO origin on a time axis without calendar
-epoch; \conf{every\_steps} $>1$ off the sampling grid; grid, label, field and reference files that do not fit
-their grid, layers or bounds; a HEALPix field on \code{field\_events}; \conf{label\_per\_entry: true} whose
-layer count does not match the field entries; a quantity with $I_{\max} < 1$ or $I_{\max} \ge 2^{53}$ (or
-$\ge 2^{31}-1$ for a reference velocity component); a \conf{statistics.variables} scalar absent from the
-dataset; an estimate above \conf{max\_memory\_gb} (including resident snapshots of added \conf{variables}), and a
-run larger than its headroom; \code{snapshots} ages off the step grid, or two on one step; with \conf{weights},
-a seed row without the fifth column, a weight that is not finite, a weight of $2^{53}$ quanta or more, non-zero
-weights that round to zero, and a resume with another weight column; a resume from a restart lacking a required
-state array (crossing \code{net}, or \code{field\_events} bands, \code{done} or \code{pending\_*} arrays) or
+epoch; \conf{every\_steps} $>1$ off the sampling grid; grid, label, field, reference and groups files that do not
+fit their grid, layers, particles or bounds; a HEALPix field on \code{field\_events} or \code{age\_moments};
+\conf{label\_per\_entry: true} whose layer count does not match the field entries; \conf{source\_labels.layer}
+missing or out of range on \code{regions}; \conf{along} and \conf{across} fields with differing entry counts on
+\code{age\_moments}; a quantity with $I_{\max} < 1$ or $I_{\max} \ge 2^{53}$ (or $\ge 2^{31}-1$ for a reference
+velocity component or an \code{age\_moments} release-velocity quantity); a \conf{statistics.variables} scalar
+absent from the dataset; an estimate above \conf{max\_memory\_gb} (including resident snapshots of added
+\conf{variables}), and a run larger than its headroom; \code{snapshots} or \code{age\_moments} ages off the step
+grid, or two on one step; with \conf{weights}, a seed row without the fifth column, a weight that is not finite, a
+weight of $2^{53}$ quanta or more, non-zero weights that round to zero, and a resume with another weight column;
+with \conf{groups}, a missing or duplicate \code{(job, particle)} row, negative or non-int32 group values, a
+differing \code{trajectory\_key}, missing job entry, mismatched particle count, differing \code{t\_g0\_hex} or
+differing \code{release\_fingerprint}; a resume from a restart lacking a required state array (crossing \code{net},
+\code{field\_events} bands, \code{done} or \code{pending\_*} arrays, \code{regions} open-stay, \code{visited} or
+\conf{per\_particle} arrays, or \code{age\_moments} \code{turns}, \code{u\_release} or \code{v\_release}) or
 whose pending count exceeds \conf{pending\_capacity}; and destinations that collide (the store, its restart and
 the trajectory files of every realization must be distinct paths, none inside another). Refused mid-run: a
-finite sample beyond \code{max} in \code{sums} under \conf{beyond\_max: refuse}, and a \code{field\_events}
-pending count exceeding \conf{pending\_capacity} (leaving the last generation and standalone restart intact for
-resume with a larger capacity).
+finite sample beyond \code{max} in \code{sums} or \code{age\_moments} (including release velocity at the release
+step) under \conf{beyond\_max: refuse}, and a \code{field\_events} pending count exceeding \conf{pending\_capacity}
+(leaving the last generation and standalone restart intact for resume with a larger capacity).
 
 \section*{Command line}
 The command \code{kelp run config.yaml} runs a configuration, \code{kelp info config.yaml} prints the mesh and

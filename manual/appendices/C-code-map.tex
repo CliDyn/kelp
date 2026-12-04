@@ -101,8 +101,8 @@ configuration has a \conf{statistics} section; \cref{tab:codemap-stats} lists it
 \normalfont Symbol & \normalfont File & \normalfont Manual \\
 \midrule \endhead
 parse\_statistics, StatisticsConfig, store\_format, added\_read\_vars, resolve\_destination, check\_destinations & statistics/config.py & \cref{sec:stats-example,sec:stats-sampler,sec:stats-store} \\
-inputs\_estimate, memory\_estimate, info\_lines, check\_label\_per\_entry & statistics/config.py & \cref{sec:stats-memory,sec:stats-field-events} \\
-snapshot\_steps, WeightsSpec, QuantitySpec, FieldSpec, ReferenceSpec & statistics/config.py & \cref{sec:stats-snapshots,sec:stats-weights,sec:stats-fields,sec:stats-quantities} \\
+inputs\_estimate, memory\_estimate, info\_lines, check\_label\_per\_entry, check\_along\_across & statistics/config.py & \cref{sec:stats-memory,sec:stats-field-events,sec:stats-age-moments} \\
+snapshot\_steps, WeightsSpec, QuantitySpec, FieldSpec, ReferenceSpec, GroupsSpec, AGE\_MOMENTS\_MAX\_AGES, DISPLACEMENT\_QUANTITIES & statistics/config.py & \cref{sec:stats-snapshots,sec:stats-weights,sec:stats-fields,sec:stats-quantities,sec:stats-age-moments,sec:stats-groups} \\
 Statistic, register\_item, StepView, StepFields, Bracket, StreamSpec, Accumulator, scatter\_add, check\_headroom & statistics/base.py & \cref{sec:stats-hook,sec:stats-items,sec:stats-memory} \\
 StatsClock, resolve\_windows, Windows, age\_seconds, sample\_phase, sampled, follow\_up\_ok, cohort\_table, steps\_in\_window, window\_step\_bound, age\_step\_bound, every\_steps\_bound & statistics/clock.py & \cref{sec:stats-clock,sec:stats-read,sec:stats-memory} \\
 LonLatGrid, HealpixGrid, ang2pix\_nest, DepthBins, Labels, label\_layer & statistics/grids.py & \cref{sec:stats-where} \\
@@ -116,16 +116,19 @@ Counts, Failures, Crossings, HorizonCrossings, event\_property, TRANSITIONS, SUM
 Snapshots, END\_STATES, WEIGHT\_TWINS & statistics/items.py & \cref{sec:stats-snapshots,sec:stats-weights} \\
 Sums & statistics/sums.py & \cref{sec:stats-sums} \\
 FieldEvents, build\_level\_sets, band\_of, step\_events, elapsed, VALUE\_COLUMNS, STATUS\_COLUMNS, HOLD\_COLUMNS, PENDING\_COLUMNS & statistics/field\_events.py & \cref{sec:stats-field-events} \\
+Regions, step\_events, CAUSES, SPECIAL\_SOURCES, ROW\_COLUMNS, OPEN\_STAY\_COLUMNS, TABLE\_COLUMNS & statistics/regions.py & \cref{sec:stats-regions} \\
+AgeMoments, release\_field\_index, RELEASE\_INVALID, RELEASE\_BEYOND, DISPLACEMENT\_CONVENTION & statistics/age\_moments.py & \cref{sec:stats-age-moments} \\
+ParticleGroups, read\_group\_values, groups\_meta, load\_groups, trajectory\_key, release\_fingerprint & statistics/groups.py & \cref{sec:stats-groups} \\
 item-type registration hub & statistics/item\_types.py & \cref{sec:stats-store} \\
 ParticleWeights, resolve\_weights, record\_section, merged\_record & statistics/weights.py & \cref{sec:stats-weights,sec:stats-merge} \\
 read\_seed\_weights & core/release.py & \cref{sec:stats-weights} \\
-resolve\_inputs, build\_statistics\_set, compat\_record & statistics/collection.py & \cref{sec:stats-memory,sec:stats-restart} \\
+resolve\_inputs, build\_statistics\_set, compat\_record, \_particle\_groups & statistics/collection.py & \cref{sec:stats-memory,sec:stats-restart,sec:stats-groups} \\
 select\_trajectories & statistics/collection.py & \cref{sec:stats-traj} \\
 StatisticsSet (preflight, begin, update, commit, retire\_previous, read\_vars) & statistics/collection.py & \cref{sec:stats-hook,sec:stats-sampler,sec:stats-store} \\
 StatisticsStore, EventStream, stream\_id, complete\_generations, read\_generation, iter\_canonical\_rows, merge\_sorted\_parts & statistics/store.py & \cref{sec:stats-store,sec:stats-merge} \\
 concat\_statistics & statistics/merge.py, utils/concat\_statistics.py & \cref{sec:stats-merge} \\
 open\_statistics, StatisticsResult & statistics/read.py & \cref{sec:stats-read} \\
-field\_intervals, dt\_crossings, excursions, survival, eke, compare\_statistics & statistics/analysis.py & \cref{sec:stats-analysis} \\
+field\_intervals, dt\_crossings, excursions, survival, eke, first\_stay\_survival, stays, transit\_times, connectivity, dispersion, diffusivity, davis\_diffusivity, velocity\_autocovariance, write\_groups, compare\_statistics & statistics/analysis.py & \cref{sec:stats-analysis,sec:stats-groups} \\
 \_build\_run\_statistics, \_statistics\_checkpoint, \_statistics\_bracket & tracking.py & \cref{sec:stats-sampler,sec:stats-memory,sec:stats-restart} \\
 \_record\_clock\_origin & tracking.py & \cref{sec:stats-clock} \\
 write\_restart\_file (statistics payload), load\_restart & writers.py & \cref{sec:stats-restart} \\
