@@ -189,6 +189,11 @@ FIELD_HOLDS = [
     {"offset": 0.10, "days": 1.0, "log": True},
     {"offset": 0.15, "days": 1.0, "log": True},
 ]
+#: Pending buffer of the three holds with ``days > 0``: a particle may wait on
+#: several levels at once (17 levels, 3 offsets), so the default of one record
+#: per particle overflows on this field (1.17 records per particle at step 7 of
+#: zoom 8); 4 records per particle leave room.
+FIELD_PENDING_CAPACITY = 4.0
 STREAM_SAMPLE = {"sample": 0.02, "seed": 1}
 #: Mean-velocity reference for ``sums`` eddy velocities in runs (k) and (k6).
 REF_NAME = "mean_uv"
@@ -238,13 +243,14 @@ ITEMS = [
     ("l", {"name": "fronts", "type": "field_events", "field": FIELD_NAME,
            "levels": FIELD_LEVELS, "holds": FIELD_HOLDS,
            "by": ["hold", "level", "direction", "window"], "window": "day",
-           "log": True, "log_properties": SCALAR_VARS},
+           "log": True, "log_properties": SCALAR_VARS,
+           "pending_capacity": FIELD_PENDING_CAPACITY},
      ("variables", "field_grid", "fields", "windows")),
     ("ls", {"name": "fronts", "type": "field_events", "field": FIELD_NAME,
             "levels": FIELD_LEVELS, "holds": FIELD_HOLDS,
             "by": ["hold", "level", "direction", "window"], "window": "day",
             "log": True, "log_properties": SCALAR_VARS,
-            "stream": STREAM_SAMPLE},
+            "stream": STREAM_SAMPLE, "pending_capacity": FIELD_PENDING_CAPACITY},
      ("variables", "field_grid", "fields", "windows")),
     ("fp", {"name": "section", "type": "crossings",
             "by": ["line", "direction", "window"], "window": "day",
