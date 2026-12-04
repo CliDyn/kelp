@@ -478,6 +478,4 @@ def test_seed_grid_is_checked_before_any_output(tmp_path):
 
 
 def test_names_of_later_versions_stay_unknown(tmp_path):
-    _refused(_base(pairs={"max_cluster": 2}), tmp_path, "statistics", "unknown key")
-    _refused(_type("pair_separation"), tmp_path, "statistics.items[0].type", "unknown item type")
     _refused(_type("face_transports"), tmp_path, "statistics.items[0].type", "unknown item type")

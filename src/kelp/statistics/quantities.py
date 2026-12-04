@@ -17,16 +17,17 @@ quantity               units      quantum         max                 runs
 ``w`` (positive down)  m s-1      2e-6            1e-2                3-D
 ``z``                  m          2               12000               3-D
 ``dx``, ``dy``         m          100             5.0e7               all
+``separation``         m          100             2.1e7               all
 ``age``                steps      1               the scope's steps   all
 ``u_eddy``, ``v_eddy`` m s-1      that of u, v    twice that of u, v  all
 =====================  =========  ==============  ==================  ==========
 
 ``statistics.quantities`` may set the quantum and the max of ``u``, ``v``,
-``w``, ``z``, ``dx``, ``dy`` and the max of ``u_eddy``, ``v_eddy`` (whose
-quantum is the one of ``u``, ``v``: the eddy velocity ``I(u) - I(u_ref)`` is
-then exact); a scalar of ``statistics.variables`` or a field of
-``statistics.fields`` used by ``age_moments`` is a quantity when its entry
-sets both.
+``w``, ``z``, ``dx``, ``dy``, ``separation`` and the max of ``u_eddy``,
+``v_eddy`` (whose quantum is the one of ``u``, ``v``: the eddy velocity
+``I(u) - I(u_ref)`` is then exact); a scalar of ``statistics.variables`` or a
+field of ``statistics.fields`` used by ``age_moments`` is a quantity when its
+entry sets both.
 
 The module imports NumPy alone.
 """
@@ -52,6 +53,7 @@ _DEFAULTS: Mapping[str, Tuple[float, float, str]] = {
     "z": (2.0, 12000.0, "m"),
     "dx": (100.0, 5.0e7, "m"),
     "dy": (100.0, 5.0e7, "m"),
+    "separation": (100.0, 2.1e7, "m"),
 }
 _THREE_D_ONLY = ("w", "z")
 
@@ -114,7 +116,8 @@ def resolve_quantities(stats, *, scope_steps: int, three_d: bool,
     """The quantities of a section with their quanta and bounds.
 
     In this order: ``u``, ``v``, ``w`` and ``z`` (3-D runs only), ``dx``,
-    ``dy``, ``age`` (quantum 1, max ``scope_steps``), ``u_eddy``, ``v_eddy``
+    ``dy``, ``separation``, ``age`` (quantum 1, max ``scope_steps``), ``u_eddy``,
+    ``v_eddy``
     (the quantum of ``u``, ``v``; max twice the max of ``u``, ``v`` unless the
     section sets it; left out when the section does not set it, no item lists
     it in its ``quantities`` and its default bound would reach ``2**53``),

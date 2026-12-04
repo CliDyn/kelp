@@ -42,6 +42,7 @@ BY_KEYS: Dict[str, Tuple[str, ...]] = {
     "age_moments":       ("cohort", "class", "group", "field_index"),
     "budget":            ("window", "cohort", "class", "group"),
     "along_path":        (),
+    "pair_separation":   ("cohort", "group"),
 }
 
 ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
@@ -56,6 +57,8 @@ WINDOW_EVERY: Tuple[str, ...] = ("1D", "1M")
 BUILTIN_QUANTITIES: Tuple[str, ...] = ("u", "v", "w", "z", "age", "u_eddy", "v_eddy")
 #: The displacement quantities of ``age_moments`` (not sampled quantities).
 DISPLACEMENT_QUANTITIES: Tuple[str, ...] = ("dx", "dy")
+#: The separation quantity of ``pair_separation`` (not a sampled quantity).
+PAIR_QUANTITIES: Tuple[str, ...] = ("separation",)
 #: The names ``log_properties`` takes besides the names of ``statistics.variables``.
 PROPERTY_QUANTITIES: Tuple[str, ...] = ("u", "v", "w")
 #: ``statistics.beyond_max``: what a finite sample beyond the bound of its quantity does.
@@ -76,11 +79,19 @@ ALONG_PATH_EXTREMA_BUILTINS: Tuple[str, ...] = ("z", "u", "v", "w")
 #: Largest number of extrema and decay rates of one ``along_path`` item.
 ALONG_PATH_MAX_EXTREMA = 16
 ALONG_PATH_MAX_DECAYS = 16
+#: Admissible cluster size limit (``statistics.pairs.max_cluster``).
+PAIRS_MIN_CLUSTER = 2
+PAIRS_MAX_CLUSTER = 8
+#: Admissible counts for ``pair_separation`` scales and histogram edges.
+PAIR_SEPARATION_MIN_SCALES = 2
+PAIR_SEPARATION_MAX_SCALES = 64
+PAIR_SEPARATION_MIN_EDGES = 2
+PAIR_SEPARATION_MAX_EDGES = 4097
 
 _TOP_KEYS = ("output_path", "max_memory_gb", "job", "trajectories", "grids", "labels",
              "depth_bins", "age_bins", "headroom", "windows", "cohorts", "weights", "items",
              "variables", "quantities", "beyond_max", "fields", "references", "groups",
-             "classes", "end_record", "seed_grid")
+             "classes", "end_record", "seed_grid", "pairs")
 _PHASE2_TOP: Tuple[str, ...] = ()
 _PHASE2_TYPES: Tuple[str, ...] = ()
 _PHASE2_BY: Tuple[str, ...] = ()
@@ -114,6 +125,8 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
                                         "along", "velocity", "reference", "davis", "weighted"),
     "budget": ("name", "type", "by", "window", "every_steps", "every_steps_origin", "weighted"),
     "along_path": ("name", "type", "path_length", "extrema", "exposure", "surface_contact"),
+    "pair_separation": _COMMON_ITEM_KEYS + ("ages_days", "separation_bins_km", "moments",
+                                            "scales_km", "tau_bins_days", "log"),
 }
 
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
@@ -266,6 +279,13 @@ class ClassesSpec:
 
 
 @dataclass(frozen=True)
+class PairsSpec:
+    """``statistics.pairs``: particle clusters from the sixth seed column
+    (``2 <= max_cluster <= 8``, default 2)."""
+    max_cluster: int = 2
+
+
+@dataclass(frozen=True)
 class ItemSpec:
     """One statistics item.  ``grid`` ... ``age_bins`` name definitions of the
     section; ``options`` holds the type's own keys with their defaults filled in."""
@@ -322,6 +342,7 @@ class StatisticsConfig:
     classes: Optional[ClassesSpec] = None
     end_record: Optional[bool] = None
     seed_grid: Optional[Tuple[int, ...]] = None
+    pairs: Optional[PairsSpec] = None
 
     def _canonical(self) -> Dict[str, Any]:
         trajectories: Any = self.trajectories.kind
@@ -383,6 +404,8 @@ class StatisticsConfig:
             out["end_record"] = self.end_record
         if self.seed_grid is not None:
             out["seed_grid"] = {"shape": list(self.seed_grid)}
+        if self.pairs is not None:
+            out["pairs"] = {"max_cluster": self.pairs.max_cluster}
         return out
 
     @property
@@ -397,11 +420,11 @@ class StatisticsConfig:
         listed order (the first box wins), inline lines, the cohort ``by``, the
         items, ``variables`` and every other list.  ``variables``,
         ``quantities``, ``beyond_max``, ``fields``, ``references``,
-        ``groups``, ``classes``, ``end_record`` and ``seed_grid`` are in the
-        text only when the section sets them, and an item's options hold
-        ``log_properties`` (and the ``log`` of a ``horizon_crossings`` item,
-        or ``per_particle`` of a ``snapshots`` item) only when the item sets
-        the key.
+        ``groups``, ``classes``, ``end_record``, ``seed_grid`` and ``pairs``
+        are in the text only when the section sets them, and an item's options
+        hold ``log_properties`` (and the ``log`` of a ``horizon_crossings``
+        item, or ``per_particle`` of a ``snapshots`` item) only when the item
+        sets the key.
         """
         return json.dumps(self._canonical(), sort_keys=True, separators=(",", ":"),
                           allow_nan=False)
@@ -694,6 +717,24 @@ def _parse_classes(v: Any) -> ClassesSpec:
         _fail(f"{path}.seed", "missing", "an integer >= 0")
     seed = _int(raw["seed"], f"{path}.seed", 0)
     return ClassesSpec(int(count), seed)
+
+
+def _parse_pairs(v: Any) -> PairsSpec:
+    """``statistics.pairs``: ``{max_cluster: m}`` with ``2 <= m <= 8``
+    (default 2)."""
+    path = "statistics.pairs"
+    valid = (f"a mapping {{max_cluster: m}} with m an integer from "
+             f"{PAIRS_MIN_CLUSTER} to {PAIRS_MAX_CLUSTER} (default {PAIRS_MIN_CLUSTER})")
+    raw = _mapping(v, path, valid)
+    _check_keys(raw, path, ("max_cluster",))
+    if "max_cluster" not in raw:
+        return PairsSpec(max_cluster=PAIRS_MIN_CLUSTER)
+    m = raw["max_cluster"]
+    mvalid = f"an integer from {PAIRS_MIN_CLUSTER} to {PAIRS_MAX_CLUSTER}"
+    if (not isinstance(m, numbers.Integral) or isinstance(m, bool)
+            or not PAIRS_MIN_CLUSTER <= int(m) <= PAIRS_MAX_CLUSTER):
+        _fail(f"{path}.max_cluster", f"got {m!r} ({type(m).__name__})", mvalid)
+    return PairsSpec(max_cluster=int(m))
 
 
 def _parse_seed_grid(v: Any) -> Tuple[int, ...]:
@@ -1045,7 +1086,7 @@ def _parse_variables(v: Any) -> Tuple[str, ...]:
     underscores, and not the name of a built-in quantity."""
     path = "statistics.variables"
     names = _seq(v, path, "a list of scalar variable names of the dataset")
-    reserved = BUILTIN_QUANTITIES + DISPLACEMENT_QUANTITIES
+    reserved = BUILTIN_QUANTITIES + DISPLACEMENT_QUANTITIES + PAIR_QUANTITIES
     out: List[str] = []
     for k, name in enumerate(names):
         p = f"{path}[{k}]"
@@ -1064,13 +1105,14 @@ def _parse_quantities(v: Any, variables: Sequence[str],
                       field_quantities: Sequence[str] = ()) -> Dict[str, QuantitySpec]:
     """``statistics.quantities``: ``{<name>: {quantum, max}}`` for ``u``,
     ``v``, ``w``, ``z``, ``u_eddy``, ``v_eddy`` (``max`` only: their quantum
-    is that of ``u``, ``v``), ``dx``, ``dy``, the names of
+    is that of ``u``, ``v``), ``dx``, ``dy``, ``separation``, the names of
     ``statistics.variables`` and the fields used as ``across`` or ``along`` by
     an ``age_moments`` item; an entry sets ``quantum``, ``max`` or both.
     ``age`` takes no entry."""
     path = "statistics.quantities"
     raw = _mapping(v, path, "a mapping of quantity names to {quantum: q, max: m}")
-    builtin = tuple(q for q in BUILTIN_QUANTITIES if q != "age") + DISPLACEMENT_QUANTITIES
+    builtin = (tuple(q for q in BUILTIN_QUANTITIES if q != "age")
+               + DISPLACEMENT_QUANTITIES + PAIR_QUANTITIES)
     allowed = builtin + tuple(variables) + tuple(field_quantities)
     names_valid = (", ".join(builtin)
                    + f", the names of statistics.variables ({_variables_text(variables)})")
@@ -1166,17 +1208,20 @@ def _log_properties(v: Any, path: str, variables: Sequence[str]) -> Tuple[str, .
 
 
 def _increasing_numbers(v: Any, path: str, what: str, valid: str, *, n_min: int,
-                        n_max: Optional[int] = None, minimum: Optional[float] = None
-                        ) -> Tuple[float, ...]:
-    """A list of ``n_min`` to ``n_max`` finite numbers (each ``>= minimum``),
-    strictly increasing, as floats."""
+                        n_max: Optional[int] = None, minimum: Optional[float] = None,
+                        strict_min: bool = False) -> Tuple[float, ...]:
+    """A list of ``n_min`` to ``n_max`` finite numbers (each ``>= minimum``, or
+    ``> minimum`` when ``strict_min`` is true), strictly increasing, as
+    floats."""
     vals = _seq(v, path, valid)
     if len(vals) < n_min:
         _fail(path, "the list is empty" if not vals else f"got {len(vals)} {what}", valid)
     if n_max is not None and len(vals) > n_max:
         _fail(path, f"got {len(vals)} {what}; at most {n_max}", valid)
     for k, x in enumerate(vals):
-        if not _is_number(x) or (minimum is not None and float(x) < minimum):
+        if not _is_number(x) or (
+                minimum is not None and (float(x) <= minimum if strict_min
+                                         else float(x) < minimum)):
             _fail(path, f"{what}[{k}] = {x!r} is not in range", valid)
     out = tuple(float(x) for x in vals)
     if any(b <= a for a, b in zip(out, out[1:])):
@@ -1471,7 +1516,8 @@ def _age_moments_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
 
     fields = defs["statistics.fields"]
     grids = defs["statistics.grids"]
-    reserved = set(BUILTIN_QUANTITIES) | set(DISPLACEMENT_QUANTITIES) | set(variables)
+    reserved = (set(BUILTIN_QUANTITIES) | set(DISPLACEMENT_QUANTITIES)
+                | set(PAIR_QUANTITIES) | set(variables))
 
     def _field_opt(key: str) -> Optional[str]:
         if key not in raw:
@@ -1612,10 +1658,69 @@ def _along_path_options(raw: Mapping[str, Any], p: str,
     }
 
 
+def _pair_separation_options(raw: Mapping[str, Any], p: str) -> Dict[str, Any]:
+    """The options of a ``pair_separation`` item."""
+    moments = _bool(raw.get("moments", False), f"{p}.moments")
+    log = _bool(raw.get("log", False), f"{p}.log")
+    ages_days = _ages_days(raw, p) if "ages_days" in raw else ()
+
+    sep_valid = (f"a list of {PAIR_SEPARATION_MIN_EDGES} to {PAIR_SEPARATION_MAX_EDGES} "
+                 "finite numbers >= 0, strictly increasing")
+    separation_bins_km = (
+        _increasing_numbers(raw["separation_bins_km"], f"{p}.separation_bins_km",
+                            "edges", sep_valid, n_min=PAIR_SEPARATION_MIN_EDGES,
+                            n_max=PAIR_SEPARATION_MAX_EDGES, minimum=0.0)
+        if "separation_bins_km" in raw else None)
+
+    scale_valid = (f"a list of {PAIR_SEPARATION_MIN_SCALES} to {PAIR_SEPARATION_MAX_SCALES} "
+                   "finite numbers > 0, strictly increasing")
+    scales_km = (
+        _increasing_numbers(raw["scales_km"], f"{p}.scales_km", "scales", scale_valid,
+                            n_min=PAIR_SEPARATION_MIN_SCALES,
+                            n_max=PAIR_SEPARATION_MAX_SCALES, minimum=0.0, strict_min=True)
+        if "scales_km" in raw else None)
+
+    tau_bins_days: Optional[Tuple[float, ...]] = None
+    if "tau_bins_days" in raw:
+        if scales_km is None:
+            _fail(f"{p}.tau_bins_days", "tau_bins_days needs scales_km",
+                  "set scales_km, or remove tau_bins_days")
+        tau_valid = (f"a list of {PAIR_SEPARATION_MIN_EDGES} to {PAIR_SEPARATION_MAX_EDGES} "
+                     "finite numbers >= 0, strictly increasing")
+        tau_bins_days = _increasing_numbers(
+            raw["tau_bins_days"], f"{p}.tau_bins_days", "edges", tau_valid,
+            n_min=PAIR_SEPARATION_MIN_EDGES, n_max=PAIR_SEPARATION_MAX_EDGES, minimum=0.0)
+
+    if log and scales_km is None:
+        _fail(f"{p}.log", "log: true needs scales_km", "set scales_km, or log: false")
+
+    has_age = separation_bins_km is not None or moments
+    if not (has_age or scales_km is not None):
+        _fail(p, "a pair_separation item needs at least one of separation_bins_km, "
+                 "moments, scales_km",
+              "separation_bins_km: [...], moments: true, scales_km: [...]")
+    if has_age and not ages_days:
+        _fail(f"{p}.ages_days", "missing (needed by separation_bins_km and moments)",
+              f"a list of 1 to {SNAPSHOT_MAX_AGES} finite numbers > 0, strictly increasing")
+    if ages_days and not has_age:
+        _fail(f"{p}.ages_days", "ages_days needs separation_bins_km or moments",
+              "set separation_bins_km or moments: true, or remove ages_days")
+
+    return {
+        "ages_days": ages_days,
+        "separation_bins_km": separation_bins_km,
+        "moments": moments,
+        "scales_km": scales_km,
+        "tau_bins_days": tau_bins_days,
+        "log": log,
+    }
+
+
 def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
                 cohorts: Optional[CohortSpec], groups: Optional[GroupsSpec],
                 classes: Optional[ClassesSpec], config_dir: Path,
-                variables: Sequence[str] = ()) -> ItemSpec:
+                variables: Sequence[str] = (),
+                pairs: Optional[PairsSpec] = None) -> ItemSpec:
     p = f"statistics.items[{i}]"
     raw = _mapping(v, p, "a mapping with name, type, by and the references its by keys need")
     types = ", ".join(ITEM_TYPES)
@@ -1627,6 +1732,10 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     if not isinstance(typ, str) or typ not in ITEM_TYPES:
         _fail(f"{p}.type", f"unknown item type {typ!r}", types)
     _check_keys(raw, p, _ITEM_KEYS[typ])
+    if typ == "pair_separation" and pairs is None:
+        _fail(f"{p}.type", "pair_separation needs statistics.pairs",
+              f"statistics.pairs: {{max_cluster: m}} ({PAIRS_MIN_CLUSTER} to "
+              f"{PAIRS_MAX_CLUSTER}, default {PAIRS_MIN_CLUSTER})")
     if "name" not in raw:
         _fail(f"{p}.name", "missing", _NAME_VALID)
     name = _name(raw["name"], f"{p}.name")
@@ -1635,7 +1744,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         by: List[str] = []
     else:
         valid_by = [k for k in BY_KEYS[typ] if k not in _PHASE2_BY]
-        if "by" not in raw and typ not in ("field_events", "regions", "age_moments"):
+        if "by" not in raw and typ not in ("field_events", "regions", "age_moments",
+                                           "pair_separation"):
             _fail(f"{p}.by", "missing", ", ".join(valid_by))
         by = _known(_seq(raw.get("by", []), f"{p}.by", "a list of " + ", ".join(valid_by)),
                     valid_by, lambda k: f"{p}.by", "by key", _PHASE2_BY, f" for a {typ} item")
@@ -1655,10 +1765,10 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
 
     # references: a by key that needs a definition requires its reference, and a
     # reference whose key is not in by would be ignored (refused)
-    pairs = ([] if typ == "age_moments"
-             else [("depth", "depth_bins", "depth bins", "statistics.depth_bins"),
-                   ("window", "window", "window", "statistics.windows"),
-                   ("age", "age_bins", "age bins", "statistics.age_bins")])
+    ref_pairs = ([] if typ == "age_moments"
+                 else [("depth", "depth_bins", "depth bins", "statistics.depth_bins"),
+                       ("window", "window", "window", "statistics.windows"),
+                       ("age", "age_bins", "age bins", "statistics.age_bins")])
     if typ in ("counts", "failures", "snapshots", "sums"):
         if "grid" in raw and "labels" in raw:
             _fail(p, "an item takes grid or labels, not both",
@@ -1666,12 +1776,12 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         if "cell" in by and "label" in by:
             _fail(f"{p}.by", "cell and label cannot both split one item",
                   "cell (with grid), label (with labels)")
-        pairs = [("cell", "grid", "grid", "statistics.grids"),
-                 ("label", "labels", "labels", "statistics.labels")] + pairs
+        ref_pairs = [("cell", "grid", "grid", "statistics.grids"),
+                     ("label", "labels", "labels", "statistics.labels")] + ref_pairs
     elif typ == "field_events":
-        pairs = [("label", "labels", "labels", "statistics.labels")] + pairs
+        ref_pairs = [("label", "labels", "labels", "statistics.labels")] + ref_pairs
     refs: Dict[str, Optional[str]] = {}
-    for by_key, ref_key, what, section in pairs:
+    for by_key, ref_key, what, section in ref_pairs:
         if ref_key not in _ITEM_KEYS[typ]:
             continue
         defined = defs[section]
@@ -1740,6 +1850,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         }
     elif typ == "along_path":
         options = _along_path_options(raw, p, defs, variables)
+    elif typ == "pair_separation":
+        options = _pair_separation_options(raw, p)
     else:  # horizon_crossings
         if "depth" not in raw:
             _fail(f"{p}.depth", "missing (the horizon depth in metres, positive down)",
@@ -1770,7 +1882,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         if "log_properties" in raw:
             options["log_properties"] = _event_log_properties(
                 raw, p, options.get("log", False), variables)
-    options["weighted"] = _bool(raw.get("weighted", False), f"{p}.weighted")
+    if typ != "pair_separation":
+        options["weighted"] = _bool(raw.get("weighted", False), f"{p}.weighted")
 
     return ItemSpec(name=name, type=typ, by=tuple(by), grid=refs.get("grid"),
                     labels=refs.get("labels"), depth_bins=refs.get("depth_bins"),
@@ -1858,6 +1971,7 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     end_record = (_bool(raw["end_record"], "statistics.end_record")
                   if "end_record" in raw else None)
     seed_grid = _parse_seed_grid(raw["seed_grid"]) if "seed_grid" in raw else None
+    pairs = _parse_pairs(raw["pairs"]) if "pairs" in raw else None
     variables = _parse_variables(raw["variables"]) if "variables" in raw else ()
     beyond_max = None
     if "beyond_max" in raw:
@@ -1876,7 +1990,8 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     items: List[ItemSpec] = []
     first: Dict[str, int] = {}
     for i, item_raw in enumerate(items_raw):
-        item = _parse_item(i, item_raw, defs, cohorts, groups, classes, config_dir, variables)
+        item = _parse_item(i, item_raw, defs, cohorts, groups, classes, config_dir, variables,
+                           pairs)
         if item.name in first:
             _fail(f"statistics.items[{i}].name",
                   f"duplicate item name {item.name!r} (also statistics.items[{first[item.name]}])",
@@ -1896,7 +2011,7 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
 
     # weights and weighted items go together: a weighted item without weights has
     # nothing to add, and weights without a weighted item would be ignored
-    weighted = [i for i, it in enumerate(items) if it.options["weighted"]]
+    weighted = [i for i, it in enumerate(items) if it.options.get("weighted", False)]
     if weighted and weights is None:
         _fail(f"statistics.items[{weighted[0]}].weighted",
               "weighted: true needs statistics.weights",
@@ -1933,7 +2048,7 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         age_bins=age_bins, headroom=headroom, windows=windows, cohorts=cohorts,
         items=tuple(items), weights=weights, variables=variables, quantities=quantities,
         beyond_max=beyond_max, fields=fields, references=references, groups=groups,
-        classes=classes, end_record=end_record, seed_grid=seed_grid)
+        classes=classes, end_record=end_record, seed_grid=seed_grid, pairs=pairs)
 
 
 def check_label_per_entry(n_layers: int, n_entries: int, label_name: str, field_name: str,
@@ -1998,13 +2113,14 @@ def store_format(stats: StatisticsConfig) -> int:
 
     2 when the section sets one of ``variables``, ``quantities``,
     ``beyond_max``, ``fields``, ``references``, ``groups``, ``classes``,
-    ``end_record``, ``seed_grid``, sets ``trajectories`` to a hash sample,
-    has an item of type ``sums``, ``field_events``, ``regions``,
-    ``age_moments``, ``budget`` or ``along_path``, an item with ``group`` or
-    ``class`` in ``by``, a ``crossings`` item with ``log_properties``, a
-    ``horizon_crossings`` item with ``log`` or ``log_properties``, or a
-    ``snapshots`` item with ``per_particle``; else :data:`STATISTICS_FORMAT`
-    (1), so a section without these keys writes the stores it always wrote.
+    ``end_record``, ``seed_grid``, ``pairs``, sets ``trajectories`` to a hash
+    sample, has an item of type ``sums``, ``field_events``, ``regions``,
+    ``age_moments``, ``budget``, ``along_path`` or ``pair_separation``, an item
+    with ``group`` or ``class`` in ``by``, a ``crossings`` item with
+    ``log_properties``, a ``horizon_crossings`` item with ``log`` or
+    ``log_properties``, or a ``snapshots`` item with ``per_particle``; else
+    :data:`STATISTICS_FORMAT` (1), so a section without these keys writes the
+    stores it always wrote.
 
     Parameters
     ----------
@@ -2019,12 +2135,12 @@ def store_format(stats: StatisticsConfig) -> int:
     if (stats.variables or stats.quantities or stats.beyond_max is not None or stats.fields
             or stats.references or stats.groups is not None
             or stats.classes is not None or stats.end_record is not None
-            or stats.seed_grid is not None
+            or stats.seed_grid is not None or stats.pairs is not None
             or stats.trajectories.kind == "sample"):
         return 2
     for it in stats.items:
         if it.type in ("sums", "field_events", "regions", "age_moments",
-                       "budget", "along_path"):
+                       "budget", "along_path", "pair_separation"):
             return 2
         if "group" in it.by or "class" in it.by:
             return 2
@@ -2952,6 +3068,7 @@ __all__ = [
     "AGE_MOMENTS_MAX_AGES",
     "BUILTIN_QUANTITIES",
     "DISPLACEMENT_QUANTITIES",
+    "PAIR_QUANTITIES",
     "PROPERTY_QUANTITIES",
     "BEYOND_MAX",
     "GridSpec",
@@ -2968,6 +3085,7 @@ __all__ = [
     "ReferenceSpec",
     "GroupsSpec",
     "ClassesSpec",
+    "PairsSpec",
     "ItemSpec",
     "TrajectorySelection",
     "StatisticsConfig",

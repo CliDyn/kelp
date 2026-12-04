@@ -118,7 +118,7 @@ def test_default_quanta():
 
 def test_w_and_z_are_quantities_of_3d_runs_only():
     q = resolve_quantities(_parse(SECTION_3D), scope_steps=50, three_d=False)
-    assert sorted(q) == ["age", "dx", "dy", "u", "u_eddy", "v", "v_eddy"]
+    assert sorted(q) == ["age", "dx", "dy", "separation", "u", "u_eddy", "v", "v_eddy"]
     assert q["age"].i_max == 50
 
 
@@ -286,7 +286,7 @@ def test_plan_hands_the_quantities_to_the_items(tmp_path):
     assert got is not None and got["scope_steps"] == 4 and got["weight_term"] == 1
     assert got["clock"] is stats.plan.clock
     q = got["quantities"]
-    assert sorted(q) == ["age", "dx", "dy", "u", "u_eddy", "v", "v_eddy"]          # a 2-D run
+    assert sorted(q) == ["age", "dx", "dy", "separation", "u", "u_eddy", "v", "v_eddy"]          # a 2-D run
     assert q["age"].i_max == 4 and q["u"] == Q_U
     assert q == dict(stats.plan.quantities) == dict(probe.ctx.quantities)
     assert stats.plan.beyond_max == probe.ctx.beyond_max == "count"

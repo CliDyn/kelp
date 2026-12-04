@@ -147,6 +147,7 @@ def test_spec_example_parses(tmp_path):
         "age_moments": ("cohort", "class", "group", "field_index"),
         "budget": ("window", "cohort", "class", "group"),
         "along_path": (),
+        "pair_separation": ("cohort", "group"),
     }
 
 

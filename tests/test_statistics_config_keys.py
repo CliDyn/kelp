@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from kelp.statistics.config import added_read_vars, parse_statistics, store_format
+from kelp.statistics.config import (BUILTIN_QUANTITIES, added_read_vars, parse_statistics,
+                                    store_format)
 from kelp.statistics.quantities import resolve_quantities
 from tests.test_statistics_config import SPEC_SECTION
 
@@ -222,6 +223,10 @@ def _with(change):
         return _regions()
     if change == "age_moments_item":
         return _moments(ages_days=[1], displacement=True)
+    if change == "pairs":
+        return _base(pairs={})
+    if change == "pair_separation_item":
+        return _pairs_item(scales_km=[1, 2])
     raise AssertionError(change)
 
 
@@ -648,3 +653,173 @@ def test_periodic_window_refuses_regions_and_age_moments(tmp_path):
                      numerics=NumericsConfig(dt=1800.0, periodic_lon=(0.0, 10.0)))
         _run_refused(section, c2, tmp_path, "statistics.items[0]", "periodic_lat",
                      numerics=NumericsConfig(dt=1800.0, periodic_lat=(0.0, 10.0)))
+
+
+# ---------------------------------------------------------------------------
+# pairs, pair_separation and the separation quantity
+# ---------------------------------------------------------------------------
+
+def _pairs_item(*, quantities=None, cohorts=None, groups=None, classes=None,
+                pairs=None, **kw):
+    """One pair_separation item with ``statistics.pairs`` set."""
+    item = {"name": "sep", "type": "pair_separation"}
+    item.update(kw)
+    top = {"pairs": {} if pairs is None else pairs}
+    if quantities is not None:
+        top["quantities"] = quantities
+    if cohorts is not None:
+        top["cohorts"] = cohorts
+    if groups is not None:
+        top["groups"] = groups
+    if classes is not None:
+        top["classes"] = classes
+    return _item(item, **top)
+
+
+def _item_without_pairs(typ, **kw):
+    item = {"name": "sep", "type": typ}
+    item.update(kw)
+    return _item(item)
+
+
+def test_format1_text_is_unchanged_by_the_pair_keys(tmp_path):
+    cfg = _parse(yaml.safe_load(SPEC_SECTION)["statistics"], tmp_path)
+    text = cfg.text.replace(json.dumps(str(tmp_path.resolve()))[1:-1], "<dir>")
+    assert text == FORMAT1_TEXT
+    assert '"pairs"' not in cfg.text and cfg.pairs is None and store_format(cfg) == 1
+
+
+@pytest.mark.parametrize("change", ["pairs", "pair_separation_item"])
+def test_a_pair_key_makes_format_2(change, tmp_path):
+    assert store_format(_parse(_with(change), tmp_path)) == 2
+
+
+def test_pairs_defaults_and_refusals(tmp_path):
+    cfg = _parse(_base(pairs={}), tmp_path)
+    from kelp.statistics.config import PairsSpec
+    assert cfg.pairs == PairsSpec(max_cluster=2)
+    cfg4 = _parse(_base(pairs={"max_cluster": 4}), tmp_path)
+    assert json.loads(cfg4.text)["pairs"] == {"max_cluster": 4}
+    assert cfg4.compat_dict()["pairs"] == {"max_cluster": 4}
+    _refused(_base(pairs={"max_cluster": 1}), tmp_path, "statistics.pairs.max_cluster", "2 to 8")
+    _refused(_base(pairs={"max_cluster": 9}), tmp_path, "statistics.pairs.max_cluster", "2 to 8")
+    assert _parse(_base(pairs={"max_cluster": 8}), tmp_path).pairs.max_cluster == 8
+    _refused(_base(pairs={"max_cluster": 2.5}), tmp_path, "statistics.pairs.max_cluster",
+             "an integer")
+    _refused(_base(pairs={"max_cluster": True}), tmp_path, "statistics.pairs.max_cluster",
+             "an integer")
+    _refused(_base(pairs={"clusters": 2}), tmp_path, "statistics.pairs", "valid: max_cluster")
+    _refused(_base(pairs=2), tmp_path, "statistics.pairs", "a mapping")
+
+
+def test_pair_separation_options(tmp_path):
+    it = _parse(_pairs_item(ages_days=[1, 2], separation_bins_km=[0, 1, 2, 5], moments=True,
+                            scales_km=[1, 2, 4], tau_bins_days=[0, 1, 5], log=True),
+                tmp_path).items[0]
+    assert it.by == () and it.options == {
+        "ages_days": (1.0, 2.0),
+        "separation_bins_km": (0.0, 1.0, 2.0, 5.0),
+        "moments": True,
+        "scales_km": (1.0, 2.0, 4.0),
+        "tau_bins_days": (0.0, 1.0, 5.0),
+        "log": True,
+    }
+    it2 = _parse(_pairs_item(scales_km=[1, 2]), tmp_path).items[0]
+    assert it2.options["ages_days"] == ()
+    assert it2.options["separation_bins_km"] is None
+    assert it2.options["moments"] is False
+    assert it2.options["tau_bins_days"] is None
+    assert it2.options["log"] is False
+    it3 = _parse(_pairs_item(
+        scales_km=[1, 2], by=["cohort", "group"],
+        cohorts={"by": ["release_time"]},
+        groups={"file": "fates.nc", "var": "group"}), tmp_path).items[0]
+    assert it3.by == ("cohort", "group")
+
+
+def test_pair_separation_refusals(tmp_path):
+    def R(keys, path, text, **top):
+        return _refused(_pairs_item(**keys, **top), tmp_path, path, text)
+
+    R({}, "statistics.items[0]", "at least one of separation_bins_km, moments, scales_km")
+    R({"moments": True}, "statistics.items[0].ages_days",
+      "needed by separation_bins_km and moments")
+    R({"separation_bins_km": [0, 1]}, "statistics.items[0].ages_days",
+      "needed by separation_bins_km and moments")
+    R({"ages_days": [1], "scales_km": [1, 2]}, "statistics.items[0].ages_days",
+      "needs separation_bins_km or moments")
+    R({"scales_km": [1]}, "statistics.items[0].scales_km", "2 to 64")
+    R({"scales_km": [1.0 + k for k in range(65)]}, "statistics.items[0].scales_km", "2 to 64")
+    assert len(_parse(_pairs_item(scales_km=[1.0 + k for k in range(64)]),
+                      tmp_path).items[0].options["scales_km"]) == 64
+    R({"scales_km": [2, 1]}, "statistics.items[0].scales_km", "strictly increasing")
+    R({"scales_km": [0, 1]}, "statistics.items[0].scales_km", "> 0")
+    R({"scales_km": [float("nan"), 1.0]}, "statistics.items[0].scales_km", "> 0")
+    R({"ages_days": [1], "separation_bins_km": [1]}, "statistics.items[0].separation_bins_km",
+      "2 to 4097")
+    R({"ages_days": [1], "separation_bins_km": list(range(4098))},
+      "statistics.items[0].separation_bins_km", "2 to 4097")
+    R({"ages_days": [1], "separation_bins_km": [-1, 1]},
+      "statistics.items[0].separation_bins_km", ">= 0")
+    R({"ages_days": [1], "separation_bins_km": [2, 1]},
+      "statistics.items[0].separation_bins_km", "strictly increasing")
+    R({"ages_days": [1], "moments": True, "tau_bins_days": [0, 1]},
+      "statistics.items[0].tau_bins_days", "needs scales_km")
+    R({"scales_km": [1, 2], "tau_bins_days": [1]},
+      "statistics.items[0].tau_bins_days", "2 to 4097")
+    R({"scales_km": [1, 2], "tau_bins_days": list(range(4098))},
+      "statistics.items[0].tau_bins_days", "2 to 4097")
+    R({"scales_km": [1, 2], "tau_bins_days": [-1, 1]},
+      "statistics.items[0].tau_bins_days", ">= 0")
+    R({"scales_km": [1, 2], "tau_bins_days": [2, 1]},
+      "statistics.items[0].tau_bins_days", "strictly increasing")
+    R({"ages_days": [1], "moments": True, "log": True}, "statistics.items[0].log",
+      "needs scales_km")
+    R({"ages_days": list(range(1, 258)), "moments": True},
+      "statistics.items[0].ages_days", "1 to 256")
+    R({"scales_km": [1, 2], "by": ["class"]}, "statistics.items[0].by",
+      "valid: cohort, group")
+    R({"scales_km": [1, 2], "weighted": True}, "statistics.items[0]", "weighted")
+    _refused(_item_without_pairs("pair_separation", scales_km=[1, 2]), tmp_path,
+             "statistics.items[0].type", "pair_separation needs statistics.pairs")
+
+
+def test_separation_quantity(tmp_path):
+    q_def = resolve_quantities(_parse(_pairs_item(ages_days=[1], moments=True), tmp_path),
+                               scope_steps=100, three_d=False)
+    assert (q_def["separation"].quantum, q_def["separation"].max,
+            q_def["separation"].i_max, q_def["separation"].units) == (100.0, 2.1e7, 210000, "m")
+    q = resolve_quantities(_parse(_pairs_item(ages_days=[1], moments=True,
+                                              quantities={"separation": {"quantum": 50.0}}),
+                                  tmp_path),
+                           scope_steps=100, three_d=False)
+    assert (q["separation"].quantum, q["separation"].max,
+            q["separation"].i_max, q["separation"].units) == (50.0, 2.1e7, 420000, "m")
+
+
+def test_separation_is_not_a_sampled_quantity(tmp_path):
+    msg = _refused(_sums(quantities=["separation"]), tmp_path,
+                   "statistics.items[0].quantities", "valid:")
+    assert "separation" not in msg.split("valid:")[1]
+    _refused(_item(_crossings(log=True, log_properties=["separation"])), tmp_path,
+             "statistics.items[0].log_properties", "valid:")
+    _refused(_base(variables=["separation"]), tmp_path,
+             "statistics.variables[0]", "a scalar variable name other than")
+    _refused(_moments(ages_days=[1], across="separation",
+                      fields_extra={"separation": {"grid": "ll", "file": "s.nc", "var": "s"}},
+                      quantities={}),
+             tmp_path, "statistics.items[0].across", "the field name is also a quantity")
+    assert BUILTIN_QUANTITIES == ("u", "v", "w", "z", "age", "u_eddy", "v_eddy")
+    from kelp.statistics.config import PAIR_QUANTITIES
+    assert PAIR_QUANTITIES == ("separation",)
+
+
+def test_periodic_window_refuses_pair_separation(tmp_path):
+    from kelp.core.config import NumericsConfig
+    from tests import _stats_synth as synth
+    c2 = synth.case_2d()
+    section = _pairs_item(scales_km=[1, 2])
+    _run_refused(section, c2, tmp_path, "statistics.items[0]", "a pair_separation item",
+                 numerics=NumericsConfig(dt=1800.0, periodic_lon=(0.0, 10.0)))
+    _run_refused(section, c2, tmp_path, "statistics.items[0]", "periodic_lat",
+                 numerics=NumericsConfig(dt=1800.0, periodic_lat=(0.0, 10.0)))

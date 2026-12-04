@@ -1604,9 +1604,9 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
             raise ValueError(f"{p}.type: horizon_crossings needs a 3-D run (mode.Fdrift3D: "
                              "true); this run is 2-D; valid: counts, failures, crossings, "
                              "snapshots, sums, field_events, regions, age_moments, budget, "
-                             "along_path")
+                             "along_path, pair_separation")
         if it.type in ("crossings", "horizon_crossings", "field_events", "regions",
-                       "age_moments", "along_path") and periodic:
+                       "age_moments", "along_path", "pair_separation") and periodic:
             raise ValueError(
                 f"{p}: a {it.type} item cannot run with numerics.{periodic[0]}: the periodic "
                 "fold moves a particle across the window without a path between the two "

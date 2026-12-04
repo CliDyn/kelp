@@ -54,8 +54,8 @@ DOCS_WITH_BLOCKS = (
 
 #: Keys and item types the parser knows that the documentation describes in a
 #: later commit of this branch; the docs tests skip them until then.
-_UNDOCUMENTED_TOP_KEYS = frozenset({"classes", "end_record", "seed_grid"})
-_UNDOCUMENTED_ITEM_TYPES = frozenset({"budget", "along_path"})
+_UNDOCUMENTED_TOP_KEYS = frozenset({"classes", "end_record", "seed_grid", "pairs"})
+_UNDOCUMENTED_ITEM_TYPES = frozenset({"budget", "along_path", "pair_separation"})
 _UNDOCUMENTED_BY_KEYS = frozenset({"class"})
 
 _FENCE = re.compile(r"^```ya?ml[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
