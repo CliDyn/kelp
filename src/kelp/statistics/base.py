@@ -36,15 +36,19 @@ if TYPE_CHECKING:  # annotations only: the set imports the kernels' modules itse
     from .lines import LineSet
 
 try:
-    from numba import njit
+    from numba import get_num_threads, njit, prange
     _HAVE_NUMBA = True
 except ImportError:  # pragma: no cover - the environment ships numba
     _HAVE_NUMBA = False
+    prange = range
+
+    def get_num_threads() -> int:
+        return 1
 
 __all__ = ["DenseArray", "StateArray", "StreamSpec", "Accumulator", "ResolvedInputs", "RunPlan",
            "RunContext", "Bracket", "StepFields", "StepView", "Statistic", "ITEM_TYPES",
            "register_item", "SET_TABLE", "TABLE_STEP_RULES", "table_class", "table_step_rules",
-           "scatter_add", "check_headroom", "LOCAL_QUANTITIES"]
+           "SCATTER_PARTIAL_MAX_BINS", "scatter_add", "check_headroom", "LOCAL_QUANTITIES"]
 
 #: Every integer accumulator must stay below this bound over the declared scope.
 INT64_BOUND = 2 ** 63
@@ -957,6 +961,13 @@ def table_step_rules(cls: Type[Statistic], group: str, *, context: str) -> Dict[
 # Accumulation and the int64 bound
 # ---------------------------------------------------------------------------
 
+#: Target size threshold for :func:`scatter_add`: targets with at most this
+#: many bins accumulate into per-thread partial arrays and reduce; larger
+#: targets partition bins into disjoint stripes across threads.
+SCATTER_PARTIAL_MAX_BINS = 65536
+#: Minimum number of indices before :func:`scatter_add` launches parallel work.
+_SCATTER_PARALLEL_MIN_N = 2048
+
 if _HAVE_NUMBA:
     @njit(cache=True, nogil=True)
     def _scatter_add_kernel(flat, idx):  # pragma: no cover - compiled
@@ -979,6 +990,99 @@ if _HAVE_NUMBA:
             if i >= 0:
                 flat[i] += w[k]
         return -1
+
+    @njit(parallel=True, cache=True, nogil=True)
+    def _scatter_add_partials_kernel(idx, partials, bad_flags):  # pragma: no cover - compiled
+        n_items = idx.size
+        n_threads = partials.shape[0]
+        n_bins = partials.shape[1]
+        chunk = (n_items + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_items:
+                hi = n_items
+            bad = -1
+            for k in range(lo, hi):
+                i = idx[k]
+                if i >= n_bins:
+                    bad = k
+                    break
+                if i >= 0:
+                    partials[t, i] += 1
+            bad_flags[t] = bad
+
+    @njit(parallel=True, cache=True, nogil=True)
+    def _scatter_add_weighted_partials_kernel(idx, w, partials, bad_flags):  # pragma: no cover
+        n_items = idx.size
+        n_threads = partials.shape[0]
+        n_bins = partials.shape[1]
+        chunk = (n_items + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_items:
+                hi = n_items
+            bad = -1
+            for k in range(lo, hi):
+                i = idx[k]
+                if i >= n_bins:
+                    bad = k
+                    break
+                if i >= 0:
+                    partials[t, i] += w[k]
+            bad_flags[t] = bad
+
+    @njit(parallel=True, cache=True, nogil=True)
+    def _reduce_partials_kernel(flat, partials):  # pragma: no cover - compiled
+        n_threads = partials.shape[0]
+        n_bins = flat.size
+        for b in prange(n_bins):
+            acc_val = np.int64(0)
+            for t in range(n_threads):
+                acc_val += partials[t, b]
+            flat[b] += acc_val
+
+    @njit(parallel=True, cache=True, nogil=True)
+    def _check_bounds_kernel(idx, n_bins, bad_flags):  # pragma: no cover - compiled
+        n_items = idx.size
+        n_threads = bad_flags.shape[0]
+        chunk = (n_items + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_items:
+                hi = n_items
+            bad = -1
+            for k in range(lo, hi):
+                if idx[k] >= n_bins:
+                    bad = k
+                    break
+            bad_flags[t] = bad
+
+    @njit(parallel=True, cache=True, nogil=True)
+    def _scatter_add_striped_kernel(flat, idx, n_stripes):  # pragma: no cover - compiled
+        n_bins = flat.size
+        n_items = idx.size
+        for s in prange(n_stripes):
+            lo = (s * n_bins) // n_stripes
+            hi = ((s + 1) * n_bins) // n_stripes
+            for k in range(n_items):
+                i = idx[k]
+                if lo <= i < hi:
+                    flat[i] += 1
+
+    @njit(parallel=True, cache=True, nogil=True)
+    def _scatter_add_weighted_striped_kernel(flat, idx, w, n_stripes):  # pragma: no cover
+        n_bins = flat.size
+        n_items = idx.size
+        for s in prange(n_stripes):
+            lo = (s * n_bins) // n_stripes
+            hi = ((s + 1) * n_bins) // n_stripes
+            for k in range(n_items):
+                i = idx[k]
+                if lo <= i < hi:
+                    flat[i] += w[k]
 else:  # pragma: no cover
     def _scatter_add_kernel(flat, idx):
         bad = np.flatnonzero(idx >= flat.size)
@@ -999,7 +1103,11 @@ else:  # pragma: no cover
 def scatter_add(acc: np.ndarray, flat_index: np.ndarray,
                 weights: Optional[np.ndarray] = None) -> None:
     """``acc.reshape(-1)[i] += 1`` (or ``+= w``) for every ``i >= 0`` of
-    ``flat_index``, serially.
+    ``flat_index``, with exact integer parallel accumulation.
+
+    Small targets (``acc.size <= SCATTER_PARTIAL_MAX_BINS``) accumulate into
+    per-thread partial arrays and reduce; larger targets partition bins into
+    disjoint stripes owned by separate threads.
 
     Parameters
     ----------
@@ -1027,19 +1135,51 @@ def scatter_add(acc: np.ndarray, flat_index: np.ndarray,
     idx = np.ascontiguousarray(flat_index)
     if idx.dtype != np.int64:
         raise TypeError(f"scatter_add: flat_index must be int64, got {idx.dtype}")
-    if weights is None:
-        bad = int(_scatter_add_kernel(acc.reshape(-1), idx.reshape(-1)))
-    else:
+    flat = acc.reshape(-1)
+    idx_1d = idx.reshape(-1)
+    w_1d: Optional[np.ndarray] = None
+    if weights is not None:
         w = np.ascontiguousarray(weights)
         if w.dtype != np.int64:
             raise TypeError(f"scatter_add: weights must be int64, got {w.dtype}")
         if w.shape != idx.shape:
             raise ValueError(f"scatter_add: weights of the shape {w.shape} for flat indices "
                              f"of the shape {idx.shape}; valid: one weight per index")
-        bad = int(_scatter_add_weighted_kernel(acc.reshape(-1), idx.reshape(-1),
-                                               w.reshape(-1)))
+        w_1d = w.reshape(-1)
+
+    n_bins = int(flat.size)
+    n_items = int(idx_1d.size)
+    if n_items == 0:
+        return
+
+    n_threads = int(get_num_threads()) if _HAVE_NUMBA else 1
+    if _HAVE_NUMBA and n_threads > 1 and n_bins > 0 and n_items >= _SCATTER_PARALLEL_MIN_N:
+        bad_flags = np.empty(n_threads, dtype=np.int64)
+        if n_bins <= SCATTER_PARTIAL_MAX_BINS:
+            partials = np.zeros((n_threads, n_bins), dtype=np.int64)
+            if w_1d is None:
+                _scatter_add_partials_kernel(idx_1d, partials, bad_flags)
+            else:
+                _scatter_add_weighted_partials_kernel(idx_1d, w_1d, partials, bad_flags)
+            if not np.any(bad_flags >= 0):
+                _reduce_partials_kernel(flat, partials)
+                return
+        else:
+            _check_bounds_kernel(idx_1d, n_bins, bad_flags)
+            if not np.any(bad_flags >= 0):
+                n_stripes = min(n_threads, n_bins)
+                if w_1d is None:
+                    _scatter_add_striped_kernel(flat, idx_1d, n_stripes)
+                else:
+                    _scatter_add_weighted_striped_kernel(flat, idx_1d, w_1d, n_stripes)
+                return
+
+    if w_1d is None:
+        bad = int(_scatter_add_kernel(flat, idx_1d))
+    else:
+        bad = int(_scatter_add_weighted_kernel(flat, idx_1d, w_1d))
     if bad >= 0:
-        raise IndexError(f"scatter_add: index {int(idx.reshape(-1)[bad])} at position {bad} "
+        raise IndexError(f"scatter_add: index {int(idx_1d[bad])} at position {bad} "
                          f"is out of range for an accumulator of {acc.size} entries")
 
 

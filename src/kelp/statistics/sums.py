@@ -37,23 +37,402 @@ The module imports neither :mod:`kelp.tracking` nor
 """
 from __future__ import annotations
 
+import math
 from typing import ClassVar, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 import numpy as np
 
 from ..core.particles import ParticleStatus
 from . import clock as _clock
-from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StepView,
-                   register_item, scatter_add)
+from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext,
+                   SCATTER_PARTIAL_MAX_BINS, StepView, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec
+from .fields import REFERENCE_INVALID
 from .items import (Counts, _last_counted_g, _require_group, _require_weight_q,
                     _scatter_weights, _strides)
 from .quantities import EDDY_COMPONENT, Quantity, integer_samples, rounded
 
+try:
+    from numba import get_num_threads, njit, prange
+    _HAVE_NUMBA = True
+except ImportError:  # pragma: no cover
+    _HAVE_NUMBA = False
+    prange = range
+
+    def get_num_threads() -> int:
+        return 1
+
 __all__ = ["Sums"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
+
+
+if _HAVE_NUMBA:
+    @njit(parallel=True, cache=True)
+    def _sums_prepare_kernel(
+        sel,
+        r0, r1, r2, r3, r4, r5, r6, r7, n_qc,
+        q_quantum, q_imax, q_eddy_code,
+        has_ref, ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv, ref_invalid,
+        by0, by1, by2, by3, by4, n_by,
+        sb0, sb1, sb2, sb3, sb4, base_offset, window_bad,
+        has_label, labels_2d, n_layers, stride_layer, stride_label,
+        weighted, weight_q,
+        out_iq, out_flag, out_bidx, t_first_bey, t_outside, t_outside_w,
+    ):  # pragma: no cover - compiled
+        n_sel = sel.shape[0]
+        n_threads = t_first_bey.shape[0]
+        chunk = (n_sel + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_sel:
+                hi = n_sel
+            for j in range(n_qc):
+                t_first_bey[t, j] = -1
+            for lay in range(n_layers):
+                t_outside[t, lay] = 0
+                t_outside_w[t, lay] = 0
+            for k in range(lo, hi):
+                p = sel[k]
+                ru_v = 0
+                rv_v = 0
+                ref_ok = False
+                if has_ref:
+                    rc = int(ref_cell[p])
+                    rl = int(ref_layer[p]) if has_ref_depth else 0
+                    if rc >= 0 and rl >= 0:
+                        ru_v = int(ref_iu[rl, rc])
+                        rv_v = int(ref_iv[rl, rc])
+                        ref_ok = (ru_v != ref_invalid) and (rv_v != ref_invalid)
+                    if not ref_ok:
+                        ru_v = 0
+                        rv_v = 0
+
+                all_fin = True
+                any_bey = False
+                for j in range(n_qc):
+                    if j == 0:
+                        x = r0[p]
+                    elif j == 1:
+                        x = r1[p]
+                    elif j == 2:
+                        x = r2[p]
+                    elif j == 3:
+                        x = r3[p]
+                    elif j == 4:
+                        x = r4[p]
+                    elif j == 5:
+                        x = r5[p]
+                    elif j == 6:
+                        x = r6[p]
+                    else:
+                        x = r7[p]
+                    ec = q_eddy_code[j]
+                    if ec == 0:
+                        r = np.rint(x / q_quantum[j])
+                        fin = math.isfinite(x)
+                        bey = fin and not (abs(r) <= q_imax[j])
+                        out_iq[k, j] = np.int64(r) if (fin and not bey) else np.int64(0)
+                    else:
+                        rc_f = np.rint(x / q_quantum[j])
+                        ref_c = ru_v if ec == 1 else rv_v
+                        re = rc_f - float(ref_c)
+                        fin = math.isfinite(x) and ref_ok
+                        bey = fin and not (abs(re) <= q_imax[j])
+                        out_iq[k, j] = np.int64(re) if (fin and not bey) else np.int64(0)
+                    if not fin:
+                        all_fin = False
+                    if bey:
+                        any_bey = True
+                        if t_first_bey[t, j] < 0:
+                            t_first_bey[t, j] = k
+
+                if not all_fin:
+                    out_flag[k] = np.int8(2)
+                elif any_bey:
+                    out_flag[k] = np.int8(3)
+                else:
+                    out_flag[k] = np.int8(1)
+
+                flat = base_offset
+                bad = window_bad
+                if n_by > 0:
+                    iv = np.int64(by0[p])
+                    if iv < 0:
+                        bad = True
+                    else:
+                        flat += iv * sb0
+                if n_by > 1:
+                    iv = np.int64(by1[p])
+                    if iv < 0:
+                        bad = True
+                    else:
+                        flat += iv * sb1
+                if n_by > 2:
+                    iv = np.int64(by2[p])
+                    if iv < 0:
+                        bad = True
+                    else:
+                        flat += iv * sb2
+                if n_by > 3:
+                    iv = np.int64(by3[p])
+                    if iv < 0:
+                        bad = True
+                    else:
+                        flat += iv * sb3
+                if n_by > 4:
+                    iv = np.int64(by4[p])
+                    if iv < 0:
+                        bad = True
+                    else:
+                        flat += iv * sb4
+
+                qp = weight_q[p] if weighted else np.int64(0)
+                if not has_label:
+                    if bad:
+                        out_bidx[0, k] = -1
+                        t_outside[t, 0] += 1
+                        if weighted:
+                            t_outside_w[t, 0] += qp
+                    else:
+                        out_bidx[0, k] = flat
+                else:
+                    for lay in range(n_layers):
+                        lv = np.int64(labels_2d[lay, p])
+                        if bad or lv < 0:
+                            out_bidx[lay, k] = -1
+                            t_outside[t, lay] += 1
+                            if weighted:
+                                t_outside_w[t, lay] += qp
+                        else:
+                            out_bidx[lay, k] = flat + lay * stride_layer + lv * stride_label
+
+    @njit(parallel=True, cache=True)
+    def _sums_prepare_extra_q_kernel(
+        sel, q_off,
+        r0, r1, r2, r3, r4, r5, r6, r7, n_qc,
+        q_quantum, q_imax, q_eddy_code,
+        has_ref, ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv, ref_invalid,
+        out_iq, out_flag, t_first_bey,
+    ):  # pragma: no cover - compiled
+        n_sel = sel.shape[0]
+        n_threads = t_first_bey.shape[0]
+        chunk = (n_sel + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_sel:
+                hi = n_sel
+            for j in range(n_qc):
+                t_first_bey[t, q_off + j] = -1
+            for k in range(lo, hi):
+                p = sel[k]
+                ru_v = 0
+                rv_v = 0
+                ref_ok = False
+                if has_ref:
+                    rc = int(ref_cell[p])
+                    rl = int(ref_layer[p]) if has_ref_depth else 0
+                    if rc >= 0 and rl >= 0:
+                        ru_v = int(ref_iu[rl, rc])
+                        rv_v = int(ref_iv[rl, rc])
+                        ref_ok = (ru_v != ref_invalid) and (rv_v != ref_invalid)
+                    if not ref_ok:
+                        ru_v = 0
+                        rv_v = 0
+                fl = out_flag[k]
+                all_fin = fl != 2
+                any_bey = fl == 3
+                for j in range(n_qc):
+                    qj = q_off + j
+                    if j == 0:
+                        x = r0[p]
+                    elif j == 1:
+                        x = r1[p]
+                    elif j == 2:
+                        x = r2[p]
+                    elif j == 3:
+                        x = r3[p]
+                    elif j == 4:
+                        x = r4[p]
+                    elif j == 5:
+                        x = r5[p]
+                    elif j == 6:
+                        x = r6[p]
+                    else:
+                        x = r7[p]
+                    ec = q_eddy_code[qj]
+                    if ec == 0:
+                        r = np.rint(x / q_quantum[qj])
+                        fin = math.isfinite(x)
+                        bey = fin and not (abs(r) <= q_imax[qj])
+                        out_iq[k, qj] = np.int64(r) if (fin and not bey) else np.int64(0)
+                    else:
+                        rc_f = np.rint(x / q_quantum[qj])
+                        ref_c = ru_v if ec == 1 else rv_v
+                        re = rc_f - float(ref_c)
+                        fin = math.isfinite(x) and ref_ok
+                        bey = fin and not (abs(re) <= q_imax[qj])
+                        out_iq[k, qj] = np.int64(re) if (fin and not bey) else np.int64(0)
+                    if not fin:
+                        all_fin = False
+                    if bey:
+                        any_bey = True
+                        if t_first_bey[t, qj] < 0:
+                            t_first_bey[t, qj] = k
+                if not all_fin:
+                    out_flag[k] = np.int8(2)
+                elif any_bey:
+                    out_flag[k] = np.int8(3)
+                else:
+                    out_flag[k] = np.int8(1)
+
+    @njit(parallel=True, cache=True)
+    def _sums_scatter_partials_kernel(
+        sel, out_bidx, out_flag, out_iq,
+        n_q, n_prod, prod_a, prod_b, weighted, weight_q, partials,
+    ):  # pragma: no cover - compiled
+        n_layers = out_bidx.shape[0]
+        n_sel = sel.shape[0]
+        n_threads = partials.shape[0]
+        half = 3 + n_q + n_prod
+        chunk = (n_sel + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_sel:
+                hi = n_sel
+            for k in range(lo, hi):
+                fl = out_flag[k]
+                qp = weight_q[sel[k]] if weighted else np.int64(0)
+                for lay in range(n_layers):
+                    b = out_bidx[lay, k]
+                    if b < 0:
+                        continue
+                    if fl == 1:
+                        partials[t, b, 0] += 1
+                        for j in range(n_q):
+                            partials[t, b, 3 + j] += out_iq[k, j]
+                        for pi in range(n_prod):
+                            partials[t, b, 3 + n_q + pi] += (
+                                out_iq[k, prod_a[pi]] * out_iq[k, prod_b[pi]]
+                            )
+                        if weighted:
+                            partials[t, b, half] += qp
+                            for j in range(n_q):
+                                partials[t, b, half + 3 + j] += qp * out_iq[k, j]
+                            for pi in range(n_prod):
+                                partials[t, b, half + 3 + n_q + pi] += qp * (
+                                    out_iq[k, prod_a[pi]] * out_iq[k, prod_b[pi]]
+                                )
+                    elif fl == 2:
+                        partials[t, b, 1] += 1
+                        if weighted:
+                            partials[t, b, half + 1] += qp
+                    elif fl == 3:
+                        partials[t, b, 2] += 1
+                        if weighted:
+                            partials[t, b, half + 2] += qp
+
+    @njit(parallel=True, cache=True)
+    def _sums_scatter_striped_kernel(
+        sel, out_bidx, out_flag, out_iq,
+        q_off, n_sc, p_off, n_pc, prod_a, prod_b,
+        do_counts, weighted, weight_q, n_stripes, n_bins,
+        acc_n, acc_inv, acc_bey,
+        s0, s1, s2, s3, s4, s5, s6, s7,
+        p0, p1, p2, p3, p4, p5, p6, p7,
+    ):  # pragma: no cover - compiled
+        n_layers = out_bidx.shape[0]
+        n_sel = sel.shape[0]
+        for st in prange(n_stripes):
+            lo = (st * n_bins) // n_stripes
+            hi = ((st + 1) * n_bins) // n_stripes
+            for lay in range(n_layers):
+                for k in range(n_sel):
+                    b = out_bidx[lay, k]
+                    if b < lo or b >= hi:
+                        continue
+                    fl = out_flag[k]
+                    if fl == 1:
+                        if weighted:
+                            qp = weight_q[sel[k]]
+                            if do_counts:
+                                acc_n[b] += qp
+                            if n_sc > 0:
+                                s0[b] += qp * out_iq[k, q_off]
+                            if n_sc > 1:
+                                s1[b] += qp * out_iq[k, q_off + 1]
+                            if n_sc > 2:
+                                s2[b] += qp * out_iq[k, q_off + 2]
+                            if n_sc > 3:
+                                s3[b] += qp * out_iq[k, q_off + 3]
+                            if n_sc > 4:
+                                s4[b] += qp * out_iq[k, q_off + 4]
+                            if n_sc > 5:
+                                s5[b] += qp * out_iq[k, q_off + 5]
+                            if n_sc > 6:
+                                s6[b] += qp * out_iq[k, q_off + 6]
+                            if n_sc > 7:
+                                s7[b] += qp * out_iq[k, q_off + 7]
+                            if n_pc > 0:
+                                p0[b] += qp * (out_iq[k, prod_a[p_off]] * out_iq[k, prod_b[p_off]])
+                            if n_pc > 1:
+                                p1[b] += qp * (out_iq[k, prod_a[p_off + 1]] * out_iq[k, prod_b[p_off + 1]])
+                            if n_pc > 2:
+                                p2[b] += qp * (out_iq[k, prod_a[p_off + 2]] * out_iq[k, prod_b[p_off + 2]])
+                            if n_pc > 3:
+                                p3[b] += qp * (out_iq[k, prod_a[p_off + 3]] * out_iq[k, prod_b[p_off + 3]])
+                            if n_pc > 4:
+                                p4[b] += qp * (out_iq[k, prod_a[p_off + 4]] * out_iq[k, prod_b[p_off + 4]])
+                            if n_pc > 5:
+                                p5[b] += qp * (out_iq[k, prod_a[p_off + 5]] * out_iq[k, prod_b[p_off + 5]])
+                            if n_pc > 6:
+                                p6[b] += qp * (out_iq[k, prod_a[p_off + 6]] * out_iq[k, prod_b[p_off + 6]])
+                            if n_pc > 7:
+                                p7[b] += qp * (out_iq[k, prod_a[p_off + 7]] * out_iq[k, prod_b[p_off + 7]])
+                        else:
+                            if do_counts:
+                                acc_n[b] += 1
+                            if n_sc > 0:
+                                s0[b] += out_iq[k, q_off]
+                            if n_sc > 1:
+                                s1[b] += out_iq[k, q_off + 1]
+                            if n_sc > 2:
+                                s2[b] += out_iq[k, q_off + 2]
+                            if n_sc > 3:
+                                s3[b] += out_iq[k, q_off + 3]
+                            if n_sc > 4:
+                                s4[b] += out_iq[k, q_off + 4]
+                            if n_sc > 5:
+                                s5[b] += out_iq[k, q_off + 5]
+                            if n_sc > 6:
+                                s6[b] += out_iq[k, q_off + 6]
+                            if n_sc > 7:
+                                s7[b] += out_iq[k, q_off + 7]
+                            if n_pc > 0:
+                                p0[b] += out_iq[k, prod_a[p_off]] * out_iq[k, prod_b[p_off]]
+                            if n_pc > 1:
+                                p1[b] += out_iq[k, prod_a[p_off + 1]] * out_iq[k, prod_b[p_off + 1]]
+                            if n_pc > 2:
+                                p2[b] += out_iq[k, prod_a[p_off + 2]] * out_iq[k, prod_b[p_off + 2]]
+                            if n_pc > 3:
+                                p3[b] += out_iq[k, prod_a[p_off + 3]] * out_iq[k, prod_b[p_off + 3]]
+                            if n_pc > 4:
+                                p4[b] += out_iq[k, prod_a[p_off + 4]] * out_iq[k, prod_b[p_off + 4]]
+                            if n_pc > 5:
+                                p5[b] += out_iq[k, prod_a[p_off + 5]] * out_iq[k, prod_b[p_off + 5]]
+                            if n_pc > 6:
+                                p6[b] += out_iq[k, prod_a[p_off + 6]] * out_iq[k, prod_b[p_off + 6]]
+                            if n_pc > 7:
+                                p7[b] += out_iq[k, prod_a[p_off + 7]] * out_iq[k, prod_b[p_off + 7]]
+                    elif do_counts:
+                        if fl == 2:
+                            acc_inv[b] += weight_q[sel[k]] if weighted else np.int64(1)
+                        elif fl == 3:
+                            acc_bey[b] += weight_q[sel[k]] if weighted else np.int64(1)
 
 
 @register_item("sums")
@@ -89,6 +468,19 @@ class Sums(Counts):
         self._beyond_weight: Optional[np.ndarray] = None
         self._wsums: Dict[str, np.ndarray] = {}
         self._wprod_sums: Dict[Tuple[str, str], np.ndarray] = {}
+        self._q_quantum: Optional[np.ndarray] = None
+        self._q_imax: Optional[np.ndarray] = None
+        self._q_eddy_code: Optional[np.ndarray] = None
+        self._prod_a: Optional[np.ndarray] = None
+        self._prod_b: Optional[np.ndarray] = None
+        self._sums_flat: List[np.ndarray] = []
+        self._prods_flat: List[np.ndarray] = []
+        self._wsums_flat: List[np.ndarray] = []
+        self._wprods_flat: List[np.ndarray] = []
+        self._dummy_i64: np.ndarray = np.zeros(1, dtype=np.int64)
+        self._dummy_i32: np.ndarray = np.zeros(1, dtype=np.int32)
+        self._dummy_i32_2d: np.ndarray = np.zeros((1, 1), dtype=np.int32)
+        self._dummy_f64: np.ndarray = np.zeros(1, dtype=np.float64)
 
     # -- sampling needs ----------------------------------------------------
 
@@ -245,22 +637,35 @@ class Sums(Counts):
         self._last_counted_g = (None if self._min_days is None else
                                 _last_counted_g(ctx.planned_steps, ctx.clock.dt, self._min_days))
 
-    def update(self, view: StepView) -> None:
-        """Account one executed step."""
+        Q = ctx.quantities
+        q_to_idx = {q: i for i, q in enumerate(self._quantities)}
+        self._q_quantum = np.array(
+            [float(Q[EDDY_COMPONENT.get(q, q)].quantum) for q in self._quantities],
+            dtype=np.float64,
+        )
+        self._q_imax = np.array(
+            [float(Q[q].i_max) for q in self._quantities], dtype=np.float64,
+        )
+        self._q_eddy_code = np.array(
+            [1 if q == "u_eddy" else (2 if q == "v_eddy" else 0) for q in self._quantities],
+            dtype=np.int8,
+        )
+        self._prod_a = np.array([q_to_idx[a] for a, _ in self._products], dtype=np.int32)
+        self._prod_b = np.array([q_to_idx[b] for _, b in self._products], dtype=np.int32)
+        self._sums_flat = [self._sums[q].reshape(-1) for q in self._quantities]
+        self._prods_flat = [self._prod_sums[p].reshape(-1) for p in self._products]
+        if self._weighted:
+            self._wsums_flat = [self._wsums[q].reshape(-1) for q in self._quantities]
+            self._wprods_flat = [self._wprod_sums[p].reshape(-1) for p in self._products]
+        else:
+            self._wsums_flat = []
+            self._wprods_flat = []
+
+    def _update_numpy(self, view: StepView, keep: np.ndarray, sel: np.ndarray) -> None:
+        """Pure-NumPy fallback when Numba is unavailable."""
         ctx = self._ctx
         g = view.g
-        if self._every > 1 and not _clock.sampled(g, self._every, self._phase,
-                                                  ctx.clock.direction):
-            return
-        if self._min_days is not None and not _clock.follow_up_ok(
-                g, ctx.planned_steps, ctx.clock.dt, self._min_days):
-            return
-        keep = view.status1 == _ALIVE
-        sel = np.flatnonzero(keep)
         n = int(sel.size)
-        if n == 0:
-            return
-
         Q = ctx.quantities
         sampled: Dict[str, np.ndarray] = {}
         ints: Dict[str, np.ndarray] = {}
@@ -309,8 +714,6 @@ class Sums(Counts):
                 beyonds[q] = bey_e
                 raw_vals[q] = xc - ref_c.astype(np.float64) * qc.quantum
 
-        # Under beyond_max: refuse, any listed quantity beyond its bound stops the run
-        # before binning or updating any accumulator.
         if ctx.beyond_max == "refuse":
             for q in self._quantities:
                 bey = beyonds[q]
@@ -377,7 +780,6 @@ class Sums(Counts):
                 if self._weighted:
                     scatter_add(self._beyond_weight, cb, q_beyond)
 
-        # Outside is counted whatever the validity, as in Counts.
         if self._labelled:
             layer = np.arange(bad.shape[0], dtype=np.int64)[:, None]
             oidx = np.where(bad, layer, -1)
@@ -386,6 +788,235 @@ class Sums(Counts):
         scatter_add(self._outside, oidx.astype(np.int64, copy=False).reshape(-1))
         if self._weighted:
             _scatter_weights(self._outside_weight, oidx, q_sel)
+
+    def update(self, view: StepView) -> None:
+        """Account one executed step."""
+        ctx = self._ctx
+        g = view.g
+        if self._every > 1 and not _clock.sampled(g, self._every, self._phase,
+                                                  ctx.clock.direction):
+            return
+        if self._min_days is not None and not _clock.follow_up_ok(
+                g, ctx.planned_steps, ctx.clock.dt, self._min_days):
+            return
+        keep = view.status1 == _ALIVE
+        sel = np.flatnonzero(keep).astype(np.int64, copy=False)
+        n = int(sel.size)
+        if n == 0:
+            return
+        if not _HAVE_NUMBA:
+            self._update_numpy(view, keep, sel)
+            return
+
+        Q = ctx.quantities
+        sampled_full: Dict[str, np.ndarray] = {}
+        raw_list: List[np.ndarray] = []
+        for q in self._quantities:
+            comp = EDDY_COMPONENT.get(q, q)
+            arr = sampled_full.get(comp)
+            if arr is None:
+                arr = np.ascontiguousarray(view.sample(comp, "end", keep), dtype=np.float64)
+                sampled_full[comp] = arr
+            raw_list.append(arr)
+
+        has_ref = self._reference is not None
+        if has_ref:
+            ref = self._reference
+            ref_cell = np.ascontiguousarray(view.cell(ref.grid), dtype=np.int32)
+            has_ref_depth = ref.depth_bins is not None
+            ref_layer = (np.ascontiguousarray(view.depth_bin(ref.depth_bins), dtype=np.int32)
+                         if has_ref_depth else self._dummy_i32)
+            ref_iu = ref.iu
+            ref_iv = ref.iv
+        else:
+            ref_cell = self._dummy_i32
+            has_ref_depth = False
+            ref_layer = self._dummy_i32
+            ref_iu = self._dummy_i32_2d
+            ref_iv = self._dummy_i32_2d
+
+        sp, st = self.spec, self._stride
+        by_list: List[np.ndarray] = []
+        by_stride_list: List[int] = []
+        base_offset = 0
+        window_bad = False
+        labels_2d = self._dummy_i32_2d
+        stride_layer = 0
+        stride_label = 0
+        for key in sp.by:
+            if key == "window":
+                w = view.window_end(sp.window)
+                if w < 0:
+                    window_bad = True
+                else:
+                    base_offset += int(w) * int(st["window"])
+            elif key == "cell":
+                by_list.append(np.ascontiguousarray(view.cell(sp.grid), dtype=np.int32))
+                by_stride_list.append(int(st["cell"]))
+            elif key == "depth":
+                by_list.append(np.ascontiguousarray(view.depth_bin(sp.depth_bins), dtype=np.int32))
+                by_stride_list.append(int(st["depth"]))
+            elif key == "cohort":
+                by_list.append(np.ascontiguousarray(ctx.cohort, dtype=np.int32))
+                by_stride_list.append(int(st["cohort"]))
+            elif key == "age":
+                by_list.append(np.ascontiguousarray(view.age_bin_end(sp.age_bins), dtype=np.int32))
+                by_stride_list.append(int(st["age"]))
+            elif key == "group":
+                by_list.append(np.ascontiguousarray(ctx.group, dtype=np.int32))
+                by_stride_list.append(int(st["group"]))
+            elif key == "label":
+                labels_2d = np.ascontiguousarray(view.label(sp.labels), dtype=np.int32)
+                stride_layer = int(st["layer"])
+                stride_label = int(st["label"])
+        n_by = len(by_list)
+        by_pad = by_list + [self._dummy_i32] * (5 - n_by)
+        sb_pad = by_stride_list + [0] * (5 - n_by)
+
+        n_q = len(self._quantities)
+        n_prod = len(self._products)
+        n_layers = self._n_layers if self._labelled else 1
+        n_threads = max(1, int(get_num_threads()))
+        weight_q = (np.ascontiguousarray(ctx.weight_q, dtype=np.int64)
+                    if self._weighted else self._dummy_i64)
+
+        out_iq = np.empty((n, n_q), dtype=np.int64)
+        out_flag = np.empty(n, dtype=np.int8)
+        out_bidx = np.empty((n_layers, n), dtype=np.int64)
+        t_first_bey = np.empty((n_threads, n_q), dtype=np.int64)
+        t_outside = np.empty((n_threads, n_layers), dtype=np.int64)
+        t_outside_w = np.empty((n_threads, n_layers), dtype=np.int64)
+
+        n_qc0 = min(n_q, 8)
+        r_pad0 = raw_list[:n_qc0] + [self._dummy_f64] * (8 - n_qc0)
+        _sums_prepare_kernel(
+            sel,
+            r_pad0[0], r_pad0[1], r_pad0[2], r_pad0[3],
+            r_pad0[4], r_pad0[5], r_pad0[6], r_pad0[7], n_qc0,
+            self._q_quantum, self._q_imax, self._q_eddy_code,
+            has_ref, ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv, int(REFERENCE_INVALID),
+            by_pad[0], by_pad[1], by_pad[2], by_pad[3], by_pad[4], n_by,
+            sb_pad[0], sb_pad[1], sb_pad[2], sb_pad[3], sb_pad[4],
+            int(base_offset), window_bad,
+            self._labelled, labels_2d, n_layers, stride_layer, stride_label,
+            self._weighted, weight_q,
+            out_iq, out_flag, out_bidx, t_first_bey, t_outside, t_outside_w,
+        )
+        for q_off in range(8, n_q, 8):
+            n_qc = min(n_q - q_off, 8)
+            r_pad = raw_list[q_off:q_off + n_qc] + [self._dummy_f64] * (8 - n_qc)
+            _sums_prepare_extra_q_kernel(
+                sel, q_off,
+                r_pad[0], r_pad[1], r_pad[2], r_pad[3],
+                r_pad[4], r_pad[5], r_pad[6], r_pad[7], n_qc,
+                self._q_quantum, self._q_imax, self._q_eddy_code,
+                has_ref, ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv,
+                int(REFERENCE_INVALID),
+                out_iq, out_flag, t_first_bey,
+            )
+
+        # Under beyond_max: refuse, any listed quantity beyond its bound stops the run
+        # before updating any accumulator.
+        if ctx.beyond_max == "refuse":
+            for j, q in enumerate(self._quantities):
+                col = t_first_bey[:, j]
+                hits = col[col >= 0]
+                if hits.size:
+                    k_first = int(hits.min())
+                    p_idx = int(sel[k_first])
+                    pid = int(ctx.particle_offset) + p_idx
+                    if self._q_eddy_code[j] == 0:
+                        val = float(raw_list[j][p_idx])
+                    else:
+                        ref = self._reference
+                        rc = int(ref_cell[p_idx])
+                        rl = int(ref_layer[p_idx]) if has_ref_depth else 0
+                        ref_c = int(ref.iu[rl, rc] if self._q_eddy_code[j] == 1 else ref.iv[rl, rc])
+                        comp = EDDY_COMPONENT[q]
+                        val = float(raw_list[j][p_idx]) - float(ref_c) * Q[comp].quantum
+                    qq = Q[q]
+                    fix = ("a larger statistics.headroom.steps" if q == "age"
+                           else f"a larger statistics.quantities.{q}.max")
+                    raise ValueError(
+                        f"statistics item {self.name!r}: quantity {q!r} = {val!r} at step {g} "
+                        f"(particle {pid}) is beyond its bound max = {qq.max!r} "
+                        f"(i_max {qq.i_max}); valid: {fix}, or statistics.beyond_max: count")
+
+        acc_n = self._n.reshape(-1)
+        acc_inv = self._invalid.reshape(-1)
+        acc_bey = self._beyond.reshape(-1)
+        acc_nw = self._n_weight.reshape(-1) if self._weighted else self._dummy_i64
+        acc_invw = self._invalid_weight.reshape(-1) if self._weighted else self._dummy_i64
+        acc_beyw = self._beyond_weight.reshape(-1) if self._weighted else self._dummy_i64
+
+        n_bins = int(acc_n.size)
+        n_slots = (3 + n_q + n_prod) * (2 if self._weighted else 1)
+        if n_bins > 0:
+            if n_threads > 1 and n_bins * n_slots <= SCATTER_PARTIAL_MAX_BINS:
+                partials = np.zeros((n_threads, n_bins, n_slots), dtype=np.int64)
+                _sums_scatter_partials_kernel(
+                    sel, out_bidx, out_flag, out_iq,
+                    n_q, n_prod, self._prod_a, self._prod_b, self._weighted, weight_q, partials,
+                )
+                reduced = partials.sum(axis=0)
+                half = 3 + n_q + n_prod
+                acc_n += reduced[:, 0]
+                acc_inv += reduced[:, 1]
+                acc_bey += reduced[:, 2]
+                for j, fv in enumerate(self._sums_flat):
+                    fv += reduced[:, 3 + j]
+                for pi, fv in enumerate(self._prods_flat):
+                    fv += reduced[:, 3 + n_q + pi]
+                if self._weighted:
+                    acc_nw += reduced[:, half]
+                    acc_invw += reduced[:, half + 1]
+                    acc_beyw += reduced[:, half + 2]
+                    for j, fv in enumerate(self._wsums_flat):
+                        fv += reduced[:, half + 3 + j]
+                    for pi, fv in enumerate(self._wprods_flat):
+                        fv += reduced[:, half + 3 + n_q + pi]
+            else:
+                n_stripes = min(n_threads, n_bins)
+                n_chunks = max(1, (n_q + 7) // 8, (n_prod + 7) // 8)
+                for c_idx in range(n_chunks):
+                    q_off = c_idx * 8
+                    p_off = c_idx * 8
+                    n_sc = max(0, min(8, n_q - q_off))
+                    n_pc = max(0, min(8, n_prod - p_off))
+                    s_pad = self._sums_flat[q_off:q_off + n_sc] + [self._dummy_i64] * (8 - n_sc)
+                    p_pad = self._prods_flat[p_off:p_off + n_pc] + [self._dummy_i64] * (8 - n_pc)
+                    _sums_scatter_striped_kernel(
+                        sel, out_bidx, out_flag, out_iq,
+                        q_off, n_sc, p_off, n_pc, self._prod_a, self._prod_b,
+                        c_idx == 0, False, weight_q, n_stripes, n_bins,
+                        acc_n, acc_inv, acc_bey,
+                        s_pad[0], s_pad[1], s_pad[2], s_pad[3],
+                        s_pad[4], s_pad[5], s_pad[6], s_pad[7],
+                        p_pad[0], p_pad[1], p_pad[2], p_pad[3],
+                        p_pad[4], p_pad[5], p_pad[6], p_pad[7],
+                    )
+                    if self._weighted:
+                        ws_pad = self._wsums_flat[q_off:q_off + n_sc] + [self._dummy_i64] * (8 - n_sc)
+                        wp_pad = self._wprods_flat[p_off:p_off + n_pc] + [self._dummy_i64] * (8 - n_pc)
+                        _sums_scatter_striped_kernel(
+                            sel, out_bidx, out_flag, out_iq,
+                            q_off, n_sc, p_off, n_pc, self._prod_a, self._prod_b,
+                            c_idx == 0, True, weight_q, n_stripes, n_bins,
+                            acc_nw, acc_invw, acc_beyw,
+                            ws_pad[0], ws_pad[1], ws_pad[2], ws_pad[3],
+                            ws_pad[4], ws_pad[5], ws_pad[6], ws_pad[7],
+                            wp_pad[0], wp_pad[1], wp_pad[2], wp_pad[3],
+                            wp_pad[4], wp_pad[5], wp_pad[6], wp_pad[7],
+                        )
+
+        if self._labelled:
+            self._outside += t_outside.sum(axis=0)
+            if self._weighted:
+                self._outside_weight += t_outside_w.sum(axis=0)
+        else:
+            self._outside[()] += int(t_outside[:, 0].sum())
+            if self._weighted:
+                self._outside_weight[()] += int(t_outside_w[:, 0].sum())
 
     def commit(self) -> Dict[str, DenseArray]:
         """Copies of all dense int64 arrays of this leg."""

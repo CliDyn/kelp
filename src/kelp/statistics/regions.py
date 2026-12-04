@@ -50,6 +50,16 @@ from .items import (FIRST_LAST_ORDER, _coord_dims, _group_values, _log_property_
                     _require_weight_q, _row_columns_with_props, _strides, _weighted)
 from .quantities import Quantity
 
+try:
+    from numba import get_num_threads, njit, prange
+    _HAVE_NUMBA = True
+except ImportError:  # pragma: no cover
+    _HAVE_NUMBA = False
+    prange = range
+
+    def get_num_threads() -> int:
+        return 1
+
 __all__ = [
     "CAUSES", "SPECIAL_SOURCES", "CAUSE_LEFT", "CAUSE_BEACHED", "CAUSE_OUTSIDE",
     "KIND_ENTRY", "KIND_EXIT", "ENTRY_SENSE", "ROW_COLUMNS", "OPEN_STAY_COLUMNS",
@@ -130,6 +140,160 @@ _COORD_DIM: Dict[str, str] = {
 }
 
 
+if _HAVE_NUMBA:
+    @njit(parallel=True, cache=True)
+    def _regions_count_kernel(
+        s0, s1, a0, a1,
+        use_rel_step, g, release_step, is_release,
+        do_steps_inside, steps_in, nl,
+        chunk_bounds, chunk_counts,
+    ):  # pragma: no cover - compiled
+        n_layers = a0.shape[0]
+        n_chunks = chunk_bounds.shape[0] - 1
+        for c in prange(n_chunks):
+            p0 = chunk_bounds[c]
+            p1 = chunk_bounds[c + 1]
+            cnt = np.int64(0)
+            for i in range(p0, p1):
+                al0 = s0[i] == _ALIVE
+                al1 = s1[i] == _ALIVE
+                rel_i = (release_step[i] == g) if use_rel_step else is_release[i]
+                for lay in range(n_layers):
+                    l0 = int(a0[lay, i]) if al0 else -1
+                    l1 = int(a1[lay, i]) if al1 else -1
+                    if do_steps_inside and l1 >= 0:
+                        steps_in[i, lay * nl + l1] += 1
+                    if rel_i and l0 >= 0:
+                        cnt += 1
+                    if l0 >= 0 and l1 != l0:
+                        cnt += 1
+                    if l1 >= 0 and l1 != l0:
+                        cnt += 1
+            chunk_counts[c] = cnt
+
+    @njit(parallel=True, cache=True)
+    def _regions_fill_kernel(
+        s0, s1, a0, a1, sr0,
+        use_rel_step, g, release_step, is_release,
+        nl, ns,
+        chunk_bounds, offsets,
+        out_part, out_layer, out_region, out_frac, out_kind, out_code, out_ord,
+    ):  # pragma: no cover - compiled
+        n_layers = a0.shape[0]
+        n_chunks = chunk_bounds.shape[0] - 1
+        for c in prange(n_chunks):
+            p0 = chunk_bounds[c]
+            p1 = chunk_bounds[c + 1]
+            pos = offsets[c]
+            for i in range(p0, p1):
+                s0i = s0[i]
+                s1i = s1[i]
+                al0 = s0i == _ALIVE
+                al1 = s1i == _ALIVE
+                rel_i = (release_step[i] == g) if use_rel_step else is_release[i]
+                if s1i == _ALIVE:
+                    exit_c = np.int32(CAUSE_LEFT)
+                elif s1i == _BEACHED:
+                    exit_c = np.int32(CAUSE_BEACHED)
+                else:
+                    exit_c = np.int32(CAUSE_OUTSIDE)
+                if s0i == _BEACHED:
+                    ent_c = np.int32(ns + 2)
+                else:
+                    sv = int(sr0[i])
+                    ent_c = np.int32(sv if sv >= 0 else ns)
+                ord_i = np.int32(0)
+                for lay in range(n_layers):
+                    l0 = int(a0[lay, i]) if al0 else -1
+                    l1 = int(a1[lay, i]) if al1 else -1
+                    if rel_i and l0 >= 0:
+                        out_part[pos] = i
+                        out_layer[pos] = np.int16(lay)
+                        out_region[pos] = np.int32(lay * nl + l0)
+                        out_frac[pos] = 0.0
+                        out_kind[pos] = np.int8(KIND_ENTRY)
+                        out_code[pos] = np.int32(ns + 1)
+                        out_ord[pos] = ord_i
+                        pos += 1
+                        ord_i += np.int32(1)
+                    if l0 >= 0 and l1 != l0:
+                        out_part[pos] = i
+                        out_layer[pos] = np.int16(lay)
+                        out_region[pos] = np.int32(lay * nl + l0)
+                        out_frac[pos] = 1.0
+                        out_kind[pos] = np.int8(KIND_EXIT)
+                        out_code[pos] = exit_c
+                        out_ord[pos] = ord_i
+                        pos += 1
+                        ord_i += np.int32(1)
+                    if l1 >= 0 and l1 != l0:
+                        out_part[pos] = i
+                        out_layer[pos] = np.int16(lay)
+                        out_region[pos] = np.int32(lay * nl + l1)
+                        out_frac[pos] = 1.0
+                        out_kind[pos] = np.int8(KIND_ENTRY)
+                        out_code[pos] = ent_c
+                        out_ord[pos] = ord_i
+                        pos += 1
+                        ord_i += np.int32(1)
+
+
+_DUMMY_I64 = np.zeros(1, dtype=np.int64)
+_DUMMY_I64_2D = np.zeros((1, 1), dtype=np.int64)
+_DUMMY_BOOL = np.zeros(1, dtype=np.bool_)
+
+
+def _step_events_parallel(
+    s0: np.ndarray, s1: np.ndarray, a0: np.ndarray, a1: np.ndarray,
+    sr0: np.ndarray, *, use_rel_step: bool, g: int,
+    release_step: np.ndarray, is_release: np.ndarray,
+    n_labels: int, n_src: int,
+    steps_inside: Optional[np.ndarray] = None,
+) -> Dict[str, np.ndarray]:
+    """Parallel transition scan (and optional fused ``steps_inside`` increment)."""
+    n_p = int(s0.shape[0])
+    n_threads = max(1, int(get_num_threads()))
+    n_chunks = min(n_threads * 4, n_p) if n_p >= 256 else 1
+    chunk_bounds = np.linspace(0, n_p, n_chunks + 1, dtype=np.int64)
+    chunk_counts = np.empty(n_chunks, dtype=np.int64)
+    do_steps = steps_inside is not None
+    steps_arr = steps_inside if do_steps else _DUMMY_I64_2D
+    _regions_count_kernel(
+        s0, s1, a0, a1,
+        use_rel_step, int(g), release_step, is_release,
+        do_steps, steps_arr, int(n_labels),
+        chunk_bounds, chunk_counts,
+    )
+    offsets = np.zeros(n_chunks + 1, dtype=np.int64)
+    np.cumsum(chunk_counts, out=offsets[1:])
+    total = int(offsets[-1])
+    if total == 0:
+        return _empty_events()
+    out_part = np.empty(total, dtype=np.int64)
+    out_layer = np.empty(total, dtype=np.int16)
+    out_region = np.empty(total, dtype=np.int32)
+    out_frac = np.empty(total, dtype=np.float64)
+    out_kind = np.empty(total, dtype=np.int8)
+    out_code = np.empty(total, dtype=np.int32)
+    out_ord = np.empty(total, dtype=np.int32)
+    _regions_fill_kernel(
+        s0, s1, a0, a1, sr0,
+        use_rel_step, int(g), release_step, is_release,
+        int(n_labels), int(n_src),
+        chunk_bounds, offsets,
+        out_part, out_layer, out_region, out_frac, out_kind, out_code, out_ord,
+    )
+    return {
+        "particle": out_part,
+        "layer": out_layer,
+        "region": out_region,
+        "frac": out_frac,
+        "kind": out_kind,
+        "code": out_code,
+        "ordinal": out_ord,
+    }
+
+
 def step_events(status0: np.ndarray, status1: np.ndarray, lab0: np.ndarray, lab1: np.ndarray,
                 src0: np.ndarray, is_release: np.ndarray, n_labels: int,
                 n_src: int) -> Dict[str, np.ndarray]:
@@ -160,21 +324,28 @@ def step_events(status0: np.ndarray, status1: np.ndarray, lab0: np.ndarray, lab1
         ``code`` (int32: source or cause) and ``ordinal`` (int32), ordered
         by ``(particle, layer, frac, exit before entry)``.
     """
-    s0 = np.asarray(status0)
-    s1 = np.asarray(status1)
-    a0 = np.asarray(lab0, dtype=np.int32)
-    a1 = np.asarray(lab1, dtype=np.int32)
+    s0 = np.ascontiguousarray(status0, dtype=np.int8)
+    s1 = np.ascontiguousarray(status1, dtype=np.int8)
+    a0 = np.ascontiguousarray(lab0, dtype=np.int32)
+    a1 = np.ascontiguousarray(lab1, dtype=np.int32)
     if a0.ndim == 1:
         a0 = a0[None, :]
     if a1.ndim == 1:
         a1 = a1[None, :]
-    sr0 = np.asarray(src0, dtype=np.int32)
-    rel = np.asarray(is_release, dtype=bool)
+    sr0 = np.ascontiguousarray(src0, dtype=np.int32)
+    rel = np.ascontiguousarray(is_release, dtype=np.bool_)
     nl = int(n_labels)
     ns = int(n_src)
 
     if s0.size == 0 or a0.shape[0] == 0:
         return _empty_events()
+
+    if _HAVE_NUMBA:
+        return _step_events_parallel(
+            s0, s1, a0, a1, sr0,
+            use_rel_step=False, g=0, release_step=_DUMMY_I64, is_release=rel,
+            n_labels=nl, n_src=ns, steps_inside=None,
+        )
 
     alive0 = s0 == _ALIVE
     alive1 = s1 == _ALIVE
@@ -754,9 +925,26 @@ class Regions(Statistic):
         lab1 = view.label(self._labels_name)
         src0 = view.label0(self._source_labels_name)[self._source_layer]
         g = view.g
-        is_release = g == ctx.release_step
-        ev = step_events(view.status0, view.status1, lab0, lab1, src0, is_release,
-                         self._n_labels, self._n_src)
+        if _HAVE_NUMBA and view.status0.size > 0 and lab0.shape[0] > 0:
+            s0 = np.ascontiguousarray(view.status0, dtype=np.int8)
+            s1 = np.ascontiguousarray(view.status1, dtype=np.int8)
+            a0 = np.ascontiguousarray(lab0, dtype=np.int32)
+            a1 = np.ascontiguousarray(lab1, dtype=np.int32)
+            sr0 = np.ascontiguousarray(src0, dtype=np.int32)
+            steps_in = self._table["steps_inside"] if self._per_particle else None
+            ev = _step_events_parallel(
+                s0, s1, a0, a1, sr0,
+                use_rel_step=True, g=int(g),
+                release_step=ctx.release_step, is_release=_DUMMY_BOOL,
+                n_labels=self._n_labels, n_src=self._n_src,
+                steps_inside=steps_in,
+            )
+            steps_done = True
+        else:
+            is_release = g == ctx.release_step
+            ev = step_events(view.status0, view.status1, lab0, lab1, src0, is_release,
+                             self._n_labels, self._n_src)
+            steps_done = False
         p = ev["particle"]
         n = int(p.size)
         if n > 0:
@@ -820,7 +1008,7 @@ class Regions(Statistic):
                         row[f"prop_{prop_name}"] = np.where(at_start, x0[p], x1[p])
                 self._rows.append(row)
 
-        if self._per_particle:
+        if self._per_particle and not steps_done:
             alive1 = view.status1 == _ALIVE
             if alive1.any():
                 steps_in = self._table["steps_inside"]

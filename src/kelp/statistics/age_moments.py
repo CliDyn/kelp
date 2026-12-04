@@ -48,6 +48,7 @@ The module imports neither :mod:`kelp.tracking` nor
 """
 from __future__ import annotations
 
+import math
 from typing import ClassVar, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
@@ -58,9 +59,20 @@ from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArr
                    StepView, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, check_along_across, snapshot_steps
+from .fields import REFERENCE_INVALID
 from .items import (END_STATES, _coord_dims, _group_values, _n_cohorts, _n_groups,
                     _require_group, _require_weight_q, _strides)
 from .quantities import Quantity, integer_samples, rounded
+
+try:
+    from numba import get_num_threads, njit, prange
+    _HAVE_NUMBA = True
+except ImportError:  # pragma: no cover
+    _HAVE_NUMBA = False
+    prange = range
+
+    def get_num_threads() -> int:
+        return 1
 
 __all__ = ["AgeMoments", "RELEASE_INVALID", "RELEASE_BEYOND", "DISPLACEMENT_CONVENTION",
            "release_field_index"]
@@ -68,6 +80,10 @@ __all__ = ["AgeMoments", "RELEASE_INVALID", "RELEASE_BEYOND", "DISPLACEMENT_CONV
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
+#: Maximum ``n_bins * n_slots`` per thread for per-thread partial accumulation.
+_AGE_MOMENTS_PARTIAL_MAX_ELEMS = 262144
+_N_UNWEIGHTED_SLOTS = 48
+_N_WEIGHTED_SLOTS = 96
 
 #: Reserved int32 value for a release velocity sample that is not finite.
 RELEASE_INVALID = -2 ** 31
@@ -101,6 +117,720 @@ _DAVIS_SUMS: Tuple[str, ...] = (
     "sum_davis_ut", "sum_davis_vt", "sum_davis_ur", "sum_davis_vr",
     "sum_davis_dx", "sum_davis_dy",
 )
+
+#: Ordered slot names for the fused accumulation kernels (0..47 unweighted, +48 weighted).
+_SLOT_NAMES: Tuple[str, ...] = (
+    # 0..7: displacement
+    "n_disp", "invalid_disp", "beyond_disp",
+    "sum_dx", "sum_dy", "sum_dx__dx", "sum_dy__dy", "sum_dx__dy",
+    # 8..15: field
+    "n_field", "invalid_field", "beyond_field",
+    "sum_c", "sum_c__c", "sum_a", "sum_a__a", "sum_a__c",
+    # 16..30: velocity
+    "n_vel", "invalid_vel", "beyond_vel",
+    "sum_ur", "sum_ut", "sum_ur__ur", "sum_ut__ut", "sum_ur__ut",
+    "sum_vr", "sum_vt", "sum_vr__vr", "sum_vt__vt", "sum_vr__vt",
+    "sum_ur__vt", "sum_vr__ut",
+    # 31..47: davis
+    "n_davis", "invalid_davis", "beyond_davis",
+    "sum_ut__dx", "sum_ut__dy", "sum_vt__dx", "sum_vt__dy",
+    "sum_ur__dx", "sum_ur__dy", "sum_vr__dx", "sum_vr__dy",
+    "sum_davis_ut", "sum_davis_vt", "sum_davis_ur", "sum_davis_vr",
+    "sum_davis_dx", "sum_davis_dy",
+)
+
+_COUNT_SLOTS = frozenset({
+    "n_disp", "invalid_disp", "beyond_disp",
+    "n_field", "invalid_field", "beyond_field",
+    "n_vel", "invalid_vel", "beyond_vel",
+    "n_davis", "invalid_davis", "beyond_davis",
+})
+
+
+if _HAVE_NUMBA:
+    @njit(parallel=True, cache=True)
+    def _age_moments_step_kernel(
+        g, release_step, steps, s0, s1,
+        has_disp, lon0, lon1, turns,
+        has_vel, rel_mask, matched_k, t_rel_cnt, t_match_cnt,
+    ):  # pragma: no cover - compiled
+        n_p = s0.shape[0]
+        n_steps_k = steps.shape[0]
+        n_threads = t_match_cnt.shape[0]
+        chunk = (n_p + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_p:
+                hi = n_p
+            r_cnt = np.int64(0)
+            m_cnt = np.int64(0)
+            for i in range(lo, hi):
+                a0 = s0[i]
+                a1 = s1[i]
+                if has_disp:
+                    if a0 == _ALIVE and (a1 == _ALIVE or a1 == _BEACHED):
+                        x0 = lon0[i]
+                        x1 = lon1[i]
+                        if math.isfinite(x0) and math.isfinite(x1):
+                            dlon = x1 - x0
+                            if dlon < -180.0:
+                                turns[i] = np.int16(turns[i] + 1)
+                            elif dlon > 180.0:
+                                turns[i] = np.int16(turns[i] - 1)
+                rs = release_step[i]
+                if has_vel:
+                    rm = (rs == g) and (a0 == _ALIVE)
+                    rel_mask[i] = rm
+                    if rm:
+                        r_cnt += 1
+                age_n = (g + 1) - rs
+                lo_s = 0
+                hi_s = n_steps_k
+                while lo_s < hi_s:
+                    mid = (lo_s + hi_s) >> 1
+                    if steps[mid] < age_n:
+                        lo_s = mid + 1
+                    else:
+                        hi_s = mid
+                if lo_s < n_steps_k and steps[lo_s] == age_n:
+                    matched_k[i] = np.int32(lo_s)
+                    m_cnt += 1
+                else:
+                    matched_k[i] = np.int32(-1)
+            t_rel_cnt[t] = r_cnt
+            t_match_cnt[t] = m_cnt
+
+    @njit(parallel=True, cache=True)
+    def _compact_matched_kernel(matched_k, t_offs, out_sel, out_k):  # pragma: no cover
+        n_p = matched_k.shape[0]
+        n_threads = t_offs.shape[0] - 1
+        chunk = (n_p + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_p:
+                hi = n_p
+            pos = t_offs[t]
+            for i in range(lo, hi):
+                ki = matched_k[i]
+                if ki >= 0:
+                    out_sel[pos] = i
+                    out_k[pos] = np.int64(ki)
+                    pos += 1
+
+    @njit(parallel=True, cache=True)
+    def _age_moments_accum_partials_kernel(
+        sel, bidx, weighted, weight_q,
+        has_disp, lon1, lat1, lon_r, lat_r, turns, coslat,
+        dx_q, dx_imax, dy_q, dy_imax,
+        has_across, has_along, c_raw, c_r, c_q, c_imax, a_raw, a_r, a_q, a_imax,
+        has_vel, has_ref, xut_full, xvt_full,
+        ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv, ref_invalid,
+        u_q, u_imax, v_q, v_imax,
+        ur_raw, vr_raw, rel_invalid, rel_beyond,
+        has_davis,
+        t_acc, t_first_bey,
+    ):  # pragma: no cover - compiled
+        n_sel = sel.shape[0]
+        n_threads = t_acc.shape[0]
+        chunk = (n_sel + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_sel:
+                hi = n_sel
+            for qj in range(6):
+                t_first_bey[t, qj] = -1
+            for m in range(lo, hi):
+                p = sel[m]
+                b = bidx[m]
+                qp = weight_q[p] if weighted else np.int64(0)
+
+                ix = np.int64(0)
+                iy = np.int64(0)
+                d_fin = False
+                d_bey = False
+                if has_disp:
+                    dx = ((lon1[p] + 360.0 * float(turns[p])) - lon_r[p]) * coslat[p] * METERS_PER_DEG_LAT
+                    dy = (lat1[p] - lat_r[p]) * METERS_PER_DEG_LAT
+                    rx = np.rint(dx / dx_q)
+                    fin_x = math.isfinite(dx)
+                    bey_x = fin_x and not (abs(rx) <= dx_imax)
+                    ry = np.rint(dy / dy_q)
+                    fin_y = math.isfinite(dy)
+                    bey_y = fin_y and not (abs(ry) <= dy_imax)
+                    if bey_x and t_first_bey[t, 0] < 0:
+                        t_first_bey[t, 0] = m
+                    if bey_y and t_first_bey[t, 1] < 0:
+                        t_first_bey[t, 1] = m
+                    d_fin = fin_x and fin_y
+                    d_bey = bey_x or bey_y
+                    ix = np.int64(rx) if (fin_x and not bey_x) else np.int64(0)
+                    iy = np.int64(ry) if (fin_y and not bey_y) else np.int64(0)
+                    if not d_fin:
+                        t_acc[t, b, 1] += 1
+                        if weighted:
+                            t_acc[t, b, 49] += qp
+                    elif d_bey:
+                        t_acc[t, b, 2] += 1
+                        if weighted:
+                            t_acc[t, b, 50] += qp
+                    else:
+                        ix2 = ix * ix
+                        iy2 = iy * iy
+                        ixy = ix * iy
+                        t_acc[t, b, 0] += 1
+                        t_acc[t, b, 3] += ix
+                        t_acc[t, b, 4] += iy
+                        t_acc[t, b, 5] += ix2
+                        t_acc[t, b, 6] += iy2
+                        t_acc[t, b, 7] += ixy
+                        if weighted:
+                            t_acc[t, b, 48] += qp
+                            t_acc[t, b, 51] += qp * ix
+                            t_acc[t, b, 52] += qp * iy
+                            t_acc[t, b, 53] += qp * ix2
+                            t_acc[t, b, 54] += qp * iy2
+                            t_acc[t, b, 55] += qp * ixy
+
+                if has_across:
+                    cv = c_raw[m] - c_r[p]
+                    rc = np.rint(cv / c_q)
+                    fin_c = math.isfinite(cv)
+                    bey_c = fin_c and not (abs(rc) <= c_imax)
+                    if bey_c and t_first_bey[t, 2] < 0:
+                        t_first_bey[t, 2] = m
+                    ic = np.int64(rc) if (fin_c and not bey_c) else np.int64(0)
+                    if has_along:
+                        av = a_raw[m] - a_r[p]
+                        ra = np.rint(av / a_q)
+                        fin_a = math.isfinite(av)
+                        bey_a = fin_a and not (abs(ra) <= a_imax)
+                        if bey_a and t_first_bey[t, 3] < 0:
+                            t_first_bey[t, 3] = m
+                        ia = np.int64(ra) if (fin_a and not bey_a) else np.int64(0)
+                        f_fin = fin_c and fin_a
+                        f_bey = bey_c or bey_a
+                    else:
+                        ia = np.int64(0)
+                        f_fin = fin_c
+                        f_bey = bey_c
+                    if not f_fin:
+                        t_acc[t, b, 9] += 1
+                        if weighted:
+                            t_acc[t, b, 57] += qp
+                    elif f_bey:
+                        t_acc[t, b, 10] += 1
+                        if weighted:
+                            t_acc[t, b, 58] += qp
+                    else:
+                        ic2 = ic * ic
+                        t_acc[t, b, 8] += 1
+                        t_acc[t, b, 11] += ic
+                        t_acc[t, b, 12] += ic2
+                        if has_along:
+                            ia2 = ia * ia
+                            iac = ia * ic
+                            t_acc[t, b, 13] += ia
+                            t_acc[t, b, 14] += ia2
+                            t_acc[t, b, 15] += iac
+                        if weighted:
+                            t_acc[t, b, 56] += qp
+                            t_acc[t, b, 59] += qp * ic
+                            t_acc[t, b, 60] += qp * ic2
+                            if has_along:
+                                t_acc[t, b, 61] += qp * ia
+                                t_acc[t, b, 62] += qp * ia2
+                                t_acc[t, b, 63] += qp * iac
+
+                i_ur = np.int64(0)
+                i_ut = np.int64(0)
+                i_vr = np.int64(0)
+                i_vt = np.int64(0)
+                v_fin = False
+                v_bey = False
+                if has_vel:
+                    xu = xut_full[p]
+                    xv = xvt_full[p]
+                    if has_ref:
+                        rcell = int(ref_cell[p])
+                        rlay = int(ref_layer[p]) if has_ref_depth else 0
+                        ref_ok = False
+                        ru_v = 0
+                        rv_v = 0
+                        if rcell >= 0 and rlay >= 0:
+                            ru_v = int(ref_iu[rlay, rcell])
+                            rv_v = int(ref_iv[rlay, rcell])
+                            ref_ok = (ru_v != ref_invalid) and (rv_v != ref_invalid)
+                        if not ref_ok:
+                            ru_v = 0
+                            rv_v = 0
+                        ru = np.rint(xu / u_q)
+                        reu = ru - float(ru_v)
+                        fin_ut = math.isfinite(xu) and ref_ok
+                        bey_ut = fin_ut and not (abs(reu) <= u_imax)
+                        i_ut = np.int64(reu) if (fin_ut and not bey_ut) else np.int64(0)
+
+                        rv = np.rint(xv / v_q)
+                        rev = rv - float(rv_v)
+                        fin_vt = math.isfinite(xv) and ref_ok
+                        bey_vt = fin_vt and not (abs(rev) <= v_imax)
+                        i_vt = np.int64(rev) if (fin_vt and not bey_vt) else np.int64(0)
+                    else:
+                        ru = np.rint(xu / u_q)
+                        fin_ut = math.isfinite(xu)
+                        bey_ut = fin_ut and not (abs(ru) <= u_imax)
+                        i_ut = np.int64(ru) if (fin_ut and not bey_ut) else np.int64(0)
+
+                        rv = np.rint(xv / v_q)
+                        fin_vt = math.isfinite(xv)
+                        bey_vt = fin_vt and not (abs(rv) <= v_imax)
+                        i_vt = np.int64(rv) if (fin_vt and not bey_vt) else np.int64(0)
+                    if bey_ut and t_first_bey[t, 4] < 0:
+                        t_first_bey[t, 4] = m
+                    if bey_vt and t_first_bey[t, 5] < 0:
+                        t_first_bey[t, 5] = m
+
+                    ur0 = int(ur_raw[p])
+                    vr0 = int(vr_raw[p])
+                    fin_ur = ur0 != rel_invalid
+                    fin_vr = vr0 != rel_invalid
+                    bey_ur = ur0 == rel_beyond
+                    bey_vr = vr0 == rel_beyond
+                    i_ur = np.int64(ur0) if (fin_ur and not bey_ur) else np.int64(0)
+                    i_vr = np.int64(vr0) if (fin_vr and not bey_vr) else np.int64(0)
+                    v_fin = fin_ur and fin_vr and fin_ut and fin_vt
+                    v_bey = bey_ur or bey_vr or bey_ut or bey_vt
+                    if not v_fin:
+                        t_acc[t, b, 17] += 1
+                        if weighted:
+                            t_acc[t, b, 65] += qp
+                    elif v_bey:
+                        t_acc[t, b, 18] += 1
+                        if weighted:
+                            t_acc[t, b, 66] += qp
+                    else:
+                        ur2 = i_ur * i_ur
+                        ut2 = i_ut * i_ut
+                        urut = i_ur * i_ut
+                        vr2 = i_vr * i_vr
+                        vt2 = i_vt * i_vt
+                        vrvt = i_vr * i_vt
+                        urvt = i_ur * i_vt
+                        vrut = i_vr * i_ut
+                        t_acc[t, b, 16] += 1
+                        t_acc[t, b, 19] += i_ur
+                        t_acc[t, b, 20] += i_ut
+                        t_acc[t, b, 21] += ur2
+                        t_acc[t, b, 22] += ut2
+                        t_acc[t, b, 23] += urut
+                        t_acc[t, b, 24] += i_vr
+                        t_acc[t, b, 25] += i_vt
+                        t_acc[t, b, 26] += vr2
+                        t_acc[t, b, 27] += vt2
+                        t_acc[t, b, 28] += vrvt
+                        t_acc[t, b, 29] += urvt
+                        t_acc[t, b, 30] += vrut
+                        if weighted:
+                            t_acc[t, b, 64] += qp
+                            t_acc[t, b, 67] += qp * i_ur
+                            t_acc[t, b, 68] += qp * i_ut
+                            t_acc[t, b, 69] += qp * ur2
+                            t_acc[t, b, 70] += qp * ut2
+                            t_acc[t, b, 71] += qp * urut
+                            t_acc[t, b, 72] += qp * i_vr
+                            t_acc[t, b, 73] += qp * i_vt
+                            t_acc[t, b, 74] += qp * vr2
+                            t_acc[t, b, 75] += qp * vt2
+                            t_acc[t, b, 76] += qp * vrvt
+                            t_acc[t, b, 77] += qp * urvt
+                            t_acc[t, b, 78] += qp * vrut
+
+                if has_davis:
+                    all_fin = d_fin and v_fin
+                    any_bey = d_bey or v_bey
+                    if not all_fin:
+                        t_acc[t, b, 32] += 1
+                        if weighted:
+                            t_acc[t, b, 80] += qp
+                    elif any_bey:
+                        t_acc[t, b, 33] += 1
+                        if weighted:
+                            t_acc[t, b, 81] += qp
+                    else:
+                        ut_dx = i_ut * ix
+                        ut_dy = i_ut * iy
+                        vt_dx = i_vt * ix
+                        vt_dy = i_vt * iy
+                        ur_dx = i_ur * ix
+                        ur_dy = i_ur * iy
+                        vr_dx = i_vr * ix
+                        vr_dy = i_vr * iy
+                        t_acc[t, b, 31] += 1
+                        t_acc[t, b, 34] += ut_dx
+                        t_acc[t, b, 35] += ut_dy
+                        t_acc[t, b, 36] += vt_dx
+                        t_acc[t, b, 37] += vt_dy
+                        t_acc[t, b, 38] += ur_dx
+                        t_acc[t, b, 39] += ur_dy
+                        t_acc[t, b, 40] += vr_dx
+                        t_acc[t, b, 41] += vr_dy
+                        t_acc[t, b, 42] += i_ut
+                        t_acc[t, b, 43] += i_vt
+                        t_acc[t, b, 44] += i_ur
+                        t_acc[t, b, 45] += i_vr
+                        t_acc[t, b, 46] += ix
+                        t_acc[t, b, 47] += iy
+                        if weighted:
+                            t_acc[t, b, 79] += qp
+                            t_acc[t, b, 82] += qp * ut_dx
+                            t_acc[t, b, 83] += qp * ut_dy
+                            t_acc[t, b, 84] += qp * vt_dx
+                            t_acc[t, b, 85] += qp * vt_dy
+                            t_acc[t, b, 86] += qp * ur_dx
+                            t_acc[t, b, 87] += qp * ur_dy
+                            t_acc[t, b, 88] += qp * vr_dx
+                            t_acc[t, b, 89] += qp * vr_dy
+                            t_acc[t, b, 90] += qp * i_ut
+                            t_acc[t, b, 91] += qp * i_vt
+                            t_acc[t, b, 92] += qp * i_ur
+                            t_acc[t, b, 93] += qp * i_vr
+                            t_acc[t, b, 94] += qp * ix
+                            t_acc[t, b, 95] += qp * iy
+
+    @njit(parallel=True, cache=True)
+    def _age_moments_prepare_large_kernel(
+        sel,
+        has_disp, lon1, lat1, lon_r, lat_r, turns, coslat,
+        dx_q, dx_imax, dy_q, dy_imax,
+        has_across, has_along, c_raw, c_r, c_q, c_imax, a_raw, a_r, a_q, a_imax,
+        has_vel, has_ref, xut_full, xvt_full,
+        ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv, ref_invalid,
+        u_q, u_imax, v_q, v_imax,
+        ur_raw, vr_raw, rel_invalid, rel_beyond,
+        # Per-particle integer outputs (M, 8): ix, iy, ic, ia, i_ur, i_ut, i_vr, i_vt
+        # Per-particle flags (M, 3): disp_fl, field_fl, vel_fl (1=valid, 2=invalid, 3=beyond)
+        out_ints, out_flags, t_first_bey,
+    ):  # pragma: no cover - compiled
+        n_sel = sel.shape[0]
+        n_threads = t_first_bey.shape[0]
+        chunk = (n_sel + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_sel:
+                hi = n_sel
+            for qj in range(6):
+                t_first_bey[t, qj] = -1
+            for m in range(lo, hi):
+                p = sel[m]
+                if has_disp:
+                    dx = ((lon1[p] + 360.0 * float(turns[p])) - lon_r[p]) * coslat[p] * METERS_PER_DEG_LAT
+                    dy = (lat1[p] - lat_r[p]) * METERS_PER_DEG_LAT
+                    rx = np.rint(dx / dx_q)
+                    fin_x = math.isfinite(dx)
+                    bey_x = fin_x and not (abs(rx) <= dx_imax)
+                    ry = np.rint(dy / dy_q)
+                    fin_y = math.isfinite(dy)
+                    bey_y = fin_y and not (abs(ry) <= dy_imax)
+                    if bey_x and t_first_bey[t, 0] < 0:
+                        t_first_bey[t, 0] = m
+                    if bey_y and t_first_bey[t, 1] < 0:
+                        t_first_bey[t, 1] = m
+                    out_ints[m, 0] = np.int64(rx) if (fin_x and not bey_x) else np.int64(0)
+                    out_ints[m, 1] = np.int64(ry) if (fin_y and not bey_y) else np.int64(0)
+                    d_fin = fin_x and fin_y
+                    d_bey = bey_x or bey_y
+                    out_flags[m, 0] = np.int8(2) if not d_fin else (np.int8(3) if d_bey else np.int8(1))
+                if has_across:
+                    cv = c_raw[m] - c_r[p]
+                    rc = np.rint(cv / c_q)
+                    fin_c = math.isfinite(cv)
+                    bey_c = fin_c and not (abs(rc) <= c_imax)
+                    if bey_c and t_first_bey[t, 2] < 0:
+                        t_first_bey[t, 2] = m
+                    out_ints[m, 2] = np.int64(rc) if (fin_c and not bey_c) else np.int64(0)
+                    if has_along:
+                        av = a_raw[m] - a_r[p]
+                        ra = np.rint(av / a_q)
+                        fin_a = math.isfinite(av)
+                        bey_a = fin_a and not (abs(ra) <= a_imax)
+                        if bey_a and t_first_bey[t, 3] < 0:
+                            t_first_bey[t, 3] = m
+                        out_ints[m, 3] = np.int64(ra) if (fin_a and not bey_a) else np.int64(0)
+                        f_fin = fin_c and fin_a
+                        f_bey = bey_c or bey_a
+                    else:
+                        f_fin = fin_c
+                        f_bey = bey_c
+                    out_flags[m, 1] = np.int8(2) if not f_fin else (np.int8(3) if f_bey else np.int8(1))
+                if has_vel:
+                    xu = xut_full[p]
+                    xv = xvt_full[p]
+                    if has_ref:
+                        rcell = int(ref_cell[p])
+                        rlay = int(ref_layer[p]) if has_ref_depth else 0
+                        ref_ok = False
+                        ru_v = 0
+                        rv_v = 0
+                        if rcell >= 0 and rlay >= 0:
+                            ru_v = int(ref_iu[rlay, rcell])
+                            rv_v = int(ref_iv[rlay, rcell])
+                            ref_ok = (ru_v != ref_invalid) and (rv_v != ref_invalid)
+                        if not ref_ok:
+                            ru_v = 0
+                            rv_v = 0
+                        ru = np.rint(xu / u_q)
+                        reu = ru - float(ru_v)
+                        fin_ut = math.isfinite(xu) and ref_ok
+                        bey_ut = fin_ut and not (abs(reu) <= u_imax)
+                        i_ut = np.int64(reu) if (fin_ut and not bey_ut) else np.int64(0)
+                        rv = np.rint(xv / v_q)
+                        rev = rv - float(rv_v)
+                        fin_vt = math.isfinite(xv) and ref_ok
+                        bey_vt = fin_vt and not (abs(rev) <= v_imax)
+                        i_vt = np.int64(rev) if (fin_vt and not bey_vt) else np.int64(0)
+                    else:
+                        ru = np.rint(xu / u_q)
+                        fin_ut = math.isfinite(xu)
+                        bey_ut = fin_ut and not (abs(ru) <= u_imax)
+                        i_ut = np.int64(ru) if (fin_ut and not bey_ut) else np.int64(0)
+                        rv = np.rint(xv / v_q)
+                        fin_vt = math.isfinite(xv)
+                        bey_vt = fin_vt and not (abs(rv) <= v_imax)
+                        i_vt = np.int64(rv) if (fin_vt and not bey_vt) else np.int64(0)
+                    if bey_ut and t_first_bey[t, 4] < 0:
+                        t_first_bey[t, 4] = m
+                    if bey_vt and t_first_bey[t, 5] < 0:
+                        t_first_bey[t, 5] = m
+                    ur0 = int(ur_raw[p])
+                    vr0 = int(vr_raw[p])
+                    fin_ur = ur0 != rel_invalid
+                    fin_vr = vr0 != rel_invalid
+                    bey_ur = ur0 == rel_beyond
+                    bey_vr = vr0 == rel_beyond
+                    out_ints[m, 4] = np.int64(ur0) if (fin_ur and not bey_ur) else np.int64(0)
+                    out_ints[m, 5] = i_ut
+                    out_ints[m, 6] = np.int64(vr0) if (fin_vr and not bey_vr) else np.int64(0)
+                    out_ints[m, 7] = i_vt
+                    v_fin = fin_ur and fin_vr and fin_ut and fin_vt
+                    v_bey = bey_ur or bey_vr or bey_ut or bey_vt
+                    out_flags[m, 2] = np.int8(2) if not v_fin else (np.int8(3) if v_bey else np.int8(1))
+
+    @njit(parallel=True, cache=True)
+    def _am_stripe_disp_kernel(
+        sel, bidx, n_bins, n_stripes, weighted, weight_q,
+        out_ints, out_flags,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+    ):  # pragma: no cover - compiled
+        n_sel = sel.shape[0]
+        for s in prange(n_stripes):
+            lo = (s * n_bins) // n_stripes
+            hi = ((s + 1) * n_bins) // n_stripes
+            for m in range(n_sel):
+                b = bidx[m]
+                if b < lo or b >= hi:
+                    continue
+                df = out_flags[m, 0]
+                if df == 1:
+                    ix = out_ints[m, 0]
+                    iy = out_ints[m, 1]
+                    ix2 = ix * ix
+                    iy2 = iy * iy
+                    ixy = ix * iy
+                    if weighted:
+                        qp = weight_q[sel[m]]
+                        a0[b] += qp
+                        a3[b] += qp * ix
+                        a4[b] += qp * iy
+                        a5[b] += qp * ix2
+                        a6[b] += qp * iy2
+                        a7[b] += qp * ixy
+                    else:
+                        a0[b] += 1
+                        a3[b] += ix
+                        a4[b] += iy
+                        a5[b] += ix2
+                        a6[b] += iy2
+                        a7[b] += ixy
+                elif df == 2:
+                    a1[b] += weight_q[sel[m]] if weighted else np.int64(1)
+                elif df == 3:
+                    a2[b] += weight_q[sel[m]] if weighted else np.int64(1)
+
+    @njit(parallel=True, cache=True)
+    def _am_stripe_field_kernel(
+        sel, bidx, n_bins, n_stripes, weighted, weight_q, has_along,
+        out_ints, out_flags,
+        a0, a1, a2, a3, a4, a5, a6, a7,
+    ):  # pragma: no cover - compiled
+        n_sel = sel.shape[0]
+        for s in prange(n_stripes):
+            lo = (s * n_bins) // n_stripes
+            hi = ((s + 1) * n_bins) // n_stripes
+            for m in range(n_sel):
+                b = bidx[m]
+                if b < lo or b >= hi:
+                    continue
+                ff = out_flags[m, 1]
+                if ff == 1:
+                    ic = out_ints[m, 2]
+                    ic2 = ic * ic
+                    if weighted:
+                        qp = weight_q[sel[m]]
+                        a0[b] += qp
+                        a3[b] += qp * ic
+                        a4[b] += qp * ic2
+                        if has_along:
+                            ia = out_ints[m, 3]
+                            a5[b] += qp * ia
+                            a6[b] += qp * (ia * ia)
+                            a7[b] += qp * (ia * ic)
+                    else:
+                        a0[b] += 1
+                        a3[b] += ic
+                        a4[b] += ic2
+                        if has_along:
+                            ia = out_ints[m, 3]
+                            a5[b] += ia
+                            a6[b] += ia * ia
+                            a7[b] += ia * ic
+                elif ff == 2:
+                    a1[b] += weight_q[sel[m]] if weighted else np.int64(1)
+                elif ff == 3:
+                    a2[b] += weight_q[sel[m]] if weighted else np.int64(1)
+
+    @njit(parallel=True, cache=True)
+    def _am_stripe_vel_kernel(
+        sel, bidx, n_bins, n_stripes, weighted, weight_q,
+        out_ints, out_flags,
+        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14,
+    ):  # pragma: no cover - compiled
+        n_sel = sel.shape[0]
+        for s in prange(n_stripes):
+            lo = (s * n_bins) // n_stripes
+            hi = ((s + 1) * n_bins) // n_stripes
+            for m in range(n_sel):
+                b = bidx[m]
+                if b < lo or b >= hi:
+                    continue
+                vf = out_flags[m, 2]
+                if vf == 1:
+                    i_ur = out_ints[m, 4]
+                    i_ut = out_ints[m, 5]
+                    i_vr = out_ints[m, 6]
+                    i_vt = out_ints[m, 7]
+                    ur2 = i_ur * i_ur
+                    ut2 = i_ut * i_ut
+                    urut = i_ur * i_ut
+                    vr2 = i_vr * i_vr
+                    vt2 = i_vt * i_vt
+                    vrvt = i_vr * i_vt
+                    urvt = i_ur * i_vt
+                    vrut = i_vr * i_ut
+                    if weighted:
+                        qp = weight_q[sel[m]]
+                        a0[b] += qp
+                        a3[b] += qp * i_ur
+                        a4[b] += qp * i_ut
+                        a5[b] += qp * ur2
+                        a6[b] += qp * ut2
+                        a7[b] += qp * urut
+                        a8[b] += qp * i_vr
+                        a9[b] += qp * i_vt
+                        a10[b] += qp * vr2
+                        a11[b] += qp * vt2
+                        a12[b] += qp * vrvt
+                        a13[b] += qp * urvt
+                        a14[b] += qp * vrut
+                    else:
+                        a0[b] += 1
+                        a3[b] += i_ur
+                        a4[b] += i_ut
+                        a5[b] += ur2
+                        a6[b] += ut2
+                        a7[b] += urut
+                        a8[b] += i_vr
+                        a9[b] += i_vt
+                        a10[b] += vr2
+                        a11[b] += vt2
+                        a12[b] += vrvt
+                        a13[b] += urvt
+                        a14[b] += vrut
+                elif vf == 2:
+                    a1[b] += weight_q[sel[m]] if weighted else np.int64(1)
+                elif vf == 3:
+                    a2[b] += weight_q[sel[m]] if weighted else np.int64(1)
+
+    @njit(parallel=True, cache=True)
+    def _am_stripe_davis_kernel(
+        sel, bidx, n_bins, n_stripes, weighted, weight_q,
+        out_ints, out_flags,
+        a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16,
+    ):  # pragma: no cover - compiled
+        n_sel = sel.shape[0]
+        for s in prange(n_stripes):
+            lo = (s * n_bins) // n_stripes
+            hi = ((s + 1) * n_bins) // n_stripes
+            for m in range(n_sel):
+                b = bidx[m]
+                if b < lo or b >= hi:
+                    continue
+                df = out_flags[m, 0]
+                vf = out_flags[m, 2]
+                if df == 2 or vf == 2:
+                    a1[b] += weight_q[sel[m]] if weighted else np.int64(1)
+                elif df == 3 or vf == 3:
+                    a2[b] += weight_q[sel[m]] if weighted else np.int64(1)
+                else:
+                    ix = out_ints[m, 0]
+                    iy = out_ints[m, 1]
+                    i_ur = out_ints[m, 4]
+                    i_ut = out_ints[m, 5]
+                    i_vr = out_ints[m, 6]
+                    i_vt = out_ints[m, 7]
+                    ut_dx = i_ut * ix
+                    ut_dy = i_ut * iy
+                    vt_dx = i_vt * ix
+                    vt_dy = i_vt * iy
+                    ur_dx = i_ur * ix
+                    ur_dy = i_ur * iy
+                    vr_dx = i_vr * ix
+                    vr_dy = i_vr * iy
+                    if weighted:
+                        qp = weight_q[sel[m]]
+                        a0[b] += qp
+                        a3[b] += qp * ut_dx
+                        a4[b] += qp * ut_dy
+                        a5[b] += qp * vt_dx
+                        a6[b] += qp * vt_dy
+                        a7[b] += qp * ur_dx
+                        a8[b] += qp * ur_dy
+                        a9[b] += qp * vr_dx
+                        a10[b] += qp * vr_dy
+                        a11[b] += qp * i_ut
+                        a12[b] += qp * i_vt
+                        a13[b] += qp * i_ur
+                        a14[b] += qp * i_vr
+                        a15[b] += qp * ix
+                        a16[b] += qp * iy
+                    else:
+                        a0[b] += 1
+                        a3[b] += ut_dx
+                        a4[b] += ut_dy
+                        a5[b] += vt_dx
+                        a6[b] += vt_dy
+                        a7[b] += ur_dx
+                        a8[b] += ur_dy
+                        a9[b] += vr_dx
+                        a10[b] += vr_dy
+                        a11[b] += i_ut
+                        a12[b] += i_vt
+                        a13[b] += i_ur
+                        a14[b] += i_vr
+                        a15[b] += ix
+                        a16[b] += iy
 
 
 def release_field_index(F: np.ndarray) -> np.ndarray:
@@ -190,6 +920,13 @@ class AgeMoments(Statistic):
         self._k0: Optional[np.ndarray] = None
         self._c_r: Optional[np.ndarray] = None
         self._a_r: Optional[np.ndarray] = None
+        self._slot_targets: List[Tuple[int, np.ndarray]] = []
+        self._slot_flats: List[np.ndarray] = []
+        self._dummy_i64: np.ndarray = np.zeros(1, dtype=np.int64)
+        self._dummy_i32: np.ndarray = np.zeros(1, dtype=np.int32)
+        self._dummy_i32_2d: np.ndarray = np.zeros((1, 1), dtype=np.int32)
+        self._dummy_i16: np.ndarray = np.zeros(1, dtype=np.int16)
+        self._dummy_f64: np.ndarray = np.zeros(1, dtype=np.float64)
 
     # -- sampling needs ----------------------------------------------------
 
@@ -535,6 +1272,20 @@ class AgeMoments(Statistic):
             self._c_r = None
             self._a_r = None
 
+        self._slot_targets = []
+        slot_flat_list: List[np.ndarray] = [self._dummy_i64] * _N_WEIGHTED_SLOTS
+        for s_idx, name in enumerate(_SLOT_NAMES):
+            if name in self._arrays:
+                flat_v = self._arrays[name].reshape(-1)
+                self._slot_targets.append((s_idx, flat_v))
+                slot_flat_list[s_idx] = flat_v
+                if self._weighted:
+                    wname = f"{name}_weight" if name in _COUNT_SLOTS else f"w{name}"
+                    wflat_v = self._arrays[wname].reshape(-1)
+                    self._slot_targets.append((_N_UNWEIGHTED_SLOTS + s_idx, wflat_v))
+                    slot_flat_list[_N_UNWEIGHTED_SLOTS + s_idx] = wflat_v
+        self._slot_flats = slot_flat_list
+
     def _refuse_beyond(self, qname: str, raw: np.ndarray, bey: np.ndarray,
                        sel: np.ndarray, g: int) -> None:
         j = int(np.flatnonzero(bey)[0])
@@ -597,30 +1348,23 @@ class AgeMoments(Statistic):
         moments for particles reaching a listed age."""
         ctx = self._ctx
         arrs = self._arrays
+        n_p = int(ctx.n_particles)
+        steps = self._steps
 
-        # 1. Integer turn counter on every step (displacement enabled).
-        if self._displacement:
-            s0 = view.status0
-            s1 = view.status1
-            elig_t = (s0 == _ALIVE) & ((s1 == _ALIVE) | (s1 == _BEACHED))
-            if elig_t.any():
-                lon0 = view.lon0
-                lon1 = view.lon1
-                fin_t = elig_t & np.isfinite(lon0) & np.isfinite(lon1)
-                if fin_t.any():
-                    with np.errstate(invalid="ignore"):
-                        dlon = lon1 - lon0
-                        pos = fin_t & (dlon < -180.0)
-                        neg = fin_t & (dlon > 180.0)
-                    if pos.any():
-                        self._turns[pos] += np.int16(1)
-                    if neg.any():
-                        self._turns[neg] -= np.int16(1)
-
-        # 1b. Release velocity at the start of each particle's release step.
-        if self._velocity:
-            rel_mask = (view.g == ctx.release_step) & (view.status0 == _ALIVE)
-            if rel_mask.any():
+        if _HAVE_NUMBA and n_p > 0:
+            n_threads = max(1, int(get_num_threads()))
+            rel_mask = np.empty(n_p, dtype=np.bool_) if self._velocity else np.empty(1, dtype=np.bool_)
+            matched_k = np.empty(n_p, dtype=np.int32)
+            t_rel_cnt = np.empty(n_threads, dtype=np.int64)
+            t_match_cnt = np.empty(n_threads, dtype=np.int64)
+            _age_moments_step_kernel(
+                int(view.g), ctx.release_step, steps, view.status0, view.status1,
+                self._displacement, view.lon0, view.lon1,
+                self._turns if self._displacement else self._dummy_i16,
+                self._velocity, rel_mask, matched_k, t_rel_cnt, t_match_cnt,
+            )
+            has_rel = self._velocity and int(t_rel_cnt.sum()) > 0
+            if has_rel:
                 rel_sel = np.flatnonzero(rel_mask)
                 xu0 = view.sample("u", "start", rel_mask)[rel_sel]
                 xv0 = view.sample("v", "start", rel_mask)[rel_sel]
@@ -641,15 +1385,67 @@ class AgeMoments(Statistic):
                     np.where(bey_v0, np.int32(RELEASE_BEYOND), iv0.astype(np.int32)),
                 )
 
-        # 2. Match particles reaching one of the listed ages at this step end.
-        steps = self._steps
-        n = (view.g + 1) - ctx.release_step
-        k = np.searchsorted(steps, n)
-        np.minimum(k, steps.size - 1, out=k)
-        sel = np.flatnonzero(steps[k] == n)
-        if sel.size == 0:
-            return
-        k = k[sel].astype(np.int64)
+            t_offs = np.zeros(n_threads + 1, dtype=np.int64)
+            np.cumsum(t_match_cnt, out=t_offs[1:])
+            tot_match = int(t_offs[-1])
+            if tot_match == 0:
+                return
+            sel = np.empty(tot_match, dtype=np.int64)
+            k = np.empty(tot_match, dtype=np.int64)
+            _compact_matched_kernel(matched_k, t_offs, sel, k)
+        else:
+            # 1. Integer turn counter on every step (displacement enabled).
+            if self._displacement:
+                s0 = view.status0
+                s1 = view.status1
+                elig_t = (s0 == _ALIVE) & ((s1 == _ALIVE) | (s1 == _BEACHED))
+                if elig_t.any():
+                    lon0 = view.lon0
+                    lon1 = view.lon1
+                    fin_t = elig_t & np.isfinite(lon0) & np.isfinite(lon1)
+                    if fin_t.any():
+                        with np.errstate(invalid="ignore"):
+                            dlon = lon1 - lon0
+                            pos = fin_t & (dlon < -180.0)
+                            neg = fin_t & (dlon > 180.0)
+                        if pos.any():
+                            self._turns[pos] += np.int16(1)
+                        if neg.any():
+                            self._turns[neg] -= np.int16(1)
+
+            # 1b. Release velocity at the start of each particle's release step.
+            if self._velocity:
+                rel_mask = (view.g == ctx.release_step) & (view.status0 == _ALIVE)
+                if rel_mask.any():
+                    rel_sel = np.flatnonzero(rel_mask)
+                    xu0 = view.sample("u", "start", rel_mask)[rel_sel]
+                    xv0 = view.sample("v", "start", rel_mask)[rel_sel]
+                    (iu0, fin_u0, bey_u0, raw_u0,
+                     iv0, fin_v0, bey_v0, raw_v0) = self._vel_integers(
+                        xu0, xv0, view, rel_sel, at_start=True)
+                    if ctx.beyond_max == "refuse":
+                        if bey_u0.any():
+                            self._refuse_beyond(self._u_qname, raw_u0, bey_u0, rel_sel, view.g)
+                        if bey_v0.any():
+                            self._refuse_beyond(self._v_qname, raw_v0, bey_v0, rel_sel, view.g)
+                    self._u_release[rel_sel] = np.where(
+                        ~fin_u0, np.int32(RELEASE_INVALID),
+                        np.where(bey_u0, np.int32(RELEASE_BEYOND), iu0.astype(np.int32)),
+                    )
+                    self._v_release[rel_sel] = np.where(
+                        ~fin_v0, np.int32(RELEASE_INVALID),
+                        np.where(bey_v0, np.int32(RELEASE_BEYOND), iv0.astype(np.int32)),
+                    )
+
+            # 2. Match particles reaching one of the listed ages at this step end.
+            n = (view.g + 1) - ctx.release_step
+            k = np.searchsorted(steps, n)
+            np.minimum(k, steps.size - 1, out=k)
+            sel = np.flatnonzero(steps[k] == n)
+            if sel.size == 0:
+                return
+            k = k[sel].astype(np.int64)
+
         q = ctx.weight_q[sel] if self._weighted else None
 
         # 3. Eligibility in strict order: no_cohort -> no_field -> ended -> blocks.
@@ -728,8 +1524,14 @@ class AgeMoments(Statistic):
             bidx = bidx + fi * bs["field_index"]
         if grp is not None:
             bidx = bidx + grp * bs["group"]
+        bidx = np.ascontiguousarray(bidx, dtype=np.int64)
+        sel = np.ascontiguousarray(sel, dtype=np.int64)
 
         Q = ctx.quantities
+        if _HAVE_NUMBA:
+            self._update_blocks_parallel(view, sel, bidx)
+            return
+
         lon1 = view.lon1[sel]
         lat1 = view.lat1[sel]
 
@@ -961,6 +1763,229 @@ class AgeMoments(Statistic):
                 scatter_add(arrs["beyond_davis"], bb)
                 if q is not None:
                     scatter_add(arrs["beyond_davis_weight"], bb, q[beyond])
+
+    def _update_blocks_parallel(self, view: StepView, sel: np.ndarray, bidx: np.ndarray) -> None:
+        """Fused parallel block evaluation and accumulation for alive age-matched particles."""
+        ctx = self._ctx
+        Q = ctx.quantities
+        n_sel = int(sel.size)
+        n_threads = max(1, int(get_num_threads()))
+        n_bins = int(self._arrays[self.primary_array].size)
+        weighted = self._weighted
+        weight_q = (np.ascontiguousarray(ctx.weight_q, dtype=np.int64)
+                    if weighted else self._dummy_i64)
+
+        has_disp = self._displacement
+        if has_disp:
+            dx_q, dx_imax = float(Q["dx"].quantum), float(Q["dx"].i_max)
+            dy_q, dy_imax = float(Q["dy"].quantum), float(Q["dy"].i_max)
+            lon_r = ctx.release_lon
+            lat_r = ctx.release_lat
+            turns = self._turns
+            coslat = self._coslat
+        else:
+            dx_q = dy_q = 1.0
+            dx_imax = dy_imax = 1.0
+            lon_r = lat_r = coslat = self._dummy_f64
+            turns = self._dummy_i16
+
+        has_across = self._across is not None
+        has_along = self._along is not None
+        if has_across:
+            c_q = float(Q[self._across_name].quantum)
+            c_imax = float(Q[self._across_name].i_max)
+            k0_s = self._k0[sel]
+            lon1_s = view.lon1[sel]
+            lat1_s = view.lat1[sel]
+            n_entries = int(self._across.n_entries)
+            if n_entries == 1 and bool(np.all(k0_s == 0)):
+                c_raw = np.ascontiguousarray(self._across.at(0, lon1_s, lat1_s), dtype=np.float64)
+                a_raw = (np.ascontiguousarray(self._along.at(0, lon1_s, lat1_s), dtype=np.float64)
+                         if has_along else self._dummy_f64)
+            else:
+                c_raw = np.full(n_sel, np.nan, dtype=np.float64)
+                a_raw = np.full(n_sel, np.nan, dtype=np.float64) if has_along else self._dummy_f64
+                for e in range(n_entries):
+                    m = k0_s == e
+                    if m.any():
+                        c_raw[m] = self._across.at(e, lon1_s[m], lat1_s[m])
+                        if has_along:
+                            a_raw[m] = self._along.at(e, lon1_s[m], lat1_s[m])
+            c_r = self._c_r
+            if has_along:
+                a_q = float(Q[self._along_name].quantum)
+                a_imax = float(Q[self._along_name].i_max)
+                a_r = self._a_r
+            else:
+                a_q = 1.0
+                a_imax = 1.0
+                a_r = self._dummy_f64
+        else:
+            c_q = c_imax = a_q = a_imax = 1.0
+            c_raw = c_r = a_raw = a_r = self._dummy_f64
+
+        has_vel = self._velocity
+        has_ref = has_vel and (self._reference is not None)
+        if has_vel:
+            end_mask = np.zeros(ctx.n_particles, dtype=bool)
+            end_mask[sel] = True
+            xut_full = np.ascontiguousarray(view.sample("u", "end", end_mask), dtype=np.float64)
+            xvt_full = np.ascontiguousarray(view.sample("v", "end", end_mask), dtype=np.float64)
+            u_q = float(Q["u"].quantum)
+            v_q = float(Q["v"].quantum)
+            u_imax = float(Q[self._u_qname].i_max)
+            v_imax = float(Q[self._v_qname].i_max)
+            ur_raw = self._u_release
+            vr_raw = self._v_release
+            if has_ref:
+                ref = self._reference
+                ref_cell = np.ascontiguousarray(view.cell(ref.grid), dtype=np.int32)
+                has_ref_depth = ref.depth_bins is not None
+                ref_layer = (np.ascontiguousarray(view.depth_bin(ref.depth_bins), dtype=np.int32)
+                             if has_ref_depth else self._dummy_i32)
+                ref_iu = ref.iu
+                ref_iv = ref.iv
+            else:
+                ref_cell = self._dummy_i32
+                has_ref_depth = False
+                ref_layer = self._dummy_i32
+                ref_iu = self._dummy_i32_2d
+                ref_iv = self._dummy_i32_2d
+        else:
+            xut_full = xvt_full = self._dummy_f64
+            u_q = u_imax = v_q = v_imax = 1.0
+            ur_raw = vr_raw = ref_cell = ref_layer = self._dummy_i32
+            has_ref_depth = False
+            ref_iu = ref_iv = self._dummy_i32_2d
+
+        n_slots = _N_WEIGHTED_SLOTS if weighted else _N_UNWEIGHTED_SLOTS
+        use_partials = (n_bins > 0) and (n_bins * n_slots <= _AGE_MOMENTS_PARTIAL_MAX_ELEMS)
+        t_first_bey = np.empty((n_threads, 6), dtype=np.int64)
+
+        def _check_refusal() -> None:
+            if ctx.beyond_max != "refuse":
+                return
+            q_order = (
+                (0, "dx"),
+                (1, "dy"),
+                (2, self._across_name),
+                (3, self._along_name),
+                (4, self._u_qname),
+                (5, self._v_qname),
+            )
+            for idx_q, qname in q_order:
+                if qname is None:
+                    continue
+                col = t_first_bey[:, idx_q]
+                hits = col[col >= 0]
+                if not hits.size:
+                    continue
+                m_first = int(hits.min())
+                p_idx = int(sel[m_first])
+                if idx_q == 0:
+                    val = (((float(view.lon1[p_idx]) + 360.0 * float(self._turns[p_idx]))
+                            - float(ctx.release_lon[p_idx]))
+                           * float(self._coslat[p_idx]) * METERS_PER_DEG_LAT)
+                elif idx_q == 1:
+                    val = (float(view.lat1[p_idx]) - float(ctx.release_lat[p_idx])) * METERS_PER_DEG_LAT
+                elif idx_q == 2:
+                    val = float(c_raw[m_first]) - float(self._c_r[p_idx])
+                elif idx_q == 3:
+                    val = float(a_raw[m_first]) - float(self._a_r[p_idx])
+                elif idx_q == 4:
+                    if has_ref:
+                        rc = int(ref_cell[p_idx])
+                        rl = int(ref_layer[p_idx]) if has_ref_depth else 0
+                        val = float(xut_full[p_idx]) - float(ref_iu[rl, rc]) * u_q
+                    else:
+                        val = float(xut_full[p_idx])
+                else:
+                    if has_ref:
+                        rc = int(ref_cell[p_idx])
+                        rl = int(ref_layer[p_idx]) if has_ref_depth else 0
+                        val = float(xvt_full[p_idx]) - float(ref_iv[rl, rc]) * v_q
+                    else:
+                        val = float(xvt_full[p_idx])
+                qq = Q[qname]
+                pid = int(ctx.particle_offset) + p_idx
+                raise ValueError(
+                    f"statistics item {self.name!r}: quantity {qname!r} = {val!r} at step "
+                    f"{view.g} (particle {pid}) is beyond its bound max = {qq.max!r} "
+                    f"(i_max {qq.i_max}); valid: a larger statistics.quantities.{qname}.max, "
+                    "or statistics.beyond_max: count")
+
+        if use_partials:
+            t_acc = np.zeros((n_threads, n_bins, n_slots), dtype=np.int64)
+            _age_moments_accum_partials_kernel(
+                sel, bidx, weighted, weight_q,
+                has_disp, view.lon1, view.lat1, lon_r, lat_r, turns, coslat,
+                dx_q, dx_imax, dy_q, dy_imax,
+                has_across, has_along, c_raw, c_r, c_q, c_imax, a_raw, a_r, a_q, a_imax,
+                has_vel, has_ref, xut_full, xvt_full,
+                ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv, int(REFERENCE_INVALID),
+                u_q, u_imax, v_q, v_imax,
+                ur_raw, vr_raw, int(RELEASE_INVALID), int(RELEASE_BEYOND),
+                self._davis,
+                t_acc, t_first_bey,
+            )
+            _check_refusal()
+            reduced = t_acc.sum(axis=0)
+            for s_idx, flat_v in self._slot_targets:
+                flat_v += reduced[:, s_idx]
+        else:
+            out_ints = np.empty((n_sel, 8), dtype=np.int64)
+            out_flags = np.empty((n_sel, 3), dtype=np.int8)
+            _age_moments_prepare_large_kernel(
+                sel,
+                has_disp, view.lon1, view.lat1, lon_r, lat_r, turns, coslat,
+                dx_q, dx_imax, dy_q, dy_imax,
+                has_across, has_along, c_raw, c_r, c_q, c_imax, a_raw, a_r, a_q, a_imax,
+                has_vel, has_ref, xut_full, xvt_full,
+                ref_cell, has_ref_depth, ref_layer, ref_iu, ref_iv, int(REFERENCE_INVALID),
+                u_q, u_imax, v_q, v_imax,
+                ur_raw, vr_raw, int(RELEASE_INVALID), int(RELEASE_BEYOND),
+                out_ints, out_flags, t_first_bey,
+            )
+            _check_refusal()
+            if n_bins > 0:
+                n_stripes = min(n_threads, n_bins)
+                sf = self._slot_flats
+                passes = (False, True) if weighted else (False,)
+                for is_w in passes:
+                    off = _N_UNWEIGHTED_SLOTS if is_w else 0
+                    if has_disp:
+                        _am_stripe_disp_kernel(
+                            sel, bidx, n_bins, n_stripes, is_w, weight_q,
+                            out_ints, out_flags,
+                            sf[off + 0], sf[off + 1], sf[off + 2], sf[off + 3],
+                            sf[off + 4], sf[off + 5], sf[off + 6], sf[off + 7],
+                        )
+                    if has_across:
+                        _am_stripe_field_kernel(
+                            sel, bidx, n_bins, n_stripes, is_w, weight_q, has_along,
+                            out_ints, out_flags,
+                            sf[off + 8], sf[off + 9], sf[off + 10], sf[off + 11],
+                            sf[off + 12], sf[off + 13], sf[off + 14], sf[off + 15],
+                        )
+                    if has_vel:
+                        _am_stripe_vel_kernel(
+                            sel, bidx, n_bins, n_stripes, is_w, weight_q,
+                            out_ints, out_flags,
+                            sf[off + 16], sf[off + 17], sf[off + 18], sf[off + 19],
+                            sf[off + 20], sf[off + 21], sf[off + 22], sf[off + 23],
+                            sf[off + 24], sf[off + 25], sf[off + 26], sf[off + 27],
+                            sf[off + 28], sf[off + 29], sf[off + 30],
+                        )
+                    if self._davis:
+                        _am_stripe_davis_kernel(
+                            sel, bidx, n_bins, n_stripes, is_w, weight_q,
+                            out_ints, out_flags,
+                            sf[off + 31], sf[off + 32], sf[off + 33], sf[off + 34],
+                            sf[off + 35], sf[off + 36], sf[off + 37], sf[off + 38],
+                            sf[off + 39], sf[off + 40], sf[off + 41], sf[off + 42],
+                            sf[off + 43], sf[off + 44], sf[off + 45], sf[off + 46],
+                            sf[off + 47],
+                        )
 
     def state_out(self) -> Dict[str, StateArray]:
         """Checkpoint state: ``turns`` (int16 ``(particle,)``) with ``displacement``

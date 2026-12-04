@@ -67,7 +67,7 @@ from .lines import segment_points
 from .quantities import Quantity
 
 try:
-    from numba import njit, prange
+    from numba import get_num_threads, njit, prange
     HAS_NUMBA = True
 except ImportError:  # pragma: no cover
     HAS_NUMBA = False
@@ -78,6 +78,9 @@ except ImportError:  # pragma: no cover
         return decorator
 
     prange = range
+
+    def get_num_threads() -> int:
+        return 1
 
 __all__ = [
     "MAX_LEVEL_SET_VALUES",
@@ -424,6 +427,102 @@ def _item_offsets(options: Mapping[str, Any]) -> List[float]:
     return offsets
 
 
+@njit(parallel=True, cache=True)
+def _band_of_kernel(values, arr, out):  # pragma: no cover
+    n = arr.shape[0]
+    nv = values.shape[0]
+    for i in prange(n):
+        x = arr[i]
+        if not math.isfinite(x):
+            out[i] = np.int16(-1)
+            continue
+        lo = 0
+        hi = nv
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            if values[mid] <= x:
+                lo = mid + 1
+            else:
+                hi = mid
+        out[i] = np.int16(lo)
+
+
+@njit(parallel=True, cache=True)
+def _classify_changed_bands_kernel(
+    values, changed, need_f0_extra, f0_extra, f0, b1,
+    b0_out, is_after_gap, is_gap_elig, has_cross, flags,
+):  # pragma: no cover
+    n = f0.shape[0]
+    nv = values.shape[0]
+    n_threads = flags.shape[0]
+    chunk = (n + n_threads - 1) // n_threads
+    for t in prange(n_threads):
+        lo_i = t * chunk
+        hi_i = lo_i + chunk
+        if hi_i > n:
+            hi_i = n
+        any_ag = 0
+        any_gap = 0
+        any_cross = 0
+        for i in range(lo_i, hi_i):
+            if not changed[i]:
+                b0_out[i] = np.int16(-1)
+                is_after_gap[i] = False
+                is_gap_elig[i] = False
+                has_cross[i] = False
+                continue
+            if need_f0_extra[i]:
+                x = f0_extra[i]
+                f0[i] = x
+            else:
+                x = f0[i]
+            if not math.isfinite(x):
+                b0i = np.int16(-1)
+            else:
+                lo = 0
+                hi = nv
+                while lo < hi:
+                    mid = (lo + hi) >> 1
+                    if values[mid] <= x:
+                        lo = mid + 1
+                    else:
+                        hi = mid
+                b0i = np.int16(lo)
+            b0_out[i] = b0i
+            b1i = b1[i]
+            ag = (b0i < 0) and (b1i >= 0)
+            gp = (b0i >= 0) and (b1i < 0)
+            cr = (b0i >= 0) and (b1i >= 0) and (b0i != b1i)
+            is_after_gap[i] = ag
+            is_gap_elig[i] = gp
+            has_cross[i] = cr
+            if ag:
+                any_ag = 1
+            if gp:
+                any_gap = 1
+            if cr:
+                any_cross = 1
+        flags[t, 0] = any_ag
+        flags[t, 1] = any_gap
+        flags[t, 2] = any_cross
+
+
+@njit(parallel=True, cache=True)
+def _count_step_events_kernel(b0, b1, has_elig, elig, counts):  # pragma: no cover
+    n = b0.shape[0]
+    for i in prange(n):
+        if has_elig and not elig[i]:
+            counts[i] = 0
+            continue
+        j0 = int(b0[i])
+        j1 = int(b1[i])
+        if j0 >= 0 and j1 >= 0 and j0 != j1:
+            d = j1 - j0
+            counts[i] = d if d > 0 else -d
+        else:
+            counts[i] = 0
+
+
 def band_of(values: ArrayLike, F: ArrayLike) -> np.ndarray:
     """Band index of each field value ``F`` among sorted ``values``.
 
@@ -443,7 +542,12 @@ def band_of(values: ArrayLike, F: ArrayLike) -> np.ndarray:
     ndarray of int16, shape (P,)
     """
     vals = np.ascontiguousarray(values, dtype=np.float64).reshape(-1)
-    arr = np.asarray(F, dtype=np.float64).reshape(-1)
+    arr = np.ascontiguousarray(F, dtype=np.float64).reshape(-1)
+    if HAS_NUMBA:
+        out = np.empty(arr.shape[0], dtype=np.int16)
+        if arr.shape[0] > 0:
+            _band_of_kernel(vals, arr, out)
+        return out
     fin = np.isfinite(arr)
     out = np.full(arr.shape[0], -1, dtype=np.int16)
     if fin.any():
@@ -545,13 +649,21 @@ def step_events(values: ArrayLike, f0: ArrayLike, f1: ArrayLike,
                          "valid: 1-D arrays of one length")
     bb0 = band_of(vals, a0) if b0 is None else np.ascontiguousarray(b0, dtype=np.int16).reshape(-1)
     bb1 = band_of(vals, a1) if b1 is None else np.ascontiguousarray(b1, dtype=np.int16).reshape(-1)
-    ok = (bb0 >= 0) & (bb1 >= 0) & (bb0 != bb1)
     if eligible is not None:
-        elig = np.asarray(eligible, dtype=np.bool_).reshape(-1)
+        elig = np.ascontiguousarray(eligible, dtype=np.bool_).reshape(-1)
         if elig.shape != (n,):
             raise ValueError(f"step_events: eligible has shape {elig.shape}, expected {(n,)}")
-        ok &= elig
-    counts = np.where(ok, np.abs(bb1.astype(np.int64) - bb0.astype(np.int64)), 0)
+    else:
+        elig = None
+    if HAS_NUMBA and n >= 2048:
+        counts = np.empty(n, dtype=np.int64)
+        elig_arr = elig if elig is not None else np.empty(1, dtype=np.bool_)
+        _count_step_events_kernel(bb0, bb1, elig is not None, elig_arr, counts)
+    else:
+        ok = (bb0 >= 0) & (bb1 >= 0) & (bb0 != bb1)
+        if elig is not None:
+            ok &= elig
+        counts = np.where(ok, np.abs(bb1.astype(np.int64) - bb0.astype(np.int64)), 0)
     offsets = np.zeros(n + 1, dtype=np.int64)
     np.cumsum(counts, out=offsets[1:])
     total = int(offsets[-1])
@@ -868,6 +980,223 @@ def _close_pending_particles(
     return n_out
 
 
+@njit(parallel=True, cache=True)
+def _scan_slots_mark(
+    g_end, hold_T_steps, p_particle, p_hold, p_g, p_frac, chunk_bounds, counts,
+):  # pragma: no cover
+    n_chunks = chunk_bounds.shape[0] - 1
+    for c in prange(n_chunks):
+        s0 = chunk_bounds[c]
+        s1 = chunk_bounds[c + 1]
+        cnt = 0
+        for s in range(s0, s1):
+            if p_particle[s] < 0:
+                continue
+            hh = int(p_hold[s])
+            if _elapsed_jit(p_g[s], p_frac[s], g_end, 0.0) >= hold_T_steps[hh]:
+                cnt += 1
+        counts[c] = cnt
+
+
+@njit(parallel=True, cache=True)
+def _scan_slots_gather(
+    g_end, hold_T_steps,
+    p_particle, p_field, p_level, p_hold, p_direction, p_g, p_frac, p_ordinal,
+    p_lon, p_lat, p_z, p_props,
+    chunk_bounds, offsets,
+    out_slot, out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac, out_ord,
+    out_lon, out_lat, out_z, out_props,
+):  # pragma: no cover
+    n_chunks = chunk_bounds.shape[0] - 1
+    n_props = p_props.shape[1]
+    for c in prange(n_chunks):
+        s0 = chunk_bounds[c]
+        s1 = chunk_bounds[c + 1]
+        pos = offsets[c]
+        for s in range(s0, s1):
+            i = int(p_particle[s])
+            if i < 0:
+                continue
+            hh = int(p_hold[s])
+            if _elapsed_jit(p_g[s], p_frac[s], g_end, 0.0) >= hold_T_steps[hh]:
+                out_slot[pos] = s
+                out_part[pos] = i
+                out_field[pos] = p_field[s]
+                out_level[pos] = p_level[s]
+                out_hold[pos] = hh
+                out_dir[pos] = p_direction[s]
+                out_g[pos] = p_g[s]
+                out_frac[pos] = p_frac[s]
+                out_ord[pos] = p_ordinal[s]
+                out_lon[pos] = p_lon[s]
+                out_lat[pos] = p_lat[s]
+                out_z[pos] = p_z[s]
+                for ip in range(n_props):
+                    out_props[pos, ip] = p_props[s, ip]
+                pos += 1
+
+
+@njit(cache=True)
+def _unlink_slots_serial(
+    out_slot, out_part, n_out, p_particle, head, nxt, free_stack, pool_meta,
+):  # pragma: no cover
+    free_top = int(pool_meta[0])
+    for k in range(n_out):
+        s = int(out_slot[k])
+        i = int(out_part[k])
+        prev = -1
+        cur = int(head[i])
+        while cur != -1:
+            if cur == s:
+                if prev == -1:
+                    head[i] = nxt[cur]
+                else:
+                    nxt[prev] = nxt[cur]
+                nxt[cur] = -1
+                break
+            prev = cur
+            cur = int(nxt[cur])
+        p_particle[s] = -1
+        free_stack[free_top] = s
+        free_top += 1
+    pool_meta[0] = free_top
+
+
+def _scan_pending_end_dispatch(
+    g_end, hold_T_steps,
+    p_particle, p_field, p_level, p_hold, p_direction, p_g, p_frac, p_ordinal,
+    p_lon, p_lat, p_z, p_props,
+    head, nxt, free_stack, pool_meta,
+    out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac, out_ord,
+    out_lon, out_lat, out_z, out_props,
+) -> int:
+    """Order-preserving pending-slot scan (parallel mark + gather over contiguous
+    slot chunks, serial unlink in ascending slot order)."""
+    cap = int(p_particle.shape[0])
+    n_threads = int(get_num_threads()) if HAS_NUMBA else 1
+    if HAS_NUMBA and n_threads > 1 and cap >= 4096:
+        n_chunks = min(n_threads * 4, cap)
+        chunk_bounds = np.linspace(0, cap, n_chunks + 1, dtype=np.int64)
+        counts = np.empty(n_chunks, dtype=np.int64)
+        _scan_slots_mark(g_end, hold_T_steps, p_particle, p_hold, p_g, p_frac,
+                         chunk_bounds, counts)
+        offsets = np.zeros(n_chunks + 1, dtype=np.int64)
+        np.cumsum(counts, out=offsets[1:])
+        tot = int(offsets[-1])
+        if tot == 0:
+            return 0
+        out_slot = np.empty(tot, dtype=np.int32)
+        _scan_slots_gather(
+            g_end, hold_T_steps,
+            p_particle, p_field, p_level, p_hold, p_direction, p_g, p_frac, p_ordinal,
+            p_lon, p_lat, p_z, p_props,
+            chunk_bounds, offsets,
+            out_slot, out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac,
+            out_ord, out_lon, out_lat, out_z, out_props,
+        )
+        _unlink_slots_serial(out_slot, out_part, tot, p_particle, head, nxt,
+                             free_stack, pool_meta)
+        return tot
+    return int(_scan_pending_end(
+        g_end, hold_T_steps,
+        p_particle, p_field, p_level, p_hold, p_direction, p_g, p_frac, p_ordinal,
+        p_lon, p_lat, p_z, p_props,
+        head, nxt, free_stack, pool_meta,
+        out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac, out_ord,
+        out_lon, out_lat, out_z, out_props,
+    ))
+
+
+@njit(parallel=True, cache=True)
+def _event_property_kernel(x0, x1, frac, out):  # pragma: no cover
+    n = frac.shape[0]
+    for i in prange(n):
+        f = frac[i]
+        if f == 0.0:
+            out[i] = x0[i]
+        elif f == 1.0:
+            out[i] = x1[i]
+        else:
+            out[i] = x0[i] + f * (x1[i] - x0[i])
+
+
+@njit(parallel=True, cache=True)
+def _classify_step_masks_kernel(
+    g, release_step, s0, s1, lon0, lat0, z0, lon1, lat1, z1,
+    has_sampled, sampled,
+    is_release, eligible, is_resusp, is_beached, is_outside, need_f1,
+    t_flags,
+):  # pragma: no cover
+    n = s0.shape[0]
+    n_threads = t_flags.shape[0]
+    chunk = (n + n_threads - 1) // n_threads
+    for t in prange(n_threads):
+        lo = t * chunk
+        hi = lo + chunk
+        if hi > n:
+            hi = n
+        f_rel = 0
+        f_elig = 0
+        f_res = 0
+        f_nf1 = 0
+        for i in range(lo, hi):
+            a0 = s0[i]
+            a1 = s1[i]
+            rel = (release_step[i] == g) and (a0 == _ALIVE)
+            res = (a0 == _BEACHED) and (a1 == _ALIVE)
+            bea = (a0 == _ALIVE) and (a1 == _BEACHED)
+            out = (a0 == _ALIVE) and (a1 == _OUTSIDE)
+            el = False
+            if a0 == _ALIVE and (a1 == _ALIVE or a1 == _BEACHED):
+                el = (lon0[i] != lon1[i]) or (lat0[i] != lat1[i]) or (z0[i] != z1[i])
+            nf1 = el or res or (has_sampled and sampled[i] and (bea or out))
+            is_release[i] = rel
+            eligible[i] = el
+            is_resusp[i] = res
+            is_beached[i] = bea
+            is_outside[i] = out
+            need_f1[i] = nf1
+            if rel:
+                f_rel = 1
+            if el:
+                f_elig = 1
+            if res:
+                f_res = 1
+            if nf1:
+                f_nf1 = 1
+        t_flags[t, 0] = f_rel
+        t_flags[t, 1] = f_elig
+        t_flags[t, 2] = f_res
+        t_flags[t, 3] = f_nf1
+
+
+@njit(parallel=True, cache=True)
+def _changed_mask_kernel(
+    eligible, band_col, b1, is_release, changed, need_f0_extra, t_flags,
+):  # pragma: no cover
+    n = eligible.shape[0]
+    n_threads = t_flags.shape[0]
+    chunk = (n + n_threads - 1) // n_threads
+    for t in prange(n_threads):
+        lo = t * chunk
+        hi = lo + chunk
+        if hi > n:
+            hi = n
+        any_chg = 0
+        any_ext = 0
+        for i in range(lo, hi):
+            ch = eligible[i] and (band_col[i] != b1[i])
+            ext = ch and (not is_release[i])
+            changed[i] = ch
+            need_f0_extra[i] = ext
+            if ch:
+                any_chg = 1
+            if ext:
+                any_ext = 1
+        t_flags[t, 0] = any_chg
+        t_flags[t, 1] = any_ext
+
+
 @njit(cache=True)
 def _scan_pending_end(
     g_end, hold_T_steps,
@@ -922,6 +1251,223 @@ def _scan_pending_end(
     return n_out
 
 
+@njit(parallel=True, cache=True)
+def _scan_slots_mark(
+    g_end, hold_T_steps, p_particle, p_hold, p_g, p_frac, chunk_bounds, counts,
+):  # pragma: no cover
+    n_chunks = chunk_bounds.shape[0] - 1
+    for c in prange(n_chunks):
+        s0 = chunk_bounds[c]
+        s1 = chunk_bounds[c + 1]
+        cnt = 0
+        for s in range(s0, s1):
+            if p_particle[s] < 0:
+                continue
+            hh = int(p_hold[s])
+            if _elapsed_jit(p_g[s], p_frac[s], g_end, 0.0) >= hold_T_steps[hh]:
+                cnt += 1
+        counts[c] = cnt
+
+
+@njit(parallel=True, cache=True)
+def _scan_slots_gather(
+    g_end, hold_T_steps,
+    p_particle, p_field, p_level, p_hold, p_direction, p_g, p_frac, p_ordinal,
+    p_lon, p_lat, p_z, p_props,
+    chunk_bounds, offsets,
+    out_slot, out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac, out_ord,
+    out_lon, out_lat, out_z, out_props,
+):  # pragma: no cover
+    n_chunks = chunk_bounds.shape[0] - 1
+    n_props = p_props.shape[1]
+    for c in prange(n_chunks):
+        s0 = chunk_bounds[c]
+        s1 = chunk_bounds[c + 1]
+        pos = offsets[c]
+        for s in range(s0, s1):
+            i = int(p_particle[s])
+            if i < 0:
+                continue
+            hh = int(p_hold[s])
+            if _elapsed_jit(p_g[s], p_frac[s], g_end, 0.0) >= hold_T_steps[hh]:
+                out_slot[pos] = s
+                out_part[pos] = i
+                out_field[pos] = p_field[s]
+                out_level[pos] = p_level[s]
+                out_hold[pos] = hh
+                out_dir[pos] = p_direction[s]
+                out_g[pos] = p_g[s]
+                out_frac[pos] = p_frac[s]
+                out_ord[pos] = p_ordinal[s]
+                out_lon[pos] = p_lon[s]
+                out_lat[pos] = p_lat[s]
+                out_z[pos] = p_z[s]
+                for ip in range(n_props):
+                    out_props[pos, ip] = p_props[s, ip]
+                pos += 1
+
+
+@njit(cache=True)
+def _unlink_slots_serial(
+    out_slot, out_part, n_out, p_particle, head, nxt, free_stack, pool_meta,
+):  # pragma: no cover
+    free_top = int(pool_meta[0])
+    for k in range(n_out):
+        s = int(out_slot[k])
+        i = int(out_part[k])
+        prev = -1
+        cur = int(head[i])
+        while cur != -1:
+            if cur == s:
+                if prev == -1:
+                    head[i] = nxt[cur]
+                else:
+                    nxt[prev] = nxt[cur]
+                nxt[cur] = -1
+                break
+            prev = cur
+            cur = int(nxt[cur])
+        p_particle[s] = -1
+        free_stack[free_top] = s
+        free_top += 1
+    pool_meta[0] = free_top
+
+
+def _scan_pending_end_dispatch(
+    g_end, hold_T_steps,
+    p_particle, p_field, p_level, p_hold, p_direction, p_g, p_frac, p_ordinal,
+    p_lon, p_lat, p_z, p_props,
+    head, nxt, free_stack, pool_meta,
+    out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac, out_ord,
+    out_lon, out_lat, out_z, out_props,
+) -> int:
+    """Order-preserving pending-slot scan (parallel mark + gather over contiguous
+    slot chunks, serial unlink in ascending slot order)."""
+    cap = int(p_particle.shape[0])
+    n_threads = int(get_num_threads()) if HAS_NUMBA else 1
+    if HAS_NUMBA and n_threads > 1 and cap >= 4096:
+        n_chunks = min(n_threads * 4, cap)
+        chunk_bounds = np.linspace(0, cap, n_chunks + 1, dtype=np.int64)
+        counts = np.empty(n_chunks, dtype=np.int64)
+        _scan_slots_mark(g_end, hold_T_steps, p_particle, p_hold, p_g, p_frac,
+                         chunk_bounds, counts)
+        offsets = np.zeros(n_chunks + 1, dtype=np.int64)
+        np.cumsum(counts, out=offsets[1:])
+        tot = int(offsets[-1])
+        if tot == 0:
+            return 0
+        out_slot = np.empty(tot, dtype=np.int32)
+        _scan_slots_gather(
+            g_end, hold_T_steps,
+            p_particle, p_field, p_level, p_hold, p_direction, p_g, p_frac, p_ordinal,
+            p_lon, p_lat, p_z, p_props,
+            chunk_bounds, offsets,
+            out_slot, out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac,
+            out_ord, out_lon, out_lat, out_z, out_props,
+        )
+        _unlink_slots_serial(out_slot, out_part, tot, p_particle, head, nxt,
+                             free_stack, pool_meta)
+        return tot
+    return int(_scan_pending_end(
+        g_end, hold_T_steps,
+        p_particle, p_field, p_level, p_hold, p_direction, p_g, p_frac, p_ordinal,
+        p_lon, p_lat, p_z, p_props,
+        head, nxt, free_stack, pool_meta,
+        out_part, out_field, out_level, out_hold, out_dir, out_g, out_frac, out_ord,
+        out_lon, out_lat, out_z, out_props,
+    ))
+
+
+@njit(parallel=True, cache=True)
+def _event_property_kernel(x0, x1, frac, out):  # pragma: no cover
+    n = frac.shape[0]
+    for i in prange(n):
+        f = frac[i]
+        if f == 0.0:
+            out[i] = x0[i]
+        elif f == 1.0:
+            out[i] = x1[i]
+        else:
+            out[i] = x0[i] + f * (x1[i] - x0[i])
+
+
+@njit(parallel=True, cache=True)
+def _classify_step_masks_kernel(
+    g, release_step, s0, s1, lon0, lat0, z0, lon1, lat1, z1,
+    has_sampled, sampled,
+    is_release, eligible, is_resusp, is_beached, is_outside, need_f1,
+    t_flags,
+):  # pragma: no cover
+    n = s0.shape[0]
+    n_threads = t_flags.shape[0]
+    chunk = (n + n_threads - 1) // n_threads
+    for t in prange(n_threads):
+        lo = t * chunk
+        hi = lo + chunk
+        if hi > n:
+            hi = n
+        f_rel = 0
+        f_elig = 0
+        f_res = 0
+        f_nf1 = 0
+        for i in range(lo, hi):
+            a0 = s0[i]
+            a1 = s1[i]
+            rel = (release_step[i] == g) and (a0 == _ALIVE)
+            res = (a0 == _BEACHED) and (a1 == _ALIVE)
+            bea = (a0 == _ALIVE) and (a1 == _BEACHED)
+            out = (a0 == _ALIVE) and (a1 == _OUTSIDE)
+            el = False
+            if a0 == _ALIVE and (a1 == _ALIVE or a1 == _BEACHED):
+                el = (lon0[i] != lon1[i]) or (lat0[i] != lat1[i]) or (z0[i] != z1[i])
+            nf1 = el or res or (has_sampled and sampled[i] and (bea or out))
+            is_release[i] = rel
+            eligible[i] = el
+            is_resusp[i] = res
+            is_beached[i] = bea
+            is_outside[i] = out
+            need_f1[i] = nf1
+            if rel:
+                f_rel = 1
+            if el:
+                f_elig = 1
+            if res:
+                f_res = 1
+            if nf1:
+                f_nf1 = 1
+        t_flags[t, 0] = f_rel
+        t_flags[t, 1] = f_elig
+        t_flags[t, 2] = f_res
+        t_flags[t, 3] = f_nf1
+
+
+@njit(parallel=True, cache=True)
+def _changed_mask_kernel(
+    eligible, band_col, b1, is_release, changed, need_f0_extra, t_flags,
+):  # pragma: no cover
+    n = eligible.shape[0]
+    n_threads = t_flags.shape[0]
+    chunk = (n + n_threads - 1) // n_threads
+    for t in prange(n_threads):
+        lo = t * chunk
+        hi = lo + chunk
+        if hi > n:
+            hi = n
+        any_chg = 0
+        any_ext = 0
+        for i in range(lo, hi):
+            ch = eligible[i] and (band_col[i] != b1[i])
+            ext = ch and (not is_release[i])
+            changed[i] = ch
+            need_f0_extra[i] = ext
+            if ch:
+                any_chg = 1
+            if ext:
+                any_ext = 1
+        t_flags[t, 0] = any_chg
+        t_flags[t, 1] = any_ext
+
+
 # ---------------------------------------------------------------------------
 # Helpers for FieldEvents
 # ---------------------------------------------------------------------------
@@ -948,9 +1494,13 @@ def _rank_within_particle(particle: np.ndarray) -> np.ndarray:
 
 def _event_property(x0: np.ndarray, x1: np.ndarray, frac: np.ndarray) -> np.ndarray:
     """Interpolate a row property at ``(g, frac)``: exact ends at 0 and 1."""
-    x0 = np.asarray(x0, dtype=np.float64)
-    x1 = np.asarray(x1, dtype=np.float64)
-    frac = np.asarray(frac, dtype=np.float64)
+    x0 = np.ascontiguousarray(x0, dtype=np.float64)
+    x1 = np.ascontiguousarray(x1, dtype=np.float64)
+    frac = np.ascontiguousarray(frac, dtype=np.float64)
+    if HAS_NUMBA and frac.size >= 1024:
+        out = np.empty_like(frac, dtype=np.float64)
+        _event_property_kernel(x0, x1, frac, out)
+        return out
     out = np.empty_like(frac, dtype=np.float64)
     at0 = frac == 0.0
     at1 = frac == 1.0
@@ -1950,27 +2500,47 @@ class FieldEvents(Statistic):
         fwd = ctx.clock.direction > 0
         s0, s1 = view.status0, view.status1
 
-        is_release = (g == ctx.release_step) & (s0 == _ALIVE)
-        eligible = _crossing_eligible(view)
-        is_resusp = (s0 == _BEACHED) & (s1 == _ALIVE)
-        is_beached = (s0 == _ALIVE) & (s1 == _BEACHED)
-        is_outside = (s0 == _ALIVE) & (s1 == _OUTSIDE)
-
         has_stream = self._stream is not False
         sampled = self._sampled
         has_sampled = has_stream and bool(sampled.any())
         reason_arr = view.reason1
 
-        has_rel = bool(is_release.any())
-        has_elig = bool(eligible.any())
-        has_resusp = bool(is_resusp.any())
+        if HAS_NUMBA and n_particles >= 2048:
+            n_threads = max(1, int(get_num_threads()))
+            is_release = np.empty(n_particles, dtype=np.bool_)
+            eligible = np.empty(n_particles, dtype=np.bool_)
+            is_resusp = np.empty(n_particles, dtype=np.bool_)
+            is_beached = np.empty(n_particles, dtype=np.bool_)
+            is_outside = np.empty(n_particles, dtype=np.bool_)
+            need_f1 = np.empty(n_particles, dtype=np.bool_)
+            t_step_flags = np.empty((n_threads, 4), dtype=np.int8)
+            _classify_step_masks_kernel(
+                g, ctx.release_step, s0, s1,
+                view._prev.lon, view._prev.lat, view._prev.z,
+                view._state.lon, view._state.lat, view._state.z,
+                has_sampled, sampled,
+                is_release, eligible, is_resusp, is_beached, is_outside, need_f1,
+                t_step_flags,
+            )
+            has_rel = bool(t_step_flags[:, 0].any())
+            has_elig = bool(t_step_flags[:, 1].any())
+            has_resusp = bool(t_step_flags[:, 2].any())
+            has_f1 = bool(t_step_flags[:, 3].any())
+        else:
+            is_release = (g == ctx.release_step) & (s0 == _ALIVE)
+            eligible = _crossing_eligible(view)
+            is_resusp = (s0 == _BEACHED) & (s1 == _ALIVE)
+            is_beached = (s0 == _ALIVE) & (s1 == _BEACHED)
+            is_outside = (s0 == _ALIVE) & (s1 == _OUTSIDE)
+            has_rel = bool(is_release.any())
+            has_elig = bool(eligible.any())
+            has_resusp = bool(is_resusp.any())
+            need_f1 = eligible | is_resusp
+            if has_sampled:
+                need_f1 = need_f1 | (sampled & (is_beached | is_outside))
+            has_f1 = bool(need_f1.any())
         resusp_idx = np.flatnonzero(is_resusp).astype(np.int64) if has_resusp else None
         resusp_b1: List[np.ndarray] = []
-
-        need_f1 = eligible | is_resusp
-        if has_sampled:
-            need_f1 = need_f1 | (sampled & (is_beached | is_outside))
-        has_f1 = bool(need_f1.any())
 
         # Per-particle candidate pass ordinal across entries of step g
         cand_ord = np.zeros(n_particles, dtype=np.int32)
@@ -2022,32 +2592,69 @@ class FieldEvents(Statistic):
                 resusp_b1.append(b1[resusp_idx].copy())
 
             # 3. Recompute F0 only where band changed among eligible particles
-            changed = eligible & (self._band[:, e] != b1) if has_elig else np.zeros(n_particles, dtype=bool)
-            has_chg = bool(changed.any())
-            if has_chg:
-                need_f0_extra = changed & ~is_release
-                if need_f0_extra.any():
-                    f0_extra = self._field.at(e, view.lon0, view.lat0, need_f0_extra)
-                    f0 = np.where(need_f0_extra, f0_extra, f0)
-                b0 = band_of(vals, f0)
-                is_after_gap = changed & (b0 < 0) & (b1 >= 0)
-                is_gap_elig = changed & (b0 >= 0) & (b1 < 0)
-                has_cross = changed & (b0 >= 0) & (b1 >= 0) & (b0 != b1)
+            if HAS_NUMBA and has_elig and n_particles >= 2048:
+                n_threads = max(1, int(get_num_threads()))
+                changed = np.empty(n_particles, dtype=np.bool_)
+                need_f0_extra = np.empty(n_particles, dtype=np.bool_)
+                chg_flags = np.empty((n_threads, 2), dtype=np.int8)
+                _changed_mask_kernel(
+                    eligible, self._band[:, e], b1, is_release,
+                    changed, need_f0_extra, chg_flags,
+                )
+                has_chg = bool(chg_flags[:, 0].any())
+                has_ext = bool(chg_flags[:, 1].any())
+                if has_chg:
+                    f0_extra = (self._field.at(e, view.lon0, view.lat0, need_f0_extra)
+                                if has_ext else f0)
+                    b0 = np.empty(n_particles, dtype=np.int16)
+                    is_after_gap = np.empty(n_particles, dtype=np.bool_)
+                    is_gap_elig = np.empty(n_particles, dtype=np.bool_)
+                    has_cross = np.empty(n_particles, dtype=np.bool_)
+                    c_flags = np.empty((n_threads, 3), dtype=np.int8)
+                    _classify_changed_bands_kernel(
+                        vals, changed, need_f0_extra, f0_extra, f0, b1,
+                        b0, is_after_gap, is_gap_elig, has_cross, c_flags,
+                    )
+                    has_ag = bool(c_flags[:, 0].any())
+                    has_gap_e = bool(c_flags[:, 1].any())
+                    has_cr = bool(c_flags[:, 2].any())
+                else:
+                    b0 = None
+                    is_after_gap = np.zeros(n_particles, dtype=bool)
+                    is_gap_elig = np.zeros(n_particles, dtype=bool)
+                    has_cross = np.zeros(n_particles, dtype=bool)
+                    has_ag = has_gap_e = has_cr = False
             else:
-                b0 = None
-                is_after_gap = np.zeros(n_particles, dtype=bool)
-                is_gap_elig = np.zeros(n_particles, dtype=bool)
-                has_cross = np.zeros(n_particles, dtype=bool)
+                changed = eligible & (self._band[:, e] != b1) if has_elig else np.zeros(n_particles, dtype=bool)
+                has_chg = bool(changed.any())
+                if has_chg:
+                    need_f0_extra = changed & ~is_release
+                    if need_f0_extra.any():
+                        f0_extra = self._field.at(e, view.lon0, view.lat0, need_f0_extra)
+                        f0 = np.where(need_f0_extra, f0_extra, f0)
+                    b0 = band_of(vals, f0)
+                    is_after_gap = changed & (b0 < 0) & (b1 >= 0)
+                    is_gap_elig = changed & (b0 >= 0) & (b1 < 0)
+                    has_cross = changed & (b0 >= 0) & (b1 >= 0) & (b0 != b1)
+                    has_ag = bool(is_after_gap.any())
+                    has_gap_e = bool(is_gap_elig.any())
+                    has_cr = bool(has_cross.any())
+                else:
+                    b0 = None
+                    is_after_gap = np.zeros(n_particles, dtype=bool)
+                    is_gap_elig = np.zeros(n_particles, dtype=bool)
+                    has_cross = np.zeros(n_particles, dtype=bool)
+                    has_ag = has_gap_e = has_cr = False
 
             # 4. after_gap
-            if is_after_gap.any():
+            if has_ag:
                 self._band[is_after_gap, e] = b1[is_after_gap]
                 self._band_lo[is_after_gap, e] = b1[is_after_gap]
                 self._band_hi[is_after_gap, e] = b1[is_after_gap]
                 self._done[is_after_gap, e, :] = 0
 
             # 5. gap at (g, 0.0)
-            if is_gap_elig.any():
+            if has_gap_e:
                 g_idx = np.flatnonzero(is_gap_elig).astype(np.int64)
                 self._close_slots(g_idx, np.full(g_idx.size, CAUSE_GAP, dtype=np.int8),
                                   e, g, 0.0, g, 0.0)
@@ -2057,7 +2664,7 @@ class FieldEvents(Statistic):
                 self._done[is_gap_elig, e, :] = 0
 
             # 6. Crossings (recomputed F0 and F1)
-            if has_cross.any():
+            if has_cr:
                 ev = step_events(vals, f0, f1, has_cross, b0=b0, b1=b1)
                 if ev.particle.size:
                     n_live = self._pending_cap - int(self._pool_meta[0])
