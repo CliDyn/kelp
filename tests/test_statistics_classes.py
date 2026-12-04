@@ -755,8 +755,8 @@ def test_three_shards_equal_the_single_run_by_class(tmp_path):
     m_ref = manifest_of(ref_store)
     m_mrg = manifest_of(merged)
     # Compare every dense array's layout and SHA-256 (generation attrs differ in uuid/merged_from).
-    ref_dense = {k: v for k, v in m_ref.items() if "/dense/" in k}
-    mrg_dense = {k: v for k, v in m_mrg.items() if "/dense/" in k}
+    ref_dense = {k: v for k, v in m_ref.items() if "dense" in k.split("/")[1:-1]}
+    mrg_dense = {k: v for k, v in m_mrg.items() if "dense" in k.split("/")[1:-1]}
     assert sorted(ref_dense) == sorted(mrg_dense)
     for k in ref_dense:
         assert mrg_dense[k] == ref_dense[k], k
