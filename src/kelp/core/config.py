@@ -306,6 +306,12 @@ class NumericsConfig:
     periodic_lat: Optional[Tuple[float, float]] = None
     diffusion: DiffusionConfig = field(default_factory=DiffusionConfig)
     beaching: BeachingConfig = field(default_factory=BeachingConfig)
+    # Resume mode (kelp.resume): "auto" continues from the latest complete
+    # checkpoint of this run; "never" (default) always starts at step 0.
+    resume: str = "never"
+    # Wall-clock budget in minutes: stop at a step boundary before it with a
+    # complete checkpoint (exit code 75). None = no budget.
+    max_wall_minutes: Optional[float] = None
 
     def __post_init__(self) -> None:
         # Allow ``diffusion`` to be passed as a plain dict (from YAML) and
@@ -451,6 +457,21 @@ class NumericsConfig:
                 "numerics.output_flush_every must be an integer >= 0 "
                 f"(0 = disabled), got {self.output_flush_every!r}"
             )
+        if not isinstance(self.resume, str) or self.resume not in ("never", "auto"):
+            raise ValueError(
+                "numerics.resume must be 'never' or 'auto', got "
+                f"{self.resume!r}"
+            )
+        # Reject bool / non-number / non-finite / <= 0; an int is stored as float.
+        if self.max_wall_minutes is not None:
+            mw = self.max_wall_minutes
+            if (isinstance(mw, bool) or not isinstance(mw, numbers.Real)
+                    or not math.isfinite(float(mw)) or float(mw) <= 0.0):
+                raise ValueError(
+                    "numerics.max_wall_minutes must be a finite number of "
+                    f"minutes > 0 (or null), got {mw!r}"
+                )
+            self.max_wall_minutes = float(mw)
 
 
 #: mesh.grid_hash_cell_rule values (== core.mesh.GRID_HASH_CELL_RULES, pinned by test)

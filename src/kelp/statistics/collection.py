@@ -1496,7 +1496,8 @@ class StatisticsSet:
 _COMPAT_SKIP = {
     "data": ("output_path", "inicloud", "particle_offset"),
     "numerics": ("output_freq", "output_flush_every", "checkpoint_freq", "prefetch_size",
-                 "shared_fields_dir", "shared_fields_generation"),
+                 "shared_fields_dir", "shared_fields_generation", "resume",
+                 "max_wall_minutes"),
 }
 #: Keys dropped from the compatibility record while at their ``None`` default
 #: so stores written without them stay byte-identical.
@@ -1532,14 +1533,15 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       configuration (``dataclasses.asdict``) without ``data.output_path``,
       ``data.inicloud``, ``data.particle_offset``, ``numerics.output_freq``,
       ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
-      ``shared_fields_dir`` and ``shared_fields_generation``;
+      ``shared_fields_dir``, ``shared_fields_generation``, ``resume`` and
+      ``max_wall_minutes``;
     - ``resolved``: what the run resolved — ``dt``, ``integrator``,
       ``temporal_interp``, the diffusion composition, the time averaging,
       ``uv_interp``, ``w_interp``, ``sample_interp``,
       ``temporal_reconstruction``, the rotation angles, the grid-hash cell,
       ``exact_nearest``, ``track_failure_reason`` and the kelp version;
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path and of every
-      set ``data.ncinput*`` path (``tracking._path_fingerprint``);
+      set ``data.ncinput*`` path (``resume.path_fingerprint``);
     - ``statistics``: ``StatisticsConfig.compat_dict()``;
     - ``provenance``: the SHA-256 of every statistics input;
     - ``weights`` (only with ``weights``): ``record_section(weights.record())``
@@ -1565,42 +1567,14 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     dict
         ``{section: {"text": str, "sha256": str}}``.
     """
-    from .. import __version__
-    from ..tracking import _path_fingerprint
+    from ..resume import run_sections
 
-    run: Dict[str, Any] = {}
-    for name in _COMPAT_RUN:
-        d = dataclasses.asdict(getattr(config, name))
-        for key in _COMPAT_SKIP.get(name, ()):
-            d.pop(key, None)
-        for key in _COMPAT_DROP_IF_NONE.get(name, ()):
-            if d.get(key) is None:
-                d.pop(key, None)
-        run[name] = d
-    num, mode_cfg, mesh_cfg = config.numerics, config.mode, config.mesh
-    angles = getattr(mesh, "rotation_angles", None)
-    cell = getattr(mesh, "_gh_cell_size", None)
-    resolved = {
-        "dt": None if num.dt is None else float(num.dt),
-        "integrator": num.integrator,
-        "temporal_interp": bool(temporal_interp),
-        "diffusion_composition": composition,
-        "time_averaging": None if time_averaging is None else str(time_averaging),
-        "uv_interp": num.uv_interp,
-        "w_interp": getattr(num, "w_interp", None),
-        "sample_interp": getattr(num, "sample_interp", None),
-        "temporal_reconstruction": getattr(num, "temporal_reconstruction", None),
-        "rotation_angles": None if angles is None else [float(a) for a in angles],
-        "grid_hash_cell": None if cell is None else float(cell),
-        "exact_nearest": bool(getattr(mesh_cfg, "exact_nearest", False)),
-        "track_failure_reason": bool(getattr(mode_cfg, "track_failure_reason", False)),
-        "kelp_version": __version__,
-    }
-    data_stat = {"mesh.meshpath": _path_fingerprint(getattr(mesh_cfg, "meshpath", "") or "")}
-    for key in _COMPAT_DATA_PATHS:
-        value = getattr(config.data, key, "")
-        if value:
-            data_stat[f"data.{key}"] = _path_fingerprint(value)
+    # a run without a mesh object resolves no rotation and no cell (None)
+    sections = run_sections(config, mesh if mesh is not None else object(),
+                            temporal_interp=temporal_interp,
+                            composition=composition, time_averaging=time_averaging,
+                            skip=_COMPAT_SKIP, drop_if_none=_COMPAT_DROP_IF_NONE)
+    run, resolved, data_stat = sections["run"], sections["resolved"], sections["data_stat"]
     provenance = {name: v.get("sha256") for name, v in inputs.provenance.items()}
     record = {"run": _section(run), "resolved": _section(resolved),
               "data_stat": _section(data_stat),
