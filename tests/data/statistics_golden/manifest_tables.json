@@ -1,0 +1,4116 @@
+{
+ "env": {
+  "libc": [
+   "glibc",
+   "2.28"
+  ],
+  "llvmlite": "0.47.0",
+  "machine": "x86_64",
+  "numba": "0.65.1",
+  "numba_disable_jit": false,
+  "numpy": "2.4.6",
+  "numpy_avx512f": false,
+  "python": "3.13"
+ },
+ "legs": {
+  "/": {
+   "attrs": {
+    "compat": {
+     "data_stat": {
+      "sha256": "f2402502ed29876761dbc0029c143d1e6bd9919e5e645b5cd2e457dcefeaafe4",
+      "text": "{\"mesh.meshpath\":[\"missing\"]}"
+     },
+     "provenance": {
+      "sha256": "8bb9b5577e60ccc8e2c45e0bad212de3d5f2e5d3af6971119c932bd76f0a1440",
+      "text": "{\"groups\":\"89624adbd612c761ec03b9b88e8291068f1cae30d7db3b9f59e5eb629c185abe\",\"lines.sections\":\"871e59f41ef5145dabdf1bb2f7a18958b26881bfb2c12df7ff39710f4b03b70c\"}"
+     },
+     "resolved": {
+      "sha256": "4266e66cbacc2b23af539daa3bc349ef176a5b2ebb8573b56bbfe5f3d6e3d819",
+      "text": "{\"diffusion_composition\":null,\"dt\":1800.0,\"exact_nearest\":true,\"grid_hash_cell\":0.8,\"integrator\":\"rk2\",\"kelp_version\":\"<normalised>\",\"rotation_angles\":null,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"time_averaging\":\"mean\",\"track_failure_reason\":false,\"uv_interp\":\"barycentric\",\"w_interp\":\"barycentric\"}"
+     },
+     "run": {
+      "sha256": "1c376b976315509515efb71537747416b256f7f928876281cfc4ed57b256a8bc",
+      "text": "{\"data\":{\"ncinput\":\"\",\"ncinput_eta\":\"\",\"ncinput_scalars\":\"\",\"ncinput_u\":\"\",\"ncinput_v\":\"\",\"ncinput_w\":\"\",\"time_averaging\":null,\"time_offset\":null,\"time_stamp\":null,\"time_window\":null},\"mesh\":{\"crop_bbox\":null,\"exact_nearest\":true,\"grid_hash_cell_rule\":\"occupancy\",\"grid_hash_cell_size\":null,\"healpix_geometry\":\"dual\",\"healpix_zoom\":null,\"input_rotation\":null,\"levels\":null,\"meshpath\":\"\",\"nemo_grid\":\"tpoint\",\"nemo_partial_cells\":\"shrunk\",\"r_earth\":null,\"rotation\":null,\"type\":\"fesom2\"},\"mode\":{\"Fdrift2D\":false,\"Fdrift3D\":true,\"Vpuls\":false,\"max_levels\":null,\"sample_vars\":[],\"sigma_layer\":null,\"sigma_mean\":false,\"time_dir\":1.0,\"track_failure_reason\":false,\"uv_vertical\":\"layer\",\"var_eta\":\"ssh\",\"var_u\":\"unod\",\"var_v\":\"vnod\",\"var_w\":\"w\",\"w_positive\":\"auto\"},\"numerics\":{\"Dch\":1.0,\"Dmin\":0.5,\"beaching\":{\"criteria\":[\"depth\"],\"depth_min\":0.3,\"dry_mask_var\":null,\"enabled\":true,\"min_wet_steps\":1,\"resuspension\":\"auto\",\"rewet_hysteresis\":0.1,\"seed\":null,\"t_beach\":86400.0,\"t_resuspend\":null,\"use_eta\":true,\"zone_depth\":null},\"diffusion\":{\"az_const\":0.0,\"az_enabled\":false,\"composition\":\"split\",\"dres_m\":null,\"enabled\":false,\"kh_eval_position\":\"end\",\"kh_meridional\":0.0,\"kh_zonal\":0.0,\"scheme\":\"uniform\",\"seed\":0,\"var_az\":null,\"var_kh_meridional\":null,\"var_kh_zonal\":null},\"dt\":1800.0,\"edge_leastsq_bc\":\"freeslip\",\"elem_search\":\"local\",\"file_dt\":null,\"integrator\":\"rk2\",\"periodic_lat\":null,\"periodic_lon\":null,\"rk45_h_min\":null,\"rk45_tol_m\":1.0,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"uv_interp\":\"barycentric\",\"velocity_float32\":false,\"w_interp\":\"barycentric\",\"z0b_min\":0.1},\"time\":{\"duration_days\":null,\"end_time_idx\":null,\"n_pulses\":1,\"n_steps\":null,\"num_runs\":1,\"on_exhausted\":\"stop\",\"pulse_interval\":0.0,\"run_interval\":0,\"start_date\":null,\"start_time_idx\":0}}"
+     },
+     "statistics": {
+      "sha256": "30a5f883f7a8c5fa704be0dee45f1df394b3a0ce46212a636d750f98f8580c97",
+      "text": "{\"age_bins\":{},\"classes\":{\"count\":4,\"seed\":11},\"cohorts\":{\"by\":[\"release_time\"],\"release_depth\":null,\"release_label\":null,\"release_time\":null},\"depth_bins\":{},\"end_record\":true,\"grids\":{\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null}},\"groups\":{\"file\":\"<tmp>/groups.nc\",\"var\":\"group\"},\"headroom\":{\"particles\":1000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"line\",\"direction\",\"class\",\"group\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"sections\",\"options\":{\"lines\":{\"inline\":[{\"coords\":[[4.91,4.75],[4.91,5.25]],\"depth_range\":null,\"name\":\"m491\",\"segment_ids\":null},{\"coords\":[[4.97,5.25],[4.97,4.75]],\"depth_range\":null,\"name\":\"m497\",\"segment_ids\":null}]},\"log\":true,\"max_piece_km\":5.0,\"per_particle\":true,\"weighted\":true},\"type\":\"crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"direction\",\"class\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"h40\",\"options\":{\"area\":null,\"depth\":40.0,\"weighted\":false},\"type\":\"horizon_crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\",\"class\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"cells\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"status\":\"alive\",\"weighted\":false},\"type\":\"counts\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"at_age\",\"options\":{\"ages_days\":[0.125,0.25,0.375],\"per_particle\":true,\"status\":\"alive\",\"weighted\":false},\"type\":\"snapshots\",\"window\":null},{\"age_bins\":null,\"by\":[\"window\",\"cohort\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"bgt\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"weighted\":false},\"type\":\"budget\",\"window\":\"q\"},{\"age_bins\":null,\"by\":[],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"path\",\"options\":{\"exposure\":null,\"extrema\":[\"thetao\"],\"path_length\":true,\"surface_contact\":{\"depth\":20.0},\"weighted\":false},\"type\":\"along_path\",\"window\":null}],\"labels\":{},\"variables\":[\"thetao\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{\"q\":{\"every\":null,\"every_days\":0.125,\"origin\":\"2001-01-31T00:00:00\"}}}"
+     },
+     "weights": {
+      "sha256": "3890220a4e781b10fe7e995b4b469f3720a5821572fc12811754426f070430bb",
+      "text": "{\"particles\":10,\"quantum\":0.25,\"sha256\":\"7faf38636dad4bbaaed1133999f10e0a104f83bda0fbf8b0093ca05f9be5cf08\",\"sum_q\":54,\"units\":\"kg\"}"
+     }
+    },
+    "covered_span": [
+     0,
+     23
+    ],
+    "direction": 1,
+    "dt": 1800.0,
+    "end_status_codes": [
+     "none",
+     "beached",
+     "outside"
+    ],
+    "expected_particles": [
+     0,
+     10
+    ],
+    "headroom_scope": [
+     1000,
+     1000
+    ],
+    "input_provenance": "{\"groups\":{\"grid\":null,\"path\":\"<tmp>/groups.nc\",\"sha256\":\"89624adbd612c761ec03b9b88e8291068f1cae30d7db3b9f59e5eb629c185abe\"},\"lines.sections\":{\"grid\":null,\"path\":null,\"sha256\":\"871e59f41ef5145dabdf1bb2f7a18958b26881bfb2c12df7ff39710f4b03b70c\"}}",
+    "job": 0,
+    "jobs": [
+     {
+      "covered_steps": [
+       0,
+       23
+      ],
+      "job": 0,
+      "particle_ranges": [
+       [
+        0,
+        10
+       ]
+      ],
+      "rebase": 0,
+      "release_fingerprint": "179f746696c22edfa85a03f2e4d78262eb54983bc9637b04e46b936368835e0b",
+      "t_g0_hex": "0x0.0p+0"
+     }
+    ],
+    "kelp_statistics_format": 2,
+    "kelp_version": "<normalised>",
+    "leg_first_step": 0,
+    "legs": [
+     [
+      0,
+      11
+     ],
+     [
+      12,
+      23
+     ]
+    ],
+    "merged_from": "<normalised>",
+    "merged_kind": "legs",
+    "n_particles": 10,
+    "n_particles_total": 10,
+    "particle_offset": 0,
+    "particle_range": [
+     0,
+     10
+    ],
+    "particle_ranges": [
+     [
+      0,
+      10
+     ]
+    ],
+    "planned_steps": 24,
+    "realization": 0,
+    "release_fingerprint": "179f746696c22edfa85a03f2e4d78262eb54983bc9637b04e46b936368835e0b",
+    "statistics_config": "{\"age_bins\":{},\"classes\":{\"count\":4,\"seed\":11},\"cohorts\":{\"by\":[\"release_time\"],\"release_depth\":null,\"release_label\":null,\"release_time\":null},\"depth_bins\":{},\"end_record\":true,\"grids\":{\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null}},\"groups\":{\"file\":\"<tmp>/groups.nc\",\"var\":\"group\"},\"headroom\":{\"particles\":1000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"line\",\"direction\",\"class\",\"group\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"sections\",\"options\":{\"lines\":{\"inline\":[{\"coords\":[[4.91,4.75],[4.91,5.25]],\"depth_range\":null,\"name\":\"m491\",\"segment_ids\":null},{\"coords\":[[4.97,5.25],[4.97,4.75]],\"depth_range\":null,\"name\":\"m497\",\"segment_ids\":null}]},\"log\":true,\"max_piece_km\":5.0,\"per_particle\":true,\"weighted\":true},\"type\":\"crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"direction\",\"class\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"h40\",\"options\":{\"area\":null,\"depth\":40.0,\"weighted\":false},\"type\":\"horizon_crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\",\"class\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"cells\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"status\":\"alive\",\"weighted\":false},\"type\":\"counts\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"at_age\",\"options\":{\"ages_days\":[0.125,0.25,0.375],\"per_particle\":true,\"status\":\"alive\",\"weighted\":false},\"type\":\"snapshots\",\"window\":null},{\"age_bins\":null,\"by\":[\"window\",\"cohort\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"bgt\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"weighted\":false},\"type\":\"budget\",\"window\":\"q\"},{\"age_bins\":null,\"by\":[],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"path\",\"options\":{\"exposure\":null,\"extrema\":[\"thetao\"],\"path_length\":true,\"surface_contact\":{\"depth\":20.0},\"weighted\":false},\"type\":\"along_path\",\"window\":null}],\"job\":0,\"labels\":{},\"max_memory_gb\":8.0,\"output_path\":null,\"trajectories\":\"all\",\"variables\":[\"thetao\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{\"q\":{\"every\":null,\"every_days\":0.125,\"origin\":\"2001-01-31T00:00:00\"}}}",
+    "store_uuid": "<normalised>",
+    "t_g0": 0.0,
+    "t_g0_hex": "0x0.0p+0",
+    "time_calendar": "proleptic_gregorian",
+    "time_units": "seconds since 2001-01-31 00:00:00"
+   }
+  },
+  "gen_000001": {
+   "attrs": {}
+  },
+  "gen_000001/dense": {
+   "attrs": {}
+  },
+  "gen_000001/dense/at_age": {
+   "attrs": {
+    "measure": "particles at age",
+    "position_states": [
+     "not_reached",
+     "alive",
+     "beached",
+     "outside"
+    ],
+    "snapshot_steps": [
+     6,
+     12,
+     18
+    ],
+    "status": "alive"
+   }
+  },
+  "gen_000001/dense/at_age/ages_days": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "f953a52bfd90898e529c16d26fbfb5b4325853dcb3db426f0c2e50dcf31b5c99",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/at_age/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/at_age/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/at_age/count": {
+   "attrs": {
+    "coordinates": "ages_days cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell",
+    "snapshot_age"
+   ],
+   "dtype": "<i8",
+   "sha256": "a2a3551fa5e4eab49519e1ce16d832b6ed0e760195f6d86fd436a24ecca4ba28",
+   "shape": [
+    16,
+    3
+   ]
+  },
+  "gen_000001/dense/at_age/end_state": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "end_state"
+   ],
+   "dtype": "str",
+   "sha256": "8104a3f6b9fd0446d90785b6ff6da1f5993fa7e52d8c151eaf712df1d62d2a40",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/at_age/ended": {
+   "attrs": {
+    "coordinates": "ages_days",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "snapshot_age",
+    "end_state"
+   ],
+   "dtype": "<i8",
+   "sha256": "e407a5401e35f0ea021be590796b12f66546c6a8cbab43d443f177e4d3cf5f7c",
+   "shape": [
+    3,
+    2
+   ]
+  },
+  "gen_000001/dense/at_age/outside": {
+   "attrs": {
+    "coordinates": "ages_days",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<i8",
+   "sha256": "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/bgt": {
+   "attrs": {
+    "every_steps": 1,
+    "measure": "particles at sampled step ends",
+    "window_definition": {
+     "every_days": 0.125,
+     "kind": "fixed",
+     "name": "q",
+     "origin": 0.0
+    }
+   }
+  },
+  "gen_000001/dense/bgt/count": {
+   "attrs": {
+    "coordinates": "release_step release_time window_end window_start",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "window",
+    "cohort",
+    "status"
+   ],
+   "dtype": "<i8",
+   "sha256": "5c7fd2072dd8c269e2bb9eb0ef34436e89c85cef2388562af4102eddd89e8164",
+   "shape": [
+    5,
+    2,
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/no_cohort": {
+   "attrs": {
+    "coordinates": "window_end window_start",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "window",
+    "status"
+   ],
+   "dtype": "<i8",
+   "sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4",
+   "shape": [
+    5,
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/bgt/release_step": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<i8",
+   "sha256": "f7548c023e431138b11357593f5cceb9dd35eb0b0a2041f0b1560212eeb6f13e",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/bgt/release_time": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<f8",
+   "sha256": "d776a27bdfea3d056d4c866c9bbd9e12a7fbc295bda823cd4dd711ef28c52114",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/bgt/status": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "status"
+   ],
+   "dtype": "str",
+   "sha256": "f0cd12f732c050a4872b95ee65d3a37d0a530e87d583db7d0f0a11ed918cd2db",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/window": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<i8",
+   "sha256": "281b02b10f5f4997e5bf8c93343e6f2aa8bc81ffad6d6813c593181ebceda12a",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/bgt/window_end": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<f8",
+   "sha256": "858b42aff747f983f130e186d37ec21203aa0ed080583b8a9a55999f8d214060",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/bgt/window_start": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<f8",
+   "sha256": "0e5233ca149dabcb4911c02aa31e7059984a9fc23f17af11fb8d7d3e3bffba93",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/cells": {
+   "attrs": {
+    "every_steps": 1,
+    "last_counted_g": null,
+    "measure": "particle-steps",
+    "min_follow_up_days": null,
+    "status": "alive"
+   }
+  },
+  "gen_000001/dense/cells/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/cells/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/cells/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/cells/count": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell",
+    "class"
+   ],
+   "dtype": "<i8",
+   "sha256": "a1a83b52e5a3f02abeb88d9d9f3ab1f5c11e5fb62104ada47f80196039329144",
+   "shape": [
+    16,
+    4
+   ]
+  },
+  "gen_000001/dense/cells/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/h40": {
+   "attrs": {
+    "direction_convention": "0: downward (z increasing through the horizon); 1: upward; in physical time, also in a backward run",
+    "first_last_order": "the run's order of steps"
+   }
+  },
+  "gen_000001/dense/h40/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/h40/count": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "direction",
+    "class"
+   ],
+   "dtype": "<i8",
+   "sha256": "aa48e06a4d0a962f2e905a7e0e54995d7fbe4c6f73771fa909d116139c8a895b",
+   "shape": [
+    2,
+    4
+   ]
+  },
+  "gen_000001/dense/h40/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/h40/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/path": {
+   "attrs": {
+    "contact_depth_m": 20.0,
+    "extrema": [
+     "thetao"
+    ],
+    "extrema_units": {
+     "thetao": "degC"
+    },
+    "first_last_order": "the run's order of steps",
+    "measure": "per-particle accumulators",
+    "path_length": true
+   }
+  },
+  "gen_000001/dense/sections": {
+   "attrs": {
+    "direction_convention": "0: from the - side to the + side (the + side is on the left of the line's vertex order); 1: the reverse; in physical time, also in a backward run",
+    "first_last_order": "the run's order of steps",
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/sections/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/sections/count": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "line",
+    "direction",
+    "class",
+    "group"
+   ],
+   "dtype": "<i8",
+   "sha256": "da94cbae1fb0315ee5efcd14542920ae87517ff335cea1d1c9365f2c50e5117e",
+   "shape": [
+    2,
+    2,
+    4,
+    3
+   ]
+  },
+  "gen_000001/dense/sections/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/sections/group": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "group"
+   ],
+   "dtype": "<i4",
+   "sha256": "ad5dc1478de06a4c2728ea528bd9361a4b945e92a414bf4d180cedaaeaa5f4cc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/sections/line": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "line"
+   ],
+   "dtype": "str",
+   "sha256": "c2b72d565c1d2a359842a21b5f8c9dff3e8ddc62d9513648fdd88c6679acbb07",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/sections/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/sections/outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/sections/weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "line",
+    "direction",
+    "class",
+    "group"
+   ],
+   "dtype": "<i8",
+   "sha256": "2255e3f4bc4b48cb61c89d4f285efaeb8219782a89c4e6e8d296e4f52a276c16",
+   "shape": [
+    2,
+    2,
+    4,
+    3
+   ]
+  },
+  "gen_000001/record": {
+   "attrs": {
+    "coverage": {
+     "at_age": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 11,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      },
+      {
+       "every_steps": 1,
+       "g_first": 12,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "bgt": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 11,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      },
+      {
+       "every_steps": 1,
+       "g_first": 12,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "cells": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 11,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      },
+      {
+       "every_steps": 1,
+       "g_first": 12,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "h40": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 11,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      },
+      {
+       "every_steps": 1,
+       "g_first": 12,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "path": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 11,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      },
+      {
+       "every_steps": 1,
+       "g_first": 12,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "sections": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 11,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      },
+      {
+       "every_steps": 1,
+       "g_first": 12,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ]
+    },
+    "covered_steps": [
+     0,
+     23
+    ],
+    "kelp_statistics_generation": 1,
+    "rows": {
+     "sections": [
+      [
+       "p00000001",
+       5,
+       3,
+       21
+      ]
+     ]
+    },
+    "snapshot_sha256": "bdcffbaed5016ddcfe483c680b79dcf71e683263c6b0260c580ab4e986e296fa",
+    "streams": {
+     "sections": {
+      "columns": [
+       [
+        "particle",
+        "<i8"
+       ],
+       [
+        "line",
+        "<i4"
+       ],
+       [
+        "segment",
+        "<i4"
+       ],
+       [
+        "piece",
+        "<i4"
+       ],
+       [
+        "g",
+        "<i8"
+       ],
+       [
+        "frac",
+        "<f8"
+       ],
+       [
+        "ordinal",
+        "<i4"
+       ],
+       [
+        "direction",
+        "|i1"
+       ],
+       [
+        "lon",
+        "<f8"
+       ],
+       [
+        "lat",
+        "<f8"
+       ],
+       [
+        "z",
+        "<f8"
+       ]
+      ],
+      "subkey": "line"
+     }
+    },
+    "tables_sha256": "df91e87d8dbb7dc3ac1a4a7e2f6fda234839d3ab2002ade4538ef8a318de6dfc"
+   }
+  },
+  "gen_000001/tables": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set/cohort": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "25f09b72c460765925a7c6fed2784d87fbcc69712071af75b66d6088b95bf8d0",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_lat": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "2e0358236e7e7514e23f7b28ae6e632cd229ee4f6e79e6a8062a08849bd6fbc3",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_lon": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "5e7cb269ecce5615cc2c1684ac23602d7a96f8aa0944971ee750675c150e0e10",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "66851eb19b90b2e397323824666a14fc9b9aef9f3ac2da5f968bd47b85b48a65",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_reason": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "|i1",
+   "sha256": "bf43bea6cb4eb9dbba8bb0dbb6873d2a597ea957b9dfe445ec3bb5f57970b51a",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_status": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "|i1",
+   "sha256": "a331dd3b358e24aae99fb9d2e0cc6eb6bcd5522e76770bcbd3268f3d753f7115",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_z": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "3c46fe0e70c6b81de67aff7ac7d064c16ebe36a112e550f9db46ffc55787313c",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/particle": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "23c379d6c0f22ef64cdef873fd530df1f1419b4a3935e9323d5f1d82ca697b6a",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_lat": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "a7a38e6aadc80a2dcb5e37732ca7cac2a83595014e6cb9521df137a32aa2c26f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_lon": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "513a2162bbeefc3e211281b75fb80c966a14632b9ea369f7d120390c166a9ea2",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "e44b83df9f5955e01498ff1a8adb073030181473acb8a1cee98401be4d93ae26",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_step": {
+   "attrs": {},
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<i8",
+   "sha256": "f7548c023e431138b11357593f5cceb9dd35eb0b0a2041f0b1560212eeb6f13e",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/tables/_set/release_time": {
+   "attrs": {},
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<f8",
+   "sha256": "d776a27bdfea3d056d4c866c9bbd9e12a7fbc295bda823cd4dd711ef28c52114",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/tables/_set/release_z": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "b639ce1a30fdfc6ddcb0cab178ab4d8a794974d819ddf25b2d43fff1902f67d5",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/resuspensions": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "78b7eaba2574451b3f8759d026e4442e48e7c01197becced5149fc47bb2413a2",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/at_age": {
+   "attrs": {}
+  },
+  "gen_000001/tables/at_age/ages_days": {
+   "attrs": {},
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "f953a52bfd90898e529c16d26fbfb5b4325853dcb3db426f0c2e50dcf31b5c99",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/lat": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "21a5a46f194a4b6770b6d2a3e637f5451c845856283b8d901ab62e8361a3c9fe",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/lon": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "deb0a7b9b3843e142618277df27dc583d36378eeb705d91309bd76e52f57a956",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/state": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "|i1",
+   "sha256": "8e22330faa51e70792f1847296ba3f7396a1fbe4ca117caffeb90875b793de31",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/z": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "6155372185e5cb8e767a78a80a4007af58ee11435c8741b591f2f74fa3c73d65",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/path": {
+   "attrs": {}
+  },
+  "gen_000001/tables/path/contact_entries": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "f6ce2f85b1f9c6fe3ce388f6cb40bd8b836d769eed352d9e2af4c5be7b068634",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/first_contact_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "f005e4821d762283c61706b2aabc3ef089f9d5ba4709e64ed080b91a733491c6",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/last_contact_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "230490b21e791c8c0764f268233b225ba02200766ffb7a237c6105c7763df02f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/max_n_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "9654dc1cc336aa6723cdf414402b3695ac9869346098ebc9095932142c52a4d6",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/max_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "d7cf0dbbe14e1cf2dbd59eecea80a8e2b770480db6031f6e0f47c916bd804345",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/min_n_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "e44b83df9f5955e01498ff1a8adb073030181473acb8a1cee98401be4d93ae26",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/min_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "300ff7da464f1404f9bef3c463fac8e5708c97cd2013318f728dbcf15617c4d5",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/path_m": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "f62461fc9d6db1125a4f4de4f83f45e8f920be1ca349f3f6abb6321809d20813",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/path_vertical_m": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "e6a4af930d27e8b490ed78895b57dee985d3328b552213b282b885643bb92b0f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/steps_in_layer": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "ea52f31613f1155ff37c23f53158ea0abeda1f44ba0565619d143ede6b7ac1f1",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/sections": {
+   "attrs": {}
+  },
+  "gen_000001/tables/sections/count": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "6e3f815a6f4d5c8fda380f91521953f49c69260a18a8ef2b970d6244cb9f19a8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_direction": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "|i1",
+   "sha256": "108c21a44c7835d31777de5ee957c99006ad2e06b622109b882270283bdd246d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_frac": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<f8",
+   "sha256": "d028b14c07f6ac5b2bda97767ef92d6c107190dc0c01761a116f5184e76cf6c6",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_g": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "b84a2b08299cbc9ceacd9d7398f8faf2015f3d4a5ad15bd2b89b04638d409608",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_segment": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i4",
+   "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_direction": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "|i1",
+   "sha256": "108c21a44c7835d31777de5ee957c99006ad2e06b622109b882270283bdd246d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_frac": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<f8",
+   "sha256": "d028b14c07f6ac5b2bda97767ef92d6c107190dc0c01761a116f5184e76cf6c6",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_g": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "b84a2b08299cbc9ceacd9d7398f8faf2015f3d4a5ad15bd2b89b04638d409608",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_segment": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i4",
+   "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/net": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "18fcd2f96c1149463b7b1c102056f2cb0bc227c67c445e52e935da451405311d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "rows": {
+   "attrs": {}
+  },
+  "rows/sections": {
+   "attrs": {}
+  },
+  "rows/sections/p00000001": {
+   "attrs": {}
+  },
+  "rows/sections/p00000001/direction": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "de354bac1c67073a87dc4ed9b675287373e4698cdf168b803b29f122e3892618",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "c1e4bc3e97023034e2a04e9d3377f3d4b24cb5ee3de9025c637c24005538ddce",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "dd8587342861fcdde5e6f7c2c557f3e4fffd46b3d59de920ad2cc62f22e460b6",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/lat": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "8322e34912d58575a67c4a51379fdc72f06936373b03a071b6ca6350c14e6de6",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/line": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "5e006150724ccf5695a54846336cbc2adc47ab14b7e5356b6b39d93f3703c608",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/lon": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "f079a415c7fc4e3b64034de00d92037419b2c6059b2cd3d1d5acef00d20ddc63",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/ordinal": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "de47c9b27eb8d300dbb5f2c353e632c393262cf06340c4fa7f1b40c4cbd36f90",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/particle": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "a83e30aacf8a5b6a0c8fb101b4fa625ba76ea7212fe1c547210fd3846623aef0",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/piece": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "6f1d1b7b211a003d09a41d89be47735f7859890e69e3ec498678e01d9e675104",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/segment": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "de47c9b27eb8d300dbb5f2c353e632c393262cf06340c4fa7f1b40c4cbd36f90",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/z": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "eb9b9df149cc8c008f602bc28e183ad615f3c8fee753e087952ef20c3f23adc4",
+   "shape": [
+    5
+   ]
+  }
+ },
+ "run": {
+  "/": {
+   "attrs": {
+    "compat": {
+     "data_stat": {
+      "sha256": "f2402502ed29876761dbc0029c143d1e6bd9919e5e645b5cd2e457dcefeaafe4",
+      "text": "{\"mesh.meshpath\":[\"missing\"]}"
+     },
+     "provenance": {
+      "sha256": "8bb9b5577e60ccc8e2c45e0bad212de3d5f2e5d3af6971119c932bd76f0a1440",
+      "text": "{\"groups\":\"89624adbd612c761ec03b9b88e8291068f1cae30d7db3b9f59e5eb629c185abe\",\"lines.sections\":\"871e59f41ef5145dabdf1bb2f7a18958b26881bfb2c12df7ff39710f4b03b70c\"}"
+     },
+     "resolved": {
+      "sha256": "4266e66cbacc2b23af539daa3bc349ef176a5b2ebb8573b56bbfe5f3d6e3d819",
+      "text": "{\"diffusion_composition\":null,\"dt\":1800.0,\"exact_nearest\":true,\"grid_hash_cell\":0.8,\"integrator\":\"rk2\",\"kelp_version\":\"<normalised>\",\"rotation_angles\":null,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"time_averaging\":\"mean\",\"track_failure_reason\":false,\"uv_interp\":\"barycentric\",\"w_interp\":\"barycentric\"}"
+     },
+     "run": {
+      "sha256": "1c376b976315509515efb71537747416b256f7f928876281cfc4ed57b256a8bc",
+      "text": "{\"data\":{\"ncinput\":\"\",\"ncinput_eta\":\"\",\"ncinput_scalars\":\"\",\"ncinput_u\":\"\",\"ncinput_v\":\"\",\"ncinput_w\":\"\",\"time_averaging\":null,\"time_offset\":null,\"time_stamp\":null,\"time_window\":null},\"mesh\":{\"crop_bbox\":null,\"exact_nearest\":true,\"grid_hash_cell_rule\":\"occupancy\",\"grid_hash_cell_size\":null,\"healpix_geometry\":\"dual\",\"healpix_zoom\":null,\"input_rotation\":null,\"levels\":null,\"meshpath\":\"\",\"nemo_grid\":\"tpoint\",\"nemo_partial_cells\":\"shrunk\",\"r_earth\":null,\"rotation\":null,\"type\":\"fesom2\"},\"mode\":{\"Fdrift2D\":false,\"Fdrift3D\":true,\"Vpuls\":false,\"max_levels\":null,\"sample_vars\":[],\"sigma_layer\":null,\"sigma_mean\":false,\"time_dir\":1.0,\"track_failure_reason\":false,\"uv_vertical\":\"layer\",\"var_eta\":\"ssh\",\"var_u\":\"unod\",\"var_v\":\"vnod\",\"var_w\":\"w\",\"w_positive\":\"auto\"},\"numerics\":{\"Dch\":1.0,\"Dmin\":0.5,\"beaching\":{\"criteria\":[\"depth\"],\"depth_min\":0.3,\"dry_mask_var\":null,\"enabled\":true,\"min_wet_steps\":1,\"resuspension\":\"auto\",\"rewet_hysteresis\":0.1,\"seed\":null,\"t_beach\":86400.0,\"t_resuspend\":null,\"use_eta\":true,\"zone_depth\":null},\"diffusion\":{\"az_const\":0.0,\"az_enabled\":false,\"composition\":\"split\",\"dres_m\":null,\"enabled\":false,\"kh_eval_position\":\"end\",\"kh_meridional\":0.0,\"kh_zonal\":0.0,\"scheme\":\"uniform\",\"seed\":0,\"var_az\":null,\"var_kh_meridional\":null,\"var_kh_zonal\":null},\"dt\":1800.0,\"edge_leastsq_bc\":\"freeslip\",\"elem_search\":\"local\",\"file_dt\":null,\"integrator\":\"rk2\",\"periodic_lat\":null,\"periodic_lon\":null,\"rk45_h_min\":null,\"rk45_tol_m\":1.0,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"uv_interp\":\"barycentric\",\"velocity_float32\":false,\"w_interp\":\"barycentric\",\"z0b_min\":0.1},\"time\":{\"duration_days\":null,\"end_time_idx\":null,\"n_pulses\":1,\"n_steps\":null,\"num_runs\":1,\"on_exhausted\":\"stop\",\"pulse_interval\":0.0,\"run_interval\":0,\"start_date\":null,\"start_time_idx\":0}}"
+     },
+     "statistics": {
+      "sha256": "30a5f883f7a8c5fa704be0dee45f1df394b3a0ce46212a636d750f98f8580c97",
+      "text": "{\"age_bins\":{},\"classes\":{\"count\":4,\"seed\":11},\"cohorts\":{\"by\":[\"release_time\"],\"release_depth\":null,\"release_label\":null,\"release_time\":null},\"depth_bins\":{},\"end_record\":true,\"grids\":{\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null}},\"groups\":{\"file\":\"<tmp>/groups.nc\",\"var\":\"group\"},\"headroom\":{\"particles\":1000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"line\",\"direction\",\"class\",\"group\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"sections\",\"options\":{\"lines\":{\"inline\":[{\"coords\":[[4.91,4.75],[4.91,5.25]],\"depth_range\":null,\"name\":\"m491\",\"segment_ids\":null},{\"coords\":[[4.97,5.25],[4.97,4.75]],\"depth_range\":null,\"name\":\"m497\",\"segment_ids\":null}]},\"log\":true,\"max_piece_km\":5.0,\"per_particle\":true,\"weighted\":true},\"type\":\"crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"direction\",\"class\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"h40\",\"options\":{\"area\":null,\"depth\":40.0,\"weighted\":false},\"type\":\"horizon_crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\",\"class\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"cells\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"status\":\"alive\",\"weighted\":false},\"type\":\"counts\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"at_age\",\"options\":{\"ages_days\":[0.125,0.25,0.375],\"per_particle\":true,\"status\":\"alive\",\"weighted\":false},\"type\":\"snapshots\",\"window\":null},{\"age_bins\":null,\"by\":[\"window\",\"cohort\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"bgt\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"weighted\":false},\"type\":\"budget\",\"window\":\"q\"},{\"age_bins\":null,\"by\":[],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"path\",\"options\":{\"exposure\":null,\"extrema\":[\"thetao\"],\"path_length\":true,\"surface_contact\":{\"depth\":20.0},\"weighted\":false},\"type\":\"along_path\",\"window\":null}],\"labels\":{},\"variables\":[\"thetao\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{\"q\":{\"every\":null,\"every_days\":0.125,\"origin\":\"2001-01-31T00:00:00\"}}}"
+     },
+     "weights": {
+      "sha256": "3890220a4e781b10fe7e995b4b469f3720a5821572fc12811754426f070430bb",
+      "text": "{\"particles\":10,\"quantum\":0.25,\"sha256\":\"7faf38636dad4bbaaed1133999f10e0a104f83bda0fbf8b0093ca05f9be5cf08\",\"sum_q\":54,\"units\":\"kg\"}"
+     }
+    },
+    "direction": 1,
+    "dt": 1800.0,
+    "end_status_codes": [
+     "none",
+     "beached",
+     "outside"
+    ],
+    "expected_particles": [
+     0,
+     10
+    ],
+    "headroom_scope": [
+     1000,
+     1000
+    ],
+    "input_provenance": "{\"groups\":{\"grid\":null,\"path\":\"<tmp>/groups.nc\",\"sha256\":\"89624adbd612c761ec03b9b88e8291068f1cae30d7db3b9f59e5eb629c185abe\"},\"lines.sections\":{\"grid\":null,\"path\":null,\"sha256\":\"871e59f41ef5145dabdf1bb2f7a18958b26881bfb2c12df7ff39710f4b03b70c\"}}",
+    "job": 0,
+    "kelp_statistics_format": 2,
+    "kelp_version": "<normalised>",
+    "leg_first_step": 0,
+    "n_particles": 10,
+    "particle_offset": 0,
+    "particle_range": [
+     0,
+     10
+    ],
+    "planned_steps": 24,
+    "realization": 0,
+    "release_fingerprint": "179f746696c22edfa85a03f2e4d78262eb54983bc9637b04e46b936368835e0b",
+    "statistics_config": "{\"age_bins\":{},\"classes\":{\"count\":4,\"seed\":11},\"cohorts\":{\"by\":[\"release_time\"],\"release_depth\":null,\"release_label\":null,\"release_time\":null},\"depth_bins\":{},\"end_record\":true,\"grids\":{\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null}},\"groups\":{\"file\":\"<tmp>/groups.nc\",\"var\":\"group\"},\"headroom\":{\"particles\":1000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"line\",\"direction\",\"class\",\"group\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"sections\",\"options\":{\"lines\":{\"inline\":[{\"coords\":[[4.91,4.75],[4.91,5.25]],\"depth_range\":null,\"name\":\"m491\",\"segment_ids\":null},{\"coords\":[[4.97,5.25],[4.97,4.75]],\"depth_range\":null,\"name\":\"m497\",\"segment_ids\":null}]},\"log\":true,\"max_piece_km\":5.0,\"per_particle\":true,\"weighted\":true},\"type\":\"crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"direction\",\"class\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"h40\",\"options\":{\"area\":null,\"depth\":40.0,\"weighted\":false},\"type\":\"horizon_crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\",\"class\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"cells\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"status\":\"alive\",\"weighted\":false},\"type\":\"counts\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"at_age\",\"options\":{\"ages_days\":[0.125,0.25,0.375],\"per_particle\":true,\"status\":\"alive\",\"weighted\":false},\"type\":\"snapshots\",\"window\":null},{\"age_bins\":null,\"by\":[\"window\",\"cohort\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"bgt\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"weighted\":false},\"type\":\"budget\",\"window\":\"q\"},{\"age_bins\":null,\"by\":[],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"path\",\"options\":{\"exposure\":null,\"extrema\":[\"thetao\"],\"path_length\":true,\"surface_contact\":{\"depth\":20.0},\"weighted\":false},\"type\":\"along_path\",\"window\":null}],\"job\":0,\"labels\":{},\"max_memory_gb\":8.0,\"output_path\":null,\"trajectories\":\"all\",\"variables\":[\"thetao\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{\"q\":{\"every\":null,\"every_days\":0.125,\"origin\":\"2001-01-31T00:00:00\"}}}",
+    "store_uuid": "<normalised>",
+    "t_g0": 0.0,
+    "t_g0_hex": "0x0.0p+0",
+    "time_calendar": "proleptic_gregorian",
+    "time_units": "seconds since 2001-01-31 00:00:00"
+   }
+  },
+  "gen_000001": {
+   "attrs": {}
+  },
+  "gen_000001/dense": {
+   "attrs": {}
+  },
+  "gen_000001/dense/at_age": {
+   "attrs": {
+    "measure": "particles at age",
+    "position_states": [
+     "not_reached",
+     "alive",
+     "beached",
+     "outside"
+    ],
+    "snapshot_steps": [
+     6,
+     12,
+     18
+    ],
+    "status": "alive"
+   }
+  },
+  "gen_000001/dense/at_age/ages_days": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "f953a52bfd90898e529c16d26fbfb5b4325853dcb3db426f0c2e50dcf31b5c99",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/at_age/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/at_age/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/at_age/count": {
+   "attrs": {
+    "coordinates": "ages_days cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell",
+    "snapshot_age"
+   ],
+   "dtype": "<i8",
+   "sha256": "a2a3551fa5e4eab49519e1ce16d832b6ed0e760195f6d86fd436a24ecca4ba28",
+   "shape": [
+    16,
+    3
+   ]
+  },
+  "gen_000001/dense/at_age/end_state": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "end_state"
+   ],
+   "dtype": "str",
+   "sha256": "8104a3f6b9fd0446d90785b6ff6da1f5993fa7e52d8c151eaf712df1d62d2a40",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/at_age/ended": {
+   "attrs": {
+    "coordinates": "ages_days",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "snapshot_age",
+    "end_state"
+   ],
+   "dtype": "<i8",
+   "sha256": "e407a5401e35f0ea021be590796b12f66546c6a8cbab43d443f177e4d3cf5f7c",
+   "shape": [
+    3,
+    2
+   ]
+  },
+  "gen_000001/dense/at_age/outside": {
+   "attrs": {
+    "coordinates": "ages_days",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<i8",
+   "sha256": "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/bgt": {
+   "attrs": {
+    "every_steps": 1,
+    "measure": "particles at sampled step ends",
+    "window_definition": {
+     "every_days": 0.125,
+     "kind": "fixed",
+     "name": "q",
+     "origin": 0.0
+    }
+   }
+  },
+  "gen_000001/dense/bgt/count": {
+   "attrs": {
+    "coordinates": "release_step release_time window_end window_start",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "window",
+    "cohort",
+    "status"
+   ],
+   "dtype": "<i8",
+   "sha256": "5c7fd2072dd8c269e2bb9eb0ef34436e89c85cef2388562af4102eddd89e8164",
+   "shape": [
+    5,
+    2,
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/no_cohort": {
+   "attrs": {
+    "coordinates": "window_end window_start",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "window",
+    "status"
+   ],
+   "dtype": "<i8",
+   "sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4",
+   "shape": [
+    5,
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/bgt/release_step": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<i8",
+   "sha256": "f7548c023e431138b11357593f5cceb9dd35eb0b0a2041f0b1560212eeb6f13e",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/bgt/release_time": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<f8",
+   "sha256": "d776a27bdfea3d056d4c866c9bbd9e12a7fbc295bda823cd4dd711ef28c52114",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/bgt/status": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "status"
+   ],
+   "dtype": "str",
+   "sha256": "f0cd12f732c050a4872b95ee65d3a37d0a530e87d583db7d0f0a11ed918cd2db",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/window": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<i8",
+   "sha256": "281b02b10f5f4997e5bf8c93343e6f2aa8bc81ffad6d6813c593181ebceda12a",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/bgt/window_end": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<f8",
+   "sha256": "858b42aff747f983f130e186d37ec21203aa0ed080583b8a9a55999f8d214060",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/bgt/window_start": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<f8",
+   "sha256": "0e5233ca149dabcb4911c02aa31e7059984a9fc23f17af11fb8d7d3e3bffba93",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/cells": {
+   "attrs": {
+    "every_steps": 1,
+    "last_counted_g": null,
+    "measure": "particle-steps",
+    "min_follow_up_days": null,
+    "status": "alive"
+   }
+  },
+  "gen_000001/dense/cells/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/cells/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/cells/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/cells/count": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell",
+    "class"
+   ],
+   "dtype": "<i8",
+   "sha256": "a1a83b52e5a3f02abeb88d9d9f3ab1f5c11e5fb62104ada47f80196039329144",
+   "shape": [
+    16,
+    4
+   ]
+  },
+  "gen_000001/dense/cells/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/h40": {
+   "attrs": {
+    "direction_convention": "0: downward (z increasing through the horizon); 1: upward; in physical time, also in a backward run",
+    "first_last_order": "the run's order of steps"
+   }
+  },
+  "gen_000001/dense/h40/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/h40/count": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "direction",
+    "class"
+   ],
+   "dtype": "<i8",
+   "sha256": "aa48e06a4d0a962f2e905a7e0e54995d7fbe4c6f73771fa909d116139c8a895b",
+   "shape": [
+    2,
+    4
+   ]
+  },
+  "gen_000001/dense/h40/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/h40/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/path": {
+   "attrs": {
+    "contact_depth_m": 20.0,
+    "extrema": [
+     "thetao"
+    ],
+    "extrema_units": {
+     "thetao": "degC"
+    },
+    "first_last_order": "the run's order of steps",
+    "measure": "per-particle accumulators",
+    "path_length": true
+   }
+  },
+  "gen_000001/dense/sections": {
+   "attrs": {
+    "direction_convention": "0: from the - side to the + side (the + side is on the left of the line's vertex order); 1: the reverse; in physical time, also in a backward run",
+    "first_last_order": "the run's order of steps",
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/sections/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/sections/count": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "line",
+    "direction",
+    "class",
+    "group"
+   ],
+   "dtype": "<i8",
+   "sha256": "da94cbae1fb0315ee5efcd14542920ae87517ff335cea1d1c9365f2c50e5117e",
+   "shape": [
+    2,
+    2,
+    4,
+    3
+   ]
+  },
+  "gen_000001/dense/sections/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/sections/group": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "group"
+   ],
+   "dtype": "<i4",
+   "sha256": "ad5dc1478de06a4c2728ea528bd9361a4b945e92a414bf4d180cedaaeaa5f4cc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/sections/line": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "line"
+   ],
+   "dtype": "str",
+   "sha256": "c2b72d565c1d2a359842a21b5f8c9dff3e8ddc62d9513648fdd88c6679acbb07",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/sections/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/sections/outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/sections/weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "line",
+    "direction",
+    "class",
+    "group"
+   ],
+   "dtype": "<i8",
+   "sha256": "2255e3f4bc4b48cb61c89d4f285efaeb8219782a89c4e6e8d296e4f52a276c16",
+   "shape": [
+    2,
+    2,
+    4,
+    3
+   ]
+  },
+  "gen_000001/record": {
+   "attrs": {
+    "coverage": {
+     "at_age": {
+      "every_steps": 1,
+      "g_first": 0,
+      "g_last": 23,
+      "last_counted_g": null,
+      "phase": 0,
+      "rebase": 0
+     },
+     "bgt": {
+      "every_steps": 1,
+      "g_first": 0,
+      "g_last": 23,
+      "last_counted_g": null,
+      "phase": 0,
+      "rebase": 0
+     },
+     "cells": {
+      "every_steps": 1,
+      "g_first": 0,
+      "g_last": 23,
+      "last_counted_g": null,
+      "phase": 0,
+      "rebase": 0
+     },
+     "h40": {
+      "every_steps": 1,
+      "g_first": 0,
+      "g_last": 23,
+      "last_counted_g": null,
+      "phase": 0,
+      "rebase": 0
+     },
+     "path": {
+      "every_steps": 1,
+      "g_first": 0,
+      "g_last": 23,
+      "last_counted_g": null,
+      "phase": 0,
+      "rebase": 0
+     },
+     "sections": {
+      "every_steps": 1,
+      "g_first": 0,
+      "g_last": 23,
+      "last_counted_g": null,
+      "phase": 0,
+      "rebase": 0
+     }
+    },
+    "covered_steps": [
+     0,
+     23
+    ],
+    "kelp_statistics_generation": 1,
+    "rows": {
+     "sections": [
+      [
+       "p00000001",
+       5,
+       3,
+       21
+      ]
+     ]
+    },
+    "snapshot_sha256": "bdcffbaed5016ddcfe483c680b79dcf71e683263c6b0260c580ab4e986e296fa",
+    "streams": {
+     "sections": {
+      "columns": [
+       [
+        "particle",
+        "<i8"
+       ],
+       [
+        "line",
+        "<i4"
+       ],
+       [
+        "segment",
+        "<i4"
+       ],
+       [
+        "piece",
+        "<i4"
+       ],
+       [
+        "g",
+        "<i8"
+       ],
+       [
+        "frac",
+        "<f8"
+       ],
+       [
+        "ordinal",
+        "<i4"
+       ],
+       [
+        "direction",
+        "|i1"
+       ],
+       [
+        "lon",
+        "<f8"
+       ],
+       [
+        "lat",
+        "<f8"
+       ],
+       [
+        "z",
+        "<f8"
+       ]
+      ],
+      "subkey": "line"
+     }
+    },
+    "tables_sha256": "df91e87d8dbb7dc3ac1a4a7e2f6fda234839d3ab2002ade4538ef8a318de6dfc"
+   }
+  },
+  "gen_000001/tables": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set/cohort": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "25f09b72c460765925a7c6fed2784d87fbcc69712071af75b66d6088b95bf8d0",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_lat": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "2e0358236e7e7514e23f7b28ae6e632cd229ee4f6e79e6a8062a08849bd6fbc3",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_lon": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "5e7cb269ecce5615cc2c1684ac23602d7a96f8aa0944971ee750675c150e0e10",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "66851eb19b90b2e397323824666a14fc9b9aef9f3ac2da5f968bd47b85b48a65",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_reason": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "|i1",
+   "sha256": "bf43bea6cb4eb9dbba8bb0dbb6873d2a597ea957b9dfe445ec3bb5f57970b51a",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_status": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "|i1",
+   "sha256": "a331dd3b358e24aae99fb9d2e0cc6eb6bcd5522e76770bcbd3268f3d753f7115",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_z": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "3c46fe0e70c6b81de67aff7ac7d064c16ebe36a112e550f9db46ffc55787313c",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/particle": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "23c379d6c0f22ef64cdef873fd530df1f1419b4a3935e9323d5f1d82ca697b6a",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_lat": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "a7a38e6aadc80a2dcb5e37732ca7cac2a83595014e6cb9521df137a32aa2c26f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_lon": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "513a2162bbeefc3e211281b75fb80c966a14632b9ea369f7d120390c166a9ea2",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "e44b83df9f5955e01498ff1a8adb073030181473acb8a1cee98401be4d93ae26",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_step": {
+   "attrs": {},
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<i8",
+   "sha256": "f7548c023e431138b11357593f5cceb9dd35eb0b0a2041f0b1560212eeb6f13e",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/tables/_set/release_time": {
+   "attrs": {},
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<f8",
+   "sha256": "d776a27bdfea3d056d4c866c9bbd9e12a7fbc295bda823cd4dd711ef28c52114",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/tables/_set/release_z": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "b639ce1a30fdfc6ddcb0cab178ab4d8a794974d819ddf25b2d43fff1902f67d5",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/resuspensions": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "78b7eaba2574451b3f8759d026e4442e48e7c01197becced5149fc47bb2413a2",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/at_age": {
+   "attrs": {}
+  },
+  "gen_000001/tables/at_age/ages_days": {
+   "attrs": {},
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "f953a52bfd90898e529c16d26fbfb5b4325853dcb3db426f0c2e50dcf31b5c99",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/lat": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "21a5a46f194a4b6770b6d2a3e637f5451c845856283b8d901ab62e8361a3c9fe",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/lon": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "deb0a7b9b3843e142618277df27dc583d36378eeb705d91309bd76e52f57a956",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/state": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "|i1",
+   "sha256": "8e22330faa51e70792f1847296ba3f7396a1fbe4ca117caffeb90875b793de31",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/z": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "6155372185e5cb8e767a78a80a4007af58ee11435c8741b591f2f74fa3c73d65",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/path": {
+   "attrs": {}
+  },
+  "gen_000001/tables/path/contact_entries": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "f6ce2f85b1f9c6fe3ce388f6cb40bd8b836d769eed352d9e2af4c5be7b068634",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/first_contact_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "f005e4821d762283c61706b2aabc3ef089f9d5ba4709e64ed080b91a733491c6",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/last_contact_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "230490b21e791c8c0764f268233b225ba02200766ffb7a237c6105c7763df02f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/max_n_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "9654dc1cc336aa6723cdf414402b3695ac9869346098ebc9095932142c52a4d6",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/max_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "d7cf0dbbe14e1cf2dbd59eecea80a8e2b770480db6031f6e0f47c916bd804345",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/min_n_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "e44b83df9f5955e01498ff1a8adb073030181473acb8a1cee98401be4d93ae26",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/min_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "300ff7da464f1404f9bef3c463fac8e5708c97cd2013318f728dbcf15617c4d5",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/path_m": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "f62461fc9d6db1125a4f4de4f83f45e8f920be1ca349f3f6abb6321809d20813",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/path_vertical_m": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "e6a4af930d27e8b490ed78895b57dee985d3328b552213b282b885643bb92b0f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/steps_in_layer": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "ea52f31613f1155ff37c23f53158ea0abeda1f44ba0565619d143ede6b7ac1f1",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/sections": {
+   "attrs": {}
+  },
+  "gen_000001/tables/sections/count": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "6e3f815a6f4d5c8fda380f91521953f49c69260a18a8ef2b970d6244cb9f19a8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_direction": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "|i1",
+   "sha256": "108c21a44c7835d31777de5ee957c99006ad2e06b622109b882270283bdd246d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_frac": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<f8",
+   "sha256": "d028b14c07f6ac5b2bda97767ef92d6c107190dc0c01761a116f5184e76cf6c6",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_g": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "b84a2b08299cbc9ceacd9d7398f8faf2015f3d4a5ad15bd2b89b04638d409608",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_segment": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i4",
+   "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_direction": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "|i1",
+   "sha256": "108c21a44c7835d31777de5ee957c99006ad2e06b622109b882270283bdd246d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_frac": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<f8",
+   "sha256": "d028b14c07f6ac5b2bda97767ef92d6c107190dc0c01761a116f5184e76cf6c6",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_g": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "b84a2b08299cbc9ceacd9d7398f8faf2015f3d4a5ad15bd2b89b04638d409608",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_segment": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i4",
+   "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/net": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "18fcd2f96c1149463b7b1c102056f2cb0bc227c67c445e52e935da451405311d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "rows": {
+   "attrs": {}
+  },
+  "rows/sections": {
+   "attrs": {}
+  },
+  "rows/sections/p00000001": {
+   "attrs": {}
+  },
+  "rows/sections/p00000001/direction": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "de354bac1c67073a87dc4ed9b675287373e4698cdf168b803b29f122e3892618",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "c1e4bc3e97023034e2a04e9d3377f3d4b24cb5ee3de9025c637c24005538ddce",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "dd8587342861fcdde5e6f7c2c557f3e4fffd46b3d59de920ad2cc62f22e460b6",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/lat": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "8322e34912d58575a67c4a51379fdc72f06936373b03a071b6ca6350c14e6de6",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/line": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "5e006150724ccf5695a54846336cbc2adc47ab14b7e5356b6b39d93f3703c608",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/lon": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "f079a415c7fc4e3b64034de00d92037419b2c6059b2cd3d1d5acef00d20ddc63",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/ordinal": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "de47c9b27eb8d300dbb5f2c353e632c393262cf06340c4fa7f1b40c4cbd36f90",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/particle": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "a83e30aacf8a5b6a0c8fb101b4fa625ba76ea7212fe1c547210fd3846623aef0",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/piece": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "6f1d1b7b211a003d09a41d89be47735f7859890e69e3ec498678e01d9e675104",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/segment": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "de47c9b27eb8d300dbb5f2c353e632c393262cf06340c4fa7f1b40c4cbd36f90",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/z": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "eb9b9df149cc8c008f602bc28e183ad615f3c8fee753e087952ef20c3f23adc4",
+   "shape": [
+    5
+   ]
+  }
+ },
+ "shards": {
+  "/": {
+   "attrs": {
+    "compat": {
+     "data_stat": {
+      "sha256": "f2402502ed29876761dbc0029c143d1e6bd9919e5e645b5cd2e457dcefeaafe4",
+      "text": "{\"mesh.meshpath\":[\"missing\"]}"
+     },
+     "provenance": {
+      "sha256": "8bb9b5577e60ccc8e2c45e0bad212de3d5f2e5d3af6971119c932bd76f0a1440",
+      "text": "{\"groups\":\"89624adbd612c761ec03b9b88e8291068f1cae30d7db3b9f59e5eb629c185abe\",\"lines.sections\":\"871e59f41ef5145dabdf1bb2f7a18958b26881bfb2c12df7ff39710f4b03b70c\"}"
+     },
+     "resolved": {
+      "sha256": "4266e66cbacc2b23af539daa3bc349ef176a5b2ebb8573b56bbfe5f3d6e3d819",
+      "text": "{\"diffusion_composition\":null,\"dt\":1800.0,\"exact_nearest\":true,\"grid_hash_cell\":0.8,\"integrator\":\"rk2\",\"kelp_version\":\"<normalised>\",\"rotation_angles\":null,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"time_averaging\":\"mean\",\"track_failure_reason\":false,\"uv_interp\":\"barycentric\",\"w_interp\":\"barycentric\"}"
+     },
+     "run": {
+      "sha256": "1c376b976315509515efb71537747416b256f7f928876281cfc4ed57b256a8bc",
+      "text": "{\"data\":{\"ncinput\":\"\",\"ncinput_eta\":\"\",\"ncinput_scalars\":\"\",\"ncinput_u\":\"\",\"ncinput_v\":\"\",\"ncinput_w\":\"\",\"time_averaging\":null,\"time_offset\":null,\"time_stamp\":null,\"time_window\":null},\"mesh\":{\"crop_bbox\":null,\"exact_nearest\":true,\"grid_hash_cell_rule\":\"occupancy\",\"grid_hash_cell_size\":null,\"healpix_geometry\":\"dual\",\"healpix_zoom\":null,\"input_rotation\":null,\"levels\":null,\"meshpath\":\"\",\"nemo_grid\":\"tpoint\",\"nemo_partial_cells\":\"shrunk\",\"r_earth\":null,\"rotation\":null,\"type\":\"fesom2\"},\"mode\":{\"Fdrift2D\":false,\"Fdrift3D\":true,\"Vpuls\":false,\"max_levels\":null,\"sample_vars\":[],\"sigma_layer\":null,\"sigma_mean\":false,\"time_dir\":1.0,\"track_failure_reason\":false,\"uv_vertical\":\"layer\",\"var_eta\":\"ssh\",\"var_u\":\"unod\",\"var_v\":\"vnod\",\"var_w\":\"w\",\"w_positive\":\"auto\"},\"numerics\":{\"Dch\":1.0,\"Dmin\":0.5,\"beaching\":{\"criteria\":[\"depth\"],\"depth_min\":0.3,\"dry_mask_var\":null,\"enabled\":true,\"min_wet_steps\":1,\"resuspension\":\"auto\",\"rewet_hysteresis\":0.1,\"seed\":null,\"t_beach\":86400.0,\"t_resuspend\":null,\"use_eta\":true,\"zone_depth\":null},\"diffusion\":{\"az_const\":0.0,\"az_enabled\":false,\"composition\":\"split\",\"dres_m\":null,\"enabled\":false,\"kh_eval_position\":\"end\",\"kh_meridional\":0.0,\"kh_zonal\":0.0,\"scheme\":\"uniform\",\"seed\":0,\"var_az\":null,\"var_kh_meridional\":null,\"var_kh_zonal\":null},\"dt\":1800.0,\"edge_leastsq_bc\":\"freeslip\",\"elem_search\":\"local\",\"file_dt\":null,\"integrator\":\"rk2\",\"periodic_lat\":null,\"periodic_lon\":null,\"rk45_h_min\":null,\"rk45_tol_m\":1.0,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"uv_interp\":\"barycentric\",\"velocity_float32\":false,\"w_interp\":\"barycentric\",\"z0b_min\":0.1},\"time\":{\"duration_days\":null,\"end_time_idx\":null,\"n_pulses\":1,\"n_steps\":null,\"num_runs\":1,\"on_exhausted\":\"stop\",\"pulse_interval\":0.0,\"run_interval\":0,\"start_date\":null,\"start_time_idx\":0}}"
+     },
+     "statistics": {
+      "sha256": "30a5f883f7a8c5fa704be0dee45f1df394b3a0ce46212a636d750f98f8580c97",
+      "text": "{\"age_bins\":{},\"classes\":{\"count\":4,\"seed\":11},\"cohorts\":{\"by\":[\"release_time\"],\"release_depth\":null,\"release_label\":null,\"release_time\":null},\"depth_bins\":{},\"end_record\":true,\"grids\":{\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null}},\"groups\":{\"file\":\"<tmp>/groups.nc\",\"var\":\"group\"},\"headroom\":{\"particles\":1000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"line\",\"direction\",\"class\",\"group\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"sections\",\"options\":{\"lines\":{\"inline\":[{\"coords\":[[4.91,4.75],[4.91,5.25]],\"depth_range\":null,\"name\":\"m491\",\"segment_ids\":null},{\"coords\":[[4.97,5.25],[4.97,4.75]],\"depth_range\":null,\"name\":\"m497\",\"segment_ids\":null}]},\"log\":true,\"max_piece_km\":5.0,\"per_particle\":true,\"weighted\":true},\"type\":\"crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"direction\",\"class\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"h40\",\"options\":{\"area\":null,\"depth\":40.0,\"weighted\":false},\"type\":\"horizon_crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\",\"class\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"cells\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"status\":\"alive\",\"weighted\":false},\"type\":\"counts\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"at_age\",\"options\":{\"ages_days\":[0.125,0.25,0.375],\"per_particle\":true,\"status\":\"alive\",\"weighted\":false},\"type\":\"snapshots\",\"window\":null},{\"age_bins\":null,\"by\":[\"window\",\"cohort\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"bgt\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"weighted\":false},\"type\":\"budget\",\"window\":\"q\"},{\"age_bins\":null,\"by\":[],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"path\",\"options\":{\"exposure\":null,\"extrema\":[\"thetao\"],\"path_length\":true,\"surface_contact\":{\"depth\":20.0},\"weighted\":false},\"type\":\"along_path\",\"window\":null}],\"labels\":{},\"variables\":[\"thetao\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{\"q\":{\"every\":null,\"every_days\":0.125,\"origin\":\"2001-01-31T00:00:00\"}}}"
+     },
+     "weights": {
+      "sha256": "3cd41036148fced5a322051fcd5f572e5cb3beee68d1be2d4e7d5db1491d3bcc",
+      "text": "{\"particles\":10,\"quantum\":0.25,\"sha256\":\"ed7d628d7cb756ef3cb9f05de799788a4f88d5e75658c68d8609c488e9636cba\",\"sum_q\":54,\"units\":\"kg\"}"
+     }
+    },
+    "covered_span": [
+     0,
+     23
+    ],
+    "direction": 1,
+    "dt": 1800.0,
+    "end_status_codes": [
+     "none",
+     "beached",
+     "outside"
+    ],
+    "expected_particles": [
+     0,
+     10
+    ],
+    "headroom_scope": [
+     1000,
+     1000
+    ],
+    "input_provenance": "{\"groups\":{\"grid\":null,\"path\":\"<tmp>/groups.nc\",\"sha256\":\"89624adbd612c761ec03b9b88e8291068f1cae30d7db3b9f59e5eb629c185abe\"},\"lines.sections\":{\"grid\":null,\"path\":null,\"sha256\":\"871e59f41ef5145dabdf1bb2f7a18958b26881bfb2c12df7ff39710f4b03b70c\"}}",
+    "job": 0,
+    "jobs": [
+     {
+      "covered_steps": [
+       0,
+       23
+      ],
+      "job": 0,
+      "particle_ranges": [
+       [
+        0,
+        4
+       ],
+       [
+        4,
+        10
+       ]
+      ],
+      "rebase": 0,
+      "t_g0_hex": "0x0.0p+0"
+     }
+    ],
+    "kelp_statistics_format": 2,
+    "kelp_version": "<normalised>",
+    "leg_first_step": 0,
+    "legs": [
+     [
+      0,
+      23
+     ]
+    ],
+    "merged_from": "<normalised>",
+    "merged_kind": "shards",
+    "n_particles": 10,
+    "n_particles_total": 10,
+    "particle_offset": 0,
+    "particle_range": [
+     0,
+     10
+    ],
+    "particle_ranges": [
+     [
+      0,
+      4
+     ],
+     [
+      4,
+      10
+     ]
+    ],
+    "planned_steps": 24,
+    "realization": 0,
+    "statistics_config": "{\"age_bins\":{},\"classes\":{\"count\":4,\"seed\":11},\"cohorts\":{\"by\":[\"release_time\"],\"release_depth\":null,\"release_label\":null,\"release_time\":null},\"depth_bins\":{},\"end_record\":true,\"grids\":{\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null}},\"groups\":{\"file\":\"<tmp>/groups.nc\",\"var\":\"group\"},\"headroom\":{\"particles\":1000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"line\",\"direction\",\"class\",\"group\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"sections\",\"options\":{\"lines\":{\"inline\":[{\"coords\":[[4.91,4.75],[4.91,5.25]],\"depth_range\":null,\"name\":\"m491\",\"segment_ids\":null},{\"coords\":[[4.97,5.25],[4.97,4.75]],\"depth_range\":null,\"name\":\"m497\",\"segment_ids\":null}]},\"log\":true,\"max_piece_km\":5.0,\"per_particle\":true,\"weighted\":true},\"type\":\"crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"direction\",\"class\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"h40\",\"options\":{\"area\":null,\"depth\":40.0,\"weighted\":false},\"type\":\"horizon_crossings\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\",\"class\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"cells\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"status\":\"alive\",\"weighted\":false},\"type\":\"counts\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"at_age\",\"options\":{\"ages_days\":[0.125,0.25,0.375],\"per_particle\":true,\"status\":\"alive\",\"weighted\":false},\"type\":\"snapshots\",\"window\":null},{\"age_bins\":null,\"by\":[\"window\",\"cohort\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"bgt\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"weighted\":false},\"type\":\"budget\",\"window\":\"q\"},{\"age_bins\":null,\"by\":[],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"path\",\"options\":{\"exposure\":null,\"extrema\":[\"thetao\"],\"path_length\":true,\"surface_contact\":{\"depth\":20.0},\"weighted\":false},\"type\":\"along_path\",\"window\":null}],\"job\":0,\"labels\":{},\"max_memory_gb\":8.0,\"output_path\":null,\"trajectories\":\"all\",\"variables\":[\"thetao\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{\"q\":{\"every\":null,\"every_days\":0.125,\"origin\":\"2001-01-31T00:00:00\"}}}",
+    "store_uuid": "<normalised>",
+    "t_g0": 0.0,
+    "t_g0_hex": "0x0.0p+0",
+    "time_calendar": "proleptic_gregorian",
+    "time_units": "seconds since 2001-01-31 00:00:00"
+   }
+  },
+  "gen_000001": {
+   "attrs": {}
+  },
+  "gen_000001/dense": {
+   "attrs": {}
+  },
+  "gen_000001/dense/at_age": {
+   "attrs": {
+    "measure": "particles at age",
+    "position_states": [
+     "not_reached",
+     "alive",
+     "beached",
+     "outside"
+    ],
+    "snapshot_steps": [
+     6,
+     12,
+     18
+    ],
+    "status": "alive"
+   }
+  },
+  "gen_000001/dense/at_age/ages_days": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "f953a52bfd90898e529c16d26fbfb5b4325853dcb3db426f0c2e50dcf31b5c99",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/at_age/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/at_age/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/at_age/count": {
+   "attrs": {
+    "coordinates": "ages_days cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell",
+    "snapshot_age"
+   ],
+   "dtype": "<i8",
+   "sha256": "a2a3551fa5e4eab49519e1ce16d832b6ed0e760195f6d86fd436a24ecca4ba28",
+   "shape": [
+    16,
+    3
+   ]
+  },
+  "gen_000001/dense/at_age/end_state": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "end_state"
+   ],
+   "dtype": "str",
+   "sha256": "8104a3f6b9fd0446d90785b6ff6da1f5993fa7e52d8c151eaf712df1d62d2a40",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/at_age/ended": {
+   "attrs": {
+    "coordinates": "ages_days",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "snapshot_age",
+    "end_state"
+   ],
+   "dtype": "<i8",
+   "sha256": "e407a5401e35f0ea021be590796b12f66546c6a8cbab43d443f177e4d3cf5f7c",
+   "shape": [
+    3,
+    2
+   ]
+  },
+  "gen_000001/dense/at_age/outside": {
+   "attrs": {
+    "coordinates": "ages_days",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<i8",
+   "sha256": "9d908ecfb6b256def8b49a7c504e6c889c4b0e41fe6ce3e01863dd7b61a20aa0",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/bgt": {
+   "attrs": {
+    "every_steps": 1,
+    "measure": "particles at sampled step ends",
+    "window_definition": {
+     "every_days": 0.125,
+     "kind": "fixed",
+     "name": "q",
+     "origin": 0.0
+    }
+   }
+  },
+  "gen_000001/dense/bgt/count": {
+   "attrs": {
+    "coordinates": "release_step release_time window_end window_start",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "window",
+    "cohort",
+    "status"
+   ],
+   "dtype": "<i8",
+   "sha256": "5c7fd2072dd8c269e2bb9eb0ef34436e89c85cef2388562af4102eddd89e8164",
+   "shape": [
+    5,
+    2,
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/no_cohort": {
+   "attrs": {
+    "coordinates": "window_end window_start",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "window",
+    "status"
+   ],
+   "dtype": "<i8",
+   "sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4",
+   "shape": [
+    5,
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/bgt/release_step": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<i8",
+   "sha256": "f7548c023e431138b11357593f5cceb9dd35eb0b0a2041f0b1560212eeb6f13e",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/bgt/release_time": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<f8",
+   "sha256": "d776a27bdfea3d056d4c866c9bbd9e12a7fbc295bda823cd4dd711ef28c52114",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/bgt/status": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "status"
+   ],
+   "dtype": "str",
+   "sha256": "f0cd12f732c050a4872b95ee65d3a37d0a530e87d583db7d0f0a11ed918cd2db",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/bgt/window": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<i8",
+   "sha256": "281b02b10f5f4997e5bf8c93343e6f2aa8bc81ffad6d6813c593181ebceda12a",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/bgt/window_end": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<f8",
+   "sha256": "858b42aff747f983f130e186d37ec21203aa0ed080583b8a9a55999f8d214060",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/bgt/window_start": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "window"
+   ],
+   "dtype": "<f8",
+   "sha256": "0e5233ca149dabcb4911c02aa31e7059984a9fc23f17af11fb8d7d3e3bffba93",
+   "shape": [
+    5
+   ]
+  },
+  "gen_000001/dense/cells": {
+   "attrs": {
+    "every_steps": 1,
+    "last_counted_g": null,
+    "measure": "particle-steps",
+    "min_follow_up_days": null,
+    "status": "alive"
+   }
+  },
+  "gen_000001/dense/cells/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/cells/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/cells/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/cells/count": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell",
+    "class"
+   ],
+   "dtype": "<i8",
+   "sha256": "a1a83b52e5a3f02abeb88d9d9f3ab1f5c11e5fb62104ada47f80196039329144",
+   "shape": [
+    16,
+    4
+   ]
+  },
+  "gen_000001/dense/cells/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/h40": {
+   "attrs": {
+    "direction_convention": "0: downward (z increasing through the horizon); 1: upward; in physical time, also in a backward run",
+    "first_last_order": "the run's order of steps"
+   }
+  },
+  "gen_000001/dense/h40/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/h40/count": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "direction",
+    "class"
+   ],
+   "dtype": "<i8",
+   "sha256": "aa48e06a4d0a962f2e905a7e0e54995d7fbe4c6f73771fa909d116139c8a895b",
+   "shape": [
+    2,
+    4
+   ]
+  },
+  "gen_000001/dense/h40/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/h40/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/path": {
+   "attrs": {
+    "contact_depth_m": 20.0,
+    "extrema": [
+     "thetao"
+    ],
+    "extrema_units": {
+     "thetao": "degC"
+    },
+    "first_last_order": "the run's order of steps",
+    "measure": "per-particle accumulators",
+    "path_length": true
+   }
+  },
+  "gen_000001/dense/sections": {
+   "attrs": {
+    "direction_convention": "0: from the - side to the + side (the + side is on the left of the line's vertex order); 1: the reverse; in physical time, also in a backward run",
+    "first_last_order": "the run's order of steps",
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/sections/class": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "class"
+   ],
+   "dtype": "<i4",
+   "sha256": "baed642339816affb3fe8719792d0e4ce82f12db72b7373d244eaa65445800fe",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/sections/count": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "line",
+    "direction",
+    "class",
+    "group"
+   ],
+   "dtype": "<i8",
+   "sha256": "da94cbae1fb0315ee5efcd14542920ae87517ff335cea1d1c9365f2c50e5117e",
+   "shape": [
+    2,
+    2,
+    4,
+    3
+   ]
+  },
+  "gen_000001/dense/sections/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/sections/group": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "group"
+   ],
+   "dtype": "<i4",
+   "sha256": "ad5dc1478de06a4c2728ea528bd9361a4b945e92a414bf4d180cedaaeaa5f4cc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/sections/line": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "line"
+   ],
+   "dtype": "str",
+   "sha256": "c2b72d565c1d2a359842a21b5f8c9dff3e8ddc62d9513648fdd88c6679acbb07",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/sections/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/sections/outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/sections/weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "line",
+    "direction",
+    "class",
+    "group"
+   ],
+   "dtype": "<i8",
+   "sha256": "2255e3f4bc4b48cb61c89d4f285efaeb8219782a89c4e6e8d296e4f52a276c16",
+   "shape": [
+    2,
+    2,
+    4,
+    3
+   ]
+  },
+  "gen_000001/record": {
+   "attrs": {
+    "coverage": {
+     "at_age": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "bgt": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "cells": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "h40": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "path": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "sections": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 23,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ]
+    },
+    "covered_steps": [
+     0,
+     23
+    ],
+    "kelp_statistics_generation": 1,
+    "rows": {
+     "sections": [
+      [
+       "p00000001",
+       5,
+       3,
+       21
+      ]
+     ]
+    },
+    "snapshot_sha256": "bdcffbaed5016ddcfe483c680b79dcf71e683263c6b0260c580ab4e986e296fa",
+    "streams": {
+     "sections": {
+      "columns": [
+       [
+        "particle",
+        "<i8"
+       ],
+       [
+        "line",
+        "<i4"
+       ],
+       [
+        "segment",
+        "<i4"
+       ],
+       [
+        "piece",
+        "<i4"
+       ],
+       [
+        "g",
+        "<i8"
+       ],
+       [
+        "frac",
+        "<f8"
+       ],
+       [
+        "ordinal",
+        "<i4"
+       ],
+       [
+        "direction",
+        "|i1"
+       ],
+       [
+        "lon",
+        "<f8"
+       ],
+       [
+        "lat",
+        "<f8"
+       ],
+       [
+        "z",
+        "<f8"
+       ]
+      ],
+      "subkey": "line"
+     }
+    },
+    "tables_sha256": "df91e87d8dbb7dc3ac1a4a7e2f6fda234839d3ab2002ade4538ef8a318de6dfc"
+   }
+  },
+  "gen_000001/tables": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set/cohort": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "25f09b72c460765925a7c6fed2784d87fbcc69712071af75b66d6088b95bf8d0",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_lat": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "2e0358236e7e7514e23f7b28ae6e632cd229ee4f6e79e6a8062a08849bd6fbc3",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_lon": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "5e7cb269ecce5615cc2c1684ac23602d7a96f8aa0944971ee750675c150e0e10",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "66851eb19b90b2e397323824666a14fc9b9aef9f3ac2da5f968bd47b85b48a65",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_reason": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "|i1",
+   "sha256": "bf43bea6cb4eb9dbba8bb0dbb6873d2a597ea957b9dfe445ec3bb5f57970b51a",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_status": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "|i1",
+   "sha256": "a331dd3b358e24aae99fb9d2e0cc6eb6bcd5522e76770bcbd3268f3d753f7115",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/end_z": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "3c46fe0e70c6b81de67aff7ac7d064c16ebe36a112e550f9db46ffc55787313c",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/particle": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "23c379d6c0f22ef64cdef873fd530df1f1419b4a3935e9323d5f1d82ca697b6a",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_lat": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "a7a38e6aadc80a2dcb5e37732ca7cac2a83595014e6cb9521df137a32aa2c26f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_lon": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "513a2162bbeefc3e211281b75fb80c966a14632b9ea369f7d120390c166a9ea2",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "e44b83df9f5955e01498ff1a8adb073030181473acb8a1cee98401be4d93ae26",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/release_step": {
+   "attrs": {},
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<i8",
+   "sha256": "f7548c023e431138b11357593f5cceb9dd35eb0b0a2041f0b1560212eeb6f13e",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/tables/_set/release_time": {
+   "attrs": {},
+   "dims": [
+    "cohort"
+   ],
+   "dtype": "<f8",
+   "sha256": "d776a27bdfea3d056d4c866c9bbd9e12a7fbc295bda823cd4dd711ef28c52114",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/tables/_set/release_z": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "b639ce1a30fdfc6ddcb0cab178ab4d8a794974d819ddf25b2d43fff1902f67d5",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/_set/resuspensions": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "78b7eaba2574451b3f8759d026e4442e48e7c01197becced5149fc47bb2413a2",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/at_age": {
+   "attrs": {}
+  },
+  "gen_000001/tables/at_age/ages_days": {
+   "attrs": {},
+   "dims": [
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "f953a52bfd90898e529c16d26fbfb5b4325853dcb3db426f0c2e50dcf31b5c99",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/lat": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "21a5a46f194a4b6770b6d2a3e637f5451c845856283b8d901ab62e8361a3c9fe",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/lon": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "deb0a7b9b3843e142618277df27dc583d36378eeb705d91309bd76e52f57a956",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/state": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "|i1",
+   "sha256": "8e22330faa51e70792f1847296ba3f7396a1fbe4ca117caffeb90875b793de31",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/at_age/z": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "snapshot_age"
+   ],
+   "dtype": "<f8",
+   "sha256": "6155372185e5cb8e767a78a80a4007af58ee11435c8741b591f2f74fa3c73d65",
+   "shape": [
+    10,
+    3
+   ]
+  },
+  "gen_000001/tables/path": {
+   "attrs": {}
+  },
+  "gen_000001/tables/path/contact_entries": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i4",
+   "sha256": "f6ce2f85b1f9c6fe3ce388f6cb40bd8b836d769eed352d9e2af4c5be7b068634",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/first_contact_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "f005e4821d762283c61706b2aabc3ef089f9d5ba4709e64ed080b91a733491c6",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/last_contact_n": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "230490b21e791c8c0764f268233b225ba02200766ffb7a237c6105c7763df02f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/max_n_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "9654dc1cc336aa6723cdf414402b3695ac9869346098ebc9095932142c52a4d6",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/max_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "d7cf0dbbe14e1cf2dbd59eecea80a8e2b770480db6031f6e0f47c916bd804345",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/min_n_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "e44b83df9f5955e01498ff1a8adb073030181473acb8a1cee98401be4d93ae26",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/min_thetao": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "300ff7da464f1404f9bef3c463fac8e5708c97cd2013318f728dbcf15617c4d5",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/path_m": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "f62461fc9d6db1125a4f4de4f83f45e8f920be1ca349f3f6abb6321809d20813",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/path_vertical_m": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<f8",
+   "sha256": "e6a4af930d27e8b490ed78895b57dee985d3328b552213b282b885643bb92b0f",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/path/steps_in_layer": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "ea52f31613f1155ff37c23f53158ea0abeda1f44ba0565619d143ede6b7ac1f1",
+   "shape": [
+    10
+   ]
+  },
+  "gen_000001/tables/sections": {
+   "attrs": {}
+  },
+  "gen_000001/tables/sections/count": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "6e3f815a6f4d5c8fda380f91521953f49c69260a18a8ef2b970d6244cb9f19a8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_direction": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "|i1",
+   "sha256": "108c21a44c7835d31777de5ee957c99006ad2e06b622109b882270283bdd246d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_frac": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<f8",
+   "sha256": "d028b14c07f6ac5b2bda97767ef92d6c107190dc0c01761a116f5184e76cf6c6",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_g": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "b84a2b08299cbc9ceacd9d7398f8faf2015f3d4a5ad15bd2b89b04638d409608",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/first_segment": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i4",
+   "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_direction": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "|i1",
+   "sha256": "108c21a44c7835d31777de5ee957c99006ad2e06b622109b882270283bdd246d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_frac": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<f8",
+   "sha256": "d028b14c07f6ac5b2bda97767ef92d6c107190dc0c01761a116f5184e76cf6c6",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_g": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "b84a2b08299cbc9ceacd9d7398f8faf2015f3d4a5ad15bd2b89b04638d409608",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/last_segment": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i4",
+   "sha256": "5b6fb58e61fa475939767d68a446f97f1bff02c0e5935a3ea8bb51e6515783d8",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "gen_000001/tables/sections/net": {
+   "attrs": {},
+   "dims": [
+    "particle",
+    "line"
+   ],
+   "dtype": "<i8",
+   "sha256": "18fcd2f96c1149463b7b1c102056f2cb0bc227c67c445e52e935da451405311d",
+   "shape": [
+    10,
+    2
+   ]
+  },
+  "rows": {
+   "attrs": {}
+  },
+  "rows/sections": {
+   "attrs": {}
+  },
+  "rows/sections/p00000001": {
+   "attrs": {}
+  },
+  "rows/sections/p00000001/direction": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "de354bac1c67073a87dc4ed9b675287373e4698cdf168b803b29f122e3892618",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "c1e4bc3e97023034e2a04e9d3377f3d4b24cb5ee3de9025c637c24005538ddce",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "dd8587342861fcdde5e6f7c2c557f3e4fffd46b3d59de920ad2cc62f22e460b6",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/lat": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "8322e34912d58575a67c4a51379fdc72f06936373b03a071b6ca6350c14e6de6",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/line": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "5e006150724ccf5695a54846336cbc2adc47ab14b7e5356b6b39d93f3703c608",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/lon": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "f079a415c7fc4e3b64034de00d92037419b2c6059b2cd3d1d5acef00d20ddc63",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/ordinal": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "de47c9b27eb8d300dbb5f2c353e632c393262cf06340c4fa7f1b40c4cbd36f90",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/particle": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "a83e30aacf8a5b6a0c8fb101b4fa625ba76ea7212fe1c547210fd3846623aef0",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/piece": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "6f1d1b7b211a003d09a41d89be47735f7859890e69e3ec498678e01d9e675104",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/segment": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "de47c9b27eb8d300dbb5f2c353e632c393262cf06340c4fa7f1b40c4cbd36f90",
+   "shape": [
+    5
+   ]
+  },
+  "rows/sections/p00000001/z": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "eb9b9df149cc8c008f602bc28e183ad615f3c8fee753e087952ef20c3f23adc4",
+   "shape": [
+    5
+   ]
+  }
+ }
+}

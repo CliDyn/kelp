@@ -11,7 +11,11 @@ block of the run must equal ``summary.txt``; the shared-fields tag of a run
 without statistics variables must equal the pinned value.  A second golden
 manifest (``manifest_sampled.json``) freezes a format-2 configuration with
 sampled scalars, fields, references, groups, ``sums``, ``field_events``,
-``regions`` and ``age_moments``.
+``regions`` and ``age_moments``.  A third (``manifest_tables.json``) freezes a
+format-2 section of the items with per-particle state, hash classes, the end
+record and groups: ``crossings`` and ``horizon_crossings`` by ``class`` (and
+``group``), ``counts`` by ``class``, ``snapshots`` with ``per_particle``,
+``budget`` and ``along_path``.
 
 Bits are reproducible only in the environment that wrote them
 (``tests/_bitwise.env_fingerprint``): elsewhere the arrays' SHA-256 and the
@@ -109,5 +113,33 @@ def test_sampled_store_is_the_golden_store(tmp_path):
 
 def test_sampled_store_format_is_2():
     want = _golden_sampled()
+    for store in ("run", "legs", "shards"):
+        assert want[store]["/"]["attrs"]["kelp_statistics_format"] == 2, store
+
+
+def _golden_tables() -> dict:
+    return json.loads((DATA / "manifest_tables.json").read_text())
+
+
+def test_table_store_is_the_golden_store(tmp_path):
+    got = gen.build_tables(tmp_path)
+    want = _golden_tables()
+    assert sorted(got) == sorted(want)          # run, legs, shards, env
+    bitwise = _same_env(want)
+    for store in ("run", "legs", "shards"):
+        assert sorted(got[store]) == sorted(want[store]), store
+        for path in want[store]:
+            g, w = got[store][path], want[store][path]
+            if bitwise:
+                assert g == w, f"{store}: {path}"
+            else:
+                assert _without_bits(g) == _without_bits(w), f"{store}: {path}"
+    if not bitwise:
+        pytest.skip("array checksums not compared: this environment differs from the golden "
+                    "one (tests/_bitwise.env_fingerprint); groups, layout and attributes matched")
+
+
+def test_table_store_format_is_2():
+    want = _golden_tables()
     for store in ("run", "legs", "shards"):
         assert want[store]["/"]["attrs"]["kelp_statistics_format"] == 2, store

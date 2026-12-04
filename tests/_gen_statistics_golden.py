@@ -47,12 +47,24 @@ across the dense items.  The temporary input directory is normalised to
 ``<tmp>`` in the root attributes and compatibility record so repeated builds
 in different directories produce identical manifests.
 
+:func:`build_tables` builds a third golden manifest
+(``manifest_tables.json``) on the same 3-D case with the linear scalars, hash
+classes ``{count: 4, seed: 11}``, the end record, a per-particle groups file
+written by the builder and a section of the items with per-particle state:
+weighted ``crossings`` by ``[line, direction, class, group]`` with the
+per-particle summary and the row log, ``horizon_crossings`` by ``[direction,
+class]``, ``counts`` by ``[cell, class]``, ``snapshots`` at three whole-step
+ages with ``per_particle``, ``budget`` by ``[window, cohort]`` and
+``along_path`` (path length, one extremum, surface contact).  The temporary
+input directory is normalised to ``<tmp>`` as for the second manifest.
+
 ``tests/test_statistics_golden.py`` builds the stores again and compares.
 Regenerate the files only on a source whose statistics stores are the
 reference, as a plain script from the repository root::
 
     python tests/_gen_statistics_golden.py --write
     python tests/_gen_statistics_golden.py --write --sampled
+    python tests/_gen_statistics_golden.py --write --tables
 """
 from __future__ import annotations
 
@@ -209,6 +221,37 @@ SECTION_SAMPLED: Dict[str, Any] = {
 }
 
 
+#: The section of the third golden manifest: the items with per-particle
+#: state, hash classes, the end record and a groups file.
+SECTION_TABLES: Dict[str, Any] = {
+    "variables": ["thetao"],
+    "headroom": {"particles": 1000, "steps": 1000},
+    "grids": {
+        "lab": {"lonlat": {"lon": [4.0, 6.0, 0.5], "lat": [4.0, 6.0, 0.5]}},
+    },
+    "windows": {"q": {"every_days": 0.125, "origin": "2001-01-31T00:00"}},
+    "cohorts": {"by": ["release_time"]},
+    "weights": {"quantum": 0.25, "units": "kg"},
+    "groups": {"file": "groups.nc", "var": "group"},
+    "classes": {"count": 4, "seed": 11},
+    "end_record": True,
+    "items": [
+        {"name": "sections", "type": "crossings", "by": ["line", "direction", "class", "group"],
+         "per_particle": True, "log": True, "weighted": True,
+         "lines": {"inline": [{"name": "m491", "coords": [[4.91, 4.75], [4.91, 5.25]]},
+                              {"name": "m497", "coords": [[4.97, 5.25], [4.97, 4.75]]}]}},
+        {"name": "h40", "type": "horizon_crossings", "depth": 40.0,
+         "by": ["direction", "class"]},
+        {"name": "cells", "type": "counts", "grid": "lab", "by": ["cell", "class"]},
+        {"name": "at_age", "type": "snapshots", "grid": "lab", "by": ["cell"],
+         "ages_days": [0.125, 0.25, 0.375], "per_particle": True},
+        {"name": "bgt", "type": "budget", "window": "q", "by": ["window", "cohort"]},
+        {"name": "path", "type": "along_path", "path_length": True, "extrema": ["thetao"],
+         "surface_contact": {"depth": 20.0}},
+    ],
+}
+
+
 # ---------------------------------------------------------------------------
 # The case
 # ---------------------------------------------------------------------------
@@ -354,16 +397,18 @@ def _write_sampled_inputs(tmp: Path, n_particles: int) -> None:
 
 def _set_sampled(case, numerics, tmp: Path, store: Path, *, n_particles: int,
                  particle_offset: int = 0, start_step_i: int = 0, restart=None,
-                 shard: bool = False):
-    """A statistics set of :data:`SECTION_SAMPLED` for ``n_particles`` particles."""
+                 shard: bool = False, section: Optional[Dict[str, Any]] = None):
+    """A statistics set of ``section`` (default :data:`SECTION_SAMPLED`) for
+    ``n_particles`` particles."""
     from kelp.core.config import AppConfig, DataConfig, MeshConfig
     from kelp.statistics.collection import build_statistics_set
     from kelp.statistics.config import parse_statistics
 
+    section = SECTION_SAMPLED if section is None else section
     data = DataConfig(particle_offset=particle_offset) if shard else DataConfig()
     cfg = AppConfig(
         mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
-        data=data, statistics=parse_statistics(copy.deepcopy(SECTION_SAMPLED), tmp.resolve()),
+        data=data, statistics=parse_statistics(copy.deepcopy(section), tmp.resolve()),
     )
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=".*trajectory_key.*", category=RuntimeWarning)
@@ -439,6 +484,62 @@ def run_sampled_stores(tmp) -> Dict[str, Path]:
         _run_sampled(case, _subset(init, lo, hi), numerics,
                      _set_sampled(case, numerics, tmp, path, n_particles=hi - lo,
                                   particle_offset=lo, shard=True),
+                     n_steps=N_STEPS, particle_offset=lo)
+        shard_paths.append(str(path))
+    shards = concat_statistics(shard_paths[::-1], str(tmp / "shards_stats.zarr"),
+                               kind="shards", expected_particles=n)
+    return {"run": run, "legs": Path(legs), "shards": Path(shards)}
+
+
+def _write_groups_file(tmp: Path, n_particles: int) -> None:
+    """Write ``groups.nc`` into ``tmp``: one row per particle, the group
+    ``particle % 3``, no attributes."""
+    import xarray as xr
+
+    tmp.mkdir(parents=True, exist_ok=True)
+    idx = np.arange(int(n_particles), dtype=np.int32)
+    xr.Dataset(
+        {"particle": ("row", idx), "group": ("row", (idx % 3).astype(np.int32))},
+    ).to_netcdf(tmp / "groups.nc", engine="scipy")
+
+
+def run_table_stores(tmp) -> Dict[str, Path]:
+    """Write the three stores of :data:`SECTION_TABLES` below ``tmp``:
+    ``{"run", "legs", "shards"}``."""
+    from kelp.statistics.merge import concat_statistics
+    from kelp.writers import load_restart
+
+    tmp = Path(tmp)
+    case, init, numerics = _case(scalars=True)
+    n = init.n_particles
+    dt = float(numerics.dt)
+    _write_groups_file(tmp, n)
+
+    def make(store: Path, **kw):
+        return _set_sampled(case, numerics, tmp, store, section=SECTION_TABLES, **kw)
+
+    run = tmp / "run_stats.zarr"
+    _run_sampled(case, init, numerics, make(run, n_particles=n), n_steps=N_STEPS)
+
+    leg1, leg2, restart = tmp / "leg1_stats.zarr", tmp / "leg2_stats.zarr", tmp / "leg1_r.nc"
+    _run_sampled(case, init, numerics, make(leg1, n_particles=n),
+                 n_steps=LEG_CUT, checkpoint_freq=LEG_CUT // 2, restart_path=str(restart))
+    r = load_restart(str(restart))
+    if int(r["step_i"]) != LEG_CUT - 1:
+        raise RuntimeError(f"the first leg's restart names step {r['step_i']}, not "
+                           f"{LEG_CUT - 1}")
+    _run_sampled(case, r["state"], numerics,
+                 make(leg2, n_particles=n, start_step_i=LEG_CUT, restart=r["statistics"]),
+                 n_steps=N_STEPS - LEG_CUT, start_step_i=LEG_CUT,
+                 sim_time_start=LEG_CUT * dt, wet_streak=r["wet_streak"],
+                 checkpoint_freq=LEG_CUT // 2, restart_path=str(tmp / "leg2_r.nc"))
+    legs = concat_statistics([str(leg2), str(leg1)], str(tmp / "legs_stats.zarr"), kind="legs")
+
+    shard_paths = []
+    for k, (lo, hi) in enumerate(((0, SHARD_CUT), (SHARD_CUT, n))):
+        path = tmp / f"shard{k}_stats.zarr"
+        _run_sampled(case, _subset(init, lo, hi), numerics,
+                     make(path, n_particles=hi - lo, particle_offset=lo, shard=True),
                      n_steps=N_STEPS, particle_offset=lo)
         shard_paths.append(str(path))
     shards = concat_statistics(shard_paths[::-1], str(tmp / "shards_stats.zarr"),
@@ -643,12 +744,29 @@ def build_sampled(tmp_dir) -> Dict[str, Any]:
     return out
 
 
+def build_tables(tmp_dir) -> Dict[str, Any]:
+    """The manifest of a fresh build of :data:`SECTION_TABLES` in ``tmp_dir``:
+    ``{"run", "legs", "shards"}`` (one :func:`manifest_of` each, temporary
+    input directory normalised to ``<tmp>``) and ``"env"``."""
+    from tests._bitwise import env_fingerprint
+
+    tmp_dir = Path(tmp_dir)
+    stores = run_table_stores(tmp_dir)
+    out: Dict[str, Any] = {
+        name: manifest_of(path, normalise_dir=tmp_dir) for name, path in stores.items()
+    }
+    out["env"] = json.loads(json.dumps(env_fingerprint()))
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--write", action="store_true",
                     help=f"write manifest.json and summary.txt to {DATA}")
     ap.add_argument("--sampled", action="store_true",
                     help="build manifest_sampled.json instead of manifest.json and summary.txt")
+    ap.add_argument("--tables", action="store_true",
+                    help="build manifest_tables.json instead of manifest.json and summary.txt")
     ap.add_argument("--out", metavar="DIR", default=None,
                     help="write the files to DIR instead (a comparison build)")
     ap.add_argument("--workdir", metavar="DIR", default=None,
@@ -659,7 +777,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     dest = DATA if args.out is None else Path(args.out)
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="kelp_golden_", dir=args.workdir) as tmp:
-        if args.sampled:
+        if args.tables:
+            doc = build_tables(Path(tmp) / "stores")
+            (dest / "manifest_tables.json").write_text(
+                json.dumps(doc, indent=1, sort_keys=True) + "\n")
+            print(f"wrote {dest / 'manifest_tables.json'}")
+        elif args.sampled:
             doc = build_sampled(Path(tmp) / "stores")
             (dest / "manifest_sampled.json").write_text(
                 json.dumps(doc, indent=1, sort_keys=True) + "\n")
