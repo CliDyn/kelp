@@ -1562,6 +1562,9 @@ def test_surface_contact_needs_3d_and_the_variable_in_the_read_set(tmp_path):
         run_tracking(cfg_2d)
     assert not (tmp_path / "run_2d" / "out.nc").exists()
     assert not (tmp_path / "run_2d" / "out_stats.zarr").exists()
+    with xr.open_dataset(cfg_2d.data.ncinput) as ds:
+        with pytest.raises(ValueError, match="surface_contact.*3-D"):
+            info_lines(cfg_2d, ds)
 
     # 2. mld variable not listed in statistics.variables is refused by the parser
     sec_no_var = {
@@ -1600,9 +1603,9 @@ def test_surface_contact_needs_3d_and_the_variable_in_the_read_set(tmp_path):
 
 def test_backward_run_keeps_the_runs_order(tmp_path):
     case = synth.case_3d(n_time=10, node_velocity=True)
-    # Upward vertical velocity in forward time -> downward in backward time,
-    # or vice versa, so particle 0 visits the layer at release (n=0) and stays in it,
-    # while particle 1 enters the layer later in the backward run.
+    # Both particles start inside the layer and stay in it; the contact kernel
+    # itself is direction-free (tested on transitions in the forward runs), so
+    # this run pins the run's order of steps and the backward decay with |dt|.
     case = dataclasses.replace(
         case,
         mode=dataclasses.replace(case.mode, time_dir=-1.0),
@@ -1641,6 +1644,11 @@ def test_backward_run_keeps_the_runs_order(tmp_path):
         # Exposure decays with positive run-order age (so decayed < undecayed)
         assert float(t["exposure_s"][p, 0, 0]) == 5 * 3600.0
         assert 0.0 < float(t["exposure_s"][p, 0, 1]) < float(t["exposure_s"][p, 0, 0])
+        # the age after the n-th step of the run is n * |dt|
+        want = 0.0
+        for n in range(1, 6):
+            want = want + math.exp(-(0.5 * (float(n) * 3600.0 / 86400.0))) * 3600.0
+        assert float(t["exposure_s"][p, 0, 1]) == pytest.approx(want, rel=1e-14)
 
 
 def test_exposure_and_contact_through_merges_and_restart_checks(tmp_path):
