@@ -55,7 +55,8 @@ DOCS_WITH_BLOCKS = (
 #: Keys and item types the parser knows that the documentation describes in a
 #: later commit of this branch; the docs tests skip them until then.
 _UNDOCUMENTED_TOP_KEYS = frozenset({"classes", "end_record", "seed_grid", "pairs"})
-_UNDOCUMENTED_ITEM_TYPES = frozenset({"budget", "along_path", "pair_separation"})
+_UNDOCUMENTED_ITEM_TYPES = frozenset({"budget", "along_path", "pair_separation", "face_transports"})
+_UNDOCUMENTED_ITEM_KEYS = frozenset({"first_of_set"})
 _UNDOCUMENTED_BY_KEYS = frozenset({"class"})
 
 _FENCE = re.compile(r"^```ya?ml[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
@@ -88,7 +89,7 @@ def test_configuration_doc_lists_every_key():
     assert "statistics" in section.splitlines()[0]
     top_keys = sorted(set(_TOP_KEYS) - _UNDOCUMENTED_TOP_KEYS)
     doc_types = sorted(set(BY_KEYS) - _UNDOCUMENTED_ITEM_TYPES)
-    item_options = sorted({k for t in doc_types for k in _ITEM_KEYS[t]})
+    item_options = sorted({k for t in doc_types for k in _ITEM_KEYS[t]} - _UNDOCUMENTED_ITEM_KEYS)
     by_keys = sorted({k for t in doc_types for k in BY_KEYS[t]} - set(_PHASE2_BY)
                      - _UNDOCUMENTED_BY_KEYS)
     wanted = (top_keys + item_options + list(SUB_KEYS) + by_keys

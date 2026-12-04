@@ -148,6 +148,7 @@ def test_spec_example_parses(tmp_path):
         "budget": ("window", "cohort", "class", "group"),
         "along_path": (),
         "pair_separation": ("cohort", "group"),
+        "face_transports": ("window", "cohort", "class", "group"),
     }
 
 

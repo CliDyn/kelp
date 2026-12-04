@@ -1732,9 +1732,22 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
             raise ValueError(f"{p}.type: horizon_crossings needs a 3-D run (mode.Fdrift3D: "
                              "true); this run is 2-D; valid: counts, failures, crossings, "
                              "snapshots, sums, field_events, regions, age_moments, budget, "
-                             "along_path, pair_separation")
+                             "along_path, pair_separation, face_transports")
+        if not three_d and it.type == "face_transports":
+            vertical = it.options.get("vertical") or {}
+            if "down" in it.options.get("faces", ()):
+                raise ValueError(
+                    f"{p}.faces: down needs a 3-D run (mode.Fdrift3D: true); this run is 2-D, "
+                    "where no particle crosses a depth edge; valid: faces without down and no "
+                    "vertical.depth_bins, or a 3-D run")
+            if "depth_bins" in vertical:
+                raise ValueError(
+                    f"{p}.vertical: depth_bins needs a 3-D run (mode.Fdrift3D: true); this run "
+                    "is 2-D, where a particle has no depth; valid: no vertical key, or "
+                    "vertical: {variable: name, edges: [...]}")
         if it.type in ("crossings", "horizon_crossings", "field_events", "regions",
-                       "age_moments", "along_path", "pair_separation") and periodic:
+                       "age_moments", "along_path", "pair_separation",
+                       "face_transports") and periodic:
             raise ValueError(
                 f"{p}: a {it.type} item cannot run with numerics.{periodic[0]}: the periodic "
                 "fold moves a particle across the window without a path between the two "

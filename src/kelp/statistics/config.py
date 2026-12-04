@@ -43,9 +43,14 @@ BY_KEYS: Dict[str, Tuple[str, ...]] = {
     "budget":            ("window", "cohort", "class", "group"),
     "along_path":        (),
     "pair_separation":   ("cohort", "group"),
+    "face_transports":   ("window", "cohort", "class", "group"),
 }
 
 ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
+#: The face families of a ``face_transports`` item, in their stored order:
+#: faces on lines of longitude (eastward crossings), on lines of latitude
+#: (northward crossings) and on depth edges (downward crossings).
+FACE_FAMILIES: Tuple[str, ...] = ("east", "north", "down")
 COHORT_KEYS: Tuple[str, ...] = ("release_time", "release_depth", "release_label")
 COUNT_STATUSES: Tuple[str, ...] = ("alive", "alive_and_beached")
 #: The largest number of ages of one ``snapshots`` item (``ages_days``).
@@ -106,7 +111,7 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
                                      "weighted"),
     "crossings": _COMMON_ITEM_KEYS + ("depth_bins", "window", "age_bins", "lines",
                                       "max_piece_km", "per_particle", "log", "weighted",
-                                      "log_properties"),
+                                      "log_properties", "first_of_set"),
     "horizon_crossings": _COMMON_ITEM_KEYS + ("window", "age_bins", "depth", "area",
                                               "weighted", "log", "log_properties"),
     "snapshots": _COMMON_ITEM_KEYS + ("grid", "labels", "depth_bins", "window", "status",
@@ -127,6 +132,7 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
     "along_path": ("name", "type", "path_length", "extrema", "exposure", "surface_contact"),
     "pair_separation": _COMMON_ITEM_KEYS + ("ages_days", "separation_bins_km", "moments",
                                             "scales_km", "tau_bins_days", "log"),
+    "face_transports": _COMMON_ITEM_KEYS + ("grid", "vertical", "faces", "window", "weighted"),
 }
 
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
@@ -1677,6 +1683,79 @@ def _along_path_options(raw: Mapping[str, Any], p: str,
     }
 
 
+def _face_transports_options(raw: Mapping[str, Any], p: str,
+                             defs: Mapping[str, Mapping[str, Any]],
+                             variables: Sequence[str]) -> Tuple[str, Dict[str, Any]]:
+    """The grid and the options of a ``face_transports`` item.
+
+    ``grid`` names a lon-lat grid of ``statistics.grids`` (the pixels of a
+    HEALPix grid have no faces along coordinate lines); ``faces`` is a
+    non-empty list of :data:`FACE_FAMILIES` without repeats (default
+    ``[east, north]``), stored in the order of :data:`FACE_FAMILIES`;
+    ``vertical`` is absent (None) or a mapping with exactly one of
+    ``depth_bins`` (a name of ``statistics.depth_bins``) and ``variable`` (a
+    name of ``statistics.variables``, with ``edges``: at least two finite,
+    strictly increasing numbers); ``down`` needs ``vertical.depth_bins``.
+    """
+    grids = defs["statistics.grids"]
+    lonlat = {n: g for n, g in grids.items() if g.kind == "lonlat"}
+    ll_names = ", ".join(sorted(lonlat)) or "(no lon-lat grid defined under statistics.grids)"
+    gp = f"{p}.grid"
+    if "grid" not in raw:
+        _fail(gp, "missing (the lon-lat grid whose faces are counted)", ll_names)
+    g = raw["grid"]
+    if isinstance(g, str) and g in grids and grids[g].kind != "lonlat":
+        _fail(gp, "face_transports needs a lon-lat grid: the pixels of a HEALPix grid have no "
+                  "faces along coordinate lines", ll_names)
+    grid = _ref(g, gp, "grid", lonlat, "statistics.grids")
+
+    fp = f"{p}.faces"
+    fvalid = ", ".join(FACE_FAMILIES) + " (a non-empty list, each family once)"
+    if "faces" in raw:
+        listed = _seq(raw["faces"], fp, fvalid)
+        if not listed:
+            _fail(fp, "the list is empty", fvalid)
+        listed = _known(listed, FACE_FAMILIES, lambda k: fp, "face family")
+        if len(set(listed)) != len(listed):
+            _fail(fp, f"a family is listed twice in {listed!r}", fvalid)
+        faces = tuple(f for f in FACE_FAMILIES if f in listed)
+    else:
+        faces = ("east", "north")
+
+    vp = f"{p}.vertical"
+    vvalid = ("{depth_bins: name}, or {variable: name, edges: [e0, e1, ...]} with the name "
+              "listed under statistics.variables")
+    vertical: Optional[Dict[str, Any]] = None
+    if "vertical" in raw:
+        vraw = _mapping(raw["vertical"], vp, vvalid)
+        _check_keys(vraw, vp, ("depth_bins", "variable", "edges"))
+        if ("depth_bins" in vraw) == ("variable" in vraw):
+            _fail(vp, "vertical takes exactly one of depth_bins and variable", vvalid)
+        if "depth_bins" in vraw:
+            if "edges" in vraw:
+                _fail(vp, "edges go with variable only: depth bins bring their own edges",
+                      "{depth_bins: name} without edges, or {variable: name, edges: [...]}")
+            vertical = {"depth_bins": _ref(vraw["depth_bins"], f"{vp}.depth_bins",
+                                           "depth bins", defs["statistics.depth_bins"],
+                                           "statistics.depth_bins")}
+        else:
+            name = vraw["variable"]
+            if not isinstance(name, str) or name not in variables:
+                _fail(f"{vp}.variable",
+                      f"{name!r} is not a name of statistics.variables "
+                      f"({_variables_text(variables)})",
+                      "a scalar name listed under statistics.variables")
+            ep = f"{vp}.edges"
+            if "edges" not in vraw:
+                _fail(ep, "missing (the bin edges of the variable)", _EDGES_VALID)
+            edges = _increasing_numbers(vraw["edges"], ep, "edges", _EDGES_VALID, n_min=2)
+            vertical = {"variable": name, "edges": edges}
+    if "down" in faces and (vertical is None or "depth_bins" not in vertical):
+        _fail(fp, "down needs vertical.depth_bins (the depth edges whose faces are counted)",
+              "vertical: {depth_bins: name} beside down, or faces without down")
+    return grid, {"faces": faces, "vertical": vertical}
+
+
 def _pair_separation_options(raw: Mapping[str, Any], p: str) -> Dict[str, Any]:
     """The options of a ``pair_separation`` item."""
     moments = _bool(raw.get("moments", False), f"{p}.moments")
@@ -1764,7 +1843,7 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     else:
         valid_by = [k for k in BY_KEYS[typ] if k not in _PHASE2_BY]
         if "by" not in raw and typ not in ("field_events", "regions", "age_moments",
-                                           "pair_separation"):
+                                           "pair_separation", "face_transports"):
             _fail(f"{p}.by", "missing", ", ".join(valid_by))
         by = _known(_seq(raw.get("by", []), f"{p}.by", "a list of " + ", ".join(valid_by)),
                     valid_by, lambda k: f"{p}.by", "by key", _PHASE2_BY, f" for a {typ} item")
@@ -1851,6 +1930,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         }
         if "log_properties" in raw:
             options["log_properties"] = _event_log_properties(raw, p, options["log"], variables)
+        if "first_of_set" in raw:
+            options["first_of_set"] = _bool(raw["first_of_set"], f"{p}.first_of_set")
     elif typ == "sums":
         options = _sums_options(raw, p, variables, defs["statistics.references"])
     elif typ == "field_events":
@@ -1871,6 +1952,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         options = _along_path_options(raw, p, defs, variables)
     elif typ == "pair_separation":
         options = _pair_separation_options(raw, p)
+    elif typ == "face_transports":
+        refs["grid"], options = _face_transports_options(raw, p, defs, variables)
     else:  # horizon_crossings
         if "depth" not in raw:
             _fail(f"{p}.depth", "missing (the horizon depth in metres, positive down)",
@@ -2134,9 +2217,10 @@ def store_format(stats: StatisticsConfig) -> int:
     ``beyond_max``, ``fields``, ``references``, ``groups``, ``classes``,
     ``end_record``, ``seed_grid``, ``pairs``, sets ``trajectories`` to a hash
     sample, has an item of type ``sums``, ``field_events``, ``regions``,
-    ``age_moments``, ``budget``, ``along_path`` or ``pair_separation``, an item
-    with ``group`` or ``class`` in ``by``, a ``crossings`` item with
-    ``log_properties``, a ``horizon_crossings`` item with ``log`` or
+    ``age_moments``, ``budget``, ``along_path``, ``pair_separation`` or
+    ``face_transports``, an item with ``group`` or ``class`` in ``by``, a
+    ``crossings`` item with ``log_properties`` or ``first_of_set`` (``true``
+    or ``false``: the key is set), a ``horizon_crossings`` item with ``log`` or
     ``log_properties``, or a ``snapshots`` item with ``per_particle``; else
     :data:`STATISTICS_FORMAT` (1), so a section without these keys writes the
     stores it always wrote.
@@ -2159,11 +2243,12 @@ def store_format(stats: StatisticsConfig) -> int:
         return 2
     for it in stats.items:
         if it.type in ("sums", "field_events", "regions", "age_moments",
-                       "budget", "along_path", "pair_separation"):
+                       "budget", "along_path", "pair_separation", "face_transports"):
             return 2
         if "group" in it.by or "class" in it.by:
             return 2
-        if it.type == "crossings" and "log_properties" in it.options:
+        if it.type == "crossings" and ("log_properties" in it.options
+                                       or "first_of_set" in it.options):
             return 2
         if it.type == "horizon_crossings" and ("log" in it.options
                                                or "log_properties" in it.options):
@@ -2893,7 +2978,9 @@ def info_lines(config, ds) -> List[str]:
         ``velocity: true`` when the ``i_max`` of ``u``/``v`` (or
         ``u_eddy``/``v_eddy`` with a reference) is ``2**31 - 1`` or more; a
         crossings, horizon, field_events,
-        regions or age_moments item with a periodic window; a calendar window
+        regions, age_moments or face_transports item with a periodic window;
+        a ``face_transports`` item with ``down`` or ``vertical.depth_bins``
+        in a 2-D run; a calendar window
         on a time axis without calendar epoch; the ages of a ``snapshots`` or
         ``age_moments`` (or ``pair_separation``) item that are not whole,
         distinct steps of ``numerics.dt``; an ``age_moments`` item whose ``along`` and
@@ -3265,6 +3352,7 @@ __all__ = [
     "STATISTICS_FORMAT",
     "BY_KEYS",
     "ITEM_TYPES",
+    "FACE_FAMILIES",
     "COHORT_KEYS",
     "SNAPSHOT_MAX_AGES",
     "AGE_MOMENTS_MAX_AGES",
