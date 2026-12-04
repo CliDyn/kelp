@@ -118,7 +118,15 @@ HOLD_KIND_BEACHED = 2
 HOLD_KIND_OUTSIDE = 3
 
 PURPOSE_STREAM = 0x6B656C705F737472
+PURPOSE_CLASS = 0x6B656C705F636C73
 _MASK64 = (1 << 64) - 1
+_BUDGET_STATUSES = ("not_released", "alive", "beached", "outside")
+_BUDGET_STATUS_INDEX = {
+    NOT_RELEASED: 0,
+    ALIVE: 1,
+    BEACHED: 2,
+    OUTSIDE: 3,
+}
 REFERENCE_INVALID = -(1 << 31)
 _DEFAULT_QUANTITIES = {
     "u": (1e-3, 6.0),
@@ -910,21 +918,32 @@ def _resolve_quantities(section: dict, scope_steps: int) -> Dict[str, _Quantity]
 
 
 class _Field:
-    """Static lon-lat field read with xarray; scalar bilinear evaluation."""
+    """Static lon-lat (bilinear) or HEALPix (nearest-pixel) field read with xarray."""
 
-    def __init__(self, spec: dict, grid: _LonLatGrid) -> None:
+    def __init__(self, spec: dict, grid) -> None:
         import xarray as xr
         self.grid = grid
         with xr.open_dataset(spec["file"], mask_and_scale=True) as ds:
             arr = np.asarray(ds[spec["var"]].values)
-        if arr.ndim == 2:
-            arr = arr[None, :, :]
-        self.data = arr
-        self.n_entries = int(arr.shape[0])
+        if isinstance(grid, _HealpixGrid):
+            if arr.ndim == 1:
+                arr = arr[None, :]
+            self.data = arr[:, grid.pixel]
+            self.n_entries = int(arr.shape[0])
+        else:
+            if arr.ndim == 2:
+                arr = arr[None, :, :]
+            self.data = arr
+            self.n_entries = int(arr.shape[0])
 
     def at(self, entry: int, lon: float, lat: float) -> float:
         if not (math.isfinite(lon) and math.isfinite(lat)):
             return math.nan
+        if isinstance(self.grid, _HealpixGrid):
+            c = self.grid.cell_of(lon, lat)
+            if c < 0:
+                return math.nan
+            return float(self.data[entry, c])
         lon_c = self.grid.lon_c
         lat_c = self.grid.lat_c
         nlon = lon_c.size
@@ -1006,6 +1025,12 @@ def _hash_selected(seed: Optional[int], job: int, gid: int, p: float) -> bool:
     h = _splitmix64(_splitmix64(s) ^ _splitmix64(int(job) + 1) ^ PURPOSE_STREAM ^ (int(gid) & _MASK64))
     thresh = int(Fraction(float(p)) * (1 << 64))
     return h < thresh
+
+
+def _hash_class(seed: int, job: int, gid: int, count: int) -> int:
+    """Particle hash class ``h mod count`` computed in Python integers."""
+    h = _splitmix64(_splitmix64(int(seed)) ^ _splitmix64(int(job) + 1) ^ PURPOSE_CLASS ^ (int(gid) & _MASK64))
+    return int(h % int(count))
 
 
 def _elapsed(g_p: int, f_p: float, g: int, f: float) -> float:
@@ -1255,6 +1280,17 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         section.get("groups"), job_id=job_id,
         particle_offset=particle_offset, n_part=n_part,
     )
+    cls_spec = section.get("classes")
+    if cls_spec is not None:
+        n_classes = int(cls_spec["count"])
+        cls_seed = int(cls_spec["seed"])
+        hash_class = np.array(
+            [_hash_class(cls_seed, job_id, particle_offset + p, n_classes) for p in range(n_part)],
+            dtype=np.uint8,
+        )
+    else:
+        n_classes = 0
+        hash_class = None
     r_all = np.maximum(steps["release_step"], 0)
     sample_idx = _SampleIndex(samples, steps, r_all)
     g_last = n_steps - 1
@@ -1270,6 +1306,14 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
     if cohort is not None:
         set_table["cohort"] = cohort
         set_table.update(cohort_table)
+    if bool(section.get("end_record", False)):
+        set_table.update(_oracle_end_record(steps, reason))
+    if any(it.get("type") == "snapshots" and bool(it.get("per_particle", False))
+           for it in section["items"]):
+        set_table["release_lon"] = np.asarray(steps["release_lon"], dtype=np.float64).copy()
+        set_table["release_lat"] = np.asarray(steps["release_lat"], dtype=np.float64).copy()
+        set_table["release_z"] = np.asarray(steps["release_z"], dtype=np.float64).copy()
+        set_table["release_n"] = np.asarray(steps["release_step"], dtype=np.int64).copy()
     tables["_set"] = set_table
 
     def pos(which: str, g: int, p: int) -> Tuple[float, float, float]:
@@ -1295,7 +1339,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         # the window axis: windows with a counted step end (step-end items) or
         # windows that meet the covered time range (event items)
         counted = list(range(n_steps))
-        if typ in ("counts", "sums"):
+        if typ in ("counts", "sums", "budget"):
             ev_steps = int(it.get("every_steps", 1))
             if ev_steps > 1:
                 ev_orig = it.get("every_steps_origin")
@@ -1303,13 +1347,14 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     raise NotImplementedError("oracle: ISO every_steps_origin")
                 phase = _sample_phase(clock, ev_steps, ev_orig)
                 counted = [g for g in counted if _step_sampled(g, ev_steps, phase, clock.direction)]
-            mfu = it.get("min_follow_up_days")
-            if mfu is not None:
-                counted = [g for g in counted
-                           if (planned_steps - (g + 1)) * clock.dt >= float(mfu) * 86400.0]
+            if typ in ("counts", "sums"):
+                mfu = it.get("min_follow_up_days")
+                if mfu is not None:
+                    counted = [g for g in counted
+                               if (planned_steps - (g + 1)) * clock.dt >= float(mfu) * 86400.0]
         win_list: List[Tuple[int, float, float]] = []
         if win is not None:
-            if typ in ("counts", "failures", "snapshots", "sums"):
+            if typ in ("counts", "failures", "snapshots", "sums", "budget"):
                 found = {win.locate(clock.step_end(g)) for g in counted}
                 win_list = sorted(found, key=lambda w: w[1])
             else:
@@ -1340,6 +1385,90 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             if group_values is None:
                 raise ValueError(f"oracle: item {name!r} uses by 'group' without statistics.groups")
             item_coords["group"] = group_values.copy()
+        if "class" in by:
+            if hash_class is None:
+                raise ValueError(f"oracle: item {name!r} uses by 'class' without statistics.classes")
+            item_coords["class"] = np.arange(n_classes, dtype=np.int32)
+
+        # ---- along_path ----------------------------------------------------
+        if typ == "along_path":
+            _oracle_along_path(
+                it, steps=steps, clock=clock, three_d=three_d,
+                labels=labels, fields=fields, r_all=r_all,
+                sample_idx=sample_idx, tables=tables,
+            )
+            continue
+
+        # ---- budget --------------------------------------------------------
+        if typ == "budget":
+            by_cohort = "cohort" in by
+            sizes_b: List[Tuple[str, int]] = []
+            for key in by:
+                if key == "window":
+                    sizes_b.append(("window", len(win_list)))
+                elif key == "cohort":
+                    sizes_b.append(("cohort", n_cohorts))
+                elif key == "group":
+                    sizes_b.append(("group", int(group_values.size)))
+                elif key == "class":
+                    sizes_b.append(("class", n_classes))
+                else:
+                    raise NotImplementedError(f"oracle: by key {key!r} of a budget item")
+            sizes_b.append(("status", 4))
+            c_dims_b = tuple(d for d, _ in sizes_b)
+            c_shape_b = tuple(n for _, n in sizes_b)
+            b_count = np.zeros(c_shape_b, dtype=np.int64)
+            b_outside = np.zeros((), dtype=np.int64)
+            b_no_cohort = np.zeros((len(win_list), 4), dtype=np.int64) if by_cohort else None
+            b_count_w = np.zeros_like(b_count)
+            b_outside_w = np.zeros_like(b_outside)
+            b_no_cohort_w = np.zeros_like(b_no_cohort) if by_cohort else None
+            counted_set_b = set(counted)
+            for g in range(n_steps):
+                if g not in counted_set_b:
+                    continue
+                w_idx = window_index(clock.step_end(g))
+                if w_idx < 0:
+                    b_outside[()] += n_part
+                    if weighted:
+                        b_outside_w[()] += int(np.sum(wq))
+                    continue
+                for p in range(n_part):
+                    s1 = int(steps["status1"][g, p])
+                    st_idx = _BUDGET_STATUS_INDEX[s1]
+                    qp = q_of(p)
+                    if by_cohort and int(cohort[p]) < 0:
+                        b_no_cohort[w_idx, st_idx] += 1
+                        b_no_cohort_w[w_idx, st_idx] += qp
+                        continue
+                    keys_b: List[int] = []
+                    for key in by:
+                        if key == "window":
+                            keys_b.append(w_idx)
+                        elif key == "cohort":
+                            keys_b.append(int(cohort[p]))
+                        elif key == "group":
+                            keys_b.append(int(group_idx[p]))
+                        elif key == "class":
+                            keys_b.append(int(hash_class[p]))
+                    idx_b = tuple(keys_b) + (st_idx,)
+                    b_count[idx_b] += 1
+                    b_count_w[idx_b] += qp
+            item_coords["status"] = np.array(list(_BUDGET_STATUSES))
+            out_b: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]] = {
+                "count": (b_count, c_dims_b),
+                "outside": (b_outside, ()),
+            }
+            if by_cohort:
+                out_b["no_cohort"] = (b_no_cohort, ("window", "status"))
+            if weighted:
+                out_b["weight"] = (b_count_w, c_dims_b)
+                out_b["outside_weight"] = (b_outside_w, ())
+                if by_cohort:
+                    out_b["no_cohort_weight"] = (b_no_cohort_w, ("window", "status"))
+            dense[name] = out_b
+            coords[name] = item_coords
+            continue
 
         # ---- pair_separation -----------------------------------------------
         if typ == "pair_separation":
@@ -1360,7 +1489,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             _oracle_regions(
                 it, steps=steps, clock=clock, labels=labels, age_bins=age_bins,
                 win_list=win_list, window_index=window_index, age_index=age_index,
-                cohort=cohort, n_cohorts=n_cohorts, r_all=r_all, wq=wq,
+                cohort=cohort, n_cohorts=n_cohorts,
+                group_idx=group_idx, group_values=group_values,
+                hash_class=hash_class, n_classes=n_classes,
+                r_all=r_all, wq=wq,
                 particle_offset=particle_offset, samples=samples,
                 dense=dense, coords=coords, rows=rows, tables=tables,
                 item_coords=item_coords,
@@ -1372,7 +1504,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             _oracle_age_moments(
                 it, section=section, steps=steps, clock=clock, grids=grids,
                 depth_bins=depth_bins, age_bins=age_bins, cohort=cohort,
-                n_cohorts=n_cohorts, r_all=r_all, wq=wq, samples=samples,
+                n_cohorts=n_cohorts,
+                group_idx=group_idx, group_values=group_values,
+                hash_class=hash_class, n_classes=n_classes,
+                r_all=r_all, wq=wq, samples=samples,
                 dense=dense, coords=coords, item_coords=item_coords,
             )
             continue
@@ -1388,6 +1523,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 raise NotImplementedError("oracle: ages off the step grid")
             n_ages = len(n_k)
             by_cohort = "cohort" in by
+            by_group = "group" in by
+            by_class = "class" in by
+            per_particle = bool(it.get("per_particle", False))
             sizes = []
             for key in by:
                 if key == "cell":
@@ -1404,10 +1542,20 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     sizes.append(("window", len(win_list)))
                 elif key == "cohort":
                     sizes.append(("cohort", n_cohorts))
+                elif key == "group":
+                    sizes.append(("group", int(group_values.size)))
+                elif key == "class":
+                    sizes.append(("class", n_classes))
                 else:
                     raise NotImplementedError(f"oracle: by key {key!r} of a snapshots item")
             sizes.append(("snapshot_age", n_ages))
-            lead = [("snapshot_age", n_ages)] + ([("cohort", n_cohorts)] if by_cohort else [])
+            lead = [("snapshot_age", n_ages)]
+            if by_cohort:
+                lead.append(("cohort", n_cohorts))
+            if by_group:
+                lead.append(("group", int(group_values.size)))
+            if by_class:
+                lead.append(("class", n_classes))
             o_sizes = lead + ([("layer", lab.n_layers)] if lab is not None else [])
             e_sizes = lead + [("end_state", 2)]
             count = np.zeros(tuple(n for _, n in sizes), dtype=np.int64)
@@ -1417,6 +1565,11 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             # the twins: the same bins, the particle's integer weight in place of 1
             count_w, outside_w = np.zeros_like(count), np.zeros_like(outside)
             ended_w, no_cohort_w = np.zeros_like(ended), np.zeros_like(no_cohort)
+            if per_particle:
+                pos_lon = np.full((n_part, n_ages), np.nan, dtype=np.float64)
+                pos_lat = np.full((n_part, n_ages), np.nan, dtype=np.float64)
+                pos_z = np.full((n_part, n_ages), np.nan, dtype=np.float64) if three_d else None
+                pos_state = np.zeros((n_part, n_ages), dtype=np.int8)
             alive_states = ((ALIVE,) if it.get("status", "alive") == "alive"
                             else (ALIVE, BEACHED))
             for p in range(n_part):
@@ -1426,12 +1579,31 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     g = r + n - 1                     # the step whose end has age n * dt
                     if g > g_last:
                         continue                      # not reached within the run
+                    s1 = int(steps["status1"][g, p])
+                    lon1, lat1, z1 = pos("1", g, p)
+                    if per_particle:
+                        pos_lon[p, k] = lon1
+                        pos_lat[p, k] = lat1
+                        if pos_z is not None:
+                            pos_z[p, k] = z1
+                        if s1 == ALIVE:
+                            pos_state[p, k] = 1
+                        elif s1 == BEACHED:
+                            pos_state[p, k] = 2
+                        elif s1 == OUTSIDE:
+                            pos_state[p, k] = 3
+                        else:
+                            raise AssertionError(f"oracle: particle {p} has status {s1} at "
+                                                 f"step {g}, after its release")
                     if by_cohort and int(cohort[p]) < 0:
                         no_cohort[k] += 1
                         no_cohort_w[k] += q
                         continue
-                    cpart = (int(cohort[p]),) if by_cohort else ()
-                    s1 = int(steps["status1"][g, p])
+                    cpart = (
+                        ((int(cohort[p]),) if by_cohort else ())
+                        + ((int(group_idx[p]),) if by_group else ())
+                        + ((int(hash_class[p]),) if by_class else ())
+                    )
                     if s1 not in alive_states:
                         if s1 == BEACHED:
                             ended[(k,) + cpart + (0,)] += 1
@@ -1443,7 +1615,6 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             raise AssertionError(f"oracle: particle {p} has status {s1} at "
                                                  f"step {g}, after its release")
                         continue
-                    lon1, lat1, z1 = pos("1", g, p)
                     layers = lab.at(lon1, lat1) if lab is not None else [None]
                     for layer, lab_value in enumerate(layers):
                         keys: List[int] = []
@@ -1458,6 +1629,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                                 keys.append(window_index(clock.step_end(g)))
                             elif key == "cohort":
                                 keys.append(int(cohort[p]))
+                            elif key == "group":
+                                keys.append(int(group_idx[p]))
+                            elif key == "class":
+                                keys.append(int(hash_class[p]))
                         if any(x < 0 for x in keys):
                             at = (k,) + cpart + ((layer,) if lab is not None else ())
                             outside[at] += 1
@@ -1481,6 +1656,16 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 if by_cohort:
                     dense[name]["no_cohort_weight"] = (no_cohort_w, ("snapshot_age",))
             coords[name] = item_coords
+            if per_particle:
+                ptab: Dict[str, np.ndarray] = {
+                    "lon": pos_lon,
+                    "lat": pos_lat,
+                    "state": pos_state,
+                    "ages_days": np.array(ages_days, dtype=np.float64),
+                }
+                if pos_z is not None:
+                    ptab["z"] = pos_z
+                tables[name] = ptab
             continue
 
         # ---- counts and failures -------------------------------------------
@@ -1505,6 +1690,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     sizes.append(("cohort", n_cohorts))
                 elif key == "age":
                     sizes.append(("age", ages.n))
+                elif key == "group":
+                    sizes.append(("group", int(group_values.size)))
+                elif key == "class":
+                    sizes.append(("class", n_classes))
                 else:
                     raise NotImplementedError(f"oracle: by key {key!r}")
             if typ == "failures":
@@ -1547,6 +1736,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                                 keys.append(int(cohort[p]))
                             elif key == "age":
                                 keys.append(age_index(g, 1.0, p))
+                            elif key == "group":
+                                keys.append(int(group_idx[p]))
+                            elif key == "class":
+                                keys.append(int(hash_class[p]))
                         acc.add(keys + extra, layer if lab is not None else None, q_of(p))
             if typ == "failures":
                 item_coords["transition"] = np.array([t[0] for t in TRANSITIONS])
@@ -1581,6 +1774,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     sizes.append(("cohort", n_cohorts))
                 elif key == "age":
                     sizes.append(("age", ages.n))
+                elif key == "group":
+                    sizes.append(("group", int(group_values.size)))
+                elif key == "class":
+                    sizes.append(("class", n_classes))
                 else:
                     raise NotImplementedError(f"oracle: by key {key!r} of a sums item")
             dims = tuple(d for d, _ in sizes)
@@ -1666,6 +1863,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                                 keys.append(int(cohort[p]))
                             elif key == "age":
                                 keys.append(age_index(g, 1.0, p))
+                            elif key == "group":
+                                keys.append(int(group_idx[p]))
+                            elif key == "class":
+                                keys.append(int(hash_class[p]))
                         if any(k < 0 for k in keys):
                             at = () if lab is None else (layer,)
                             arrs["outside"][at] += 1
@@ -1961,6 +2162,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     sizes.append(("cohort", n_cohorts))
                 elif key == "age":
                     sizes.append(("age", ages.n))
+                elif key == "group":
+                    sizes.append(("group", int(group_values.size)))
+                elif key == "class":
+                    sizes.append(("class", n_classes))
                 else:
                     raise NotImplementedError(f"oracle: by key {key!r} of field_events")
 
@@ -2036,6 +2241,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             keys.append(int(cohort[p_i]))
                         elif key == "age":
                             keys.append(age_index(g_p, f_p, p_i))
+                        elif key == "group":
+                            keys.append(int(group_idx[p_i]))
+                        elif key == "class":
+                            keys.append(int(hash_class[p_i]))
                     if any(kv < 0 for kv in keys):
                         at = (layer_idx,) if layered_out else ()
                         fe_arrs[o_arr][0][at] += 1
@@ -2198,7 +2407,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                                     "direction": 2,
                                     "depth": dbins.n if dbins else 0,
                                     "window": len(win_list), "cohort": n_cohorts,
-                                    "age": ages.n if ages else 0}[key]))
+                                    "age": ages.n if ages else 0,
+                                    "group": int(group_values.size) if group_values is not None else 0,
+                                    "class": n_classes}[key]))
             item_coords["line"] = np.array(pieces.names)
             if "line_segment" in by:
                 item_coords["line_segment"] = np.arange(pieces.n_segments)
@@ -2215,7 +2426,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 sizes.append((key, {"label": (area_labels.n_labels if area_labels is not None
                                               else len(area["boxes"]) if area else 0),
                                     "direction": 2, "window": len(win_list),
-                                    "cohort": n_cohorts, "age": ages.n if ages else 0}[key]))
+                                    "cohort": n_cohorts, "age": ages.n if ages else 0,
+                                    "group": int(group_values.size) if group_values is not None else 0,
+                                    "class": n_classes}[key]))
             item_coords["direction"] = np.array([0, 1], dtype=np.int8)
             if "label" in by:
                 n_lab = dict(sizes)["label"]
@@ -2272,6 +2485,10 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                             keys.append(age_index(g, e["frac"], p))
                         elif key == "label":
                             keys.append(area_value)
+                        elif key == "group":
+                            keys.append(int(group_idx[p]))
+                        elif key == "class":
+                            keys.append(int(hash_class[p]))
                     if area_value is not None and area_value < 0:
                         keys.append(-1)                      # the area always restricts
                     acc.add(keys, None, q_of(p))
@@ -2538,6 +2755,10 @@ def _oracle_regions(
     age_index,
     cohort: Optional[np.ndarray],
     n_cohorts: int,
+    group_idx: Optional[np.ndarray],
+    group_values: Optional[np.ndarray],
+    hash_class: Optional[np.ndarray],
+    n_classes: int,
     r_all: np.ndarray,
     wq: Optional[np.ndarray],
     particle_offset: int,
@@ -2616,6 +2837,10 @@ def _oracle_regions(
             by_sizes.append(("window", len(win_list)))
         elif key == "age":
             by_sizes.append(("age", age_bins[it["age_bins"]].n))
+        elif key == "group":
+            by_sizes.append(("group", int(group_values.size)))
+        elif key == "class":
+            by_sizes.append(("class", n_classes))
         else:
             raise NotImplementedError(f"oracle: regions by key {key!r}")
 
@@ -2668,6 +2893,10 @@ def _oracle_regions(
                 keys.append(window_index(clock.time(g, frac)))
             elif key == "age":
                 keys.append(age_index(g, frac, p))
+            elif key == "group":
+                keys.append(int(group_idx[p]))
+            elif key == "class":
+                keys.append(int(hash_class[p]))
         return keys
 
     logged: List[tuple] = []
@@ -2877,6 +3106,10 @@ def _oracle_age_moments(
     age_bins: Dict[str, _AgeBins],
     cohort: Optional[np.ndarray],
     n_cohorts: int,
+    group_idx: Optional[np.ndarray],
+    group_values: Optional[np.ndarray],
+    hash_class: Optional[np.ndarray],
+    n_classes: int,
     r_all: np.ndarray,
     wq: Optional[np.ndarray],
     samples: Optional[Sequence[dict]],
@@ -2994,6 +3227,10 @@ def _oracle_age_moments(
             by_sizes.append(("cohort", n_cohorts))
         elif key == "field_index":
             by_sizes.append(("field_index", n_entries))
+        elif key == "group":
+            by_sizes.append(("group", int(group_values.size)))
+        elif key == "class":
+            by_sizes.append(("class", n_classes))
         else:
             raise NotImplementedError(f"oracle: age_moments by key {key!r}")
 
@@ -3088,7 +3325,13 @@ def _oracle_age_moments(
                     no_field_w[k] += q
                 continue
 
-            by_vals = tuple(int(cohort[p]) if key == "cohort" else int(k0[p]) for key in by)
+            by_vals = tuple(
+                int(cohort[p]) if key == "cohort"
+                else int(k0[p]) if key == "field_index"
+                else int(group_idx[p]) if key == "group"
+                else int(hash_class[p])
+                for key in by
+            )
             if s1 != ALIVE:
                 if s1 == BEACHED:
                     es = 0
@@ -3713,3 +3956,232 @@ def _oracle_pair_separation(
             c: np.array([row[i] for row in logged], dtype=dt)
             for i, (c, dt) in enumerate(_PAIR_ROW_COLUMNS)
         }
+
+
+# ---------------------------------------------------------------------------
+# End record and along_path oracle
+# ---------------------------------------------------------------------------
+
+def _oracle_end_record(steps: dict, reason: Optional[np.ndarray]) -> Dict[str, np.ndarray]:
+    """Per-particle end record by definition: the last transition that stands."""
+    n_steps, n_part = steps["status1"].shape
+    end_n = np.full(n_part, -1, dtype=np.int64)
+    end_status = np.zeros(n_part, dtype=np.int8)
+    end_reason = np.zeros(n_part, dtype=np.int8) if reason is not None else None
+    end_lon = np.full(n_part, np.nan, dtype=np.float64)
+    end_lat = np.full(n_part, np.nan, dtype=np.float64)
+    end_z = np.full(n_part, np.nan, dtype=np.float64)
+    resusp = np.zeros(n_part, dtype=np.int32)
+
+    for p in range(n_part):
+        r = int(steps["release_step"][p])
+        events: List[tuple] = []
+        n_resusp = 0
+        for g in range(n_steps):
+            s0 = int(steps["status0"][g, p])
+            s1 = int(steps["status1"][g, p])
+            if g == r and s0 in (BEACHED, OUTSIDE):
+                events.append((
+                    "end", r, 1 if s0 == BEACHED else 2, 0,
+                    float(steps["lon0"][g, p]),
+                    float(steps["lat0"][g, p]),
+                    float(steps["z0"][g, p]),
+                ))
+            if s0 == ALIVE and s1 in (BEACHED, OUTSIDE):
+                rc = int(reason[g, p]) if reason is not None else 0
+                events.append((
+                    "end", g + 1, 1 if s1 == BEACHED else 2, rc,
+                    float(steps["lon1"][g, p]),
+                    float(steps["lat1"][g, p]),
+                    float(steps["z1"][g, p]),
+                ))
+            elif s0 == BEACHED and s1 == ALIVE:
+                n_resusp += 1
+                events.append(("clear",))
+        resusp[p] = n_resusp
+        if events and events[-1][0] == "end":
+            _, en, es, er, elon, elat, ez = events[-1]
+            end_n[p] = en
+            end_status[p] = es
+            if end_reason is not None:
+                end_reason[p] = er
+            end_lon[p] = elon
+            end_lat[p] = elat
+            end_z[p] = ez
+
+    out: Dict[str, np.ndarray] = {
+        "end_n": end_n,
+        "end_status": end_status,
+        "end_lon": end_lon,
+        "end_lat": end_lat,
+        "end_z": end_z,
+        "resuspensions": resusp,
+    }
+    if end_reason is not None:
+        out["end_reason"] = end_reason
+    return out
+
+
+def _oracle_along_path(
+    it: dict,
+    *,
+    steps: dict,
+    clock: _Clock,
+    three_d: bool,
+    labels: Dict[str, _Labels],
+    fields: Dict[str, _Field],
+    r_all: np.ndarray,
+    sample_idx: _SampleIndex,
+    tables: dict,
+) -> None:
+    """Per-particle oracle for an ``along_path`` table-only item."""
+    name = it["name"]
+    n_steps, n_part = steps["status1"].shape
+    tab: Dict[str, np.ndarray] = {}
+
+    if bool(it.get("path_length", False)):
+        path_m = np.zeros(n_part, dtype=np.float64)
+        path_v = np.zeros(n_part, dtype=np.float64) if three_d else None
+        for p in range(n_part):
+            pm = 0.0
+            pv = 0.0
+            for g in range(n_steps):
+                if int(steps["status0"][g, p]) == ALIVE and bool(steps["moved"][g, p]):
+                    lon0 = float(steps["lon0"][g, p])
+                    lat0 = float(steps["lat0"][g, p])
+                    z0 = float(steps["z0"][g, p])
+                    lon1 = float(steps["lon1"][g, p])
+                    lat1 = float(steps["lat1"][g, p])
+                    z1 = float(steps["z1"][g, p])
+                    c = math.cos(math.radians(0.5 * (lat0 + lat1)))
+                    dx = wrap180(lon1 - lon0) * c * _M_PER_DEG
+                    dy = (lat1 - lat0) * _M_PER_DEG
+                    d = math.sqrt(dx * dx + dy * dy)
+                    pm = pm + d
+                    if three_d:
+                        pv = pv + abs(z1 - z0)
+            path_m[p] = pm
+            if path_v is not None:
+                path_v[p] = pv
+        tab["path_m"] = path_m
+        if path_v is not None:
+            tab["path_vertical_m"] = path_v
+
+    for q in (it.get("extrema") or ()):
+        mn_arr = np.full(n_part, np.nan, dtype=np.float64)
+        mx_arr = np.full(n_part, np.nan, dtype=np.float64)
+        mn_n_arr = np.full(n_part, -1, dtype=np.int64)
+        mx_n_arr = np.full(n_part, -1, dtype=np.int64)
+        is_field = q in fields
+        fld = fields[q] if is_field else None
+        for p in range(n_part):
+            r = int(steps["release_step"][p])
+            mn = math.nan
+            mx = math.nan
+            mn_n = -1
+            mx_n = -1
+            for g in range(n_steps):
+                if g == r and int(steps["status0"][g, p]) == ALIVE:
+                    if q == "z":
+                        x = float(steps["z0"][g, p])
+                    elif is_field:
+                        x = fld.at(0, float(steps["lon0"][g, p]), float(steps["lat0"][g, p]))
+                    else:
+                        x = sample_idx.get(q, "start", g, p)
+                    if not math.isnan(x):
+                        if math.isnan(mn) or x < mn:
+                            mn = x
+                            mn_n = r
+                        if math.isnan(mx) or x > mx:
+                            mx = x
+                            mx_n = r
+                if int(steps["status1"][g, p]) == ALIVE:
+                    if q == "z":
+                        x = float(steps["z1"][g, p])
+                    elif is_field:
+                        x = fld.at(0, float(steps["lon1"][g, p]), float(steps["lat1"][g, p]))
+                    else:
+                        x = sample_idx.get(q, "end", g, p)
+                    if not math.isnan(x):
+                        if math.isnan(mn) or x < mn:
+                            mn = x
+                            mn_n = g + 1
+                        if math.isnan(mx) or x > mx:
+                            mx = x
+                            mx_n = g + 1
+            mn_arr[p] = mn
+            mx_arr[p] = mx
+            mn_n_arr[p] = mn_n
+            mx_n_arr[p] = mx_n
+        tab[f"min_{q}"] = mn_arr
+        tab[f"max_{q}"] = mx_arr
+        tab[f"min_n_{q}"] = mn_n_arr
+        tab[f"max_n_{q}"] = mx_n_arr
+
+    exp_cfg = it.get("exposure")
+    if exp_cfg is not None:
+        lab = labels[exp_cfg["labels"]]
+        layer = 0 if exp_cfg.get("layer") is None else int(exp_cfg["layer"])
+        decays = [float(lam) for lam in exp_cfg["decay_per_day"]]
+        n_reg = lab.n_labels
+        n_dec = len(decays)
+        exp_arr = np.zeros((n_part, n_reg, n_dec), dtype=np.float64)
+        dt = float(clock.dt)
+        for p in range(n_part):
+            r = int(r_all[p])
+            for g in range(n_steps):
+                if int(steps["status1"][g, p]) != ALIVE:
+                    continue
+                lbl = lab.at(float(steps["lon1"][g, p]), float(steps["lat1"][g, p]))[layer]
+                if lbl < 0:
+                    continue
+                n = g + 1
+                a = float(n - r) * dt / 86400.0
+                for d_i, lam in enumerate(decays):
+                    term = math.exp(-(lam * a)) * dt
+                    exp_arr[p, lbl, d_i] = exp_arr[p, lbl, d_i] + term
+        tab["exposure_s"] = exp_arr
+        tab["region"] = np.arange(n_reg, dtype=np.int32)
+        if lab.names is not None:
+            tab["region_name"] = np.array(lab.names)
+        tab["decay_per_day"] = np.array(decays, dtype=np.float64)
+
+    sc_cfg = it.get("surface_contact")
+    if sc_cfg is not None:
+        z0c = float(sc_cfg["depth"]) if sc_cfg.get("depth") is not None else None
+        mld_var = str(sc_cfg["mld"]) if sc_cfg.get("mld") is not None else None
+        first_n = np.full(n_part, -1, dtype=np.int64)
+        last_n = np.full(n_part, -1, dtype=np.int64)
+        entries = np.zeros(n_part, dtype=np.int32)
+        in_layer = np.zeros(n_part, dtype=np.int64)
+        for p in range(n_part):
+            r = int(steps["release_step"][p])
+            contact_ns: List[int] = []
+            n_end_in = 0
+            for g in range(n_steps):
+                if g == r and int(steps["status0"][g, p]) == ALIVE:
+                    zv = float(steps["z0"][g, p])
+                    lim = z0c if z0c is not None else sample_idx.get(mld_var, "start", g, p)
+                    if zv <= lim:
+                        contact_ns.append(r)
+                if int(steps["status1"][g, p]) == ALIVE:
+                    zv = float(steps["z1"][g, p])
+                    lim = z0c if z0c is not None else sample_idx.get(mld_var, "end", g, p)
+                    if zv <= lim:
+                        contact_ns.append(g + 1)
+                        n_end_in += 1
+            in_layer[p] = n_end_in
+            if contact_ns:
+                first_n[p] = contact_ns[0]
+                last_n[p] = contact_ns[-1]
+                runs = 1
+                for k in range(1, len(contact_ns)):
+                    if contact_ns[k] != contact_ns[k - 1] + 1:
+                        runs += 1
+                entries[p] = runs
+        tab["first_contact_n"] = first_n
+        tab["last_contact_n"] = last_n
+        tab["contact_entries"] = entries
+        tab["steps_in_layer"] = in_layer
+
+    tables[name] = tab
