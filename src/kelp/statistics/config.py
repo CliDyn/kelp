@@ -2351,6 +2351,8 @@ _SNAPSHOT_SCRATCH_BYTES = 8 + 8 + 8 + 1
 _WEIGHT_BYTES = 8
 #: Bytes per particle of the per-particle int32 group index (``statistics.groups``).
 _GROUP_BYTES = 4
+#: Bytes per particle of the per-particle uint8 hash class (``statistics.classes``).
+_CLASS_BYTES = 1
 #: Bytes per piece of a line set (coordinates, ids, the turns beside the
 #: coordinates, hash entries), measured on a meridian.
 _PIECE_BYTES = 116
@@ -2373,7 +2375,9 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
                     flush_rows: int = _FLUSH_ROWS,
                     scratch_bytes: Optional[Mapping[str, int]] = None,
                     sampler_bytes: int = 0,
-                    variable_bytes: int = 0) -> List[Tuple[str, int]]:
+                    variable_bytes: int = 0,
+                    set_state_bytes: int = 0,
+                    class_bytes: int = 0) -> List[Tuple[str, int]]:
     """The memory of one realization's statistics, part by part.
 
     Parameters
@@ -2405,6 +2409,13 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         Resident snapshots added by ``statistics.variables`` (``2 *`` one
         snapshot per added scalar); listed as ``"resident snapshots"`` only
         when non-zero.
+    set_state_bytes : int
+        Set-level checkpointed per-particle state (the end record:
+        ``SetRecords.state_bytes``); joins ``"particle state"`` and
+        ``"checkpoint copies"``.
+    class_bytes : int
+        Per-particle hash-class array (``1 * P`` when ``statistics.classes``
+        is set); joins ``"particle state"`` only (never checkpointed).
 
     Returns
     -------
@@ -2418,12 +2429,14 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         gathered ``q_p``) and any item ``scratch_bytes``); ``prev_state``
         (``P * 32``, already held by the loop); ``event buffers``
         (``flush_rows`` rows per stream); ``particle state`` (the items' state,
-        the release steps ``8 * P``, with cohorts ``4 * P``, with
-        ``statistics.weights`` the ``q_p``, ``8 * P``, and with
-        ``statistics.groups`` the per-particle group index, ``4 * P``);
+        set-level checkpointed state, the release steps ``8 * P``, with cohorts
+        ``4 * P``, with ``statistics.weights`` the ``q_p``, ``8 * P``, with
+        ``statistics.groups`` the per-particle group index, ``4 * P``, and with
+        ``statistics.classes`` the per-particle class array, ``1 * P``);
         ``checkpoint copies`` (one copy of the particle state without the
-        ``q_p`` and the group index, which are formed again by every leg and
-        never written to a checkpoint, and one of the dense snapshot);
+        ``q_p``, the group index and the class array, which are formed again by
+        every leg and never written to a checkpoint, and one of the dense
+        snapshot);
         ``sampler scratch`` (when non-zero); ``resident snapshots`` (when
         non-zero); ``parallel partials`` (fixed ceiling across threads when
         any item can allocate per-thread partial buffers).  Then ``total``, the sum of every entry
@@ -2457,11 +2470,13 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
     parts.append(("scratch", scratch))
     parts.append(("prev_state", _PREV_STATE_BYTES * p))
     parts.append(("event buffers", int(flush_rows) * sum(int(v) for v in row_bytes.values())))
-    checkpointed = (sum(int(v) for v in state_bytes.values()) + 8 * p
+    checkpointed = (sum(int(v) for v in state_bytes.values()) + int(set_state_bytes) + 8 * p
                     + (4 * p if stats.cohorts is not None else 0))
     q_bytes = _WEIGHT_BYTES * p if stats.weights is not None else 0
     g_bytes = _GROUP_BYTES * p if stats.groups is not None else 0
-    parts.append(("particle state", checkpointed + q_bytes + g_bytes))
+    c_bytes = (int(class_bytes) if int(class_bytes)
+               else (_CLASS_BYTES * p if stats.classes is not None else 0))
+    parts.append(("particle state", checkpointed + q_bytes + g_bytes + c_bytes))
     parts.append(("checkpoint copies", checkpointed + snapshot))
     if int(sampler_bytes):
         parts.append(("sampler scratch", int(sampler_bytes)))
@@ -2838,9 +2853,9 @@ def info_lines(config, ds) -> List[str]:
             offset = int(cfg_off if cfg_off is not None else (header or 0))
             expected = _expected_particles(config, offset, n_particles)
             _check_seed_grid(stats.seed_grid, expected, n_pulses)
-            seed_grid_line = f"    seed lattice: {shape_str}"
+            seed_grid_line = f"    seed lattice: {shape_str} per pulse"
         else:
-            seed_grid_line = f"    seed lattice: {shape_str} (checked at run start)"
+            seed_grid_line = f"    seed lattice: {shape_str} per pulse (checked at run start)"
     pairs_line: Optional[str] = None
     pairs_obj = None
     if stats.pairs is not None:
@@ -2924,6 +2939,9 @@ def info_lines(config, ds) -> List[str]:
                                f"statistics.items[{i}]")
             else:
                 tail = "; ages: whole-step check known at run start"
+        if it.type == "snapshots" and it.options.get("per_particle", False):
+            bp = 25 if three_d else 17
+            tail += f"; positions table {bp} B per particle and age"
         if it.type == "field_events":
             from .field_events import _item_offsets, build_level_sets
             build_level_sets(it.options["levels"], _item_offsets(it.options),
@@ -2988,13 +3006,30 @@ def info_lines(config, ds) -> List[str]:
             unknown = "bins: known at run start (needs the release cohorts)"
         if unknown is None and "group" in it.by and groups_stub.get("values") is None:
             unknown = "bins: known at run start (no group_values attribute)"
-        if unknown is not None and it.type not in ("field_events", "regions", "age_moments"):
+        is_table_only = getattr(ITEM_TYPES[it.type], "primary_array", "count") is None
+        if unknown is not None and not is_table_only and it.type not in (
+                "field_events", "regions", "age_moments"):
             out.append(head + unknown + tail)
             continue
 
         item = ITEM_TYPES[it.type](it, stub)
         if getattr(item, "needs_pairs", False) and pairs_obj is not None:
             item.bind_pairs(pairs_obj)
+        if getattr(item, "primary_array", "count") is None:
+            per_p = int(item.state_bytes_for(1, three_d=three_d))
+            exp = it.options.get("exposure") if it.type == "along_path" else None
+            if exp is not None and meta.n_labels.get(exp["labels"]) is None:
+                known_p = per_p - 8 * int(item._exp_n_regions) * int(item._exp_n_decays)
+                out.append(
+                    f"    item {it.name} ({it.type}): table, {known_p} B per particle "
+                    f"+ 8 B per region and decay (needs the label values){tail}"
+                )
+            else:
+                out.append(
+                    f"    item {it.name} ({it.type}): table, {per_p} B per particle "
+                    f"(needs the particle count){tail}"
+                )
+            continue
         shapes = {}
         bins = nbytes = 0
         mark = exact_b = ""
@@ -3079,7 +3114,7 @@ def info_lines(config, ds) -> List[str]:
                 blocks.append("velocity")
             if it.options.get("davis", False):
                 blocks.append("davis")
-            sp = int(item.state_bytes(1))
+            sp = int(item.state_bytes_for(1, three_d=three_d))
             if unknown is not None:
                 body = unknown
             else:
@@ -3114,6 +3149,10 @@ def info_lines(config, ds) -> List[str]:
         else:
             out.append(f"    groups: {stats.groups.file}, groups known at run start "
                        "(no group_values attribute)")
+    if stats.classes is not None:
+        out.append(f"    classes: {int(stats.classes.count)} (seed {int(stats.classes.seed)})")
+    if stats.end_record:
+        out.append(f"    end record: {38 if track_reason else 37} B per particle")
     if stats.variables:
         out.append(f"    variables: {', '.join(stats.variables)} "
                    "(resident snapshots: known at run start)")

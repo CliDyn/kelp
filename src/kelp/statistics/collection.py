@@ -743,8 +743,9 @@ class StatisticsSet:
         var_bytes = sum(2 * int(v) for v in self.variable_bytes.values())
         state_bytes = {name: int(item.state_bytes_for(p, three_d=three_d))
                        for name, item in self._items.items()}
-        if self._records is not None:
-            state_bytes["_set"] = self._records.state_bytes(p, track_reason)
+        set_state_bytes = (int(self._records.state_bytes(p, track_reason))
+                           if self._records is not None else 0)
+        class_bytes = p if cfg.classes is not None else 0
         self._memory_kw = dict(
             n_particles=p, shapes=shapes, inputs_bytes=int(inputs.nbytes),
             state_bytes=state_bytes,
@@ -752,7 +753,9 @@ class StatisticsSet:
             flush_rows=EVENT_FLUSH_ROWS,
             scratch_bytes={name: int(item.scratch_bytes(p)) for name, item in self._items.items()},
             sampler_bytes=sampler_bytes,
-            variable_bytes=var_bytes)
+            variable_bytes=var_bytes,
+            set_state_bytes=set_state_bytes,
+            class_bytes=class_bytes)
         self.memory = memory_estimate(cfg, n_generations=1, **self._memory_kw)
         mem = dict(self.memory)
         nbytes_working = mem["total"] - mem["inputs"]           # Python ints: no wrap
@@ -859,6 +862,8 @@ class StatisticsSet:
                 elif k == "particle state" and self._memory_kw:
                     sb = {n: int(b) for n, b in (self._memory_kw.get("state_bytes") or {}).items()
                           if int(b) > 0}
+                    if int(self._memory_kw.get("set_state_bytes") or 0) > 0:
+                        sb["end record"] = int(self._memory_kw["set_state_bytes"])
                     tag = f" ({', '.join(f'{n} {b} B' for n, b in sb.items())})" if sb else ""
                     part_lines.append(f"particle state {v} B{tag}")
                 else:
@@ -906,13 +911,23 @@ class StatisticsSet:
                f"trajectories={self.trajectories.kind}, peak {format_bytes(peak)} "
                f"({int(peak)} B), cap {self.cfg.max_memory_gb:g} GiB ({int(cap)} B)"]
         for name, item in self._items.items():
+            primary = getattr(item, "primary_array", "count")
+            if primary is None:
+                per_p = int(item.state_bytes_for(1, three_d=plan.three_d))
+                total = int(item.state_bytes_for(self.n_particles, three_d=plan.three_d))
+                out.append(f"    {name} ({item.type}): table, {per_p} B per particle "
+                           f"({format_bytes(total)})")
+                continue
             shapes = plan.shapes[name]
             nbytes = sum(mem[f"{name}.{arr}"] for arr in shapes)
-            primary = getattr(item, "primary_array", "count")
             bins = (math.prod(int(x) for x in shapes[primary][1]) if primary in shapes
                     else sum(math.prod(int(x) for x in s) for _d, s in shapes.values()))
+            suffix = ""
+            if item.type == "snapshots" and item.spec.options.get("per_particle", False):
+                bp = 25 if plan.three_d else 17
+                suffix = f"; positions table {bp} B per particle and age"
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
-                       f"{bins} bins, {format_bytes(nbytes)}")
+                       f"{bins} bins, {format_bytes(nbytes)}{suffix}")
         if self.weights is not None:
             out.append("    " + self.weights.summary_line())
         if self.pairs is not None:
@@ -921,6 +936,14 @@ class StatisticsSet:
             ng = int(self.groups.values.size)
             out.append(f"    groups: {self.cfg.groups.file}, "
                        f"{ng} group{'s' if ng != 1 else ''}")
+        if self.cfg.classes is not None:
+            out.append(f"    classes: {int(self.cfg.classes.count)} "
+                       f"(seed {int(self.cfg.classes.seed)})")
+        if self._records is not None:
+            out.append(f"    end record: {38 if plan.track_reason else 37} B per particle")
+        if self.cfg.seed_grid is not None:
+            shape_str = " x ".join(str(d) for d in self.cfg.seed_grid)
+            out.append(f"    seed lattice: {shape_str} per pulse")
         shared_parts = [
             f"inputs {format_bytes(mem['inputs'])} ({mem['inputs']} B, once for every realization)",
             f"scratch {format_bytes(mem['scratch'])}",
