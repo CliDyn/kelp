@@ -22,11 +22,17 @@ or when particles are released over time.
              fmt="%.8f %.8f %.3f")
   ```
 - A regular grid over the mesh → `generate_grid(mesh, nx, ny, margin)` (mesh-frame extents and
-  coordinates: unrotate before saving on a rotated mesh).
+  coordinates: unrotate before saving on a rotated mesh). It drops the points outside
+  the mesh, so its output is no complete lattice.
+- **A lattice for `statistics.seed_grid`** (FTLE from positions at an age) → write every
+  node in C order, rows slowest and columns fastest (`[levels, rows, columns]`: levels
+  slowest), e.g. `lon2, lat2 = np.meshgrid(lons, lats)` then `ravel()`; check that the
+  written row count equals the product of the shape. Do not sort or filter this file.
 
 - **Sort seeds spatially** (`utils/sort_seeds.py`) before a big or 3-D run:
   +17 % on the fused 3-D step (shuffled seeds cost +6 %); sort FIRST, then
-  shard.
+  shard. Exception: a lattice declared in `statistics.seed_grid` is never sorted
+  (the sort breaks the lattice order silently); `utils/split_seeds.py` keeps it.
 - **Released over time (delayed/staggered)?** Two ways, which compose:
   - *Regular pulses* (same place, fixed cadence) → **config only, no seed
     work**: set `time.n_pulses` + `time.pulse_interval` (seconds). The seed

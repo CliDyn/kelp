@@ -16,7 +16,7 @@ cropping), set it up with the **kelp-experiment** skill — it owns the
 campaign order-of-operations and the setup pitfalls.
 
 **Reference files (read the one a section points to):**
-- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums`, `field_events`, `regions`, `age_moments`, `groups` and two-pass checks, `log_properties`, particle weights, `kelp info`, memory).
+- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums`, `field_events`, `regions`, `age_moments`, `groups` and two-pass checks, hash classes, the end record, `budget`, `along_path`, positions at ages and `seed_grid`, the trajectory sample, `log_properties`, particle weights, `kelp info`, memory).
 - [references/beaching.md](references/beaching.md) — coastal beaching criteria, rim/seed counts, revert-and-retry.
 - [references/continuation.md](references/continuation.md) — continuing a finished run or moving a restart to another mesh.
 
@@ -262,13 +262,18 @@ strandings (`failures`), section and depth-horizon crossings (`crossings`,
 covariances and EKE (`sums`), static-field level-set crossings with holds
 (`field_events`), labelled-region entries, exits and stays (`regions`),
 displacement, cross-field, velocity and Davis moments by age (`age_moments`),
-plus sampled event properties (`log_properties`), particle `weights`, and
-two-pass particle `groups` (`by: group`). Unlike the other five sections it
-refuses every unknown key, wrong type and explicit `null` at load.
+particle counts by status over time (`budget`), per-particle path length,
+extrema, exposure and surface contact (`along_path`), per-particle positions at
+ages (`snapshots` with `per_particle`), plus sampled event properties
+(`log_properties`), particle `weights`, two-pass particle `groups` (`by:
+group`), hash `classes` for a sampling error (`by: class`), the per-particle
+`end_record`, and a hash `sample` of the written trajectories. Unlike the other
+five sections it refuses every unknown key, wrong type and explicit `null` at
+load.
 
 ```yaml
 statistics:
-  trajectories: {every_nth: 50}          # all (default) | none | {every_nth: N}
+  trajectories: {sample: 0.02, seed: 1}  # all (default) | none | {every_nth: N} | {sample: p, seed: s}
   grids:
     box_grid: {lonlat: {lon: [-40.0, 0.0, 0.25], lat: [50.0, 70.0, 0.25]}}   # cell EDGES
   items:
@@ -288,7 +293,9 @@ statistics:
   write or review a `statistics:` section — it holds the key rules, refusals,
   fixed-point quanta (`sums` scalars and `age_moments` `across`/`along` fields),
   `field_events` holds and `pending_capacity`, `regions`, `age_moments`,
-  `groups` and two-pass verification, `log_properties`, particle weights, and
+  `groups` and two-pass verification, `classes`, `end_record`, `budget`,
+  `along_path`, positions at ages with `seed_grid` and the seed order it needs,
+  the trajectory sample, `log_properties`, particle weights, and
   `kelp info` / memory sizing (authoritative schema: `docs/configuration.md`
   §7; reading guide: `docs/statistics.md`; template:
   `examples/config_statistics.yaml`).

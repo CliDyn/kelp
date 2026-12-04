@@ -87,7 +87,33 @@ choice: balance on #d9d9d9, 0.4 pt`).
     any integral time scale).
   - *Windowed time series from a store:* a store's `window` axis holds only covered
     windows — reindex to the full calendar before plotting and leave uncovered windows
-    missing, never zero.
+    missing, never zero. A `budget` item gives stacked status curves per window
+    (`not_released`, `alive`, `beached`, `outside`); divide by the per-window sum over
+    `status`, not by the number released.
+  - *Uncertainty from hash classes* (`by: class`): draw `class_spread` totals or ratios
+    with their `standard_error` as error bars or a shaded band, and say in the caption
+    that it is the sampling error of the particles, not the variability of the flow.
+- **Maps from per-particle tables** (`along_path`, the end record in `_set`, `snapshots`
+  positions; no trajectory read): plot each particle at its release position
+  (`positions_at_age(res, item, age)` gives `release_lon` / `release_lat`; without a
+  per-particle `snapshots` item, the seed file row of each global particle index)
+  coloured by a column (`path_m`, `max_z`, `exposure_s`, `end_status`), or its end or
+  age position (`end_lon` / `end_lat`, the positions' `lon` / `lat`), as a scatter
+  for a few thousand particles and binned on a grid above that (for example
+  `np.histogram2d` of the positions with the column as weights, divided by the count,
+  or `bin_table` by an integer cell index); mask cells with few particles and state
+  `n`; leave `NaN` and `-1` rows (no sample, no contact, not reached) out and say how
+  many. A map of positions at an age shows `state == 1` (alive) particles and counts
+  the not-reached and ended ones in the caption.
+- **FTLE fields** (`kelp.statistics.analysis.ftle(res, item, age_days)`, a `DataArray`
+  `(pulse, [level,] row, column)` in `s-1` on the seed lattice): draw one pulse (and
+  level) with `pcolormesh` on the lattice's release longitudes and latitudes (the
+  `release_lon` / `release_lat` of `positions_at_age` reshaped to the lattice shape),
+  a sequential colour map from 0, `NaN` nodes (particles not alive at the age) left
+  blank; units per day (`× 86400`) when the owner reads days. The caption names the
+  age, forward or backward (a backward run gives attracting structures of the forward
+  flow; `attrs["direction"]`), the lattice spacing, and says that ridges are an indicator of attracting or
+  repelling structures, not a rigorous identification of material lines.
 - **Any node/element scalar as coloured mesh faces**: `plot_field(mesh, values)`.
 - **Where similar periods differ** (decades, seasons, runs that look alike as
   absolute maps): by default an ANOMALY montage — each period minus the mean over the periods,

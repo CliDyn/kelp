@@ -90,7 +90,11 @@ only queue. The scaling lever is SHARDING (particles are independent):
 
 0. `python utils/sort_seeds.py seeds.dat --nside <mesh-scale>` — spatial
    sort for cache locality (+17% measured on the fused 3-D step); do it
-   BEFORE sharding so every shard is spatially compact.
+   BEFORE sharding so every shard is spatially compact. Skip it for a seed
+   lattice declared in `statistics.seed_grid` (for `ftle`): the sort breaks the
+   lattice order and nothing refuses it; `split_seeds.py` keeps the order, and
+   every shard then needs `shards_meta.npz` beside its seed file or the run
+   refuses `seed_grid`.
 1. `python utils/split_seeds.py seeds_sorted.dat --shards S --outdir
    shards/` — contiguous, order-preserving, deterministic.
 2. Run each shard as its OWN process with its OWN config (same everything,
@@ -125,8 +129,10 @@ only queue. The scaling lever is SHARDING (particles are independent):
    shards merge directly with `--kind shards` even if a shard holds only a subset of
    groups. `field_events`
    `stream: {sample, seed}` hashes the global index (`particle_offset + i`), so sharded
-   streams select the same particles as the unsharded run. Thinned trajectory
-   shards (`trajectories: {every_nth: N}`) merge with step 3 as they are.
+   streams select the same particles as the unsharded run; so do hash classes
+   (`statistics.classes`) and the trajectory sample (`trajectories: {sample, seed}`).
+   Thinned trajectory shards (`trajectories: {every_nth: N}` or `{sample: p, seed:
+   s}`, also a shard that selected no particle) merge with step 3 as they are.
 
 Seeds: keep `diffusion.seed` and `beaching.seed` EQUAL across shards. Each
 shard file starts with a `# kelp particle_offset N` header (written by the

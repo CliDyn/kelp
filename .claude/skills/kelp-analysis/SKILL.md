@@ -13,7 +13,7 @@ forcing). Everything here is measured/verified, not guessed.
 - [references/timing-and-cost.md](references/timing-and-cost.md) — ranges, per-event costs, store or re-run.
 - [references/reversibility.md](references/reversibility.md) — forward → backward round trips.
 - [references/dt-ladder.md](references/dt-ladder.md) — convergence of an event statistic over dt.
-- [references/in-run-statistics.md](references/in-run-statistics.md) — a run's statistics store (`statistics:` section): store or trajectories, denominators (incl. particles at an age, weighted sums, `sums` means/EKE, `field_events` and the two hold rules, `regions` open stays, `age_moments` eligibility, `by: group`), `rows(item, stream=)`, post-run helpers (`kelp.statistics.analysis`: survival, stays, transit times, connectivity, dispersion, diffusivity, Davis diffusivity, velocity autocovariance, `write_groups`), net vs gross crossing counts, censoring (incl. pending passes and open stays), merged stores.
+- [references/in-run-statistics.md](references/in-run-statistics.md) — a run's statistics store (`statistics:` section): store or trajectories, denominators (incl. particles at an age, weighted sums, `sums` means/EKE, `field_events` and the two hold rules, `regions` open stays, `age_moments` eligibility, `by: group`, `by: class`, `budget`), `rows(item, stream=)`, `table(item)` (the end record, `along_path`, positions at ages), post-run helpers (`kelp.statistics.analysis`: survival, stays, transit times, connectivity incl. at an age from positions, `positions_at_age`, `ftle`, `class_spread`, `bin_table`, dispersion, diffusivity, Davis diffusivity, velocity autocovariance, `write_groups`), net vs gross crossing counts, censoring (incl. pending passes and open stays), merged stores.
 
 ## The one rule: read COLUMN-major (by time), never row-major (by particle)
 
@@ -156,9 +156,11 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
 
 - `lon, lat, z, status` have shape `(trajectory, time)`; `time(time)` and `trajectory(trajectory)`
   are coordinate variables. `trajectory` holds GLOBAL ids (`particle_offset + i` in a shard;
-  in a file thinned by `statistics.trajectories: {every_nth: N}` only the kept ids, the
-  multiples of N, with `n_particles_run` in the attributes: key per-particle data such as
-  a seed row or a pulse by these ids, never by position).
+  in a file thinned by `statistics.trajectories` only the kept ids — the multiples of N for
+  `{every_nth: N}`, ids chosen by a hash for `{sample: p, seed: s}` (irregular, about
+  `p * P` of them; `statistics_trajectories = "sample:p:seed"`) — with `n_particles_run`
+  in the attributes: key per-particle data such as a seed row or a pulse by these ids,
+  never by position, and never assume a regular spacing).
 - `z` is depth, **positive-down metres** — take `abs()` if you only want magnitude.
 - `status`: **ALIVE = 1, BEACHED = 2, OUTSIDE = 3, NOT_RELEASED = 4.** Filter to
   `status == ALIVE` for presence maps / live paths. Positions of not-yet-released particles are

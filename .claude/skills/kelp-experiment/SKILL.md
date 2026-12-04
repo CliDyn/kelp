@@ -191,7 +191,10 @@ Each step exists because skipping it cost a rerun at least once.
    statistics' own memory estimate at start (the dense arrays, the per-particle state —
    e.g. 58 B per particle and line of a crossing summary, `16 B * L + ceil(R / 8) + 50 B * R`
    for `regions` with `per_particle: true`, `2 B` / `8 B` for `age_moments`, `4 B` for
-   `statistics.groups`, or `field_events` bands, done bits and pending buffer — checkpoint
+   `statistics.groups`, `1 B` for `statistics.classes`, 38 B for `statistics.end_record`,
+   the `along_path` table (16 B path length, 32 B per extremum, `8 * R * D` B exposure,
+   28 B contact), 25 B (17 B in 2-D) per age for `snapshots` positions, or `field_events`
+   bands, done bits and pending buffer — checkpoint
    copies of the checkpointed state, item scratch, sampler scratch, and resident snapshots
    of `statistics.variables`, two per added scalar), and every run — the leg driver's
    `preflight` too — refuses it above `statistics.max_memory_gb` (8 GiB by default): put
@@ -200,7 +203,12 @@ Each step exists because skipping it cost a rerun at least once.
    large:** 50 B per particle and region plus its 50 B checkpoint copy is 100 B per
    `(particle, region)` (1 M particles × 100 regions = 10 GiB, already over the 8 GiB
    default); disable `per_particle` or trim the region count when you only need dense
-   counts or `log: true` rows.
+   counts or `log: true` rows. **The per-particle tables count twice the same way**
+   (the table and its checkpoint copy): `snapshots` positions at 10 M particles × 8 ages
+   × 25 B is 2 GB, and 4 GB with the copy; `along_path` exposure at 10 M particles × 20
+   regions × 4 decay rates × 8 B is 6.4 GB, 12.8 GB with the copy. Put the bytes per
+   particle that `kelp info` prints for each table into the memory table and multiply
+   by the run's particles before the probe, then compare with the probe's start line.
    **Row-volume and `pending_capacity` probe before a production run:** when any item
    writes event rows (`log: true` on crossings/horizons/`regions`, `log_properties`, or
    `field_events` `holds` / `stream`), check the probe's store size / row count and
@@ -270,15 +278,23 @@ Each step exists because skipping it cost a rerun at least once.
    strandings, positions at given ages, binned means/covariances/EKE with `sums`,
    static-field level sets with `field_events`, labelled-region stays/connectivity with
    `regions`, dispersion and diffusivity by age with `age_moments`, properties at events
-   with `log_properties`, and fate-conditioned splits via two-pass `groups`), a third
-   lever is a `statistics:` section with `trajectories: {every_nth: N}` or `none`: the
-   statistics see every particle at every step, the file keeps 1/N of the particles or
-   nothing (`kelp-config` `references/statistics.md`).
+   with `log_properties`, the fate, path length, extrema, exposure, surface contact and
+   positions at ages of each particle in per-particle tables, status budgets, and
+   fate-conditioned splits via two-pass `groups`), a third lever is a `statistics:`
+   section with `trajectories: none`, `{sample: p, seed: s}` or `{every_nth: N}`: the
+   statistics see every particle at every step, the file keeps a sample of the particles
+   or nothing (`kelp-config` `references/statistics.md`). On gridded or otherwise
+   ordered seeds take the hash `sample` by default instead of `every_nth`: `every_nth`
+   keeps stripes of the grid when N shares a factor with the row length, the sample has
+   none and selects the same particles in every shard as in the unsharded run.
    - **Two-pass campaigns (`statistics.groups`, e.g. split maps/moments by fate):**
      1. Run pass 1 with `trajectories: none` (or thinned) and the items that record each
-        particle's fate (`regions` with `per_particle: true` or `log: true`, `crossings`
-        with `per_particle: true`, `failures`); merge legs → shards → jobs.
-     2. Build a non-negative int32 group array aligned to `res.table("_set")` and write
+        particle's fate (`statistics.end_record: true` for beached / outside / still
+        alive, `regions` with `per_particle: true` or `log: true`, `crossings` with
+        `per_particle: true`); merge legs → shards → jobs.
+     2. Build a non-negative int32 group array aligned to `res.table("_set")` (for the
+        fate split straight from the end record: `res.table("_set")["end_status"].values`,
+        0 alive or never released at the end, 1 beached, 2 outside) and write
         the groups file with `kelp.statistics.analysis.write_groups(path, res, values,
         var="group")` (stamps `group_values`, `trajectory_key`, `kelp_version`, and
         per-job `n_particles`, `t_g0_hex`, `release_fingerprint`).
