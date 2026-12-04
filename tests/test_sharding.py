@@ -550,11 +550,32 @@ class TestShardOffsetRoundTwo:
         with pytest.raises(ValueError, match="draw random numbers"):
             concat_trajectories(outs, tmp_path / "m.zarr")
 
-    def test_pulsed_release_with_offset_zero_is_allowed(self, tmp_path):
+    def test_pulsed_release_with_offset_zero_is_refused(self, tmp_path):
+        """A pulsed release with any shard marker is refused, offset 0
+        included: shard 0 of a pulsed release is no block of the full release
+        either.  Red on a check that refuses offsets > 0 only."""
         from kelp.tracking import _resolve_particle_offset
         seeds = self._seeds(tmp_path, n=4)
         cfg = self._cfg("unused", seeds, tmp_path / "p.zarr", particle_offset=0)
         cfg.time.n_pulses = 2
+        with pytest.raises(ValueError, match="cannot be sharded"):
+            _resolve_particle_offset(cfg)
+        # the shard header of offset 0 without data.particle_offset
+        rows = np.loadtxt(seeds)
+        head = tmp_path / "shard0.dat"
+        with open(head, "w") as fh:
+            fh.write("# kelp particle_offset 0\n")
+            np.savetxt(fh, rows, fmt="%.6f")
+        cfg = self._cfg("unused", head, tmp_path / "q.zarr")
+        cfg.time.n_pulses = 2
+        with pytest.raises(ValueError, match="cannot be sharded"):
+            _resolve_particle_offset(cfg)
+        # without a marker the pulsed release runs unsharded; with one pulse
+        # the header of offset 0 is a plain shard
+        cfg = self._cfg("unused", seeds, tmp_path / "r.zarr")
+        cfg.time.n_pulses = 2
+        assert _resolve_particle_offset(cfg) == 0
+        cfg = self._cfg("unused", head, tmp_path / "s.zarr")
         assert _resolve_particle_offset(cfg) == 0
 
 

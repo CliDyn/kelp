@@ -31,8 +31,8 @@ from .core.geometry import DEG2RAD
 from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import ParticleState, make_state, ParticleStatus, count_by_status
-from .core.release import (activate_released, mask_dormant_for_record,
-                           mask_inactive_velocity)
+from .core.release import (activate_released, expire_aged, expired_hidden,
+                           mask_dormant_for_record, mask_inactive_velocity)
 from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
@@ -40,6 +40,8 @@ from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       _describe_record_times, _open_run_dataset,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle)
+from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
+                      _resolve_start_date, default_time_averaging)
 
 
 # ---------------------------------------------------------------------------
@@ -1324,6 +1326,42 @@ def _validate_restart_uv_vertical(restart_value, mode) -> None:
             "trajectory — start a new run from the seeds to change it)")
 
 
+def _validate_restart_max_age(restart_value: Optional[int],
+                              max_age_steps: Optional[int]) -> None:
+    """Reject resuming a checkpoint under another maximum particle age.
+
+    ``restart_value`` is ``load_restart(path)["max_age_steps"]``: the
+    resolved step count of ``time.max_age_days`` the checkpoint was written
+    with, ``None`` for a checkpoint of a run without the key (or written
+    before the key existed); ``max_age_steps`` is this run's value
+    (``resolve_max_age_steps(config.time.max_age_days, dt)``).  Caller-driven,
+    like :func:`_validate_restart_frame`::
+
+        r = load_restart(path)
+        _validate_restart_max_age(r["max_age_steps"], max_age_steps)
+        run_single_realization(..., init_state=r["state"],
+                               max_age_steps=max_age_steps, ...)
+
+    Raises
+    ------
+    ValueError
+        The two values differ (the message names both; ``None`` as "off").
+    """
+    stored = None if restart_value is None else int(restart_value)
+    current = None if max_age_steps is None else int(max_age_steps)
+    if stored == current:
+        return
+
+    def _show(v):
+        return "off" if v is None else f"{v} steps"
+
+    raise ValueError(
+        f"the checkpoint was written with time.max_age_days {_show(stored)}, "
+        f"this run has {_show(current)}; resume with the same "
+        "time.max_age_days and numerics.dt as the run that wrote the "
+        "restart; a particle's expiry would otherwise change mid-run")
+
+
 def _resolve_composition(diff_cfg, integrator_name: str) -> str:
     """Resolve ``DiffusionConfig.composition`` against the integrator.
 
@@ -1442,193 +1480,10 @@ def _compute_default_dres_m(mesh) -> float:
     return float(np.clip(median, 100.0, 50000.0))
 
 
-def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
-    """Shift end-of-window timestamps to midpoints of averaging windows.
-
-    For time-averaged output (e.g. monthly means), file timestamps mark
-    the *end* of each averaging window.  The effective velocity time is
-    the *midpoint* of the window ``[t_{i-1}, t_i]``.
-
-    Parameters
-    ----------
-    file_times : np.ndarray
-        Seconds-since-first-record, shape ``(N,)``.
-
-    Returns
-    -------
-    np.ndarray
-        Shifted times, same shape.  ``shifted[i] = (file_times[i-1] +
-        file_times[i]) / 2`` for ``i > 0``; ``shifted[0]`` is
-        extrapolated using the first interval.
-    """
-    shifted = np.empty_like(file_times)
-    if len(file_times) < 2:
-        return file_times.copy()
-    # i > 0: midpoint of [t_{i-1}, t_i]
-    shifted[1:] = 0.5 * (file_times[:-1] + file_times[1:])
-    # i == 0: extrapolate back by half the first interval
-    shifted[0] = file_times[0] - 0.5 * (file_times[1] - file_times[0])
-    return shifted
-
-
-# ---------------------------------------------------------------------------
-# start_date resolution
-# ---------------------------------------------------------------------------
-
-def _iso_components(text: str):
-    """``(Y, M, D, h, m, s, us)`` of an ISO date string, not validated
-    against any calendar (the caller builds the date in the axis calendar)."""
-    import re
-    m = re.fullmatch(
-        r"\s*(-?\d{1,6})-(\d{1,2})-(\d{1,2})"
-        r"(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,6}))?)?)?)?\s*",
-        str(text))
-    if m is None:
-        raise ValueError(
-            f"start_date '{text}' is not an ISO date "
-            "(YYYY-MM-DD[THH[:MM[:SS[.ffffff]]]]).")
-    y, mo, d, hh, mi, ss, frac = m.groups()
-    us = int((frac or "0").ljust(6, "0"))
-    return (int(y), int(mo), int(d), int(hh or 0), int(mi or 0),
-            int(ss or 0), us)
-
-
-def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
-                        temporal_interp: bool):
-    """Resolve a start_date string to a file index and optional sim_time.
-
-    Parameters
-    ----------
-    ds : xr.Dataset
-        Open dataset with a ``time`` dimension.
-    start_date_str : str
-        ISO-format datetime, e.g. ``"2020-01-15T00:00"``.
-    file_times : np.ndarray
-        Seconds-since-first-timestep array from ``extract_time_info``.
-    temporal_interp : bool
-        Whether temporal interpolation is enabled.
-
-    Returns
-    -------
-    (start_idx, sim_time_start)
-        ``start_idx`` — file time index to start reading from.
-        ``sim_time_start`` — float seconds offset into ``file_times`` to
-        begin the simulation.  Equals ``file_times[start_idx]`` when the
-        requested time matches a file snapshot exactly, or a between-snapshot
-        value when temporal interpolation is used.  With temporal
-        interpolation it is the requested instant itself (seconds since the
-        first raw stamp), exact stamp or not; in discrete mode (exact stamps
-        only) it is the record's time, which under ``time_averaging: mean``
-        is its window centre.
-
-    Raises
-    ------
-    ValueError
-        If ``start_date`` does not match any file time and
-        ``temporal_interp`` is False, or if the requested time is outside
-        the file time range, or if the dataset has no usable time coordinate.
-    """
-    import pandas as pd
-
-    if file_times is None or "time" not in ds.dims:
-        raise ValueError(
-            "start_date requires a dataset with an interpretable time "
-            "coordinate (extract_time_info returned None)."
-        )
-
-    file_datetimes = ds["time"].values
-    tattrs = ds["time"].attrs
-    if (np.issubdtype(file_datetimes.dtype, np.number)
-            and " since " in str(tattrs.get("units", "")).lower()):
-        # an undecoded numeric CF axis: decode it with its own units and
-        # calendar (review round 2)
-        import xarray as _xr
-        file_datetimes = np.asarray(_xr.coding.times.decode_cf_datetime(
-            np.asarray(file_datetimes), str(tattrs["units"]),
-            calendar=tattrs.get("calendar", "standard")))
-    # Seconds of every RAW stamp and of the target, relative to the first raw
-    # stamp, in the axis' own calendar (cftime noleap / 360_day / ...: the
-    # datetime64 path compared across calendars and raised a TypeError —
-    # review 2026-09-23).
-    if np.issubdtype(file_datetimes.dtype, np.datetime64):
-        target = np.datetime64(pd.Timestamp(start_date_str))
-        raw_sec = (file_datetimes - file_datetimes[0]) / np.timedelta64(1, "s")
-        target_sec = (target - file_datetimes[0]) / np.timedelta64(1, "s")
-    elif file_datetimes.dtype == object:
-        t0 = file_datetimes[0]
-        cal = getattr(t0, "calendar", None)
-        # parse the ISO components WITHOUT Gregorian validation: 2001-02-30
-        # is a valid 360_day date (review round 2)
-        comps = _iso_components(start_date_str)
-        try:
-            if cal is not None:
-                import cftime
-                target = cftime.datetime(*comps, calendar=cal)
-            else:
-                import datetime as _dt
-                target = _dt.datetime(*comps)
-        except ValueError as exc:
-            raise ValueError(
-                f"start_date '{start_date_str}' does not exist in the "
-                f"dataset's '{cal}' calendar: {exc}") from exc
-        raw_sec = np.array([(v - t0).total_seconds() for v in file_datetimes])
-        target_sec = (target - t0).total_seconds()
-    else:
-        raise ValueError(
-            "start_date needs a time axis of dates (datetime64, cftime or a "
-            f"numeric CF axis '<unit> since <epoch>'); got dtype "
-            f"{file_datetimes.dtype} with units "
-            f"{tattrs.get('units', None)!r}.")
-
-    # Check exact match.  Discrete mode reads whole records: an exact stamp
-    # starts its record (at the record's time; under time_averaging: mean the
-    # window centre).  With temporal interpolation the run starts at the
-    # requested INSTANT, exact stamp or not (below): until 2026-10-04 an
-    # exact stamp started half a window before the date and a date one second
-    # later on time — a 12 h jump on daily means (audit F-038, review).
-    exact = np.where(np.asarray(raw_sec, dtype=np.float64) == float(target_sec))[0]
-    if len(exact) > 0 and not temporal_interp:
-        idx = int(exact[0])
-        return idx, file_times[idx]
-
-    # No exact match — need temporal interpolation
-    if not temporal_interp:
-        raise ValueError(
-            f"start_date '{start_date_str}' does not match any file timestep. "
-            f"Either use an exact file time or set temporal_interp: true in "
-            f"the config so the simulation can start between file snapshots."
-        )
-
-    # Offset in seconds from the first raw stamp: the physical instant (the
-    # run clock's origin).  Under time_averaging: mean the records sit at
-    # their window centres (file_times shifted) and the velocity at this
-    # instant is interpolated between them.
-    dt_offset = float(target_sec)
-    if len(exact) > 0 and dt_offset > file_times[-1]:
-        # The last stamp of time-averaged records lies past the last window
-        # centre, where nothing is left to interpolate towards: keep the
-        # record start it always had (review 2026-10-04, round 2).
-        idx = int(exact[0])
-        warnings.warn(
-            f"start_date '{start_date_str}' is the last stamp of time-"
-            "averaged records: the run starts at that record's window "
-            "centre, half a record earlier (there is no later record to "
-            "interpolate towards)", RuntimeWarning, stacklevel=2)
-        return idx, file_times[idx]
-    if dt_offset < 0 or dt_offset > file_times[-1]:
-        raise ValueError(
-            f"start_date '{start_date_str}' is outside the file time range "
-            f"({file_datetimes[0]} .. {file_datetimes[-1]}); with "
-            "temporal interpolation a start must lie between the first "
-            "stamp and the last record's time (under time_averaging: mean, "
-            "the last window centre) or be the last stamp itself."
-        )
-
-    # start_idx = index of the snapshot just before the target
-    idx = int(np.searchsorted(file_times, dt_offset, side="right")) - 1
-    idx = max(0, min(idx, len(file_times) - 1))
-
-    return idx, float(dt_offset)
+# The start-date helpers (``_shift_to_midpoints``, ``_iso_components``,
+# ``_resolve_start_date``) live in :mod:`kelp.readers`, which ``kelp info``
+# uses without the tracking loop; the names imported at the top of this
+# module are the ones ``run_tracking`` calls.
 
 
 # ---------------------------------------------------------------------------
@@ -1850,6 +1705,7 @@ def run_single_realization(
     particle_offset: int = 0,
     stats=None,
     restart_path: Optional[str] = None,
+    max_age_steps: Optional[int] = None,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
 
@@ -1981,6 +1837,20 @@ def run_single_realization(
         before anything is read or written).  A fresh call (``stats``
         without a restart) removes a file an earlier run left there just
         before its statistics store is replaced (``stats.begin``).
+    max_age_steps : int or None
+        The resolved maximum particle age in steps
+        (``core.release.resolve_max_age_steps(time.max_age_days, dt)``);
+        ``None`` (default): no maximum age, and an ``init_state`` holding
+        EXPIRED particles (status 5) is refused.  A particle released at
+        global step ``r`` (``release_step``, ``None`` = 0) moves in the steps
+        ``r .. r+N-1`` and becomes EXPIRED at the start of step ``r + N``,
+        before the integrator call (ALIVE always; BEACHED when
+        ``beaching.resuspension`` is not ``never``); its first record after
+        that step keeps its final position, later records are NaN.  The
+        writer gets the status flag ``5 expired`` and the global attribute
+        ``max_age_steps``; the statistics restarts store it.  A resumed call
+        passes the value the restart was written with
+        (:func:`_validate_restart_max_age`).
     start_wet_streak : np.ndarray or None
         Initial beaching consecutive-wet-step counter (int32 ``(P,)``).
         Used by ``load_restart`` to resume the resuspension state bit-for-bit.
@@ -2009,6 +1879,22 @@ def run_single_realization(
     # None (a restart written without an offset) means an unsharded run
     particle_offset = check_particle_offset(
         0 if particle_offset is None else particle_offset)
+    # the maximum particle age: a whole number of steps >= 1, or None; code 5
+    # (EXPIRED) only ever exists in a run with the key
+    if max_age_steps is not None:
+        if (isinstance(max_age_steps, (bool, np.bool_))
+                or not isinstance(max_age_steps, (int, np.integer))
+                or int(max_age_steps) < 1):
+            raise ValueError(
+                f"max_age_steps must be an integer >= 1 or None, got "
+                f"{max_age_steps!r}")
+        max_age_steps = int(max_age_steps)
+    elif np.any(np.asarray(init_state.status) == ParticleStatus.EXPIRED):
+        raise ValueError(
+            "the initial state holds EXPIRED particles (status 5) but "
+            "time.max_age_days is not set (max_age_steps=None); resume with "
+            "the time.max_age_days and numerics.dt of the run that wrote the "
+            "restart")
     # the standalone statistics restart: refused or required before the
     # statistics store exists and before any step
     if restart_path is not None and stats is None:
@@ -2194,6 +2080,9 @@ def run_single_realization(
             elem_coastal=elem_coastal, seed=beach_seed, zone=beach_zone,
             pid_offset=int(particle_offset),
         )
+    # the maximum particle age also retires stranded particles when they can
+    # be resuspended (BEACHED is final under resuspension: never)
+    expire_beached = bool(beach_enabled and beach_cfg.resuspension != "never")
     wet_streak = (np.asarray(start_wet_streak, dtype=np.int32).copy()
                   if start_wet_streak is not None
                   else np.zeros(init_state.n_particles, dtype=np.int32))
@@ -2424,7 +2313,9 @@ def run_single_realization(
                     on_axis=on_axis, epoch=(time_axis_epoch(ds) if on_axis else None),
                     dt=dt, direction=direction, start_step_i=start_step_i,
                     n_steps=n_steps, particle_offset=particle_offset,
-                    realization_id=realization_id, restart_path=restart_path)
+                    realization_id=realization_id, restart_path=restart_path,
+                    **({"max_age_steps": max_age_steps}
+                       if max_age_steps is not None else {}))
     if writer is not None:
         epoch = time_axis_epoch(ds) if on_axis else None
         cycle_period = None
@@ -2451,6 +2342,11 @@ def run_single_realization(
         # every segment and shard gets the same variables, even one whose
         # particles are all dead and so never record a velocity
         writer.declare_velocity(w=bool(getattr(mode, "Fdrift3D", False)))
+        if max_age_steps is not None:
+            # only with the key: the status flags gain 5 / expired, and the
+            # trajectory checkpoints carry the step count for a resume
+            writer.declare_expired_status()
+            writer.set_global_attr("max_age_steps", int(max_age_steps))
 
     record = TrajectoryRecord()
     if not no_records:      # none: the record stays empty, release included
@@ -2745,6 +2641,14 @@ def run_single_realization(
         prev_status = state.status
         if stats is not None:
             prev_state = state              # the in-run statistics' pre-step state
+        # Maximum particle age: a particle whose N steps of motion are done
+        # (global step - max(release_step, 0) >= N) becomes EXPIRED here, at
+        # the start of the step, before the integrator call; the integrators
+        # and the beaching hook leave it where it is.  Same object when
+        # nothing expires; nothing at all without the key.
+        if max_age_steps is not None:
+            state = expire_aged(state, global_step_i, max_age_steps,
+                                include_beached=expire_beached)
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -2925,7 +2829,13 @@ def run_single_realization(
             # (+ vel/sampled) so the output trajectory "starts" at release; the
             # status column still records NOT_RELEASED.  Same object when none
             # are dormant (byte-identical default path).
-            rec_state, sampled = mask_dormant_for_record(rec_state, sampled)
+            # Maximum particle age: the first record after the retirement
+            # step keeps the final position, later records of an EXPIRED
+            # particle are NaN like a dormant one's (None without the key).
+            rec_state, sampled = mask_dormant_for_record(
+                rec_state, sampled,
+                hidden=expired_hidden(rec_state, global_step_i,
+                                      max_age_steps, output_freq))
             # A velocity is defined only where the particle was ALIVE through
             # the whole step (output format 2): NaN in the record of a death
             # or stranding, after it, and for a particle resuspended this step.
@@ -2970,7 +2880,8 @@ def run_single_realization(
                 file_idx if use_tinterp else ckpt_file_idx,
                 wet_streak=wet_streak if beach_enabled else None,
                 rotation_angles=getattr(mesh, "rotation_angles", None),
-                particle_offset=particle_offset, uv_vertical=uv_vertical_option)
+                particle_offset=particle_offset, uv_vertical=uv_vertical_option,
+                max_age_steps=max_age_steps)
             stats_paired_step = global_step_i
 
         if verbose:
@@ -3002,6 +2913,8 @@ def run_single_realization(
             beach_label = f"  beached={counts['beached']}" if beach_enabled else ""
             nr_label = (f"  not_released={counts['not_released']}"
                         if "not_released" in counts else "")
+            if "expired" in counts:
+                nr_label += f"  expired={counts['expired']}"
             bt = f" beach={_ph_beach*1e3:.1f}" if beach_enabled else ""
             st = (f" stat={_ph_stat*1e3:.1f}"
                   if stats is not None else "")
@@ -3062,7 +2975,8 @@ def run_single_realization(
                     stats, restart_path, state, last_global_step_i, last_file_idx,
                     wet_streak=wet_streak if beach_enabled else None,
                     rotation_angles=getattr(mesh, "rotation_angles", None),
-                    particle_offset=particle_offset, uv_vertical=uv_vertical_option)
+                    particle_offset=particle_offset, uv_vertical=uv_vertical_option,
+                    max_age_steps=max_age_steps)
         else:
             stats.commit(last_global_step_i)
             for line in stats.generation_lines():
@@ -3073,12 +2987,14 @@ def run_single_realization(
 
 
 def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_streak,
-                           rotation_angles, particle_offset, uv_vertical):
+                           rotation_angles, particle_offset, uv_vertical,
+                           max_age_steps=None):
     """One statistics checkpoint: ``stats.commit(step_i)`` (generation N
     complete), the standalone restart naming N at ``restart_path`` (temporary
     file + ``os.replace``), then ``stats.retire_previous()`` (N-1 removed only
     now).  ``file_idx`` is the index the writer's checkpoint at the same site
-    stores."""
+    stores; ``max_age_steps`` goes to the restart file (attribute
+    ``restart_max_age_steps``, none without the key)."""
     from .writers import write_restart_file
     payload = stats.commit(step_i)
     for line in stats.generation_lines():
@@ -3086,7 +3002,7 @@ def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_
     write_restart_file(restart_path, state, step_i, file_idx, wet_streak=wet_streak,
                        rotation_angles=rotation_angles, release_step=state.release_step,
                        particle_offset=particle_offset, uv_vertical=uv_vertical,
-                       statistics=payload)
+                       statistics=payload, max_age_steps=max_age_steps)
     stats.retire_previous()
 
 
@@ -3518,26 +3434,16 @@ def _resolve_particle_offset(config) -> int:
     ``# kelp particle_offset N`` header that ``utils/split_seeds.py`` writes
     into each shard file (they must agree when both are given), else 0.
 
-    A pulsed release (``time.n_pulses > 1``) replicates the seed SET, so a
-    shard of it cannot be keyed consistently with the unsharded run (and the
-    sharding concat refuses such stores) — refused here.
+    A pulsed release (``time.n_pulses > 1``, or ``time.release_dates`` with
+    more than one date) replicates the seed SET, so a shard of it is not a
+    block of the full release: refused whenever a shard header or
+    ``data.particle_offset`` is present, offset 0 included
+    (``core.release.resolve_particle_offset``).
     """
-    from .core.release import read_particle_offset
-    header = read_particle_offset(config.data.inicloud)
-    cfg_off = config.data.particle_offset
-    if cfg_off is not None and header is not None and int(cfg_off) != header:
-        raise ValueError(
-            f"data.particle_offset = {cfg_off} disagrees with the seed file's "
-            f"'# kelp particle_offset {header}' header "
-            f"({config.data.inicloud}); drop one of them")
-    offset = int(cfg_off if cfg_off is not None else (header or 0))
-    if offset > 0 and config.time.n_pulses > 1:
-        raise ValueError(
-            "a pulsed release (time.n_pulses > 1) cannot be sharded: the "
-            "release replicates the seed set, so a shard's particles are not "
-            "a block of the full release (data.particle_offset / the shard "
-            "header). Run the pulsed release unsharded.")
-    return offset
+    from .core.release import resolve_particle_offset
+    return resolve_particle_offset(config.data.inicloud,
+                                   config.data.particle_offset,
+                                   n_pulses=int(config.time.n_pulses))
 
 
 def _realization_starts(
@@ -3884,25 +3790,23 @@ def run_tracking(
             print(f"  Record times:      {record_times}")
     elif time_avg is None:
         mesh_type = config.mesh.type.lower()
+        # the assumed value is the one `kelp info` assumes too
+        suggestion = default_time_averaging(mesh_type)
         # the readers whose default is 'mean' point to the stamp options
         stamp_hint = (" If the stamps are not the END of the averaging "
                       "window, set data.time_stamp and data.time_window "
                       "instead.")
         if "fesom2" in mesh_type:
-            suggestion = "mean"
             hint = "FESOM2 typically writes time-averaged (monthly/daily mean) output"
         elif "healpix" in mesh_type:
-            suggestion = "mean"
             hint = ("healpix products are typically daily means stamped at "
                     "the END of the averaging window (ng5 convention)")
         elif "nemo" in mesh_type:
-            suggestion = "instant"
             hint = ("NEMO (XIOS) stamps a mean at the CENTRE of its averaging "
                     "window, which needs no midpoint shift")
             stamp_hint = (" To say so explicitly, set data.time_stamp: centre "
                           "and data.time_window.")
         else:
-            suggestion = "instant"
             hint = "FESOM-C typically writes instantaneous snapshots"
             stamp_hint = ""
         warnings.warn(
@@ -4165,11 +4069,48 @@ def run_tracking(
     # the mesh frame happens here, on the (possibly replicated) state — one of
     # exactly two user/geographic entry points (run_single_realization treats
     # its init_state as already in-frame).
-    from .core.release import build_release_state
+    from .core.release import (build_release_state, release_clock_origin,
+                               release_date_offsets, release_schedule_rows,
+                               resolve_max_age_steps)
+    # Maximum particle age (time.max_age_days): a whole number of steps of
+    # dt, resolved once, refused off the step grid before any output.
+    max_age_steps = resolve_max_age_steps(config.time.max_age_days, dt)
+    # Release dates (time.release_dates): one pulse per date, each a whole
+    # number of steps from the start of global step 0 on the forcing
+    # calendar (the record clock origin of realization 0; num_runs > 1 is
+    # refused by the configuration), refused before any output.
+    release_dates = config.time.release_dates
+    release_offsets = None
+    if release_dates is not None:
+        if len(release_dates) != int(config.time.n_pulses):
+            raise ValueError(
+                f"time.release_dates holds {len(release_dates)} date(s) but "
+                f"time.n_pulses = {config.time.n_pulses}; with release_dates "
+                "leave n_pulses unset (it is the number of dates)")
+        t_g0_release = release_clock_origin(
+            temporal_interp=bool(temporal_interp), sim_time_start=sim_time_start,
+            start_idx=start_idx, file_times=file_times,
+            n_time_total=n_time_total, dt=dt)
+        release_offsets = release_date_offsets(
+            release_dates, t_g0=t_g0_release, epoch=time_axis_epoch(ds), dt=dt,
+            direction=1 if config.mode.time_dir >= 0 else -1, n_steps=n_steps)
     init_state = build_release_state(
         _seed_lon, _seed_lat, _seed_z, _seed_release_sec,
-        n_pulses=config.time.n_pulses, pulse_interval=config.time.pulse_interval,
-        dt=dt, start_step_i=0)
+        n_pulses=config.time.n_pulses,
+        pulse_interval=(0.0 if release_offsets is not None
+                        else config.time.pulse_interval),
+        dt=dt, start_step_i=0,
+        **({"release_offsets": release_offsets}
+           if release_offsets is not None else {}))
+    if max_age_steps is not None:
+        print(f"  Max age:           {float(config.time.max_age_days):g} d = "
+              f"{max_age_steps} steps")
+    if release_offsets is not None:
+        rows = release_schedule_rows(
+            n_pulses=len(release_dates), pulse_interval=0.0,
+            release_offsets=release_offsets, dt=dt, max_age_steps=max_age_steps)
+        print("  Release dates:     " + ", ".join(
+            f"{d} (step {row[2]})" for d, row in zip(release_dates, rows)))
     init_state = _maybe_rotate_seeds(init_state, mesh)
     # Opt-in failure_reason tracking (mode.track_failure_reason): allocate
     # the int8 array on the seed state — every integrator path stamps it,
@@ -4572,6 +4513,13 @@ def run_tracking(
                 # sharding concat tool can refuse such stores (per-shard
                 # replication reorders particles; 2026-08 review).
                 meta["n_pulses"] = int(config.time.n_pulses)
+            # the maximum age and the release dates ONLY when set (runs
+            # without them carry no new attributes); max_age_steps is set by
+            # run_single_realization with the expired status flag
+            if config.time.max_age_days is not None:
+                meta["max_age_days"] = float(config.time.max_age_days)
+            if release_dates is not None:
+                meta["release_dates"] = ",".join(release_dates)
             if config.numerics.diffusion.enabled:
                 d = config.numerics.diffusion
                 # Record the *resolved* composition so metadata reflects
@@ -4705,6 +4653,7 @@ def run_tracking(
                 particle_offset=particle_offset,
                 stats=(stat_sets[ire] if stat_sets is not None else None),
                 restart_path=(stat_dests[ire].restart if stat_dests is not None else None),
+                max_age_steps=max_age_steps,
             )
         finally:
             if writer is not None:
@@ -4764,6 +4713,7 @@ def track_particles(
     sample_vars: Optional[List[str]] = None,
     sample_interp: str = "leastsq",
     particle_offset: int = 0,
+    max_age_days: Optional[float] = None,
 ) -> TrajectoryRecord:
     """Simple functional interface for tracking.
 
@@ -4862,6 +4812,10 @@ def track_particles(
         dormant (no sampling).
     sample_interp : str
         Horizontal interpolation method for scalar sampling.
+    max_age_days : float or None
+        Maximum particle age (``time.max_age_days``), resolved with ``dt``
+        to a whole number of steps (refused otherwise) and passed on as
+        ``max_age_steps``.  ``None`` (default): no maximum age.
 
     Notes
     -----
@@ -4918,6 +4872,8 @@ def track_particles(
     if diffusion is not None:
         numerics_kwargs["diffusion"] = diffusion
     numerics = NumericsConfig(**numerics_kwargs)
+    from .core.release import resolve_max_age_steps
+    max_age_steps = resolve_max_age_steps(max_age_days, dt)
     return run_single_realization(
         mesh, ds, reader, init_state, mode, numerics,
         start_time_idx=actual_start,
@@ -4933,6 +4889,7 @@ def track_particles(
         sample_vars=sample_vars,
         sample_interp=sample_interp,
         particle_offset=particle_offset,
+        max_age_steps=max_age_steps,
     )
 
 
