@@ -748,3 +748,151 @@ def test_no_step_run_checkpoint_and_following_resume(tmp_path, monkeypatch, caps
     rb2 = kwriters.load_restart(str(restart_b))
     assert rb2["step_i"] == 3 and rb2["n_records"] == 4 and rb2["run_complete"] is True
     rh.assert_runs_equal(sub, ref_b, label=f"zero-step-resume-{with_stats}")
+
+
+# ---------------------------------------------------------------------------
+# 8. A release on the first step without forcing; backward runs whose
+#    particles all expire; a kill inside the final completion mark
+# ---------------------------------------------------------------------------
+
+def _edit_yaml(cfg: Path, **sections) -> Path:
+    """Update keys of sections of a YAML configuration in place."""
+    doc = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+    for section, keys in sections.items():
+        for k, v in keys.items():
+            if v is None:
+                doc.setdefault(section, {}).pop(k, None)
+            else:
+                doc.setdefault(section, {})[k] = v
+    cfg.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return cfg
+
+
+@pytest.mark.parametrize("ext", [".nc", ".zarr"])
+@pytest.mark.parametrize("integ", ["euler-discrete", "rk2-interp"])
+def test_release_on_first_step_without_forcing(tmp_path, ext, integ):
+    """Five hourly records, eight requested steps and a second pulse due at
+    step 5, the first step whose forcing is exhausted (``on_exhausted: stop``):
+    a job cut after step 4 and its continuation equal the uncut run bit for bit
+    (restart, trajectories, statistics).  The second pulse is never released:
+    the step it is due on does not run.
+
+    Kills mutant: activating the release before the forcing check (the uncut
+    restart then holds the pulse as ALIVE, the continued one NOT_RELEASED).
+    """
+    from kelp.core.particles import ParticleStatus
+    from kelp.writers import load_restart
+
+    discrete = integ == "euler-discrete"
+    cfg = synth.case_2d_yaml(
+        tmp_path, ext=ext, n_steps=8, n_time=5, n_particles=4,
+        integrator="euler" if discrete else "rk2",
+        temporal_interp=not discrete, n_pulses=2, pulse_interval=5 * 3600.0,
+        statistics=_stats_2d(),
+    )
+    rh.uncut(cfg)
+    ref_dir = tmp_path / "ref"
+    rh.move_outputs(tmp_path, ref_dir)
+    r_ref = load_restart(str(ref_dir / "out_stats_restart.nc"))
+    assert r_ref["run_complete"] is True and int(r_ref["step_i"]) == 4
+
+    rcs = rh.jobs(cfg, (4,))
+    assert rcs == [75, 0]
+    rh.assert_runs_equal(tmp_path, ref_dir, label=f"exhausted-release-{integ}{ext}")
+    late = np.asarray(r_ref["state"].release_step) == 5
+    assert late.any()
+    assert (np.asarray(r_ref["state"].status)[late]
+            == ParticleStatus.NOT_RELEASED).all()
+
+
+def _backward_expiry_yaml(tmp_path: Path, writer: str) -> Path:
+    """A backward RK2 run (interpolated) from the last of six hourly records,
+    maximum age one step, five steps: every particle expires at step 1 and the
+    later records hold no living particle."""
+    if writer == "healpix-3d":
+        # three records: two backward steps from the last, w recorded
+        cfg = _build_healpix_3d_yaml(tmp_path)
+        return _edit_yaml(cfg, mode={"time_dir": -1.0},
+                          time={"start_time_idx": 2, "n_steps": 2,
+                                "max_age_days": 1.0 / 24.0})
+    ext = ".zarr" if writer == "zarr" else ".nc"
+    kw: Dict[str, object] = {}
+    if writer == "nc-stream":
+        kw["output_flush_every"] = 1
+    cfg = synth.case_2d_yaml(
+        tmp_path, ext=ext, n_steps=5, n_time=6, n_particles=4,
+        integrator="rk2", temporal_interp=True, max_age_days=1.0 / 24.0, **kw)
+    return _edit_yaml(cfg, mode={"time_dir": -1.0},
+                      time={"start_date": "2001-01-31T05:00"})
+
+
+@pytest.mark.parametrize("writer", ["nc", "nc-stream", "zarr", "healpix-3d"])
+def test_backward_all_expired_velocity_bits(tmp_path, writer):
+    """A backward run whose particles all expire after one step, cut after
+    step 0: the records after the expiry hold the same NaN bits (sign
+    included) as the uncut run's, w too on a 3-D field.
+
+    Kills mutant: a resumed state without velocity diagnostics on a step
+    without living particles (the writer's positive NaN where the uncut run
+    negates its masked velocities).
+    """
+    cfg = _backward_expiry_yaml(tmp_path, writer)
+    rh.uncut(cfg)
+    ref_dir = tmp_path / "ref"
+    rh.move_outputs(tmp_path, ref_dir)
+    _, tv = rh.read_store(ref_dir / ("out.nc" if writer.startswith("nc") else "out.zarr"))
+    assert np.signbit(tv["vel_u"][1][:, -1]).all()      # the uncut run's -NaN
+    if writer == "healpix-3d":
+        assert np.signbit(tv["vel_w"][1][:, -1]).all()
+
+    rcs = rh.jobs(cfg, (0,))
+    assert rcs == [75, 0]
+    rh.assert_runs_equal(tmp_path, ref_dir, label=f"backward-expired-{writer}")
+
+
+@pytest.mark.parametrize("ext", [".nc", ".zarr"])
+def test_kill_inside_final_mark_leaves_no_partial_restart(tmp_path, monkeypatch, ext):
+    """A job killed inside the final completion mark (the copy of the restart
+    written, not yet renamed) leaves ``<restart>.tmp<pid>`` behind; the next
+    job marks the run complete and removes it, and a resubmission of the
+    complete run removes such a file too.  The stores equal the uncut run.
+
+    Kills mutants: no partial-file cleanup before the recovery mark; none on
+    the complete-run return.
+    """
+    import shutil
+
+    import kelp.writers as kwriters
+
+    cfg = synth.case_2d_yaml(
+        tmp_path, ext=ext, n_steps=6, checkpoint_freq=3, integrator="rk2",
+        temporal_interp=True, statistics=_stats_2d())
+    rh.uncut(cfg)
+    ref_dir = tmp_path / "ref"
+    rh.move_outputs(tmp_path, ref_dir)
+
+    restart = tmp_path / "out_stats_restart.nc"
+    stale = Path(f"{restart}.tmp99999999")      # the copy of a killed job
+    fired = {"yes": False}
+
+    def _mark_killed_mid_copy(path):
+        fired["yes"] = True
+        shutil.copyfile(path, stale)
+        raise chain.Killed("mark-copy")
+
+    monkeypatch.setattr(kwriters, "mark_restart_complete", _mark_killed_mid_copy)
+    _run_until_killed(cfg)
+    assert fired["yes"] and stale.exists()
+    monkeypatch.undo()
+
+    rcs = rh.jobs(cfg, ())
+    assert rcs == [0]
+    assert kwriters.load_restart(str(restart))["run_complete"] is True
+    assert not list(tmp_path.glob("out_stats_restart.nc.tmp*"))
+    rh.assert_runs_equal(tmp_path, ref_dir, label=f"mark-kill{ext}")
+
+    # the complete run resubmitted: the leftover of another killed mark goes
+    shutil.copyfile(restart, stale)
+    assert rh.jobs(cfg, ()) == [0]
+    assert not list(tmp_path.glob("out_stats_restart.nc.tmp*"))
+    rh.assert_runs_equal(tmp_path, ref_dir, label=f"mark-kill-resubmit{ext}")

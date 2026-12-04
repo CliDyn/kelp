@@ -1654,6 +1654,15 @@ def _refuse_discrete_exact_cycle(cycle) -> None:
         "numerics.temporal_interp: true")
 
 
+def _zero_velocity_diagnostics(state, vel):
+    """``state`` with zero velocity diagnostics, the arrays an integrator
+    leaves on a step without living particles: ``u``, ``v``, and ``w`` when
+    ``vel`` is a 3-D field (the integrators' own test)."""
+    from .numerics.integrators import _is_3d
+    z = np.zeros(state.n_particles, dtype=np.float64)
+    return state.replace(u=z, v=z.copy(), w=z.copy() if _is_3d(vel) else None)
+
+
 def run_single_realization(
     mesh: Mesh,
     ds,
@@ -2459,8 +2468,12 @@ def run_single_realization(
         # -- Delayed release (TODO 2.5): activate particles whose release step
         #    has arrived (NOT_RELEASED -> ALIVE) BEFORE the step, so they advect
         #    starting this step.  No-op / same object when release_step is None,
-        #    so the default path is byte-identical.
-        state = activate_released(state, global_step_i)
+        #    so the default path is byte-identical.  Resume mode activates
+        #    after the forcing check below: a step without forcing does not
+        #    run, so its release must not reach the final restart, or a run
+        #    cut right before that step would end with another state.
+        if run_record is None:
+            state = activate_released(state, global_step_i)
 
         # Defaults: time-aware extras passed to integrator kwargs.  None
         # means steady mode (integrator ignores).
@@ -2577,6 +2590,9 @@ def run_single_realization(
                 vel = vel_cache.get(file_idx, reader, ds, mesh, mode,
                                     diffusion=diff_cfg, sample_vars=sample_vars)
                 vel_cache.evict_except({file_idx})
+
+        if run_record is not None:
+            state = activate_released(state, global_step_i)
 
         # In-run statistics: the forcing at the step start (the step's own
         # bracket; discrete mode: the step's record)
@@ -2717,6 +2733,18 @@ def run_single_realization(
         # phases are not separable for the fused kernels, so the
         # breakdown is at the orchestration level.
         _t_io_end = _time.perf_counter() if verbose else 0.0
+
+        # Resume mode: a restart holds no velocity diagnostics, while the
+        # uncut run carries them from its first step with a living particle
+        # on (a step without one zeroes them; the record masks them and, in
+        # a backward run, negates them).  A particle past NOT_RELEASED has
+        # lived through a step, so the uncut run has them here: they are
+        # rebuilt as zeros (u and v; w on a 3-D field), which a step with a
+        # living particle replaces.
+        if (run_record is not None and step_i == 0 and start_step_i > 0
+                and state.u is None
+                and np.any(state.status != ParticleStatus.NOT_RELEASED)):
+            state = _zero_velocity_diagnostics(state, vel)
 
         # Step particles
         _sig_kw = {}
@@ -3886,17 +3914,21 @@ def _resume_prepare(config, mesh, *, dests, output_path, temporal_interp, time_a
                          f"{off_r}, the run has {particle_offset}{tail}")
     step = int(r["step_i"])
     if r["run_complete"]:
+        # a copy left by a job killed inside its completion mark goes
+        _resume.remove_partial_files(path)
         print(f"resume: the run is complete (checkpoint {path}, last step {step}); "
               "nothing to do")
         return record, "done"
     S = step + 1
     if S >= int(n_steps):
-        # the final checkpoint of a job killed before its mark: the statistics
-        # store keeps only the generation it names, then the mark
+        # the final checkpoint of a job killed before or inside its mark: the
+        # statistics store keeps only the generation it names, the partly
+        # written restarts go, then the mark
         if dests.statistics is not None:
             from .statistics.store import StatisticsStore
             StatisticsStore.reopen(dests.statistics, store_uuid=ref.store_uuid,
                                    generation=int(ref.generation))
+        _resume.remove_partial_files(path)
         from . import writers as _writers
         _writers.mark_restart_complete(path)
         print(f"resume: the run is complete (checkpoint {path}, last step {step}, now "
@@ -3984,14 +4016,16 @@ def run_tracking(
 
     - a complete checkpoint marked ``run complete`` whose ``run``,
       ``data_stat`` and ``outputs`` sections equal this run's is found before
-      the mesh is read: one line, ``[]``, nothing touched;
+      the mesh is read: one line, ``[]``, the stores untouched (only
+      partly written ``<restart>.tmp*`` files are removed);
     - after the setup, the latest complete checkpoint
       (``kelp.resume.find_checkpoint``; a file that is not complete is
       refused) is checked against the stores
       (``kelp.resume.verify_checkpoint``) and the run record (any differing
       key refused), the frame, ``uv_vertical``, the maximum age, the
       particle count and ``particle_offset``; a checkpoint at the last step
-      is marked complete without running; else the call continues at global
+      is marked complete without running (partly written restarts removed
+      first); else the call continues at global
       step ``S = step_i + 1`` with the restart's state, the stored
       ``sim_time`` (interpolated) or the start index ``start + S*direction``
       (discrete), the stored record clock origin, the statistics store
@@ -4052,6 +4086,9 @@ def run_tracking(
                 except ValueError:
                     same = False        # refused below, with the full record
                 if same:
+                    # the stores stay as they are; a copy left by a job killed
+                    # inside its completion mark goes
+                    _resume.remove_partial_files(ref0.path)
                     print(f"resume: the run is complete (checkpoint {ref0.path}, last step "
                           f"{ref0.step_i}); nothing to do")
                     return []
