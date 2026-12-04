@@ -3,8 +3,9 @@
 :class:`SetRecords` tracks the standing end record of each particle when
 ``statistics.end_record: true`` is configured: the step end of the standing
 outcome (``end_n``, int64, ``-1`` while ALIVE or not released), the outcome
-code (``end_status``, int8: ``0`` none, ``1`` beached, ``2`` outside;
-:data:`END_STATUS`), the failure reason (``end_reason``, int8, only when the
+code (``end_status``, int8: ``0`` none, ``1`` beached, ``2`` outside, and
+``3`` expired in a run with ``time.max_age_days``; :data:`END_STATUS`,
+:data:`END_STATUS_EXPIRY`), the failure reason (``end_reason``, int8, only when the
 run tracks failure reasons), the geographic position (``end_lon``, ``end_lat``,
 ``end_z``, float64, ``NaN`` when none) and the number of resuspensions
 (``resuspensions``, int32).
@@ -23,14 +24,18 @@ import numpy as np
 from ..core.particles import ParticleStatus
 from .base import RunContext, StateArray, StepView
 
-__all__ = ["END_STATUS", "SET_STEP_RULES", "SetRecords", "release_columns"]
+__all__ = ["END_STATUS", "END_STATUS_EXPIRY", "SET_STEP_RULES", "SetRecords",
+           "release_columns"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
+_EXPIRED = int(ParticleStatus.EXPIRED)
 
 #: Labels of the ``end_status`` codes 0, 1, 2.
 END_STATUS: Tuple[str, ...] = ("none", "beached", "outside")
+#: Labels of the ``end_status`` codes 0 ... 3 of a run with ``time.max_age_days``.
+END_STATUS_EXPIRY: Tuple[str, ...] = END_STATUS + ("expired",)
 
 #: Step columns of ``tables/_set`` and their jobs-merge rebase rule.
 SET_STEP_RULES: Dict[str, str] = {"end_n": "nonneg", "release_n": "nonneg"}
@@ -60,10 +65,22 @@ class SetRecords:
       and the post-hook geographic position;
     - ``BEACHED -> ALIVE`` clears ``end_n`` to ``-1``, ``end_status`` and
       ``end_reason`` to ``0``, the positions to ``NaN`` and increments
-      ``resuspensions`` by 1.
+      ``resuspensions`` by 1;
+    - ``ALIVE -> EXPIRED`` or ``BEACHED -> EXPIRED`` (a run with
+      ``time.max_age_days``) records ``end_n = g + 1``, ``end_status = 3``,
+      ``end_reason = reason1`` (when tracked) and the post-hook geographic
+      position; it replaces the beached end of a BEACHED particle.
+
+    Parameters
+    ----------
+    expiry : bool
+        True in a run with ``time.max_age_days``: :attr:`end_status_codes`
+        is :data:`END_STATUS_EXPIRY`, else :data:`END_STATUS`.  The update
+        rule is the same either way (status 5 occurs only with the key).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, expiry: bool = False) -> None:
+        self.expiry: bool = bool(expiry)
         self._started: bool = False
         self._track_reason: bool = False
         self._end_n: Optional[np.ndarray] = None
@@ -73,6 +90,11 @@ class SetRecords:
         self._end_lat: Optional[np.ndarray] = None
         self._end_z: Optional[np.ndarray] = None
         self._resuspensions: Optional[np.ndarray] = None
+
+    @property
+    def end_status_codes(self) -> Tuple[str, ...]:
+        """Labels of the ``end_status`` codes (attribute ``end_status_codes``)."""
+        return END_STATUS_EXPIRY if self.expiry else END_STATUS
 
     def state_bytes(self, n_particles: int, track_reason: bool) -> int:
         """Bytes of per-particle end-record state (38 B with reason, 37 B without)."""
@@ -158,6 +180,17 @@ class SetRecords:
             sel = changed[ended]
             self._end_n[sel] = g + 1
             self._end_status[sel] = np.where(to_beached[ended], 1, 2).astype(np.int8)
+            if self._track_reason:
+                self._end_reason[sel] = view.reason1[sel].astype(np.int8, copy=False)
+            self._end_lon[sel] = view.lon1[sel]
+            self._end_lat[sel] = view.lat1[sel]
+            self._end_z[sel] = view.z1[sel]
+
+        to_expired = ((a == _ALIVE) | (a == _BEACHED)) & (b == _EXPIRED)
+        if to_expired.any():
+            sel = changed[to_expired]
+            self._end_n[sel] = g + 1
+            self._end_status[sel] = 3
             if self._track_reason:
                 self._end_reason[sel] = view.reason1[sel].astype(np.int8, copy=False)
             self._end_lon[sel] = view.lon1[sel]

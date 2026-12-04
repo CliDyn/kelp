@@ -3082,6 +3082,7 @@ def info_lines(config, ds) -> List[str]:
             continue
 
         item = ITEM_TYPES[it.type](it, stub)
+        item.expiry = getattr(config.time, "max_age_days", None) is not None
         if getattr(item, "needs_pairs", False) and pairs_obj is not None:
             item.bind_pairs(pairs_obj)
         if getattr(item, "primary_array", "count") is None:

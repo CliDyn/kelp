@@ -43,7 +43,7 @@ from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, l
                     load_labels)
 from .lines import build_line_set, load_lines
 from .quantities import resolve_quantities
-from .records import END_STATUS, SetRecords, release_columns
+from .records import SetRecords, release_columns
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
 from .pairs import ParticlePairs, check_members, resolve_pairs
 from .weights import ParticleWeights, record_section, resolve_weights
@@ -363,6 +363,10 @@ class StatisticsSet:
     sample_dump : list or None
         When given, the endpoint sampler appends one record per computed
         quantity (:class:`~kelp.statistics.sampler.EndpointSampler`).
+    expiry : bool
+        True when the set was built for a run with ``time.max_age_days``
+        (every item's ``expiry`` flag and the end record's codes follow it);
+        :meth:`begin` refuses a call whose ``max_age_steps`` disagrees.
     """
 
     def __init__(self, cfg: StatisticsConfig, inputs: ResolvedInputs,
@@ -377,8 +381,9 @@ class StatisticsSet:
                  variable_units: Optional[Mapping[str, str]] = None,
                  read_vars: Optional[List[str]] = None,
                  variable_bytes: Optional[Mapping[str, int]] = None,
-                 sample_dump: Optional[list] = None) -> None:
+                 sample_dump: Optional[list] = None, expiry: bool = False) -> None:
         self.cfg = cfg
+        self.expiry = bool(expiry)
         self.inputs = inputs
         self.store_path = store_path
         self.trajectories: TrajectorySelection = cfg.trajectories
@@ -392,7 +397,8 @@ class StatisticsSet:
         self.realization_id = int(realization_id)
         self.temporal_interp = temporal_interp
         self._items = items
-        self._records: Optional[SetRecords] = SetRecords() if cfg.end_record else None
+        self._records: Optional[SetRecords] = (SetRecords(expiry=self.expiry)
+                                               if cfg.end_record else None)
         self._R: Optional[np.ndarray] = None
         self.store: Optional[StatisticsStore] = None
         self._streams: Dict[Tuple[str, Optional[str]], EventStream] = {}
@@ -985,7 +991,8 @@ class StatisticsSet:
     def begin(self, *, mesh, state, mode, numerics, t_g0: float, on_axis: bool,
               epoch: Optional[Tuple[str, str]], dt: float, direction: int, start_step_i: int,
               n_steps: int, particle_offset: int, realization_id: int,
-              restart_path: Optional[str] = None) -> None:
+              restart_path: Optional[str] = None,
+              max_age_steps: Optional[int] = None) -> None:
         """Build the working context of the call from the plan and start the items.
 
         Called by ``run_single_realization`` once its record clock origin is
@@ -1013,7 +1020,18 @@ class StatisticsSet:
         every item its restart state (``start(ctx, state_in)``); its store
         records ``resumed_from = {"store_uuid", "generation", "step"}`` of
         the restart.
+
+        ``max_age_steps`` is the run's resolved maximum particle age in steps
+        (None without ``time.max_age_days``).  Before any other work a call
+        whose ``max_age_steps`` is set while the set was built without the
+        key, or the reverse, is refused (``RuntimeError``): the item shapes
+        follow the set's flag.
         """
+        if (max_age_steps is not None) != self.expiry:
+            raise RuntimeError(
+                "statistics: the set was built for time.max_age_days "
+                f"{'set' if self.expiry else 'not set'} but the call runs with "
+                f"max_age_steps={max_age_steps}")
         t_g0 = float(t_g0)
         if self.plan is None:
             if self.restart is not None:
@@ -1159,7 +1177,7 @@ class StatisticsSet:
                 and self.plan.release_fingerprint is not None):
             attrs["release_fingerprint"] = self.plan.release_fingerprint
         if self._records is not None:
-            attrs["end_status_codes"] = list(END_STATUS)
+            attrs["end_status_codes"] = list(self._records.end_status_codes)
         if cfg.seed_grid is not None:
             attrs["seed_grid"] = [int(d) for d in cfg.seed_grid]
         if self.compat is not None:
@@ -2040,7 +2058,9 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     every scalar of ``statistics.variables`` that ``ds`` holds with one
     (``StatisticsSet.variable_units``, for the quantities of the plan), and
     the scalars the statistics add to the run's read set
-    (:meth:`StatisticsSet.read_vars`).
+    (:meth:`StatisticsSet.read_vars`).  With ``time.max_age_days`` set, the
+    set and every item get the flag ``expiry`` (the expired status as an end
+    state of its own; ``StatisticsSet.begin`` then needs ``max_age_steps``).
 
     Raises
     ------
@@ -2084,6 +2104,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                     f"statistics.items[{i}].lines: line {ranged[0]!r} has a depth_range, "
                     "which needs a 3-D run (mode.Fdrift3D: true); this run is 2-D; valid: "
                     "lines without depth_range")
+    expiry = getattr(config.time, "max_age_days", None) is not None
     items: Dict[str, Statistic] = {}
     for i, it in enumerate(stats.items):
         cls = ITEM_TYPES.get(it.type)
@@ -2091,6 +2112,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
             raise ValueError(f"statistics.items[{i}].type: unknown item type {it.type!r}; "
                              f"valid: {', '.join(sorted(ITEM_TYPES)) or '(none registered)'}")
         item = cls(it, inputs)
+        item.expiry = expiry
         if getattr(item, "needs_pairs", False):
             item.bind_pairs(pairs)
         items[it.name] = item
@@ -2116,7 +2138,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          particle_groups=pg,
                          variable_units=_variable_units(stats, ds),
                          read_vars=added_read_vars(config), variable_bytes=variable_bytes,
-                         sample_dump=sample_dump)
+                         sample_dump=sample_dump, expiry=expiry)
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

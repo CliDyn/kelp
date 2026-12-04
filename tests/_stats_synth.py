@@ -414,7 +414,8 @@ def case_2d_yaml(tmp_path, *, name: str = "config.yaml", statistics: Optional[di
 def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, stats=None,
         path=None, start_step_i: int = 0, checkpoint_freq: int = 0, restart_path=None,
         particle_offset: int = 0, sim_time_start: Optional[float] = None, wet_streak=None,
-        preflight: bool = True, verbose: bool = False, realization_id: int = 0) -> dict:
+        preflight: bool = True, verbose: bool = False, realization_id: int = 0,
+        max_age_steps: Optional[int] = None) -> dict:
     """One ``run_single_realization`` call with ``temporal_interp=True``.
 
     The run starts at record 0 (forward) or at the last record (backward),
@@ -422,7 +423,9 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
     calls ``stats.preflight`` with the same arguments.  With ``path`` the
     records go to a trajectory file (NetCDF or Zarr by its suffix).
     ``restart_path`` (the standalone statistics restart of the checkpoints) is
-    passed on only when given, ``realization_id`` to the preflight and the run.
+    passed on only when given, ``realization_id`` to the preflight and the run,
+    ``max_age_steps`` (the resolved maximum particle age in steps) to the run
+    only when given.
 
     Returns
     -------
@@ -442,6 +445,8 @@ def run(case: Case, init_state, numerics, *, n_steps: int, direction: int = 1, s
         particle_offset=particle_offset, realization_id=realization_id)
     if restart_path is not None:
         kw["restart_path"] = restart_path
+    if max_age_steps is not None:
+        kw["max_age_steps"] = int(max_age_steps)
     if stats is not None:
         kw["stats"] = stats
         if preflight:
@@ -499,7 +504,7 @@ def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps:
 
 
 def hand_set(tmp_path, section, lon, lat, release, *, n_steps: int = 10, direction: int = 1,
-             dt: float = 3600.0, **kw: Any):
+             dt: float = 3600.0, max_age_steps: Optional[int] = None, **kw: Any):
     """A statistics set begun by hand on :func:`case_2d` (four records).
 
     The state stands at ``(lon, lat)`` with the given release steps
@@ -507,7 +512,9 @@ def hand_set(tmp_path, section, lon, lat, release, *, n_steps: int = 10, directi
     ``numerics``: ``dt``, Euler, temporal interpolation.  ``begin`` runs
     without a preflight (its plan is made there), at global step 0 with the
     record clock origin 0.0.  ``**kw`` goes to ``build_statistics_set``
-    (through :func:`stats_for`).  Drive the steps with :func:`hand_step`.
+    (through :func:`stats_for`).  With ``max_age_steps`` the configuration
+    sets ``time.max_age_days = max_age_steps * dt / 86400`` and ``begin``
+    gets ``max_age_steps``.  Drive the steps with :func:`hand_step`.
 
     Returns
     -------
@@ -524,11 +531,16 @@ def hand_set(tmp_path, section, lon, lat, release, *, n_steps: int = 10, directi
         rs > 0, int(ParticleStatus.NOT_RELEASED), int(ParticleStatus.ALIVE)
     ).astype(init.status.dtype))
     numerics = NumericsConfig(dt=float(dt), integrator="euler", temporal_interp=True)
+    begin_kw: Dict[str, Any] = {}
+    if max_age_steps is not None:
+        from kelp.core.config import TimeConfig
+        kw["time"] = TimeConfig(max_age_days=int(max_age_steps) * float(dt) / 86400.0)
+        begin_kw["max_age_steps"] = int(max_age_steps)
     stats = stats_for(section, case, tmp_path, n_particles=init.n_particles,
                       planned_steps=n_steps, numerics=numerics, **kw)
     stats.begin(mesh=case.mesh, state=init, mode=case.mode, numerics=numerics, t_g0=0.0,
                 on_axis=True, epoch=None, dt=float(dt), direction=direction, start_step_i=0,
-                n_steps=n_steps, particle_offset=0, realization_id=0)
+                n_steps=n_steps, particle_offset=0, realization_id=0, **begin_kw)
     return stats, init
 
 

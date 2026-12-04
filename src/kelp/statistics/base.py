@@ -654,6 +654,15 @@ class Statistic(abc.ABC):
         Name of the dense array whose size gives the item's bin count in
         run summaries and ``kelp info`` (default ``"count"``; ``None`` for a
         table-only item without dense arrays).
+
+    Instance attributes
+    -------------------
+    expiry : bool
+        True when the run sets ``time.max_age_days``: the item's shapes,
+        coordinates and attributes then carry the expired status (status 5)
+        as an end state of its own.  Set per instance by
+        ``build_statistics_set`` and ``info_lines`` right after the item is
+        built (default False: the shapes of a run without the key).
     """
     type: ClassVar[str] = ""
     table_rule: ClassVar[Dict[str, str]] = {"shards": "concat", "legs": "last", "jobs": "concat"}
@@ -665,6 +674,7 @@ class Statistic(abc.ABC):
     needs_release_positions: ClassVar[bool] = False
     needs_pairs: ClassVar[bool] = False
     primary_array: ClassVar[Optional[str]] = "count"
+    expiry: bool = False
 
     @classmethod
     def table_step_rule(cls, column: str) -> Optional[str]:
