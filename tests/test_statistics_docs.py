@@ -186,7 +186,8 @@ def test_cost_benchmark_runs_match_docs():
     assert not missing_in_docs, (
         f"statistics_cost.RUNS defines runs missing from statistics_cost.md: {missing_in_docs}")
     assert set(sc.RUN_ORDER) == set(sc.RUNS)
-    expected = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k6", "l", "ls", "m"}
+    expected = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
+                "k", "k6", "l", "ls", "m", "n", "o", "rg", "u"}
     assert expected <= set(sc.RUNS), (
         f"statistics_cost.RUNS is missing expected runs: {sorted(expected - set(sc.RUNS))}")
 
@@ -195,13 +196,23 @@ def test_cost_benchmark_sections_parse(tmp_path):
     sc = _load_statistics_cost()
     field_file = tmp_path / "field.nc"
     ref_file = tmp_path / "ref.nc"
+    groups_file = tmp_path / "groups.nc"
     for run in sc.RUN_ORDER:
         keys = sc.RUNS[run]
         if not keys:
             assert run == "a"
             continue
         sec = sc._section(keys, weighted=run in sc.WEIGHTED,
-                          field_file=field_file, ref_file=ref_file)
+                          field_file=field_file, ref_file=ref_file,
+                          groups_file=groups_file)
         stats = parse_statistics(sec, tmp_path)
         want_fmt = 1 if run in {"b", "c", "d", "e", "f", "g", "h", "i", "j"} else 2
         assert store_format(stats) == want_fmt, f"run {run}: expected format {want_fmt}"
+        if run == "rg":
+            assert stats.groups is not None
+            assert "group" in stats.items[0].by
+        else:
+            assert stats.groups is None
+    # u holds the items of k6, l, m, n and o in one section
+    want_u = set(sc.RUNS["k6"] + sc.RUNS["l"] + sc.RUNS["m"] + sc.RUNS["n"] + sc.RUNS["o"])
+    assert set(sc.RUNS["u"]) == want_u

@@ -6,7 +6,7 @@ synthetic 3-D HEALPix store, particles at every wet pixel on two depth
 horizons, fused RK2 + temporal interpolation + barycentric u/v and W,
 rotated frame, z-levels, trajectory output as the benchmark writes it)
 without statistics and with them, and reports what the statistics add to
-the step time.  Fifteen runs:
+the step time.  Nineteen runs:
 
 - (a) no ``statistics:`` section (the benchmark configuration itself);
 - (b) the five item instances below together;
@@ -44,7 +44,16 @@ the step time.  Fifteen runs:
 - (ls) the ``field_events`` item of (l) with ``stream: {sample: 0.02,
   seed: 1}``;
 - (m) the five items of (b) with ``log_properties: [thetao, so]`` on the
-  crossings item (``section``).
+  crossings item (``section``);
+- (n) one ``regions`` item on the seven ocean boxes (``BOXES``), by daily
+  window, with ``per_particle: true`` and ``log: true``;
+- (o) one ``age_moments`` item at the eight ages of ``snapshots``
+  (``SNAPSHOT_AGES``), by cohort, with all blocks (``displacement``,
+  ``across`` on the synthetic 0.25-degree field, ``velocity`` against the
+  mean-velocity reference, and ``davis``);
+- (rg) the ``counts`` map of (c) with ``by: [cell, depth, window, group]``
+  and eight groups from a NetCDF groups file (``particle index % 8``);
+- (u) the items of (k6), (l), (m), (n) and (o) together in one section.
 
 A last run repeats (a): the difference between the two (a) runs is the
 noise of the measurement.
@@ -71,13 +80,14 @@ statistics hook) and the ``step=`` phase (the integrator: the benchmark's
 own steady step) over the same steps; the statistics cost per
 particle-step, from the total ``(T - T_a) / particles`` and from the
 ``stat=`` phase ``stat / particles``; the peak RSS of the process.  For a
-run with the ``snapshots`` item or ``every_steps: 6`` a line under the
-table splits its steady ``stat=`` into the active steps and the others.
+run with the ``snapshots`` / ``age_moments`` item or ``every_steps: 6`` a
+line under the table splits its steady ``stat=`` into the active steps and
+the others.
 
 Usage::
 
     python benchmarks/single_node/statistics_cost.py [--zoom 8] [--steps 12]
-        [--threads N] [--workdir DIR] [--runs a,b,...,m,a2]
+        [--threads N] [--workdir DIR] [--runs a,b,...,u,a2]
 
 The Markdown table goes to stdout and to ``<workdir>/statistics_cost_z<zoom>
 _<threads>t.md`` (a subset of runs: their letters appended); each run's full
@@ -195,17 +205,26 @@ FIELD_HOLDS = [
 #: zoom 8); 4 records per particle leave room.
 FIELD_PENDING_CAPACITY = 4.0
 STREAM_SAMPLE = {"sample": 0.02, "seed": 1}
-#: Mean-velocity reference for ``sums`` eddy velocities in runs (k) and (k6).
+#: Mean-velocity reference for ``sums`` and ``age_moments`` eddy velocities.
 REF_NAME = "mean_uv"
 REF_U = "u_mean"
 REF_V = "v_mean"
 SUMS_QUANTITIES = ["u", "v", "thetao", "so", "u_eddy", "v_eddy"]
 SUMS_PRODUCTS = [["u_eddy", "u_eddy"], ["v_eddy", "v_eddy"], ["u_eddy", "v_eddy"]]
 SUMS_EVERY_STEPS = 6
+#: Fixed-point quantum and bound for ``across: contour`` in ``age_moments``
+#: (runs (o) and (u)).  The synthetic field lies in [-1, 1], so
+#: ``F(x) - F(x_r)`` lies in [-2, 2]; ``max: 2.5`` leaves margin against
+#: float rounding, and ``quantum: 1e-4`` (``i_max = 25,000``) keeps the
+#: zoom-8 ``sum_c__c`` headroom at 1.55e6 * 25,000**2 = 9.7e14 << 2**63.
+FIELD_QUANTITY = {FIELD_NAME: {"quantum": 1.0e-4, "max": 2.5}}
+#: Per-particle groups for run (rg): ``particle index % 8`` in a NetCDF file.
+GROUPS_COUNT = 8
+GROUPS_VAR = "group"
 
 #: The item instances of runs (c)-(h), then the sampled items of (k), (k6),
-#: (l), (ls) and the crossings-with-properties item of (m): (key, item, the
-#: definitions it needs).
+#: (l), (ls), the crossings-with-properties item of (m), and the items of
+#: (n), (o) and (rg): (key, item, the definitions it needs).
 ITEMS = [
     ("c", {"name": "map", "type": "counts", "by": ["cell", "depth", "window"],
            "grid": GRID, "depth_bins": "z", "window": "day"},
@@ -259,6 +278,20 @@ ITEMS = [
             "per_particle": True, "log": True,
             "log_properties": SCALAR_VARS},
      ("variables", "windows")),
+    ("n", {"name": "regions", "type": "regions", "labels": "ocean",
+           "by": ["window"], "window": "day",
+           "per_particle": True, "log": True},
+     ("grids", "labels", "windows")),
+    ("o", {"name": "age_moments", "type": "age_moments", "by": ["cohort"],
+           "ages_days": SNAPSHOT_AGES, "displacement": True,
+           "across": FIELD_NAME, "velocity": True, "reference": REF_NAME,
+           "davis": True},
+     ("grids", "depth_bins", "cohorts", "field_grid", "fields",
+      "field_quantity", "references")),
+    ("rg", {"name": "map", "type": "counts",
+            "by": ["cell", "depth", "window", "group"],
+            "grid": GRID, "depth_bins": "z", "window": "day"},
+     ("grids", "depth_bins", "windows", "groups")),
 ]
 
 DEFINITIONS = {
@@ -281,14 +314,16 @@ WEIGHT_UNITS = "kg"
 
 FIVE = ["c", "d", "e", "f", "g"]
 FIVE_PROPS = ["c", "d", "e", "fp", "g"]
+COMBINED = FIVE_PROPS + ["k6", "l", "n", "o"]
 RUNS = {"a": [], "b": FIVE}
 RUNS.update({k: [k] for k, _, _ in ITEMS if k != "fp"})
-RUNS.update({"i": FIVE, "j": FIVE + ["h"], "m": FIVE_PROPS})
+RUNS.update({"i": FIVE, "j": FIVE + ["h"], "m": FIVE_PROPS, "u": COMBINED})
 WEIGHTED = {"i"}             # runs with weighted: true and the weighted seeds
 BASE_STATS = {"b", "c", "d", "e", "f", "g", "h", "j"}
-SAMPLED_STATS = {"k", "k6", "l", "ls", "m"}
+SAMPLED_STATS = {"k", "k6", "l", "ls", "m", "u"}
+EXTENDED_STATS = {"k", "k6", "l", "ls", "m", "n", "o", "u"}
 RUN_ORDER = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
-             "k", "k6", "l", "ls", "m"]
+             "k", "k6", "l", "ls", "m", "n", "o", "rg", "u"]
 REPEAT = "a2"                # run (a) again, last: the noise of the measurement
 
 
@@ -410,9 +445,31 @@ def write_reference_file(out: Path) -> None:
     os.replace(tmp, out)
 
 
+def write_groups_file(out: Path, n_particles: int) -> None:
+    """Write the synthetic per-particle groups file (``particle index % 8``)."""
+    import numpy as np
+    import xarray as xr
+
+    particles = np.arange(int(n_particles), dtype=np.int64)
+    groups = (particles % GROUPS_COUNT).astype(np.int32)
+    ds = xr.Dataset(
+        {"particle": ("row", particles), GROUPS_VAR: ("row", groups)},
+        attrs={"group_values": np.unique(groups).astype(np.int32)},
+    )
+    tmp = out.with_name(out.stem + ".part.nc")
+    ds.to_netcdf(tmp)
+    os.replace(tmp, out)
+
+
+def _needs(keys: list) -> set[str]:
+    """The union of definition needs for the item keys ``keys``."""
+    return {n for k, _, needs in ITEMS if k in keys for n in needs}
+
+
 def _section(keys: list, weighted: bool = False,
              field_file: Path | None = None,
-             ref_file: Path | None = None) -> dict:
+             ref_file: Path | None = None,
+             groups_file: Path | None = None) -> dict:
     """The ``statistics:`` section of the items ``keys`` (only the definitions
     they reference); with ``weighted``, every item gets ``weighted: true`` and
     the section ``statistics.weights``."""
@@ -421,8 +478,13 @@ def _section(keys: list, weighted: bool = False,
     sec: dict = {}
     if "variables" in all_needs:
         sec["variables"] = list(SCALAR_VARS)
+    quants: dict = {}
     if "quantities" in all_needs:
-        sec["quantities"] = {k: dict(v) for k, v in SCALAR_QUANTITIES.items()}
+        quants.update({k: dict(v) for k, v in SCALAR_QUANTITIES.items()})
+    if "field_quantity" in all_needs:
+        quants.update({k: dict(v) for k, v in FIELD_QUANTITY.items()})
+    if quants:
+        sec["quantities"] = quants
     grids: dict = {}
     if "grids" in all_needs:
         grids[GRID] = DEFINITIONS["grids"][GRID]
@@ -433,15 +495,19 @@ def _section(keys: list, weighted: bool = False,
     for name in ("labels", "depth_bins", "windows", "age_bins", "cohorts"):
         if name in all_needs:
             sec[name] = DEFINITIONS[name]
+    if "groups" in all_needs:
+        if groups_file is None:
+            raise ValueError("groups_file is required for grouped runs")
+        sec["groups"] = {"file": str(groups_file), "var": GROUPS_VAR}
     if "fields" in all_needs:
         if field_file is None:
-            raise ValueError("field_file is required for field_events runs")
+            raise ValueError("field_file is required for runs with a field")
         sec["fields"] = {FIELD_NAME: {"grid": FIELD_GRID,
                                       "file": str(field_file),
                                       "var": FIELD_VAR}}
     if "references" in all_needs:
         if ref_file is None:
-            raise ValueError("ref_file is required for sums runs")
+            raise ValueError("ref_file is required for runs with a reference")
         sec["references"] = {REF_NAME: {"grid": GRID, "depth_bins": "z",
                                         "file": str(ref_file),
                                         "u": REF_U, "v": REF_V}}
@@ -465,6 +531,10 @@ def _describe(run: str) -> str:
         return "fronts (field_events + 2% stream)"
     if base == "m":
         return "all five (section with log_properties)"
+    if base == "rg":
+        return f"map (by group, {GROUPS_COUNT} groups)"
+    if base == "u":
+        return "k6 + l + m + n + o"
     names = [item["name"] for k, item, _ in ITEMS if k in keys]
     if set(FIVE) <= set(keys):
         names = ["all five"] + [item["name"] for k, item, _ in ITEMS
@@ -537,7 +607,8 @@ def _config_text(store: Path, seeds: Path, out: Path, steps: int,
                  keys: list, rotated: bool = True,
                  weighted: bool = False,
                  field_file: Path | None = None,
-                 ref_file: Path | None = None) -> str:
+                 ref_file: Path | None = None,
+                 groups_file: Path | None = None) -> str:
     """The benchmark's configuration (``run_bench.py``, key for key) plus the
     ``statistics:`` section of ``keys`` (none for an empty list; weighted
     items with ``weighted``, whose ``seeds`` then carry the weight column).
@@ -571,7 +642,8 @@ time:
         import yaml
         text += yaml.safe_dump(
             {"statistics": _section(keys, weighted, field_file=field_file,
-                                    ref_file=ref_file)},
+                                    ref_file=ref_file,
+                                    groups_file=groups_file)},
             sort_keys=False, default_flow_style=None, width=100)
     return text
 
@@ -661,7 +733,7 @@ def child(run: str, config: Path, steps: int) -> int:
         "peak_rss_kb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         // (1024 if sys.platform == "darwin" else 1),
     }
-    if run == "k6":
+    if "k6" in RUNS.get(run, ()):
         from kelp.statistics.read import open_statistics
         st = open_statistics(out.with_name(f"{out.stem}_stats.zarr"))
         res["sample_phase"] = int(st.items["sums"].attrs.get("sample_phase", 0))
@@ -716,16 +788,17 @@ def _table(results: dict) -> str:
 
 
 def _snapshot_split(results: dict, steps: int) -> list:
-    """One line per run with the ``snapshots`` item: its ``stat=`` over the
-    steady steps that end at an age (every particle binned) and over the
-    other steady steps (only the age test)."""
+    """One line per run with a ``snapshots`` or ``age_moments`` item: its
+    ``stat=`` over the steady steps that end at an age (every particle binned
+    or sampled) and over the other steady steps (only the age test)."""
     ages = set(_snapshot_steps())
     tail = _tail(list(range(1, steps + 1)))      # step n ends at age n * DT
     at = [n for n in tail if n in ages]
     other = [n for n in tail if n not in ages]
     lines = []
     for run, r in results.items():
-        if "h" not in RUNS["a" if run == REPEAT else run] or not r["stat_ms"]:
+        rkeys = RUNS["a" if run == REPEAT else run]
+        if ("h" not in rkeys and "o" not in rkeys) or not r["stat_ms"]:
             continue
 
         def part(ns):
@@ -740,12 +813,13 @@ def _snapshot_split(results: dict, steps: int) -> list:
 
 
 def _every_steps_split(results: dict, steps: int) -> list:
-    """One line for run ``k6`` (``every_steps: 6``): its ``stat=`` over the
-    steady steps that are sampled and over the other steady steps."""
+    """One line per run containing ``k6`` (``every_steps: 6``): its ``stat=``
+    over the steady steps that are sampled and over the other steady steps."""
     tail = _tail(list(range(1, steps + 1)))
     lines = []
     for run, r in results.items():
-        if run != "k6" or not r["stat_ms"]:
+        rkeys = RUNS["a" if run == REPEAT else run]
+        if "k6" not in rkeys or not r["stat_ms"]:
             continue
         phase = int(r.get("sample_phase", 0))
         sampled = [n for n in tail if (phase + n) % SUMS_EVERY_STEPS == 0]
@@ -774,8 +848,9 @@ def main(argv=None) -> int:
                          "(default: a new directory under .tmp/; pass the "
                          "benchmark's directory to reuse its store)")
     ap.add_argument("--runs", default=",".join(RUN_ORDER + [REPEAT]),
-                    help="comma-separated runs among a-j, k, k6, l, ls, m "
-                         "and a2 (default: all, a2 = run (a) again at the end)")
+                    help="comma-separated runs among a-j, k, k6, l, ls, m, "
+                         "n, o, rg, u and a2 (default: all, a2 = run (a) "
+                         "again at the end)")
     ap.add_argument("--no-rotation", action="store_true",
                     help="track in the geographic frame (no mesh.rotation): "
                          "the statistics then need no conversion of the "
@@ -800,13 +875,18 @@ def main(argv=None) -> int:
     except ValueError as e:
         ap.error(f"the snapshots item of this script: {e}")
     reached = [n for n in snap_steps if n <= args.steps]
-    if not reached and any("h" in RUNS[r] for r in runs if r != REPEAT):
-        ap.error(f"no age of the snapshots item is reached within --steps "
-                 f"{args.steps}: the first is reached at step {snap_steps[0]}")
+    if not reached and any(("h" in RUNS[r] or "o" in RUNS[r])
+                           for r in runs if r != REPEAT):
+        ap.error(f"no age of the snapshots / age_moments item is reached "
+                 f"within --steps {args.steps}: the first is reached at "
+                 f"step {snap_steps[0]}")
     weighted_runs = any(r in WEIGHTED for r in runs)
-    needs_scalars = any(r in SAMPLED_STATS for r in runs)
-    needs_field = any(r in {"l", "ls"} for r in runs)
-    needs_ref = any(r in {"k", "k6"} for r in runs)
+    active_keys = [k for r in runs if r != REPEAT for k in RUNS[r]]
+    active_needs = _needs(active_keys)
+    needs_scalars = "variables" in active_needs
+    needs_field = "fields" in active_needs
+    needs_ref = "references" in active_needs
+    needs_groups = "groups" in active_needs
     threads = args.threads or int(os.environ.get(
         "NUMBA_NUM_THREADS", 0)) or (os.cpu_count() or 4)
     env = dict(os.environ, NUMBA_NUM_THREADS=str(threads), **NUMPY_ENV)
@@ -858,6 +938,10 @@ def main(argv=None) -> int:
     if needs_ref:
         print("writing the synthetic reference file ...", flush=True)
         write_reference_file(ref_file)
+    groups_file = work / f"statcost_groups_z{args.zoom}.nc"
+    if needs_groups:
+        print("writing the synthetic groups file ...", flush=True)
+        write_groups_file(groups_file, n)
     print(f"store: {store.name}  seeds: {n:,}  threads: {threads}  "
           f"steps: {args.steps}", flush=True)
 
@@ -872,24 +956,37 @@ def main(argv=None) -> int:
                                     rotated=not args.no_rotation,
                                     weighted=weighted,
                                     field_file=field_file,
-                                    ref_file=ref_file))
+                                    ref_file=ref_file,
+                                    groups_file=groups_file))
         return cfg, work / f"statcost_z{args.zoom}{frame}_{run}.log"
 
     if not args.no_warmup:
         warmups: list[tuple[str, str, list, bool]] = []
-        if any(r in BASE_STATS for r in runs) or not (weighted_runs or needs_scalars):
+        has_extended = any(r in EXTENDED_STATS for r in runs)
+        if any(r in BASE_STATS for r in runs) or not (
+                weighted_runs or has_extended or needs_groups):
             warmups.append(("warmup", _describe("j"), RUNS["j"], False))
         if weighted_runs:
             warmups.append(("warmup_weighted", _describe("i"), RUNS["i"], True))
-        if needs_scalars:
+        if has_extended:
             wkeys: list[str] = []
-            if needs_ref:
+            if any("k" in RUNS[r] or "k6" in RUNS[r]
+                   for r in runs if r != REPEAT):
                 wkeys.append("k")
-            if needs_field:
+            if any("ls" in RUNS[r] for r in runs if r != REPEAT):
                 wkeys.append("ls")
-            if "m" in runs:
+            elif any("l" in RUNS[r] for r in runs if r != REPEAT):
+                wkeys.append("l")
+            if any("fp" in RUNS[r] for r in runs if r != REPEAT):
                 wkeys.extend(FIVE_PROPS)
-            warmups.append(("warmup_sampled", "sampled items", wkeys, False))
+            if any("n" in RUNS[r] for r in runs if r != REPEAT):
+                wkeys.append("n")
+            if any("o" in RUNS[r] for r in runs if r != REPEAT):
+                wkeys.append("o")
+            warmups.append(("warmup_sampled", "extended items", wkeys, False))
+        if needs_groups:
+            warmups.append(("warmup_groups", _describe("rg"),
+                            RUNS["rg"], False))
         for name, label, wkeys, wflag in warmups:
             print(f"warm-up process ({label}; compiles into the "
                   "Numba cache, timings discarded) ...", flush=True)
@@ -928,11 +1025,12 @@ def main(argv=None) -> int:
         f"steady = mean of the last five steps; every run a fresh process "
         f"after a warm-up process",
     ]
-    if any("h" in RUNS["a" if r == REPEAT else r] for r in results):
+    if any("h" in RUNS["a" if r == REPEAT else r]
+           or "o" in RUNS["a" if r == REPEAT else r] for r in results):
         lines.append(
-            f"- snapshots: ages {SNAPSHOT_AGES} days end at steps "
-            f"{snap_steps} (dt {DT:.0f} s, every particle released at the "
-            f"start); {len(reached)} of them within {args.steps} steps, "
+            f"- ages (snapshots / age_moments): {SNAPSHOT_AGES} days end at "
+            f"steps {snap_steps} (dt {DT:.0f} s, every particle released at "
+            f"the start); {len(reached)} of them within {args.steps} steps, "
             f"{sum(n in snap_steps for n in _tail(list(range(1, args.steps + 1))))}"
             f" in the steady window")
     if weighted_runs:
@@ -940,15 +1038,30 @@ def main(argv=None) -> int:
             f"- weights: {wseeds.name}, the seeds with a fifth column "
             f"10 ** (1 + sin(2 pi i / 1000)) for row i (1 to 100), quantum "
             f"{WEIGHT_QUANTUM:g} {WEIGHT_UNITS}")
-    if needs_ref:
+    if any("k" in RUNS["a" if r == REPEAT else r]
+           or "k6" in RUNS["a" if r == REPEAT else r] for r in results):
         lines.append(
             f"- sums: quantities {', '.join(SUMS_QUANTITIES)}, eddy products "
             f"u_eddy^2, v_eddy^2, u_eddy*v_eddy against {ref_file.name}")
-    if needs_field:
+    if any("l" in RUNS["a" if r == REPEAT else r]
+           or "ls" in RUNS["a" if r == REPEAT else r] for r in results):
         lines.append(
             f"- field_events: {field_file.name} ({FIELD_GRID}, 0.25 deg), "
             f"{len(FIELD_LEVELS)} levels, {len(FIELD_HOLDS)} holds, "
             f"log_properties {', '.join(SCALAR_VARS)}")
+    if any("n" in RUNS["a" if r == REPEAT else r] for r in results):
+        lines.append(
+            f"- regions: {len(BOXES)} ocean boxes on {GRID}, by daily "
+            f"window, per_particle=true, log=true")
+    if any("o" in RUNS["a" if r == REPEAT else r] for r in results):
+        lines.append(
+            f"- age_moments: all blocks (displacement, across {FIELD_NAME} "
+            f"from {field_file.name}, velocity against {ref_file.name}, "
+            f"davis), by cohort")
+    if needs_groups:
+        lines.append(
+            f"- groups: {groups_file.name}, {GROUPS_COUNT} groups "
+            f"(particle index % {GROUPS_COUNT})")
     lines += ["", _table(results), ""]
     split = _snapshot_split(results, args.steps) + _every_steps_split(results, args.steps)
     if split:
