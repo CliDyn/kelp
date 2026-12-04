@@ -4010,6 +4010,196 @@ def test_class_spread_refuses_an_array_without_class(tmp_path):
     assert str(p) in str(exc.value) and "'c'" in str(exc.value)
 
 
+def _run_class_sums_store(tmp_path: Path) -> Any:
+    """A 3-D weighted run with ``sums`` and ``age_moments`` items with and without ``class``."""
+    dt = 3600.0
+    n_steps = 4
+    case = synth.case_3d(n_time=n_steps + 2, scalars=True)
+    num = NumericsConfig(dt=dt, integrator="rk2", temporal_interp=True, uv_interp="barycentric")
+    rng = np.random.default_rng(101)
+    n_p = 32
+    init = make_state(rng.uniform(4.2, 5.5, size=n_p), rng.uniform(4.2, 5.5, size=n_p),
+                      rng.uniform(5.0, 25.0, size=n_p))
+    w = resolve_weights(WeightsSpec(quantum=0.01, units="kg"), rng.uniform(1.0, 5.0, size=n_p),
+                        n_particles=n_p)
+    store = tmp_path / "cls_sums.zarr"
+    sums_opts = {"labels": "L", "quantities": ["u", "v"], "products": [["u", "v"]], "weighted": True}
+    am_opts = {"ages_days": [1.0 / 24.0, 2.0 / 24.0], "displacement": True, "weighted": True}
+    sec = {
+        "output_path": str(store),
+        "classes": {"count": 4, "seed": 99},
+        "weights": {"quantum": 0.01, "units": "kg"},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+        "labels": {"L": {"grid": "g", "boxes": {"A": [3.0, 5.0, 3.0, 7.0], "B": [5.0, 7.0, 3.0, 7.0]}}},
+        "items": [
+            dict(sums_opts, name="s_cls", type="sums", by=["label", "class"]),
+            dict(sums_opts, name="s_all", type="sums", by=["label"]),
+            dict(am_opts, name="am_cls", type="age_moments", by=["class"]),
+            dict(am_opts, name="am_all", type="age_moments", by=[]),
+        ],
+    }
+    st = synth.stats_for(sec, case, tmp_path, n_particles=n_p, planned_steps=n_steps,
+                         numerics=num, particle_weights=w)
+    synth.run(case, init, num, n_steps=n_steps, stats=st)
+    return open_statistics(str(store))
+
+
+def test_class_spread_decodes_named_sums_with_their_quanta(tmp_path):
+    res = _run_class_sums_store(tmp_path)
+    s_all = res.items["s_all"]
+    am_all = res.items["am_all"]
+    cases = [
+        ("s_cls", "sum_u", "n", s_all["mean_u"]),
+        ("s_cls", "sum_v", "n", s_all["mean_v"]),
+        ("s_cls", "sum_u__v", "n", s_all["moment_u__v"]),
+        ("s_cls", "wsum_u", "n_weight", s_all["wmean_u"]),
+        ("s_cls", "wsum_u__v", "n_weight", s_all["wmoment_u__v"]),
+        ("am_cls", "sum_dx", "n_disp", am_all["mean_dx"]),
+        ("am_cls", "sum_dy", "n_disp", am_all["mean_dy"]),
+        ("am_cls", "wsum_dx", "n_disp_weight", am_all["wmean_dx"]),
+    ]
+    for item, arr, den, want in cases:
+        sp = class_spread(res, item, arr, ratio_to=den)
+        got = sp["ratio"].transpose(*want.dims).values
+        assert np.isfinite(want.values).any(), (item, arr)
+        np.testing.assert_allclose(got, want.values, rtol=1e-12, atol=1e-15,
+                                   equal_nan=True, err_msg=f"{item}:{arr}/{den}")
+    # The (item, array) form decodes too
+    sp_pair = class_spread(res, "s_cls", ("am_cls", "sum_dx"), ratio_to=("am_cls", "n_disp"))
+    np.testing.assert_allclose(sp_pair["ratio"].values, am_all["mean_dx"].values,
+                               rtol=1e-12, equal_nan=True)
+    # The decoded sum of a class array: total = decoded sum over the classes
+    q_u = float(res.items["s_cls"].attrs["quantities"]["u"]["quantum"])
+    sp_tot = class_spread(res, "s_cls", "sum_u")
+    want_tot = res.items["s_cls"]["sum_u"].sum("class").values.astype(np.float64) * q_u
+    np.testing.assert_allclose(sp_tot["total"].values, want_tot, rtol=1e-12)
+    # A DataArray is taken as supplied (raw integers stay raw)
+    sp_raw = class_spread(res, "s_cls", res.items["s_cls"]["sum_u"], ratio_to="n")
+    np.testing.assert_allclose(sp_raw["ratio"].transpose(*s_all["mean_u"].dims).values * q_u,
+                               s_all["mean_u"].values, rtol=1e-12, equal_nan=True)
+
+
+def test_class_spread_refuses_misaligned_other_coordinates():
+    class _MockResult:
+        def __init__(self, items):
+            self.path = "<mock>"
+            self.items = items
+
+    a = xr.DataArray([[1.0, 2.0]], dims=("foo", "class"), coords={"foo": [0], "class": [0, 1]})
+    b = xr.DataArray([[1.0, 2.0]], dims=("foo", "class"), coords={"foo": [1], "class": [0, 1]})
+    res = _MockResult({"it1": xr.Dataset({"num": a})})
+    with pytest.raises(ValueError, match="class_spread") as exc:
+        class_spread(res, "it1", a, ratio_to=b)
+    msg = str(exc.value)
+    assert "<mock>" in msg and "'it1'" in msg and "foo" in msg
+
+
+def test_class_spread_with_one_empty_class():
+    a = xr.DataArray([3.0, 0.0, 5.0, 4.0], dims=("class",), coords={"class": [0, 1, 2, 3]})
+    b = xr.DataArray([10.0, 0.0, 12.0, 8.0], dims=("class",), coords={"class": [0, 1, 2, 3]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sp = class_spread(None, "x", a, ratio_to=b)
+        sp_sum = class_spread(None, "x", b)
+    assert float(sp["ratio"]) == pytest.approx(12.0 / 30.0)
+    r_jk = np.array([9.0 / 20.0, 12.0 / 30.0, 7.0 / 18.0, 8.0 / 22.0])
+    want_se = float(np.sqrt((3.0 / 4.0) * np.sum((r_jk - r_jk.mean()) ** 2)))
+    assert float(sp["standard_error"]) == pytest.approx(want_se, rel=1e-12)
+    assert float(sp_sum["total"]) == pytest.approx(30.0)
+    assert float(sp_sum["standard_error"]) == pytest.approx(
+        float(np.sqrt(4.0 * np.var(b.values, ddof=1))), rel=1e-12)
+
+
+def test_connectivity_refuses_boxes_off_the_box_contract(tmp_path):
+    age_days = 1.0 / 24.0
+    sec = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{"name": "ages", "type": "snapshots", "grid": "g", "by": ["cell"],
+                   "ages_days": [age_days], "per_particle": True}],
+    }
+    track = [([4.1, 5.1], [5.0, 5.0], [_ALIVE, _ALIVE])]
+    st = _drive_hand_store(tmp_path, sec, [4.0, 5.0], [5.0, 5.0], [0, 0], track,
+                           store_name="conn_boxes.zarr")
+    res = open_statistics(str(st))
+    ok = {"A": [3.5, 4.5, 4.0, 6.0]}
+    for bad in ([0.0, 400.0, -10.0, 10.0], [3.5, 4.5, -95.0, 6.0], [3.5, 4.5, 4.0, 91.0]):
+        for kw in ({"sources": {"X": bad}, "destinations": ok},
+                   {"sources": ok, "destinations": {"X": bad}}):
+            with pytest.raises(ValueError, match=r"lon0 \+ 360") as exc:
+                connectivity(res, "ages", kind="at_age", age_days=age_days, **kw)
+            msg = str(exc.value)
+            assert "-90 <= lat0 < lat1 <= 90" in msg and repr(bad) in msg
+    # A box exactly 360 degrees wide and one touching the poles are accepted
+    full = {"G": [-180.0, 180.0, -90.0, 90.0]}
+    out = connectivity(res, "ages", kind="at_age", age_days=age_days, sources=full, destinations=full)
+    assert int(out["count"].sel(source="G", destination="G")) == 2
+
+
+def test_ftle_from_positions_across_the_antimeridian():
+    s = 2.0e-6
+    tau = 5.0 * 86400.0
+    rl0, rp, lon0, lat = _strain_lattice(9, 11, 0.01, 60.0, 0.0, s, tau)
+    f_ref = ftle_from_positions(rl0, rp, lon0, lat, np.ones((9, 11), dtype=bool), tau)
+
+    def wrap(x):
+        return ((x + 180.0) % 360.0) - 180.0
+
+    # Same lattice moved to 180 E: the columns straddle +-180 in both release and final positions
+    rl = wrap(rl0 + 180.0)
+    lon = wrap(lon0 + 180.0)
+    assert (rl < 0.0).any() and (rl > 0.0).any() and (lon < 0.0).any() and (lon > 0.0).any()
+    f = ftle_from_positions(rl, rp, lon, lat, np.ones((9, 11), dtype=bool), tau)
+    assert np.all(np.isfinite(f))
+    np.testing.assert_allclose(f, f_ref, rtol=1e-9)
+    assert float(np.nanmax(np.abs(f / s - 1.0))) < 2e-3
+
+
+def test_ftle_on_a_backward_run(tmp_path):
+    s = 5.0e-6
+    dt = 3600.0
+    age_days = 0.25
+    n_steps = 6
+    case = _strain_case_2d(n_time=n_steps + 2, strain=s, lon_c=5.0, lat_c=5.0)
+    num = NumericsConfig(dt=dt, integrator="rk4", temporal_interp=True, uv_interp="barycentric")
+    nr, nc = 5, 6
+    lats_1d = 5.0 + (np.arange(nr, dtype=np.float64) - 2.0) * 0.02
+    lons_1d = 5.0 + (np.arange(nc, dtype=np.float64) - 2.5) * 0.05
+    lon_g, lat_g = np.meshgrid(lons_1d, lats_1d)
+    state = make_state(lon_g.ravel(), lat_g.ravel(), np.zeros(nr * nc))
+    store = tmp_path / "ftle_back.zarr"
+    sec = {
+        "output_path": str(store),
+        "seed_grid": {"shape": [nr, nc]},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{"name": "ages", "type": "snapshots", "grid": "g", "by": ["cell"],
+                   "ages_days": [age_days], "per_particle": True}],
+    }
+    stats = synth.stats_for(sec, case, tmp_path, n_particles=nr * nc, planned_steps=n_steps,
+                            numerics=num)
+    synth.run(case, state, num, n_steps=n_steps, direction=-1, stats=stats)
+    res = open_statistics(str(store))
+    assert int(res.clock.direction) == -1
+    da = ftle(res, "ages", age_days)
+    assert da.attrs["direction"] == -1
+    t_ages = res.table("ages")
+    t_set = res.table("_set")
+    want = ftle_from_positions(
+        t_set["release_lon"].values.reshape(1, nr, nc),
+        t_set["release_lat"].values.reshape(1, nr, nc),
+        t_ages["lon"].isel(snapshot_age=0).values.reshape(1, nr, nc),
+        t_ages["lat"].isel(snapshot_age=0).values.reshape(1, nr, nc),
+        (t_ages["state"].isel(snapshot_age=0).values == 1).reshape(1, nr, nc),
+        age_days * 86400.0,
+    )
+    np.testing.assert_array_equal(da.values, want)
+    # Backward in time the strain stretches along y at the same rate: positive FTLE ~ s
+    assert np.all(np.isfinite(da.values))
+    assert float(np.nanmax(np.abs(da.values / s - 1.0))) < 5e-3
+    # The particles moved backward: x contracted and y stretched about the centre
+    lat_end = t_ages["lat"].isel(snapshot_age=0).values
+    assert np.ptp(lat_end) > np.ptp(lat_g)
+
+
 def test_bin_table_by_cohort_class_and_another_table(tmp_path):
     from kelp.statistics.hashing import hash_classes
 

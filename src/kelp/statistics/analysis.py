@@ -2455,10 +2455,12 @@ def _classify_geometry(
                 ) from None
             if (any(isinstance(x, bool) for x in v)
                     or not all(math.isfinite(x) for x in vals)
-                    or not (vals[0] < vals[1] and vals[2] < vals[3])):
+                    or not (vals[0] < vals[1] <= vals[0] + 360.0
+                            and -90.0 <= vals[2] < vals[3] <= 90.0)):
                 raise ValueError(
                     f"statistics store {store_path}: item {item!r}: {caller}: "
-                    f"{arg_name}[{name!r}] must have finite lon0 < lon1 and lat0 < lat1, got {v!r}"
+                    f"{arg_name}[{name!r}] must be finite [lon0, lon1, lat0, lat1] with "
+                    f"lon0 < lon1 <= lon0 + 360 and -90 <= lat0 < lat1 <= 90, got {v!r}"
                 )
             names.append(name)
             boxes.append((vals[0], vals[1], vals[2], vals[3]))
@@ -2568,7 +2570,8 @@ def connectivity(
     sources : path-like, mapping, or array_like of int, optional
         Keyword-only; source classification for positions-table
         ``kind="at_age"`` (GeoJSON polygon file, mapping
-        ``name -> [lon0, lon1, lat0, lat1]``, or 1-D integer label array with
+        ``name -> [lon0, lon1, lat0, lat1]`` with ``lon0 < lon1 <= lon0 + 360``
+        and ``-90 <= lat0 < lat1 <= 90``, or 1-D integer label array with
         ``-1`` for ``none``).
     destinations : path-like, mapping, or array_like of int, optional
         Keyword-only; destination classification for positions-table
@@ -3148,6 +3151,44 @@ def ftle(
 # Hash-class spread: class_spread
 # ---------------------------------------------------------------------------
 
+_DECODED_SUM_ITEM_TYPES = ("sums", "age_moments")
+
+
+def _decode_named_sum(result: StatisticsResult, ds: Any, item: str, name: str, da: Any):
+    """Decode a named fixed-point accumulator of a ``sums`` / ``age_moments`` item.
+
+    ``sum_<s>`` is multiplied by ``q(s)``, ``sum_<a>__<b>`` by ``q(a) * q(b)``
+    (symbols resolved as :func:`_symbol_quantum` does), and ``wsum_*`` in
+    addition by the item's ``weight_quantum``, so a weighted sum carries the
+    same weight units as the decoded ``n_weight`` / ``n_*_weight``.  Any other
+    array, or an item of another type, is returned unchanged.
+    """
+    if name.startswith("wsum_"):
+        base, weighted = name[5:], True
+    elif name.startswith("sum_"):
+        base, weighted = name[4:], False
+    else:
+        return da
+    attrs = getattr(result, "attrs", None)
+    if not isinstance(attrs, Mapping) or "statistics_config" not in attrs:
+        return da
+    if _item_config_map(result).get(item, {}).get("type") not in _DECODED_SUM_ITEM_TYPES:
+        return da
+    scale = 1.0
+    for sym in base.split("__"):
+        scale *= _symbol_quantum(result, ds, sym, item, "class_spread")[0]
+    if weighted:
+        if "weight_quantum" not in ds.attrs:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: class_spread: "
+                f"array {name!r} needs the item's weight_quantum, which is missing"
+            )
+        scale *= float(ds.attrs["weight_quantum"])
+    out = da.astype(np.float64) * scale
+    out.attrs = dict(da.attrs)
+    return out
+
+
 def _resolve_class_array(
     result: Optional[StatisticsResult],
     item: str,
@@ -3155,7 +3196,8 @@ def _resolve_class_array(
     arg_name: str,
 ):
     """Resolve an array name, ``(item, array)`` pair, or ``DataArray`` carrying
-    a ``class`` dimension of size >= 2."""
+    a ``class`` dimension of size >= 2; named fixed-point sums are decoded
+    (:func:`_decode_named_sum`), a ``DataArray`` is taken as supplied."""
     import xarray as xr
 
     store_path = getattr(result, "path", "<memory>") if result is not None else "<memory>"
@@ -3176,7 +3218,7 @@ def _resolve_class_array(
                 f"statistics store {store_path}: item {item!r}: class_spread: "
                 f"array {spec!r} not found; valid: {valid}"
             )
-        da = ds[spec]
+        da = _decode_named_sum(result, ds, item, spec, ds[spec])
         item_label = item
     elif (isinstance(spec, tuple) and len(spec) == 2
           and isinstance(spec[0], str) and isinstance(spec[1], str)):
@@ -3194,7 +3236,7 @@ def _resolve_class_array(
                 f"statistics store {store_path}: item {it_name!r}: class_spread: "
                 f"array {arr_name!r} not found; valid: {valid}"
             )
-        da = ds[arr_name]
+        da = _decode_named_sum(result, ds, it_name, arr_name, ds[arr_name])
         item_label = it_name
     else:
         raise ValueError(
@@ -3256,9 +3298,17 @@ def class_spread(
         Default item name used when ``array`` or ``ratio_to`` is passed as a
         string array name.
     array : str, (str, str), or xarray.DataArray
-        Numerator or summed array carrying a ``class`` dimension.
+        Numerator or summed array carrying a ``class`` dimension.  A named
+        fixed-point sum of a ``sums`` or ``age_moments`` item is decoded with
+        the item's quanta before use: ``sum_<s>`` times ``q(s)``,
+        ``sum_<a>__<b>`` times ``q(a) * q(b)`` (symbols through the item's
+        ``symbols`` attribute when present), ``wsum_*`` in addition times the
+        ``weight_quantum``, so ``("sum_u", ratio_to="n")`` is the mean of
+        ``u`` and ``("wsum_u", ratio_to="n_weight")`` its weighted mean.  A
+        :class:`xarray.DataArray` passed in is taken as supplied (no decoding).
     ratio_to : str, (str, str), or xarray.DataArray, optional
-        Denominator array carrying the same ``class`` coordinate.
+        Denominator array carrying the same ``class`` coordinate; names are
+        resolved and decoded as for ``array``.
 
     Returns
     -------
@@ -3271,8 +3321,9 @@ def class_spread(
     ------
     ValueError
         Missing item or array, missing ``class`` dimension, fewer than 2
-        classes, or mismatched ``class`` coordinates between ``array`` and
-        ``ratio_to``.
+        classes, mismatched ``class`` coordinates between ``array`` and
+        ``ratio_to``, or another shared dimension whose coordinates differ
+        between them.
     """
     import xarray as xr
 
@@ -3316,7 +3367,13 @@ def class_spread(
             f"and ratio_to ({cls_b.tolist()})"
         )
 
-    da_a_al, da_b_al = xr.align(da_a, da_b, join="exact")
+    try:
+        da_a_al, da_b_al = xr.align(da_a, da_b, join="exact")
+    except ValueError as exc:
+        raise ValueError(
+            f"statistics store {store_path}: item {item!r}: class_spread: "
+            f"array and ratio_to do not align on their other dimensions: {exc}"
+        ) from None
     da_a_bc, da_b_bc = xr.broadcast(da_a_al, da_b_al)
     out_dims = tuple(d for d in da_a_bc.dims if d != "class")
     order = ("class",) + out_dims
@@ -3772,9 +3829,13 @@ def _symbol_quantum(
     item: str,
     caller: str,
 ) -> Tuple[float, Optional[str]]:
-    symbols = ds.attrs.get("symbols") or {}
+    """Quantum and units of ``sym`` through the item's ``symbols`` attribute;
+    an item without that attribute (``sums``) names its quantities directly."""
     qinfo = ds.attrs.get("quantities") or {}
-    qname = symbols.get(sym)
+    if "symbols" in ds.attrs:
+        qname = (ds.attrs.get("symbols") or {}).get(sym)
+    else:
+        qname = sym
     if qname is None or qname not in qinfo:
         raise ValueError(
             f"statistics store {result.path}: item {item!r}: {caller}: "
