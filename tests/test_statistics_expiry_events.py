@@ -153,7 +153,8 @@ def test_regions_step_events_parity_with_expired_statuses():
 _N_PAD = 2048          # P >= 2048 takes the compiled step-mask branch
 
 
-def _fe_run(tmp_path, *, holds=True, stream=True, max_age_steps=2, n_steps=6):
+def _fe_run(tmp_path, *, holds=True, stream=True, max_age_steps=2, n_steps=6,
+            p1_pass_step=2):
     """``field_events`` on the latitude field, level 5.0, padded to ``_N_PAD``
     particles (static, ALIVE, at lat 4.0).
 
@@ -163,7 +164,9 @@ def _fe_run(tmp_path, *, holds=True, stream=True, max_age_steps=2, n_steps=6):
     post status is EXPIRED (a hand-made step: a run moves no particle in its
     expiry step), pass at (2, 0.5).  Hold: side, offset 0.5, 2.5 steps.
     Without the expired closure p0's pass would be confirmed at the end of
-    step 3."""
+    step 3.  ``p1_pass_step=1``: p1 passes 5.5 in step 1 like p0, so no
+    particle moves in the expiry step 2 and the expiry alone asks for the
+    field at the post positions."""
     fpath = _write_lat_field(tmp_path / "lat.nc",
                              lon_edges=(2.875, 7.125, 0.25), lat_edges=(2.875, 7.125, 0.25))
     item = {"name": "fe", "type": "field_events", "field": "lat", "levels": [5.0],
@@ -187,7 +190,7 @@ def _fe_run(tmp_path, *, holds=True, stream=True, max_age_steps=2, n_steps=6):
         lat = lat0.copy()
         st = np.full(n, ALIVE)
         lat[0] = 5.25 if g == 0 else 5.75
-        lat[1] = 5.25 if g < 2 else 5.75
+        lat[1] = 5.25 if g < p1_pass_step else 5.75
         if g >= 2:
             st[0] = exp
             st[1] = exp
@@ -243,6 +246,38 @@ def test_field_events_hold_closed_by_expiry(tmp_path, monkeypatch, numba_path, s
         vrows = _collect_rows(res, "fe", "values")
         assert sorted(zip(vrows["particle"].tolist(), vrows["g"].tolist())) == [
             (0, 0), (0, 1), (1, 0), (1, 2)]
+
+
+@pytest.mark.parametrize("numba_path", [True, False], ids=["numba", "python"])
+def test_field_events_expiry_alone_samples_the_endpoint(tmp_path, monkeypatch, numba_path):
+    """No particle moves in the expiry step 2 (both pass 5.5 in step 1), so
+    the expiry is the only reason to evaluate the field at the post
+    positions: both holds close as unresolved ``expired`` (kind 4, ``g = 1``,
+    ``at_g = 2``) and the status rows ``expired`` (kind 6) carry the finite
+    value 5.75.
+
+    Red on the mutant that drops ``has_f1 = True`` from the expiry branch of
+    the held update (status values NaN on both paths)."""
+    monkeypatch.setattr(fe_mod, "HAS_NUMBA", numba_path and fe_mod.HAS_NUMBA)
+    res = _fe_run(tmp_path, p1_pass_step=1)
+    ds = res.items["fe"]
+    assert int(ds["count"].sum()) == 0
+    assert int(ds["unresolved"].sel(cause="expired").sum()) == 2
+    hrows = _collect_rows(res, "fe", "holds")
+    order = np.argsort(hrows["particle"])
+    assert hrows["particle"][order].tolist() == [0, 1]
+    assert hrows["kind"][order].tolist() == [fe_mod.HOLD_KIND_EXPIRED] * 2
+    assert hrows["at_g"][order].tolist() == [2, 2]
+    assert hrows["g"][order].tolist() == [1, 1]
+    srows = _collect_rows(res, "fe", "status")
+    ex = srows["kind"] == fe_mod.STATUS_EXPIRED
+    assert sorted(srows["particle"][ex].tolist()) == [0, 1]
+    assert srows["g"][ex].tolist() == [2, 2]
+    assert np.isfinite(srows["value"][ex]).all()
+    np.testing.assert_allclose(srows["value"][ex], [5.75, 5.75])
+    vrows = _collect_rows(res, "fe", "values")
+    assert sorted(zip(vrows["particle"].tolist(), vrows["g"].tolist())) == [
+        (0, 0), (0, 1), (1, 0), (1, 1)]
 
 
 def test_field_events_without_the_key_keep_their_codes(tmp_path):
