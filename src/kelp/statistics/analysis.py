@@ -32,6 +32,10 @@ store paths for :func:`compare_statistics`):
   finite-difference diffusivity, Davis diffusivity tensor, and lagged
   velocity autocovariance with integral time scales from an ``age_moments``
   item;
+- :func:`relative_dispersion`, :func:`fsle`, :func:`exit_times` — pair
+  relative dispersion moments at listed ages, finite-size Lyapunov exponents
+  (mean exit time and mean inverse exit time estimators), and per-pair scale
+  exit times from a ``pair_separation`` item;
 - :func:`write_groups` — write a per-particle NetCDF groups file from a
   first-pass statistics store for a two-pass ``statistics.groups`` run;
 - :func:`compare_statistics` — validate configuration and input-provenance
@@ -85,6 +89,9 @@ __all__ = [
     "diffusivity",
     "davis_diffusivity",
     "velocity_autocovariance",
+    "relative_dispersion",
+    "fsle",
+    "exit_times",
     "write_groups",
     "compare_statistics",
 ]
@@ -1295,6 +1302,10 @@ def _reduce_store_config(result: StatisticsResult) -> Dict[str, Any]:
     if isinstance(weights, dict):
         weights = {"quantum": weights.get("quantum"), "units": weights.get("units")}
 
+    pairs = cfg.get("pairs")
+    if isinstance(pairs, dict):
+        pairs = {"max_cluster": pairs.get("max_cluster")}
+
     items: Dict[str, Any] = {}
     for it in cfg.get("items") or []:
         ic = dict(it)
@@ -1316,6 +1327,7 @@ def _reduce_store_config(result: StatisticsResult) -> Dict[str, Any]:
         "windows": dict(cfg.get("windows") or {}),
         "cohorts": cfg.get("cohorts"),
         "weights": weights,
+        "pairs": pairs,
         "quantities": dict(cfg.get("quantities") or {}),
         "beyond_max": cfg.get("beyond_max"),
         "fields": fields,
@@ -1349,6 +1361,7 @@ def compare_statistics(
     key and both values): ``items`` (with inline lines, minus
     ``pending_capacity``), ``grids``, ``labels``, ``depth_bins``,
     ``age_bins``, ``windows``, ``cohorts``, ``weights`` (quantum and units),
+    ``pairs`` (``max_cluster``; the cluster seed column is not compared),
     ``quantities``, ``beyond_max``, ``fields``, ``references``, and the
     SHA-256 provenance of every file-backed input (paths themselves are
     ignored).  Never compared: ``output_path``, ``max_memory_gb``,
@@ -1459,6 +1472,7 @@ def compare_statistics(
         opath = other_res.path
         _check_val("cohorts", ref_red["cohorts"], other_red["cohorts"], opath)
         _check_val("weights", ref_red["weights"], other_red["weights"], opath)
+        _check_val("statistics.pairs", ref_red["pairs"], other_red["pairs"], opath)
         if strict_all:
             _check_val("beyond_max", ref_red["beyond_max"], other_red["beyond_max"], opath)
         elif ref_red["beyond_max"] is not None and other_red["beyond_max"] is not None:
@@ -3001,6 +3015,485 @@ def velocity_autocovariance(
             "velocity": ds.attrs.get("velocity"),
             "denominator": "n_vel",
             "weighted": bool(weighted),
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Pair separation helpers: relative_dispersion, exit_times, fsle
+# ---------------------------------------------------------------------------
+
+def relative_dispersion(
+    result: StatisticsResult,
+    item: str,
+):
+    """Relative dispersion moments at listed ages from a ``pair_separation`` item.
+
+    **Estimator.**  Computes ``mean_d = (sum_d / n) * q``,
+    ``mean_d2 = (sum_d__d / n) * q^2``, ``mean_dx2 = (sum_dx__dx / n) * q^2``,
+    ``mean_dy2 = (sum_dy__dy / n) * q^2`` and
+    ``mean_dxdy = (sum_dx__dy / n) * q^2`` in float64 from the fixed-point
+    integer sums divided by ``n`` before applying the ``separation`` quantum
+    ``q``.  The quantization rounding term ``q^2 / 12`` (m^2) added by
+    fixed-point rounding to each mean square is returned as the dataset
+    attribute ``rounding_term`` and is not subtracted.  The closed-pair count
+    ``closed`` is summed over ``cause``.
+
+    **Denominator.**  ``n``: the number of pairs still open at each listed age
+    with a finite, in-bound separation sample.  Closed pairs are excluded from
+    the means and returned separately in ``closed``.  Bins with ``n == 0``
+    return ``NaN``.
+
+    **Censoring rule.**  Pairs that closed at or before an age (by beaching or
+    leaving the domain), pairs released too late to reach the age within the
+    run, and invalid or beyond-bound samples are excluded from ``n``; closed
+    pairs are counted in ``closed``.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+        Store opened with :func:`~kelp.statistics.read.open_statistics`.
+    item : str
+        Name of a ``pair_separation`` item run with ``moments: true``.
+
+    Returns
+    -------
+    xarray.Dataset
+        Dataset over ``(pair_age, <by>)`` with ``n``, ``closed``, ``mean_d``
+        (m), ``mean_d2``, ``mean_dx2``, ``mean_dy2``, ``mean_dxdy`` (m^2),
+        and attribute ``rounding_term``.
+
+    Raises
+    ------
+    ValueError
+        Unknown or non-``pair_separation`` item, or an item without
+        ``moments: true``.
+    """
+    import xarray as xr
+
+    ds = _require_item(result, item, "pair_separation", "relative_dispersion")
+    needed = ("n", "sum_d", "sum_d__d", "sum_dx__dx", "sum_dy__dy", "sum_dx__dy")
+    if any(v not in ds for v in needed):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: "
+            "relative_dispersion requires moments: true"
+        )
+    qinfo = (ds.attrs.get("quantities") or {}).get("separation")
+    if not isinstance(qinfo, Mapping) or "quantum" not in qinfo:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: "
+            "relative_dispersion requires separation quantum metadata in quantities"
+        )
+
+    n_da = ds["n"]
+    dims = n_da.dims
+    n_vals = np.asarray(n_da.values, dtype=np.int64)
+    n_f = n_vals.astype(np.float64)
+
+    if "closed" in ds:
+        closed_da = ds["closed"].sum("cause")
+        if closed_da.dims != dims:
+            closed_da = closed_da.transpose(*dims)
+        closed_vals = np.asarray(closed_da.values, dtype=np.int64).copy()
+    else:
+        closed_vals = np.zeros_like(n_vals, dtype=np.int64)
+
+    q = float(qinfo["quantum"])
+    q2 = q * q
+    u = str(qinfo.get("units") or "m")
+    sq_u = _sq_units(u)
+    rounding_term = float(ds.attrs.get("rounding_term", q2 / 12.0))
+
+    def _arr(name: str) -> np.ndarray:
+        da = ds[name]
+        if da.dims != dims:
+            da = da.transpose(*dims)
+        return np.asarray(da.values, dtype=np.float64)
+
+    mean_d = _div_or_nan(_arr("sum_d"), n_f) * q
+    mean_d2 = _div_or_nan(_arr("sum_d__d"), n_f) * q2
+    mean_dx2 = _div_or_nan(_arr("sum_dx__dx"), n_f) * q2
+    mean_dy2 = _div_or_nan(_arr("sum_dy__dy"), n_f) * q2
+    mean_dxdy = _div_or_nan(_arr("sum_dx__dy"), n_f) * q2
+
+    data_vars: Dict[str, Any] = {
+        "n": (dims, n_vals.copy()),
+        "closed": (dims, closed_vals),
+        "mean_d": (dims, mean_d, {"units": u, "denominator": "n"}),
+        "mean_d2": (dims, mean_d2, {**sq_u, "denominator": "n"}),
+        "mean_dx2": (dims, mean_dx2, {**sq_u, "denominator": "n"}),
+        "mean_dy2": (dims, mean_dy2, {**sq_u, "denominator": "n"}),
+        "mean_dxdy": (dims, mean_dxdy, {**sq_u, "denominator": "n"}),
+    }
+    coords = {k: v for k, v in n_da.coords.items()}
+    return xr.Dataset(
+        data_vars,
+        coords=coords,
+        attrs={"rounding_term": rounding_term, "denominator": "n"},
+    )
+
+
+def _scan_pair_rows(
+    result: StatisticsResult,
+    item: str,
+    n_scales: int,
+) -> Tuple[np.ndarray, Dict[str, np.ndarray]]:
+    """Stream canonical passage rows of a ``pair_separation`` item once, returning
+    per-scale row counts ``reached`` and completed exit-time arrays."""
+    is_jobs = result.attrs.get("merged_kind") == "jobs"
+    default_job = int(result.attrs.get("job", 0))
+    dt = float(result.clock.dt)
+
+    reached = np.zeros(n_scales, dtype=np.int64)
+    job_parts: List[np.ndarray] = []
+    part_parts: List[np.ndarray] = []
+    partner_parts: List[np.ndarray] = []
+    scale_parts: List[np.ndarray] = []
+    tau_parts: List[np.ndarray] = []
+
+    prev_key: Optional[Tuple[int, int, int]] = None
+    prev_g = 0
+    prev_frac = 0.0
+    prev_scale = -1
+
+    for block in result.rows(item):
+        p_col = np.asarray(block["particle"], dtype=np.int64)
+        n = int(p_col.size)
+        if n == 0:
+            continue
+        q_col = np.asarray(block["partner"], dtype=np.int64)
+        sc_col = np.asarray(block["scale"], dtype=np.int16)
+        g_col = np.asarray(block["g"], dtype=np.int64)
+        fr_col = np.asarray(block["frac"], dtype=np.float64)
+        tv_col = np.asarray(block["tau_valid"], dtype=np.int8)
+        jb_col = (
+            np.asarray(block["job"], dtype=np.int64)
+            if is_jobs else np.full(n, default_job, dtype=np.int64)
+        )
+
+        sc_i64 = sc_col.astype(np.int64, copy=False)
+        valid_sc = (sc_i64 >= 0) & (sc_i64 < n_scales)
+        if valid_sc.any():
+            reached += np.bincount(sc_i64[valid_sc], minlength=n_scales).astype(
+                np.int64, copy=False
+            )
+
+        same = np.zeros(n, dtype=bool)
+        if prev_key is not None:
+            same[0] = (
+                (int(jb_col[0]), int(p_col[0]), int(q_col[0])) == prev_key
+                and int(sc_col[0]) - 1 == prev_scale
+            )
+        if n > 1:
+            same[1:] = (
+                (jb_col[1:] == jb_col[:-1])
+                & (p_col[1:] == p_col[:-1])
+                & (q_col[1:] == q_col[:-1])
+                & (sc_col[1:].astype(np.int32) - 1 == sc_col[:-1].astype(np.int32))
+            )
+
+        emit = (tv_col != 0) & same
+        if emit.any():
+            g_prev = np.empty(n, dtype=np.int64)
+            fr_prev = np.empty(n, dtype=np.float64)
+            g_prev[0] = prev_g
+            fr_prev[0] = prev_frac
+            if n > 1:
+                g_prev[1:] = g_col[:-1]
+                fr_prev[1:] = fr_col[:-1]
+            tau_s = (
+                (g_col[emit] - g_prev[emit]).astype(np.float64)
+                + (fr_col[emit] - fr_prev[emit])
+            ) * dt
+            job_parts.append(jb_col[emit].copy())
+            part_parts.append(p_col[emit].copy())
+            partner_parts.append(q_col[emit].copy())
+            scale_parts.append((sc_col[emit] - np.int16(1)).astype(np.int16, copy=False))
+            tau_parts.append(tau_s)
+
+        prev_key = (int(jb_col[-1]), int(p_col[-1]), int(q_col[-1]))
+        prev_g = int(g_col[-1])
+        prev_frac = float(fr_col[-1])
+        prev_scale = int(sc_col[-1])
+
+    if job_parts:
+        et = {
+            "job": np.concatenate(job_parts),
+            "particle": np.concatenate(part_parts),
+            "partner": np.concatenate(partner_parts),
+            "scale": np.concatenate(scale_parts),
+            "tau_s": np.concatenate(tau_parts),
+        }
+    else:
+        et = {
+            "job": np.empty(0, dtype=np.int64),
+            "particle": np.empty(0, dtype=np.int64),
+            "partner": np.empty(0, dtype=np.int64),
+            "scale": np.empty(0, dtype=np.int16),
+            "tau_s": np.empty(0, dtype=np.float64),
+        }
+    return reached, et
+
+
+def exit_times(
+    result: StatisticsResult,
+    item: str,
+) -> Dict[str, np.ndarray]:
+    """Per-pair scale-to-scale exit times from the passage rows of a
+    ``pair_separation`` item.
+
+    **Estimator.**  Replays the item's canonical passage rows keyed by
+    ``(job, particle, partner)`` and, for every row with ``tau_valid != 0``
+    paired with that pair's immediately preceding passage row, computes
+    ``tau_s = (float(g - g_prev) + (frac - frac_prev)) * dt`` (seconds) and
+    labels the interval by its lower scale index ``scale - 1``.  ``job`` is
+    the rows' ``job`` column on a jobs-merged store and the store's root
+    ``job`` attribute otherwise (unmerged, legs-merged or shards-merged).
+
+    **Denominator.**  Every completed scale interval recorded in the item's
+    passage rows (across all pairs of the store, including pairs without a
+    cohort).
+
+    **Censoring rule.**  A pair that reached scale ``k`` and did not reach
+    scale ``k + 1`` before the store's last covered step or its closure is
+    censored at ``k`` and emits no completed interval; intervals started at
+    scales already exceeded at release have ``tau_valid == 0`` and are not
+    returned.  Because completed intervals exclude censored pairs, sample
+    means of ``tau_s`` are biased towards fast separation when censoring is
+    not small against the completed count.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+        Store opened with :func:`~kelp.statistics.read.open_statistics`.
+    item : str
+        Name of a ``pair_separation`` item run with ``scales_km`` and
+        ``log: true``.
+
+    Returns
+    -------
+    dict of str -> numpy.ndarray
+        ``job`` (int64), ``particle`` (int64), ``partner`` (int64),
+        ``scale`` (int16, lower scale index of the interval), ``tau_s``
+        (float64, seconds).
+
+    Raises
+    ------
+    ValueError
+        Unknown or non-``pair_separation`` item, missing ``scales_km``, or
+        missing passage rows (``log: false``).
+    """
+    ds = _require_item(result, item, "pair_separation", "exit_times")
+    if "scale" not in ds.dims or "scale_km" not in ds.coords:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: exit_times requires scales_km"
+        )
+    if not _has_unnamed_stream(result, item):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: "
+            "exit_times needs the rows (run with log: true)"
+        )
+    n_scales = int(ds.sizes["scale"])
+    _reached, et = _scan_pair_rows(result, item, n_scales)
+    return et
+
+
+def fsle(
+    result: StatisticsResult,
+    item: str,
+    *,
+    estimator: str = "mean_tau",
+):
+    """Finite-size Lyapunov exponent (FSLE) from a ``pair_separation`` item.
+
+    **Estimator.**  With ``ratio[k] = scale_km[k + 1] / scale_km[k]``
+    (``NaN`` at the last scale, where no next scale exists):
+
+    - ``estimator="mean_tau"`` (Aurell et al. 1997): from the dense arrays
+      over ``(scale, <by>)``, ``mean_tau_s = (sum_tau / completed) *
+      tau_quantum_s`` and ``fsle_per_s = ln(ratio) / mean_tau_s`` (``NaN``
+      where ``completed == 0``, where ``mean_tau_s == 0``, or at the last
+      scale).
+    - ``estimator="mean_inverse_tau"`` (Lumpkin & Elipot 2010): from the
+      passage rows (``log: true``), ``fsle_per_s = ln(ratio) * mean(1 / tau)``
+      over completed intervals with ``tau > 0``; intervals with ``tau == 0``
+      are left out of the mean inverse and counted in the scalar ``zero_tau``.
+      Every count (``reached``, ``completed``, ``censored``) comes from the
+      rows across all pairs of the store (including pairs without a cohort),
+      so the result has dimension ``("scale",)`` only.
+
+    **Denominator.**  ``completed`` under ``mean_tau`` (per ``(scale, <by>)``
+    bin); completed intervals with ``tau > 0`` from the rows under
+    ``mean_inverse_tau``.
+
+    **Censoring rule.**  A pair that reached scale ``k`` and did not reach
+    scale ``k + 1`` before the store's last covered step or its closure is
+    censored at ``k`` (``censored = reached - completed``, and ``0`` at the
+    last scale where no interval exists).  Both estimators average over
+    completed intervals only, so the estimated rate is biased towards fast
+    separation when ``censored`` is not small against ``completed``.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+        Store opened with :func:`~kelp.statistics.read.open_statistics`.
+    item : str
+        Name of a ``pair_separation`` item run with ``scales_km``.
+    estimator : {"mean_tau", "mean_inverse_tau"}, default "mean_tau"
+        FSLE estimator.
+
+    Returns
+    -------
+    xarray.Dataset
+        With ``estimator="mean_tau"``: dataset over ``(scale, <by>)`` with
+        ``ratio``, ``reached``, ``completed``, ``censored``, ``mean_tau_s``,
+        ``fsle_per_s``, and ``scale_km`` coordinate.
+        With ``estimator="mean_inverse_tau"``: dataset over ``("scale",)``
+        with ``ratio``, ``reached``, ``completed``, ``censored``,
+        ``fsle_per_s``, scalar ``zero_tau``, and ``scale_km`` coordinate.
+
+    Raises
+    ------
+    ValueError
+        Unknown ``estimator``, unknown or non-``pair_separation`` item,
+        missing ``scales_km``, or ``estimator="mean_inverse_tau"`` without
+        logged passage rows.
+    """
+    import xarray as xr
+
+    if estimator not in ("mean_tau", "mean_inverse_tau"):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: fsle: "
+            f"unknown estimator {estimator!r}; valid: mean_tau, mean_inverse_tau"
+        )
+    ds = _require_item(result, item, "pair_separation", "fsle")
+    if "scale" not in ds.dims or "scale_km" not in ds.coords or "reached" not in ds:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: fsle requires scales_km"
+        )
+
+    scales_km = np.asarray(ds.coords["scale_km"].values, dtype=np.float64)
+    n_scales = int(scales_km.size)
+    ratio = np.full(n_scales, np.nan, dtype=np.float64)
+    if n_scales >= 2:
+        ratio[:-1] = scales_km[1:] / scales_km[:-1]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ln_ratio = np.log(ratio)
+
+    if estimator == "mean_tau":
+        reached_da = ds["reached"]
+        if reached_da.dims[0] != "scale":
+            order = ("scale",) + tuple(d for d in reached_da.dims if d != "scale")
+            ds = ds.transpose(*order, ...)
+            reached_da = ds["reached"]
+        dims = reached_da.dims
+        reached_vals = np.asarray(reached_da.values, dtype=np.int64).copy()
+        completed_vals = np.asarray(
+            ds["completed"].transpose(*dims).values, dtype=np.int64
+        ).copy()
+        sum_tau_vals = np.asarray(
+            ds["sum_tau"].transpose(*dims).values, dtype=np.float64
+        )
+        censored_vals = reached_vals - completed_vals
+        censored_vals[-1, ...] = 0
+
+        tau_q = float(ds.attrs.get("tau_quantum_s", 1.0))
+        mean_tau_s = _div_or_nan(sum_tau_vals, completed_vals.astype(np.float64)) * tau_q
+        mean_tau_s[-1, ...] = np.nan
+
+        ln_r = ln_ratio.reshape((-1,) + (1,) * (mean_tau_s.ndim - 1))
+        ok = (
+            (completed_vals > 0)
+            & np.isfinite(mean_tau_s)
+            & (mean_tau_s > 0.0)
+            & np.isfinite(ln_r)
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            fsle_per_s = np.where(ok, ln_r / np.where(ok, mean_tau_s, 1.0), np.nan)
+        fsle_per_s[-1, ...] = np.nan
+
+        data_vars: Dict[str, Any] = {
+            "ratio": (("scale",), ratio, {"units": "1"}),
+            "reached": (dims, reached_vals),
+            "completed": (dims, completed_vals),
+            "censored": (dims, censored_vals),
+            "mean_tau_s": (dims, mean_tau_s, {"units": "s", "denominator": "completed"}),
+            "fsle_per_s": (
+                dims,
+                fsle_per_s,
+                {"units": "s-1", "estimator": "mean_tau", "denominator": "completed"},
+            ),
+        }
+        coords = {k: v for k, v in reached_da.coords.items()}
+        return xr.Dataset(
+            data_vars,
+            coords=coords,
+            attrs={
+                "estimator": "mean_tau",
+                "denominator": "completed",
+                "tau_quantum_s": tau_q,
+            },
+        )
+
+    # estimator == "mean_inverse_tau"
+    if not _has_unnamed_stream(result, item):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: "
+            "fsle(estimator='mean_inverse_tau') needs the rows (run with log: true)"
+        )
+    reached_rows, et = _scan_pair_rows(result, item, n_scales)
+    et_sc = et["scale"].astype(np.int64, copy=False)
+    et_tau = et["tau_s"]
+    in_range = (et_sc >= 0) & (et_sc < n_scales - 1)
+    et_sc_r = et_sc[in_range]
+    et_tau_r = et_tau[in_range]
+
+    completed_rows = np.bincount(et_sc_r, minlength=n_scales).astype(np.int64, copy=False)
+    censored_rows = reached_rows - completed_rows
+    censored_rows[-1] = 0
+
+    is_zero = et_tau_r == 0.0
+    n_zero = int(np.count_nonzero(is_zero))
+    is_pos = et_tau_r > 0.0
+    pos_cnt = np.bincount(et_sc_r[is_pos], minlength=n_scales).astype(np.int64, copy=False)
+    if np.any(is_pos):
+        inv_sum = np.bincount(
+            et_sc_r[is_pos],
+            weights=1.0 / et_tau_r[is_pos],
+            minlength=n_scales,
+        ).astype(np.float64, copy=False)
+    else:
+        inv_sum = np.zeros(n_scales, dtype=np.float64)
+
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean_inv = _div_or_nan(inv_sum, pos_cnt.astype(np.float64))
+        ok = (pos_cnt > 0) & np.isfinite(ln_ratio)
+        fsle_per_s = np.where(ok, ln_ratio * np.where(ok, mean_inv, 0.0), np.nan)
+    fsle_per_s[-1] = np.nan
+
+    data_vars = {
+        "ratio": (("scale",), ratio, {"units": "1"}),
+        "reached": (("scale",), reached_rows),
+        "completed": (("scale",), completed_rows),
+        "censored": (("scale",), censored_rows),
+        "fsle_per_s": (
+            ("scale",),
+            fsle_per_s,
+            {
+                "units": "s-1",
+                "estimator": "mean_inverse_tau",
+                "denominator": "completed_positive_tau",
+            },
+        ),
+        "zero_tau": ((), np.int64(n_zero)),
+    }
+    coords = {"scale_km": ds.coords["scale_km"]}
+    return xr.Dataset(
+        data_vars,
+        coords=coords,
+        attrs={
+            "estimator": "mean_inverse_tau",
+            "denominator": "completed_positive_tau",
         },
     )
 
