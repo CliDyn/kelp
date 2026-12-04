@@ -127,6 +127,9 @@ _BUDGET_STATUS_INDEX = {
     BEACHED: 2,
     OUTSIDE: 3,
 }
+#: The ``budget`` status axis of a run with ``time.max_age_days`` (``expiry``).
+_BUDGET_STATUSES_EXPIRY = _BUDGET_STATUSES + ("expired",)
+_BUDGET_STATUS_INDEX_EXPIRY = {**_BUDGET_STATUS_INDEX, int(ParticleStatus.EXPIRED): 4}
 REFERENCE_INVALID = -(1 << 31)
 _DEFAULT_QUANTITIES = {
     "u": (1e-3, 6.0),
@@ -1213,7 +1216,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
            samples: Optional[Sequence[dict]] = None,
            store_values: Optional[Dict[str, np.ndarray]] = None,
            pair_ids: Optional[np.ndarray] = None,
-           n_pulses: int = 1) -> dict:
+           n_pulses: int = 1, expiry: bool = False) -> dict:
     """Every item of a ``statistics:`` section from the every-step view.
 
     Parameters
@@ -1248,6 +1251,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         items.
     n_pulses : int, default 1
         Number of release pulses when resolving clusters from ``pair_ids``.
+    expiry : bool, default False
+        The run sets ``time.max_age_days``: the ``budget`` status axis has the
+        fifth entry ``expired`` (status 5).
 
     Returns
     -------
@@ -1414,12 +1420,16 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     sizes_b.append(("class", n_classes))
                 else:
                     raise NotImplementedError(f"oracle: by key {key!r} of a budget item")
-            sizes_b.append(("status", 4))
+            b_statuses = _BUDGET_STATUSES_EXPIRY if expiry else _BUDGET_STATUSES
+            b_status_index = _BUDGET_STATUS_INDEX_EXPIRY if expiry else _BUDGET_STATUS_INDEX
+            n_status_b = len(b_statuses)
+            sizes_b.append(("status", n_status_b))
             c_dims_b = tuple(d for d, _ in sizes_b)
             c_shape_b = tuple(n for _, n in sizes_b)
             b_count = np.zeros(c_shape_b, dtype=np.int64)
             b_outside = np.zeros((), dtype=np.int64)
-            b_no_cohort = np.zeros((len(win_list), 4), dtype=np.int64) if by_cohort else None
+            b_no_cohort = (np.zeros((len(win_list), n_status_b), dtype=np.int64)
+                           if by_cohort else None)
             b_count_w = np.zeros_like(b_count)
             b_outside_w = np.zeros_like(b_outside)
             b_no_cohort_w = np.zeros_like(b_no_cohort) if by_cohort else None
@@ -1435,7 +1445,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     continue
                 for p in range(n_part):
                     s1 = int(steps["status1"][g, p])
-                    st_idx = _BUDGET_STATUS_INDEX[s1]
+                    st_idx = b_status_index[s1]
                     qp = q_of(p)
                     if by_cohort and int(cohort[p]) < 0:
                         b_no_cohort[w_idx, st_idx] += 1
@@ -1454,7 +1464,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     idx_b = tuple(keys_b) + (st_idx,)
                     b_count[idx_b] += 1
                     b_count_w[idx_b] += qp
-            item_coords["status"] = np.array(list(_BUDGET_STATUSES))
+            item_coords["status"] = np.array(list(b_statuses))
             out_b: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]] = {
                 "count": (b_count, c_dims_b),
                 "outside": (b_outside, ()),

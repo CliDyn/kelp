@@ -513,8 +513,8 @@ def hand_set(tmp_path, section, lon, lat, release, *, n_steps: int = 10, directi
     without a preflight (its plan is made there), at global step 0 with the
     record clock origin 0.0.  ``**kw`` goes to ``build_statistics_set``
     (through :func:`stats_for`).  With ``max_age_steps`` the configuration
-    sets ``time.max_age_days = max_age_steps * dt / 86400`` and ``begin``
-    gets ``max_age_steps``.  Drive the steps with :func:`hand_step`.
+    sets ``time.max_age_days = max_age_steps * dt / 86400`` (merged into a
+    ``time=`` section of the caller) and ``begin`` gets ``max_age_steps``.  Drive the steps with :func:`hand_step`.
 
     Returns
     -------
@@ -533,8 +533,12 @@ def hand_set(tmp_path, section, lon, lat, release, *, n_steps: int = 10, directi
     numerics = NumericsConfig(dt=float(dt), integrator="euler", temporal_interp=True)
     begin_kw: Dict[str, Any] = {}
     if max_age_steps is not None:
+        import dataclasses
+
         from kelp.core.config import TimeConfig
-        kw["time"] = TimeConfig(max_age_days=int(max_age_steps) * float(dt) / 86400.0)
+        days = int(max_age_steps) * float(dt) / 86400.0
+        kw["time"] = (dataclasses.replace(kw["time"], max_age_days=days)
+                      if kw.get("time") is not None else TimeConfig(max_age_days=days))
         begin_kw["max_age_steps"] = int(max_age_steps)
     stats = stats_for(section, case, tmp_path, n_particles=init.n_particles,
                       planned_steps=n_steps, numerics=numerics, **kw)
