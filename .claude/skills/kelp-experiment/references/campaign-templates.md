@@ -72,7 +72,7 @@ import glob, inspect, os, re, sys, time, warnings
 import numpy as np
 from kelp.core.config import load_config
 from kelp.core.mesh import set_grid_hash_cell, set_exact_nearest, apply_grid_hash_cell_rule
-from kelp.readers import get_reader, extract_time_info, time_axis_epoch, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
+from kelp.readers import get_reader, extract_time_info, time_axis_epoch, default_time_averaging, _time_option_kwargs, _open_run_dataset, _prepare_dataset, _record_time_mode, _time_metadata
 from kelp.tracking import run_single_realization, _shift_to_midpoints, _validate_restart_frame, _validate_restart_uv_vertical, _validate_restart_max_age, _shared_fields_tag, _resolve_particle_offset, _resolve_start_date
 from kelp.core.release import resolve_max_age_steps, release_clock_origin, release_date_offsets
 from kelp.writers import TrajectoryWriter, load_restart, write_restart_file
@@ -94,7 +94,8 @@ _prepare_dataset(reader, mesh, ds, cfg.mode)   # the reader's dataset check with
 user_sv = list(cfg.mode.sample_vars or []); b = cfg.numerics.beaching     # sampled variables + the internal dry mask
 read_sv = user_sv + ([b.dry_mask_var] if b.enabled and b.dry_mask_var and b.dry_mask_var not in user_sv else []) + added_read_vars(cfg)   # + the statistics.variables the run does not read yet
 n_time_total = ds.sizes["time"]; ft, file_dt = extract_time_info(ds)
-ft = _shift_to_midpoints(ft) if _record_time_mode(cfg) is None and cfg.data.time_averaging == "mean" else ft   # records already at their window centres when the reader or the stamp options resolved them
+tavg = _record_time_mode(cfg) or cfg.data.time_averaging or default_time_averaging(cfg.mesh.type)
+ft = _shift_to_midpoints(ft) if tavg == "mean" and ft is not None and len(ft) > 1 else ft   # records already at their window centres when the reader or the stamp options resolved them
 shared = None
 if cfg.numerics.shared_fields_dir:                      # the node-local cache, exactly as run_tracking builds it
     from kelp.core.shared_fields import SharedFieldCache
@@ -145,7 +146,7 @@ while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall 
     chunk = min(EVERY, cfg.time.n_steps - gstep); seg = os.path.join(SEG, f"part_{gstep:08d}.zarr")
     fidx, sim_t = resume_point(gstep)
     meta = {"integrator": cfg.numerics.integrator, "dt": dt, "mode_3d": int(bool(cfg.mode.Fdrift3D)),
-            **_time_metadata(cfg, cfg.data.time_averaging), "exact_nearest": int(bool(cfg.mesh.exact_nearest)),
+            **_time_metadata(cfg, tavg), "exact_nearest": int(bool(cfg.mesh.exact_nearest)),
             "grid_hash_cell": float(mesh._gh_cell_size), "grid_hash_cell_rule": CELL_RULE,
             **({"n_pulses": int(cfg.time.n_pulses)} if cfg.time.n_pulses > 1 else {}),   # lets the merge refuse pulsed shards
             **({"max_age_days": float(cfg.time.max_age_days)} if cfg.time.max_age_days is not None else {}),   # max_age_steps: run_single_realization

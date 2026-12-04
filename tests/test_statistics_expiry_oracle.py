@@ -247,6 +247,10 @@ def test_statistics_expiry_oracle(three_d, direction, tmp_path):
     assert int(gen["dense"]["reg"]["exits"][0][:, 3].sum()) > 0
     srows = res["view"]["rows"]["fe__status"]
     assert int(np.sum(srows["kind"] == O.STATUS_EXPIRED)) > 0
+    assert int(gen["dense"]["fe"]["unresolved"][0][..., O.CAUSE_EXPIRED].sum()) > 0
+    assert int(np.sum(res["view"]["rows"]["fe__holds"]["kind"] == O.HOLD_KIND_EXPIRED)) > 0
+    assert int(gen["dense"]["mom"]["ended"][0][:, 2].sum()) > 0
+    assert int(gen["dense"]["bud"]["count"][0][..., 4].sum()) > 0
     assert int(np.sum(gen["tables"]["_set"]["end_status"][0] == 3)) == int((s1[-1] == EXPIRED).sum())
     assert _coord(gen, "pairs", "cause") == ["beached", "outside", "expired"]
     assert int(gen["dense"]["pairs"]["closed"][0][:, 2].sum()) > 0       # (pair_age, cause, cohort)
@@ -312,3 +316,54 @@ def test_oracle_carries_the_position_of_an_expired_particle():
     assert st["lon0"][3, 0] == 4.1 and not st["moved"][3, 0] and not st["moved"][2, 0]
     assert st["status1"][3, 0] == EXPIRED
     assert st["lon1"][0, 1] == 4.9 and st["lon1"][3, 1] == 5.2   # not released / alive: as before
+
+
+@pytest.mark.parametrize("kind", ["end_record", "regions", "pair_separation"])
+def test_oracle_refuses_expired_status_without_expiry(kind, tmp_path):
+    """Status 5 in a run with ``expiry=False`` raises ``AssertionError`` in
+    ``end_record``, ``regions`` and ``pair_separation`` instead of being
+    silently recorded or mapped to another cause."""
+    import xarray as xr
+
+    traj = {
+        "time": np.array([3600.0, 7200.0, 10800.0]),
+        "lon": np.array([[4.0, 4.1, 4.1], [4.2, 4.3, 4.3]]),
+        "lat": np.array([[5.0, 5.0, 5.0], [5.0, 5.0, 5.0]]),
+        "z": np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]),
+        "status": np.array([[ALIVE, ALIVE, EXPIRED], [ALIVE, ALIVE, EXPIRED]]),
+        "release_time": np.array([0.0, 0.0]),
+        "release_lon": np.array([3.9, 4.1]),
+        "release_lat": np.array([5.0, 5.0]),
+        "release_z": np.array([0.0, 0.0]),
+    }
+    steps = O.steps_from_records(traj, t_g0=0.0, dt=3600.0, direction=1)
+    clock_attrs = {"t_g0_hex": (0.0).hex(), "dt": 3600.0, "direction": 1, "on_axis": False}
+    extra = {}
+    if kind == "end_record":
+        sec = {
+            "end_record": True,
+            "grids": {"g": {"lonlat": {"lon": [3, 7, 1.0], "lat": [3, 7, 1.0]}}},
+            "items": [{"name": "c", "type": "counts", "grid": "g", "by": ["cell"]}],
+        }
+    elif kind == "regions":
+        lab_p = tmp_path / "lab.nc"
+        xr.Dataset(
+            {"label": (("layer", "lat", "lon"), np.zeros((1, 4, 4), dtype=np.int32))},
+            coords={"lon": [3.5, 4.5, 5.5, 6.5], "lat": [3.5, 4.5, 5.5, 6.5]},
+        ).to_netcdf(lab_p)
+        sec = {
+            "grids": {"g": {"lonlat": {"lon": [3, 7, 1.0], "lat": [3, 7, 1.0]}}},
+            "labels": {"l": {"grid": "g", "file": str(lab_p), "var": "label"}},
+            "items": [{"name": "r", "type": "regions", "labels": "l", "by": []}],
+        }
+    else:
+        sec = {
+            "pairs": {"max_cluster": 2},
+            "quantities": {"separation": {"quantum": 50.0, "max": 1.0e6}},
+            "items": [{"name": "p", "type": "pair_separation", "by": [],
+                       "ages_days": [3.0 / 24.0]}],
+        }
+        extra["pair_ids"] = np.array([1, 1], dtype=np.int64)
+    with pytest.raises(AssertionError, match="without expiry"):
+        O.oracle(sec, steps, clock_attrs=clock_attrs, planned_steps=3,
+                 particle_offset=0, three_d=False, reason=None, expiry=False, **extra)

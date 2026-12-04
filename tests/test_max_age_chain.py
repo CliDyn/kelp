@@ -220,23 +220,34 @@ def test_run_legs_cuts_on_every_retirement_step(tmp_path):
 # A resume under another maximum age
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("edit", [4.0 / 24.0, None], ids=["changed", "removed"])
-def test_resume_with_changed_max_age_refused(edit, tmp_path, monkeypatch):
-    """Leg 1 with a maximum age of 3 steps, then the configuration edited
-    to 4 steps (or the key removed): leg 2 is refused before its segment
-    exists, the message names ``time.max_age_days``.
+@pytest.mark.parametrize(
+    "leg1_days,leg2_days,leg2_dt",
+    [
+        (MAX_AGE_DAYS, 4.0 / 24.0, 3600.0),
+        (MAX_AGE_DAYS, None, 3600.0),
+        (None, MAX_AGE_DAYS, 3600.0),
+        (MAX_AGE_DAYS, MAX_AGE_DAYS, 1800.0),
+    ],
+    ids=["changed", "removed", "added", "dt_changed"],
+)
+def test_resume_with_changed_max_age_refused(leg1_days, leg2_days, leg2_dt, tmp_path, monkeypatch):
+    """Leg 1 writes a numbered restart, then leg 2 edits ``time.max_age_days``
+    (changed, removed, or added) or ``numerics.dt`` (changing the step count):
+    leg 2 is refused before its segment exists, the message names
+    ``time.max_age_days``.
 
     Red on the block without ``_validate_restart_max_age`` (leg 2 runs)."""
-    y = _pulsed_yaml(tmp_path, statistics=None)
+    y = _pulsed_yaml(tmp_path, statistics=None, max_age_days=leg1_days)
     seg, rdir = tmp_path / "seg", tmp_path / "rst"
     with monkeypatch.context() as m:
         chain.exec_driver(y, seg, rdir, every=3, budget_s=chain.budget_stop(m, 1))
     assert sorted(p.name for p in rdir.iterdir()) == ["restart_step00000002.nc"]
     doc = yaml.safe_load(y.read_text())
-    if edit is None:
-        del doc["time"]["max_age_days"]
+    if leg2_days is None:
+        doc["time"].pop("max_age_days", None)
     else:
-        doc["time"]["max_age_days"] = edit
+        doc["time"]["max_age_days"] = leg2_days
+    doc["numerics"]["dt"] = leg2_dt
     y.write_text(yaml.safe_dump(doc, sort_keys=False))
     with pytest.raises(ValueError, match=r"time\.max_age_days"):
         chain.exec_driver(y, seg, rdir, every=3)
@@ -269,4 +280,35 @@ def test_release_dates_through_the_driver(tmp_path, monkeypatch):
     for s in segs:
         assert_bitwise(np.asarray(_records([s], ("release_time",))["release_time"]),
                        ref["release_time"], f"{s.name} release_time")
+        assert _attrs(s)["release_dates"] == ",".join(dates)
+
+
+def test_release_dates_with_default_time_averaging(tmp_path, monkeypatch):
+    """FESOM2 with ``data.time_averaging`` omitted, discrete mode, and two
+    release dates on the mean window midpoints: the driver resolves the
+    mesh's default averaging (``mean``) before shifting record times, so its
+    segments equal ``run_tracking`` (status, positions, ``release_time``)
+    and stamp ``time_averaging = 'mean'``.
+
+    Red on a driver that checks ``cfg.data.time_averaging == 'mean'``
+    directly without ``default_time_averaging``: ``ft`` stays unshifted and
+    ``release_date_offsets`` refuses the midpoint dates as off the step
+    grid."""
+    dates = ["2001-01-31T00:30:00", "2001-01-31T02:30:00"]
+    y = synth.case_2d_yaml(tmp_path, n_steps=N_STEPS, release_dates=dates,
+                           max_age_days=MAX_AGE_DAYS)
+    doc = yaml.safe_load(y.read_text())
+    doc["data"].pop("time_averaging", None)
+    doc["numerics"]["temporal_interp"] = False
+    y.write_text(yaml.safe_dump(doc, sort_keys=False))
+    seg, rdir = tmp_path / "seg", tmp_path / "rst"
+    segs = _jobs(monkeypatch, y, seg, rdir, 3)
+    _cfg, ref = _reference(y)
+    got = _records(segs, VARS + ("release_time",))
+    for v in VARS:
+        assert_bitwise(got[v], ref[v], v)
+    for s in segs:
+        assert_bitwise(np.asarray(_records([s], ("release_time",))["release_time"]),
+                       ref["release_time"], f"{s.name} release_time")
+        assert _attrs(s)["time_averaging"] == "mean"
         assert _attrs(s)["release_dates"] == ",".join(dates)

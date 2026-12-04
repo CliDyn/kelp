@@ -1347,7 +1347,7 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         set_table["cohort"] = cohort
         set_table.update(cohort_table)
     if bool(section.get("end_record", False)):
-        set_table.update(_oracle_end_record(steps, reason))
+        set_table.update(_oracle_end_record(steps, reason, expiry=expiry))
     if any(it.get("type") == "snapshots" and bool(it.get("per_particle", False))
            for it in section["items"]):
         set_table["release_lon"] = np.asarray(steps["release_lon"], dtype=np.float64).copy()
@@ -3054,8 +3054,11 @@ def _oracle_regions(
                     g_ext, frac_ext = n_end, 1.0
                     n_exit = n_end + 1
                     st1 = int(steps["status1"][g_ext, p])
+                    if st1 == EXPIRED and not expiry:
+                        raise AssertionError(
+                            f"oracle: status 5 of particle {p} in a run without expiry")
                     cause = (0 if st1 == ALIVE else 1 if st1 == BEACHED
-                             else 3 if (st1 == EXPIRED and expiry) else 2)
+                             else 3 if st1 == EXPIRED else 2)
                     pos_ext = (float(steps["lon1"][g_ext, p]), float(steps["lat1"][g_ext, p]),
                                float(steps["z1"][g_ext, p]))
 
@@ -3582,9 +3585,11 @@ _PAIR_CLOSE_CAUSES = ("beached", "outside")
 def _pair_cause(sa: int, sb: int, expiry: bool) -> int:
     """Closure cause of a pair from its members' deciding statuses: 1 outside,
     else (with ``expiry``) 2 expired, else 0 beached."""
+    if (sa == EXPIRED or sb == EXPIRED) and not expiry:
+        raise AssertionError("oracle: status 5 of a pair member in a run without expiry")
     if sa == OUTSIDE or sb == OUTSIDE:
         return 1
-    if expiry and (sa == EXPIRED or sb == EXPIRED):
+    if sa == EXPIRED or sb == EXPIRED:
         return 2
     return 0
 
@@ -4051,7 +4056,8 @@ def _oracle_pair_separation(
 # End record and along_path oracle
 # ---------------------------------------------------------------------------
 
-def _oracle_end_record(steps: dict, reason: Optional[np.ndarray]) -> Dict[str, np.ndarray]:
+def _oracle_end_record(steps: dict, reason: Optional[np.ndarray], *,
+                       expiry: bool = False) -> Dict[str, np.ndarray]:
     """Per-particle end record by definition: the last transition that stands."""
     n_steps, n_part = steps["status1"].shape
     end_n = np.full(n_part, -1, dtype=np.int64)
@@ -4088,6 +4094,9 @@ def _oracle_end_record(steps: dict, reason: Optional[np.ndarray]) -> Dict[str, n
                 n_resusp += 1
                 events.append(("clear",))
             if s0 in (ALIVE, BEACHED) and s1 == EXPIRED:
+                if not expiry:
+                    raise AssertionError(
+                        f"oracle: status 5 of particle {p} in a run without expiry")
                 rc = int(reason[g, p]) if reason is not None else 0
                 events.append((
                     "end", g + 1, 3, rc,

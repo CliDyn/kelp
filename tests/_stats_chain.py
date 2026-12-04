@@ -237,8 +237,8 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
     from kelp.core.release import (release_clock_origin, release_date_offsets,
                                    resolve_max_age_steps)
     from kelp.readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
-                              _time_metadata, _time_option_kwargs, extract_time_info, get_reader,
-                              time_axis_epoch)
+                              _time_metadata, _time_option_kwargs, default_time_averaging,
+                              extract_time_info, get_reader, time_axis_epoch)
     from kelp.statistics import build_statistics_set
     from kelp.statistics.config import added_read_vars
     from kelp.tracking import (_resolve_particle_offset, _resolve_start_date,
@@ -270,8 +270,9 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
                          and b.dry_mask_var not in user_sv else []) + added_read_vars(cfg)
     n_time_total = ds.sizes["time"]
     ft, file_dt = extract_time_info(ds)
-    ft = (_shift_to_midpoints(ft) if _record_time_mode(cfg) is None
-          and cfg.data.time_averaging == "mean" else ft)
+    tavg = (_record_time_mode(cfg) or cfg.data.time_averaging
+            or default_time_averaging(cfg.mesh.type))
+    ft = (_shift_to_midpoints(ft) if tavg == "mean" and ft is not None and len(ft) > 1 else ft)
     shared = None
     if cfg.numerics.shared_fields_dir:
         from kelp.core.shared_fields import SharedFieldCache
@@ -341,7 +342,7 @@ def _job(cfg, SEG: str, RDIR: str, EVERY: int, checkpoint_freq: Optional[int],
         fidx, sim_t = resume_point(gstep)
         meta = {"integrator": cfg.numerics.integrator, "dt": dt,
                 "mode_3d": int(bool(cfg.mode.Fdrift3D)),
-                **_time_metadata(cfg, cfg.data.time_averaging),
+                **_time_metadata(cfg, tavg),
                 "exact_nearest": int(bool(cfg.mesh.exact_nearest)),
                 "grid_hash_cell": float(mesh._gh_cell_size), "grid_hash_cell_rule": cell_rule,
                 **({"n_pulses": int(cfg.time.n_pulses)} if cfg.time.n_pulses > 1 else {}),
