@@ -38,12 +38,25 @@ python benchmarks/single_node/statistics_cost.py --zoom 5 --steps 6   # a quick 
   `statistics.weights` and a seed file with a weight column (below);
 - **(j)** the five items of (b) and the `snapshots` item of (h) together,
   unweighted;
+- **(k)** one `sums` item of `u`, `v`, `thetao`, `so`, `u_eddy` and `v_eddy`
+  with the three eddy products (`u_eddy^2`, `v_eddy^2`, `u_eddy * v_eddy`)
+  against a mean-velocity reference on `hp128` and the six depth bins, by
+  `cell`, `depth` and daily `window`;
+- **(k6)** the same `sums` item as (k) with `every_steps: 6`;
+- **(l)** one `field_events` item on a synthetic 0.25° global lon-lat field
+  (`ll025`), 17 evenly spaced levels and 6 holds (39 distinct level-set
+  values), by `hold`, `level`, `direction` and daily `window`, logging
+  confirmed and unresolved hold rows with `log_properties: [thetao, so]`;
+- **(ls)** the `field_events` item of (l) with `stream: {sample: 0.02, seed: 1}`;
+- **(m)** the five items of (b) with `log_properties: [thetao, so]` on the
+  crossings item (`section`);
 - **(a) again**, last: the difference between the two (a) runs is the noise of
   the measurement on that machine.
 
 Runs (a)–(g) are the runs of the first measured rows, with the same
 configuration files, so their rows stay comparable; (h)–(j) were added for the
-`snapshots` item and the particle weights.
+`snapshots` item and the particle weights, and (k), (k6), (l), (ls) and (m)
+for fixed-point `sums`, `field_events` and row properties (`log_properties`).
 
 | run | item | type | `by` | definitions |
 |---|---|---|---|---|
@@ -53,9 +66,15 @@ configuration files, so their rows stay comparable; (h)–(j) were added for the
 | (f) | `section` | `crossings` | `line, direction, window` | one polyline of 20,000 km (a zigzag from 80° S to 80° N around 140° E, 4,004 pieces of at most 5 km), `per_particle: true`, `log: true`; daily windows |
 | (g) | `horizon` | `horizon_crossings` | `label, direction, window` | horizon at 100 m, `area: {labels: ...}` (the ocean boxes); daily windows |
 | (h) | `snapshots` | `snapshots` | `cohort, label` | the labels and cohorts of (d); `ages_days` 0.5, 1, 1.5, 2, 2.5, 3, 10, 30 |
+| (k) | `sums` | `sums` | `cell, depth, window` | `quantities: [u, v, thetao, so, u_eddy, v_eddy]`, eddy products `[u_eddy, u_eddy]`, `[v_eddy, v_eddy]`, `[u_eddy, v_eddy]`, reference `mean_uv` on `hp128` × 6 depth bins; daily windows |
+| (k6) | `sums` | `sums` | `cell, depth, window` | as (k), with `every_steps: 6` |
+| (l) | `fronts` | `field_events` | `hold, level, direction, window` | static 0.25° global lon-lat field (`ll025`), 17 levels (−0.8 to 0.8, step 0.1), 6 holds (offsets 0.05, 0.10, 0.15 at 0 d with `log: false` and 1 d with `log: true`; 39 distinct values), `log: true`, `log_properties: [thetao, so]`; daily windows |
+| (ls) | `fronts` | `field_events` | `hold, level, direction, window` | as (l), with `stream: {sample: 0.02, seed: 1}` |
+| (m) | `all five` (`section` with properties) | `counts`, `failures`, `crossings`, `horizon_crossings` | as (b) | the five items of (b) with `variables: [thetao, so]` and `log_properties: [thetao, so]` on `section` |
 
 The exact section is in the script (`ITEMS`, `DEFINITIONS`, `SNAPSHOT_AGES`,
-`WEIGHT_QUANTUM`) and in each run's configuration file in the work directory.
+`WEIGHT_QUANTUM`, `SCALAR_QUANTITIES`, `FIELD_LEVELS`, `FIELD_HOLDS`) and in
+each run's configuration file in the work directory.
 
 **The ages of (h).** With the step of 6 h the eight ages end at the steps
 2, 4, 6, 8, 10, 12, 40 and 120. The script checks them with the engine's rule
@@ -87,6 +106,21 @@ particles × steps × line pieces × the largest integer weight: at zoom 8 and 1
 steps 1.55·10⁶ × 12 × 4,004 × 10⁶ ≈ 7.4·10¹⁶, far below 2⁶³ ≈ 9.2·10¹⁸ (the
 same quantum holds up to about 1,480 steps at zoom 8).
 
+**The scalars, field and reference of (k)–(m).** For runs that sample scalars,
+`statistics_cost.py` adds synthetic 3-D `thetao` (degC) and `so` (psu) arrays
+to the synthetic Zarr store with the same `(time, level, value)` shape, wet
+mask and `K − 1` mid-layer layout as `uo` and `vo` (runs (a)–(j) never read
+them and keep identical configuration files). Run (k) and (k6) generate a
+synthetic mean-velocity reference (`statcost_ref_hp128.nc`, 6 depth layers on
+`hp128`, `u_mean` and `v_mean` in float32) and use `quantum: 1e-3` with
+`max: 45` (`thetao`) and `max: 50` (`so`). Runs (l) and (ls) generate a
+synthetic 0.25° global lon-lat field (`statcost_field_ll025.nc`, 720 × 1440
+float32, `0.55 sin(24 lat) + 0.45 sin(36 lon)`), evaluated by bilinear
+interpolation against 17 levels (−0.8 to 0.8, step 0.1) and 6 holds (offsets
+0.05, 0.10, 0.15 at `days: 0` with `log: false` and `days: 1` with `log: true`,
+giving 39 distinct level-set values). Measured rows for (k), (k6), (l), (ls)
+and (m) are added after the compute-node cost job.
+
 What the synthetic flow does with them: the zonal flow crosses the zigzag
 about 20 times per step at zoom 6 (97 k particles; zoom 8 has sixteen times as
 many), so crossing rows and per-particle entries are written every step. The vertical velocity
@@ -103,11 +137,10 @@ item's per-step test as well.
   from `--threads`, and `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS` and
   `MKL_NUM_THREADS` set to 1 for the numpy side, so only Numba's thread count
   varies and no run inherits the heap, the caches or the thread pool of another.
-- A warm-up process with the full set (the items of run (j)) runs first and is
-  discarded, and a second one with the weighted set of run (i) when a weighted
-  run is asked for, so every compiled kernel is in Numba's on-disk cache before
-  the timed runs (including the kernels that compile only at the first crossing
-  and the accumulation of the weights). Set `NUMBA_CACHE_DIR` to a private
+- Warm-up processes compile the requested runs' kernels into Numba's on-disk
+  cache before the timed runs and are discarded (run (j) for (a)–(j), run (i)
+  when weighted runs are requested, and a combined warm-up of the sampled items
+  when any of (k)–(m) is requested). Set `NUMBA_CACHE_DIR` to a private
   directory when another process compiles the same kernels.
 - Each process prints its `numba.get_num_threads()`, its CPU affinity
   (`len(os.sched_getaffinity(0))`), the numpy thread settings and the particle

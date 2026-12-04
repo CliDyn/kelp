@@ -6,7 +6,7 @@ synthetic 3-D HEALPix store, particles at every wet pixel on two depth
 horizons, fused RK2 + temporal interpolation + barycentric u/v and W,
 rotated frame, z-levels, trajectory output as the benchmark writes it)
 without statistics and with them, and reports what the statistics add to
-the step time.  Ten runs:
+the step time.  Fifteen runs:
 
 - (a) no ``statistics:`` section (the benchmark configuration itself);
 - (b) the five item instances below together;
@@ -31,7 +31,20 @@ the step time.  Ten runs:
   are the fifth column of a copy of the benchmark's seed file
   (``seed_weights``: a smooth function of the row index from 1 to 100),
   summed in units of ``WEIGHT_QUANTUM``;
-- (j) the five items of (b) and the ``snapshots`` item of (h), unweighted.
+- (j) the five items of (b) and the ``snapshots`` item of (h), unweighted;
+- (k) one ``sums`` item of ``u``, ``v``, ``thetao``, ``so``, ``u_eddy``
+  and ``v_eddy`` with the three eddy products (``u_eddy^2``, ``v_eddy^2``,
+  ``u_eddy * v_eddy``) against a mean-velocity reference on ``hp128`` and
+  the six depth bins, by cell, depth and daily window;
+- (k6) the same ``sums`` item with ``every_steps: 6``;
+- (l) one ``field_events`` item on a synthetic 0.25-degree global lon-lat
+  field, 17 evenly spaced levels and 6 holds (39 distinct level-set values),
+  by hold, level, direction and daily window, logging confirmed and
+  unresolved hold rows with ``log_properties: [thetao, so]``;
+- (ls) the ``field_events`` item of (l) with ``stream: {sample: 0.02,
+  seed: 1}``;
+- (m) the five items of (b) with ``log_properties: [thetao, so]`` on the
+  crossings item (``section``).
 
 A last run repeats (a): the difference between the two (a) runs is the
 noise of the measurement.
@@ -39,16 +52,16 @@ noise of the measurement.
 Method: the store and the seeds are those of ``run_bench.py`` (imported,
 same files in the same work directory, reused when present; for more steps
 than its three daily records cover, the store is built with more records
-under its own name).  Every run is a fresh process with the same
+under its own name, and gains synthetic 3-D ``thetao`` and ``so`` arrays
+for runs that sample scalars).  Every run is a fresh process with the same
 environment (``NUMBA_NUM_THREADS`` from ``--threads``, ``OMP_NUM_THREADS``
 / ``OPENBLAS_NUM_THREADS`` / ``MKL_NUM_THREADS`` = 1 for the numpy side),
-so no run inherits the heap, the caches or the thread pool of another; a
-warm-up process with the full set (run (j)) runs first and is discarded,
-and a second one with the weighted set (run (i)) when a weighted run is
-asked for, so every compiled kernel is in Numba's on-disk cache before the
-timed runs (set ``NUMBA_CACHE_DIR`` to a private directory when another
-process compiles the same kernels).  Each process prints its Numba thread
-count, its CPU affinity and the particle count of its run.
+so no run inherits the heap, the caches or the thread pool of another;
+warm-up processes compile the requested items' kernels into Numba's on-disk
+cache before the timed runs and are discarded (set ``NUMBA_CACHE_DIR`` to a
+private directory when another process compiles the same kernels).  Each
+process prints its Numba thread count, its CPU affinity and the particle
+count of its run.
 
 Metric, per run, from the verbose step lines of the run: the total steady
 step time = the mean over the last five steps of the whole per-step time
@@ -58,13 +71,13 @@ statistics hook) and the ``step=`` phase (the integrator: the benchmark's
 own steady step) over the same steps; the statistics cost per
 particle-step, from the total ``(T - T_a) / particles`` and from the
 ``stat=`` phase ``stat / particles``; the peak RSS of the process.  For a
-run with the ``snapshots`` item a line under the table splits its steady
-``stat=`` into the steps that end at an age and the others.
+run with the ``snapshots`` item or ``every_steps: 6`` a line under the
+table splits its steady ``stat=`` into the active steps and the others.
 
 Usage::
 
     python benchmarks/single_node/statistics_cost.py [--zoom 8] [--steps 12]
-        [--threads N] [--workdir DIR] [--runs a,b,c,d,e,f,g,h,i,j,a2]
+        [--threads N] [--workdir DIR] [--runs a,b,...,m,a2]
 
 The Markdown table goes to stdout and to ``<workdir>/statistics_cost_z<zoom>
 _<threads>t.md`` (a subset of runs: their letters appended); each run's full
@@ -153,8 +166,41 @@ def _zigzag(total_km: float) -> list:
 #: steps, and three (n = 2, 4, 6) among the five steady steps of a 6-step run.
 SNAPSHOT_AGES = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 10.0, 30.0]
 
-#: The five item instances of (b), then the ``snapshots`` item of (h): (run
-#: key, item, the definitions it needs).
+#: Synthetic scalar variables added to the store for runs (k), (k6), (l), (ls)
+#: and (m), and their fixed-point quanta/bounds for ``sums``.
+SCALAR_VARS = ["thetao", "so"]
+SCALAR_QUANTITIES = {
+    "thetao": {"quantum": 1.0e-3, "max": 45.0},
+    "so": {"quantum": 1.0e-3, "max": 50.0},
+}
+#: Static 0.25-degree lon-lat field for ``field_events`` runs (l) and (ls),
+#: with 17 evenly spaced levels and 6 holds (39 distinct level-set values).
+FIELD_GRID = "ll025"
+FIELD_GRID_SPEC = {"lonlat": {"lon": [-180.0, 180.0, 0.25],
+                              "lat": [-90.0, 90.0, 0.25]}}
+FIELD_NAME = "contour"
+FIELD_VAR = "eta"
+FIELD_LEVELS = [round(-0.8 + 0.1 * i, 1) for i in range(17)]
+FIELD_HOLDS = [
+    {"offset": 0.05, "days": 0.0, "log": False},
+    {"offset": 0.10, "days": 0.0, "log": False},
+    {"offset": 0.15, "days": 0.0, "log": False},
+    {"offset": 0.05, "days": 1.0, "log": True},
+    {"offset": 0.10, "days": 1.0, "log": True},
+    {"offset": 0.15, "days": 1.0, "log": True},
+]
+STREAM_SAMPLE = {"sample": 0.02, "seed": 1}
+#: Mean-velocity reference for ``sums`` eddy velocities in runs (k) and (k6).
+REF_NAME = "mean_uv"
+REF_U = "u_mean"
+REF_V = "v_mean"
+SUMS_QUANTITIES = ["u", "v", "thetao", "so", "u_eddy", "v_eddy"]
+SUMS_PRODUCTS = [["u_eddy", "u_eddy"], ["v_eddy", "v_eddy"], ["u_eddy", "v_eddy"]]
+SUMS_EVERY_STEPS = 6
+
+#: The item instances of runs (c)-(h), then the sampled items of (k), (k6),
+#: (l), (ls) and the crossings-with-properties item of (m): (key, item, the
+#: definitions it needs).
 ITEMS = [
     ("c", {"name": "map", "type": "counts", "by": ["cell", "depth", "window"],
            "grid": GRID, "depth_bins": "z", "window": "day"},
@@ -178,6 +224,35 @@ ITEMS = [
     ("h", {"name": "snapshots", "type": "snapshots", "by": ["cohort", "label"],
            "labels": "ocean", "ages_days": SNAPSHOT_AGES},
      ("grids", "labels", "cohorts")),
+    ("k", {"name": "sums", "type": "sums", "by": ["cell", "depth", "window"],
+           "grid": GRID, "depth_bins": "z", "window": "day",
+           "quantities": SUMS_QUANTITIES, "products": SUMS_PRODUCTS,
+           "reference": REF_NAME},
+     ("variables", "quantities", "grids", "depth_bins", "windows", "references")),
+    ("k6", {"name": "sums", "type": "sums", "by": ["cell", "depth", "window"],
+            "grid": GRID, "depth_bins": "z", "window": "day",
+            "every_steps": SUMS_EVERY_STEPS,
+            "quantities": SUMS_QUANTITIES, "products": SUMS_PRODUCTS,
+            "reference": REF_NAME},
+     ("variables", "quantities", "grids", "depth_bins", "windows", "references")),
+    ("l", {"name": "fronts", "type": "field_events", "field": FIELD_NAME,
+           "levels": FIELD_LEVELS, "holds": FIELD_HOLDS,
+           "by": ["hold", "level", "direction", "window"], "window": "day",
+           "log": True, "log_properties": SCALAR_VARS},
+     ("variables", "field_grid", "fields", "windows")),
+    ("ls", {"name": "fronts", "type": "field_events", "field": FIELD_NAME,
+            "levels": FIELD_LEVELS, "holds": FIELD_HOLDS,
+            "by": ["hold", "level", "direction", "window"], "window": "day",
+            "log": True, "log_properties": SCALAR_VARS,
+            "stream": STREAM_SAMPLE},
+     ("variables", "field_grid", "fields", "windows")),
+    ("fp", {"name": "section", "type": "crossings",
+            "by": ["line", "direction", "window"], "window": "day",
+            "lines": {"inline": [{"name": "zigzag",
+                                  "coords": _zigzag(SECTION_KM)}]},
+            "per_particle": True, "log": True,
+            "log_properties": SCALAR_VARS},
+     ("variables", "windows")),
 ]
 
 DEFINITIONS = {
@@ -199,11 +274,15 @@ WEIGHT_QUANTUM = 1.0e-4
 WEIGHT_UNITS = "kg"
 
 FIVE = ["c", "d", "e", "f", "g"]
+FIVE_PROPS = ["c", "d", "e", "fp", "g"]
 RUNS = {"a": [], "b": FIVE}
-RUNS.update({k: [k] for k, _, _ in ITEMS})
-RUNS.update({"i": FIVE, "j": FIVE + ["h"]})
+RUNS.update({k: [k] for k, _, _ in ITEMS if k != "fp"})
+RUNS.update({"i": FIVE, "j": FIVE + ["h"], "m": FIVE_PROPS})
 WEIGHTED = {"i"}             # runs with weighted: true and the weighted seeds
-RUN_ORDER = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+BASE_STATS = {"b", "c", "d", "e", "f", "g", "h", "j"}
+SAMPLED_STATS = {"k", "k6", "l", "ls", "m"}
+RUN_ORDER = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j",
+             "k", "k6", "l", "ls", "m"]
 REPEAT = "a2"                # run (a) again, last: the noise of the measurement
 
 
@@ -233,15 +312,133 @@ def write_weighted_seeds(seeds: Path, out: Path) -> int:
     return len(rows)
 
 
-def _section(keys: list, weighted: bool = False) -> dict:
+def ensure_store_scalars(store: Path, zoom: int, n_rec: int) -> None:
+    """Add synthetic 3-D ``thetao`` and ``so`` arrays to ``store`` when absent.
+
+    Same shape ``(n_rec, K, npix)``, chunking, wet mask and ``K - 1`` mid-layer
+    layout (last level NaN) as ``uo`` / ``vo`` in :func:`run_bench.build_store`.
+    """
+    import healpy as hp
+    import numpy as np
+    import zarr
+    from kelp.core.rotation import FESOM2_ANGLES, euler_matrix, rotate_lonlat
+
+    root = zarr.open_group(str(store), mode="r+")
+    if ("thetao" in root and "so" in root
+            and root["thetao"].shape[0] == n_rec
+            and root["so"].shape[0] == n_rec):
+        return
+    nside = 1 << zoom
+    npix = hp.nside2npix(nside)
+    lon, lat = hp.pix2ang(nside, np.arange(npix), nest=True, lonlat=True)
+    R = euler_matrix(*FESOM2_ANGLES)
+    _, rlat = rotate_lonlat(lon, lat, R)
+    wet = np.abs(rlat) <= run_bench.WET_CAP_DEG
+    k = len(K_INTERFACES)
+    z_mid = 0.5 * (np.asarray(K_INTERFACES[:-1]) + np.asarray(K_INTERFACES[1:]))
+    cos2 = (np.cos(np.deg2rad(lat[wet])) ** 2).astype(np.float32)
+    specs = (
+        ("thetao", "degC",
+         (2.0 + 20.0 * np.exp(-z_mid / 600.0).astype(np.float32)[:, None] * cos2[None, :]),
+         np.float32(0.1)),
+        ("so", "psu",
+         (34.5 + 1.0 * np.exp(-z_mid / 1000.0).astype(np.float32)[:, None] * cos2[None, :]),
+         np.float32(0.01)),
+    )
+    for name, unit, base, drift in specs:
+        arr = root.create_array(
+            name, shape=(n_rec, k, npix), dtype="float32",
+            chunks=(1, k, min(npix, 1 << 20)),
+            dimension_names=("time", "level", "value"),
+            overwrite=True)
+        arr.attrs["_ARRAY_DIMENSIONS"] = ["time", "level", "value"]
+        arr.attrs["units"] = unit
+        for ti in range(n_rec):
+            plane = np.full((k, npix), np.nan, dtype=np.float32)
+            plane[: k - 1, wet] = base + drift * np.float32(ti)
+            arr[ti] = plane
+
+
+def write_field_file(out: Path) -> None:
+    """Write the synthetic 0.25-degree global lon-lat field for ``field_events``."""
+    import numpy as np
+    import xarray as xr
+
+    lon_spec = FIELD_GRID_SPEC["lonlat"]["lon"]
+    lat_spec = FIELD_GRID_SPEC["lonlat"]["lat"]
+    lon_c = np.arange(lon_spec[0], lon_spec[1], lon_spec[2], dtype=np.float64) + 0.5 * lon_spec[2]
+    lat_c = np.arange(lat_spec[0], lat_spec[1], lat_spec[2], dtype=np.float64) + 0.5 * lat_spec[2]
+    lon_r = np.deg2rad(lon_c)[None, :]
+    lat_r = np.deg2rad(lat_c)[:, None]
+    vals = (0.55 * np.sin(24.0 * lat_r) + 0.45 * np.sin(36.0 * lon_r)).astype(np.float32)
+    ds = xr.Dataset(
+        {FIELD_VAR: (("lat", "lon"), vals)},
+        coords={"lat": ("lat", lat_c), "lon": ("lon", lon_c)},
+    )
+    tmp = out.with_name(out.stem + ".part.nc")
+    ds.to_netcdf(tmp)
+    os.replace(tmp, out)
+
+
+def write_reference_file(out: Path) -> None:
+    """Write the synthetic mean-velocity reference on ``hp128`` and depth bins ``z``."""
+    import healpy as hp
+    import numpy as np
+    import xarray as xr
+    from kelp.core.rotation import FESOM2_ANGLES, euler_matrix, unrotate_vectors
+
+    nside = int(DEFINITIONS["grids"][GRID]["healpix"])
+    npix = hp.nside2npix(nside)
+    n_layers = len(DEFINITIONS["depth_bins"]["z"]) - 1
+    lon, lat = hp.pix2ang(nside, np.arange(npix), nest=True, lonlat=True)
+    R = euler_matrix(*FESOM2_ANGLES)
+    u0, v0 = unrotate_vectors(np.full(npix, 0.25), np.zeros(npix), lon, lat, R)
+    scale = np.linspace(1.0, 0.7, n_layers, dtype=np.float32)[:, None]
+    u_mean = scale * u0.astype(np.float32)[None, :]
+    v_mean = scale * v0.astype(np.float32)[None, :]
+    ds = xr.Dataset(
+        {REF_U: (("layer", "cell"), u_mean), REF_V: (("layer", "cell"), v_mean)},
+    )
+    tmp = out.with_name(out.stem + ".part.nc")
+    ds.to_netcdf(tmp)
+    os.replace(tmp, out)
+
+
+def _section(keys: list, weighted: bool = False,
+             field_file: Path | None = None,
+             ref_file: Path | None = None) -> dict:
     """The ``statistics:`` section of the items ``keys`` (only the definitions
     they reference); with ``weighted``, every item gets ``weighted: true`` and
     the section ``statistics.weights``."""
     chosen = [(item, needs) for k, item, needs in ITEMS if k in keys]
+    all_needs = {n for _, needs in chosen for n in needs}
     sec: dict = {}
-    for name in DEFINITIONS:
-        if any(name in needs for _, needs in chosen):
+    if "variables" in all_needs:
+        sec["variables"] = list(SCALAR_VARS)
+    if "quantities" in all_needs:
+        sec["quantities"] = {k: dict(v) for k, v in SCALAR_QUANTITIES.items()}
+    grids: dict = {}
+    if "grids" in all_needs:
+        grids[GRID] = DEFINITIONS["grids"][GRID]
+    if "field_grid" in all_needs:
+        grids[FIELD_GRID] = FIELD_GRID_SPEC
+    if grids:
+        sec["grids"] = grids
+    for name in ("labels", "depth_bins", "windows", "age_bins", "cohorts"):
+        if name in all_needs:
             sec[name] = DEFINITIONS[name]
+    if "fields" in all_needs:
+        if field_file is None:
+            raise ValueError("field_file is required for field_events runs")
+        sec["fields"] = {FIELD_NAME: {"grid": FIELD_GRID,
+                                      "file": str(field_file),
+                                      "var": FIELD_VAR}}
+    if "references" in all_needs:
+        if ref_file is None:
+            raise ValueError("ref_file is required for sums runs")
+        sec["references"] = {REF_NAME: {"grid": GRID, "depth_bins": "z",
+                                        "file": str(ref_file),
+                                        "u": REF_U, "v": REF_V}}
     if weighted:
         sec["weights"] = {"quantum": WEIGHT_QUANTUM, "units": WEIGHT_UNITS}
         chosen = [(dict(item, weighted=True), needs) for item, needs in chosen]
@@ -254,6 +451,14 @@ def _describe(run: str) -> str:
     keys = RUNS[base]
     if not keys:
         return "none (the benchmark)" + (", repeated" if run == REPEAT else "")
+    if base == "k6":
+        return f"sums (every {SUMS_EVERY_STEPS} steps)"
+    if base == "l":
+        return "fronts (field_events)"
+    if base == "ls":
+        return "fronts (field_events + 2% stream)"
+    if base == "m":
+        return "all five (section with log_properties)"
     names = [item["name"] for k, item, _ in ITEMS if k in keys]
     if set(FIVE) <= set(keys):
         names = ["all five"] + [item["name"] for k, item, _ in ITEMS
@@ -324,7 +529,9 @@ def _affinity() -> int:
 
 def _config_text(store: Path, seeds: Path, out: Path, steps: int,
                  keys: list, rotated: bool = True,
-                 weighted: bool = False) -> str:
+                 weighted: bool = False,
+                 field_file: Path | None = None,
+                 ref_file: Path | None = None) -> str:
     """The benchmark's configuration (``run_bench.py``, key for key) plus the
     ``statistics:`` section of ``keys`` (none for an empty list; weighted
     items with ``weighted``, whose ``seeds`` then carry the weight column).
@@ -356,9 +563,10 @@ time:
 """
     if keys:
         import yaml
-        text += yaml.safe_dump({"statistics": _section(keys, weighted)},
-                               sort_keys=False, default_flow_style=None,
-                               width=100)
+        text += yaml.safe_dump(
+            {"statistics": _section(keys, weighted, field_file=field_file,
+                                    ref_file=ref_file)},
+            sort_keys=False, default_flow_style=None, width=100)
     return text
 
 
@@ -447,6 +655,10 @@ def child(run: str, config: Path, steps: int) -> int:
         "peak_rss_kb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         // (1024 if sys.platform == "darwin" else 1),
     }
+    if run == "k6":
+        from kelp.statistics.read import open_statistics
+        st = open_statistics(out.with_name(f"{out.stem}_stats.zarr"))
+        res["sample_phase"] = int(st.items["sums"].attrs.get("sample_phase", 0))
     print(f"[statcost] run {run}: {res['particles']:,} particles, "
           f"total steady step {res['total']:.1f} ms", flush=True)
     print(RESULT_TAG + json.dumps(res), flush=True)
@@ -521,6 +733,29 @@ def _snapshot_split(results: dict, steps: int) -> list:
     return lines
 
 
+def _every_steps_split(results: dict, steps: int) -> list:
+    """One line for run ``k6`` (``every_steps: 6``): its ``stat=`` over the
+    steady steps that are sampled and over the other steady steps."""
+    tail = _tail(list(range(1, steps + 1)))
+    lines = []
+    for run, r in results.items():
+        if run != "k6" or not r["stat_ms"]:
+            continue
+        phase = int(r.get("sample_phase", 0))
+        sampled = [n for n in tail if (phase + n) % SUMS_EVERY_STEPS == 0]
+        other = [n for n in tail if (phase + n) % SUMS_EVERY_STEPS != 0]
+
+        def part(ns):
+            if not ns:
+                return "none"
+            mean = sum(r["stat_ms"][n - 1] for n in ns) / len(ns)
+            return (f"n = {', '.join(map(str, ns))}: stat= {mean:.1f} ms "
+                    f"({mean * 1e6 / r['particles']:.1f} ns per particle)")
+        lines.append(f"- ({run}) {_describe(run)}, sampled steady steps, "
+                     f"{part(sampled)}; skipped steady steps, {part(other)}")
+    return lines
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--zoom", type=int, default=8)
@@ -533,8 +768,8 @@ def main(argv=None) -> int:
                          "(default: a new directory under .tmp/; pass the "
                          "benchmark's directory to reuse its store)")
     ap.add_argument("--runs", default=",".join(RUN_ORDER + [REPEAT]),
-                    help="comma-separated runs among a-j and a2 (default: "
-                         "all, a2 = run (a) again at the end)")
+                    help="comma-separated runs among a-j, k, k6, l, ls, m "
+                         "and a2 (default: all, a2 = run (a) again at the end)")
     ap.add_argument("--no-rotation", action="store_true",
                     help="track in the geographic frame (no mesh.rotation): "
                          "the statistics then need no conversion of the "
@@ -563,6 +798,9 @@ def main(argv=None) -> int:
         ap.error(f"no age of the snapshots item is reached within --steps "
                  f"{args.steps}: the first is reached at step {snap_steps[0]}")
     weighted_runs = any(r in WEIGHTED for r in runs)
+    needs_scalars = any(r in SAMPLED_STATS for r in runs)
+    needs_field = any(r in {"l", "ls"} for r in runs)
+    needs_ref = any(r in {"k", "k6"} for r in runs)
     threads = args.threads or int(os.environ.get(
         "NUMBA_NUM_THREADS", 0)) or (os.cpu_count() or 4)
     env = dict(os.environ, NUMBA_NUM_THREADS=str(threads), **NUMPY_ENV)
@@ -581,6 +819,7 @@ def main(argv=None) -> int:
     seeds = work / f"bench_seeds_z{args.zoom}.dat"
 
     t0 = time.time()
+    built_store = False
     if not (store / "zarr.json").exists() and \
             not (store / ".zgroup").exists():
         print(f"building synthetic store (zoom {args.zoom}, {n_rec} records)"
@@ -590,6 +829,9 @@ def main(argv=None) -> int:
             build_store(store, args.zoom)
         finally:
             run_bench.N_SNAPSHOTS = keep
+        built_store = True
+    if built_store or needs_scalars:
+        ensure_store_scalars(store, args.zoom, n_rec)
     if not seeds.exists():
         print("seeding ...", flush=True)
         n = write_seeds(store, seeds, args.zoom)
@@ -602,33 +844,56 @@ def main(argv=None) -> int:
         print("writing the weighted seed file ...", flush=True)
         if write_weighted_seeds(seeds, wseeds) != n:
             sys.exit(f"{wseeds}: row count differs from {seeds}")
+    field_file = work / f"statcost_field_{FIELD_GRID}.nc"
+    if needs_field:
+        print("writing the synthetic field file ...", flush=True)
+        write_field_file(field_file)
+    ref_file = work / f"statcost_ref_{GRID}.nc"
+    if needs_ref:
+        print("writing the synthetic reference file ...", flush=True)
+        write_reference_file(ref_file)
     print(f"store: {store.name}  seeds: {n:,}  threads: {threads}  "
           f"steps: {args.steps}", flush=True)
 
     frame = "_norot" if args.no_rotation else ""
 
-    def prepare(run: str, base: str) -> tuple:
-        """Configuration and log of ``run`` with the items of run ``base``."""
+    def prepare(run: str, keys: list, weighted: bool = False) -> tuple:
+        """Configuration and log of ``run`` with item keys ``keys``."""
         out = work / f"statcost_out_z{args.zoom}{frame}_{run}.zarr"
         cfg = work / f"statcost_z{args.zoom}{frame}_{run}.yaml"
-        weighted = base in WEIGHTED
         cfg.write_text(_config_text(store, wseeds if weighted else seeds, out,
-                                    args.steps, RUNS[base],
+                                    args.steps, keys,
                                     rotated=not args.no_rotation,
-                                    weighted=weighted))
+                                    weighted=weighted,
+                                    field_file=field_file,
+                                    ref_file=ref_file))
         return cfg, work / f"statcost_z{args.zoom}{frame}_{run}.log"
 
     if not args.no_warmup:
-        # the full set, and the weighted set when a weighted run is asked for
-        for name, base in [("warmup", "j")] + (
-                [("warmup_weighted", "i")] if weighted_runs else []):
-            print(f"warm-up process ({_describe(base)}; compiles into the "
+        warmups: list[tuple[str, str, list, bool]] = []
+        if any(r in BASE_STATS for r in runs) or not (weighted_runs or needs_scalars):
+            warmups.append(("warmup", _describe("j"), RUNS["j"], False))
+        if weighted_runs:
+            warmups.append(("warmup_weighted", _describe("i"), RUNS["i"], True))
+        if needs_scalars:
+            wkeys: list[str] = []
+            if needs_ref:
+                wkeys.append("k")
+            if needs_field:
+                wkeys.append("ls")
+            if "m" in runs:
+                wkeys.extend(FIVE_PROPS)
+            warmups.append(("warmup_sampled", "sampled items", wkeys, False))
+        for name, label, wkeys, wflag in warmups:
+            print(f"warm-up process ({label}; compiles into the "
                   "Numba cache, timings discarded) ...", flush=True)
-            _run_child(name, *prepare(name, base), args.steps, env)
+            _run_child(name, *prepare(name, wkeys, weighted=wflag),
+                       args.steps, env)
 
     results = {}
     for run in runs:
-        cfg, log = prepare(run, "a" if run == REPEAT else run)
+        base = "a" if run == REPEAT else run
+        cfg, log = prepare(run, RUNS[base], weighted=base in WEIGHTED)
         print(f"run ({run}) {_describe(run)} ...", flush=True)
         r = _run_child(run, cfg, log, args.steps, env)
         results[run] = r
@@ -669,8 +934,17 @@ def main(argv=None) -> int:
             f"- weights: {wseeds.name}, the seeds with a fifth column "
             f"10 ** (1 + sin(2 pi i / 1000)) for row i (1 to 100), quantum "
             f"{WEIGHT_QUANTUM:g} {WEIGHT_UNITS}")
+    if needs_ref:
+        lines.append(
+            f"- sums: quantities {', '.join(SUMS_QUANTITIES)}, eddy products "
+            f"u_eddy^2, v_eddy^2, u_eddy*v_eddy against {ref_file.name}")
+    if needs_field:
+        lines.append(
+            f"- field_events: {field_file.name} ({FIELD_GRID}, 0.25 deg), "
+            f"{len(FIELD_LEVELS)} levels, {len(FIELD_HOLDS)} holds, "
+            f"log_properties {', '.join(SCALAR_VARS)}")
     lines += ["", _table(results), ""]
-    split = _snapshot_split(results, args.steps)
+    split = _snapshot_split(results, args.steps) + _every_steps_split(results, args.steps)
     if split:
         lines += split + [""]
     report = "\n".join(lines)

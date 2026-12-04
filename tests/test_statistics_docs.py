@@ -7,7 +7,9 @@
 - ``docs/doc_map.yaml`` has the entries ``statistics`` and ``dev_statistics``
   with anchors that resolve (the checks of ``docs/check_doc_sync.py``);
 - every YAML block with a ``statistics:`` key in the documentation and in the
-  skill references loads through the real parser.
+  skill references loads through the real parser;
+- the run labels listed in ``benchmarks/single_node/statistics_cost.md`` exist
+  in ``statistics_cost.RUNS`` and every run's section parses.
 
 Parse only: no path of an example has to exist.
 """
@@ -23,7 +25,7 @@ import yaml
 from kelp.core.config import load_config
 from kelp.statistics.config import (_ITEM_KEYS, _PHASE2_BY, _TOP_KEYS, BY_KEYS,
                                     COHORT_KEYS, COUNT_STATUSES, WINDOW_EVERY,
-                                    parse_statistics)
+                                    parse_statistics, store_format)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -117,3 +119,61 @@ def test_statistics_yaml_blocks_parse(rel, tmp_path):
     assert found, f"{rel} has no YAML block with a statistics: key"
     for b in found:
         parse_statistics(b["statistics"], tmp_path)
+
+
+def _load_statistics_cost():
+    path = ROOT / "benchmarks" / "single_node" / "statistics_cost.py"
+    spec = importlib.util.spec_from_file_location("statistics_cost_mod", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _documented_cost_runs(md_text: str) -> set[str]:
+    """Run labels named under ``## The runs`` in ``statistics_cost.md``."""
+    m = re.search(r"^## The runs\b.*?(?=^## |\Z)", md_text, re.MULTILINE | re.DOTALL)
+    assert m, "benchmarks/single_node/statistics_cost.md has no '## The runs' section"
+    section = m.group(0)
+    found: set[str] = set()
+    # Expand single-letter ranges like (c)-(g) or (c)–(g).
+    for a, b in re.findall(r"\(([a-z])\)\s*[\u2013-]\s*\(([a-z])\)", section):
+        for code in range(ord(a), ord(b) + 1):
+            found.add(chr(code))
+    # Match bold bullet labels **(<run>)** and table first-column cells | (<run>) |.
+    for label in re.findall(r"\*\*\(([a-z][a-z0-9]*)\)\*\*|\|\s*\(([a-z][a-z0-9]*)\)\s*\|",
+                            section):
+        found.add(label[0] or label[1])
+    return found
+
+
+def test_cost_benchmark_runs_match_docs():
+    sc = _load_statistics_cost()
+    md = (ROOT / "benchmarks" / "single_node" / "statistics_cost.md").read_text()
+    doc_runs = _documented_cost_runs(md)
+    assert doc_runs, "no run labels found under '## The runs' in statistics_cost.md"
+    missing_in_script = sorted(doc_runs - set(sc.RUNS))
+    assert not missing_in_script, (
+        f"statistics_cost.md lists runs absent from RUNS: {missing_in_script}")
+    missing_in_docs = sorted(set(sc.RUNS) - doc_runs)
+    assert not missing_in_docs, (
+        f"statistics_cost.RUNS defines runs missing from statistics_cost.md: {missing_in_docs}")
+    assert set(sc.RUN_ORDER) == set(sc.RUNS)
+    expected = {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "k6", "l", "ls", "m"}
+    assert expected <= set(sc.RUNS), (
+        f"statistics_cost.RUNS is missing expected runs: {sorted(expected - set(sc.RUNS))}")
+
+
+def test_cost_benchmark_sections_parse(tmp_path):
+    sc = _load_statistics_cost()
+    field_file = tmp_path / "field.nc"
+    ref_file = tmp_path / "ref.nc"
+    for run in sc.RUN_ORDER:
+        keys = sc.RUNS[run]
+        if not keys:
+            assert run == "a"
+            continue
+        sec = sc._section(keys, weighted=run in sc.WEIGHTED,
+                          field_file=field_file, ref_file=ref_file)
+        stats = parse_statistics(sec, tmp_path)
+        want_fmt = 1 if run in {"b", "c", "d", "e", "f", "g", "h", "i", "j"} else 2
+        assert store_format(stats) == want_fmt, f"run {run}: expected format {want_fmt}"
