@@ -13,9 +13,7 @@ from kelp.writers import (
     write_restart_file,
 )
 
-# ParticleStatus.EXPIRED (code 5) is defined in core/particles.py; fall back
-# to the integer literal when running against a base tree without the enum member.
-_EXPIRED = int(getattr(ParticleStatus, "EXPIRED", 5))
+_EXPIRED = int(ParticleStatus.EXPIRED)
 
 
 def _sample_state(P: int = 3):

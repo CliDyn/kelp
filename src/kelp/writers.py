@@ -144,7 +144,7 @@ _STATUS_ATTRS = {
 _STATUS_FLAGS = (int(ParticleStatus.ALIVE), int(ParticleStatus.BEACHED),
                  int(ParticleStatus.OUTSIDE), int(ParticleStatus.NOT_RELEASED))
 _STATUS_FLAGS_EXPIRY = _STATUS_FLAGS + (
-    int(getattr(ParticleStatus, "EXPIRED", 5)),
+    int(ParticleStatus.EXPIRED),
 )
 _STATUS_MEANINGS_EXPIRY = "alive beached outside not_released expired"
 
