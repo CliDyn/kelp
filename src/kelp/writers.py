@@ -62,6 +62,14 @@ Format 2 schema::
         restart_failure_reason, restart_release_step, restart_elem,
         restart_wet_streak, restart_release_lon/lat/z
 
+A store is continued after a checkpoint with ``TrajectoryWriter.reopen``
+(records past the checkpoint dropped, the writer state restored) and put on
+disk mid-run with ``TrajectoryWriter.flush``.  The standalone restart of
+:func:`write_restart_file` may carry the resume attributes
+``restart_run_record``, ``restart_n_records``, ``restart_sim_time``,
+``restart_t_g0`` and, set by :func:`mark_restart_complete`,
+``restart_run_complete``.
+
 Known CF deviation: CF wants an unlimited dimension outermost; ``time`` is
 the inner dimension so each track is contiguous per particle.  Files without
 ``kelp_output_format`` are format 1 (record dimension ``obs``, no epoch);
@@ -282,6 +290,86 @@ _RESTART_ROTATION = ("restart_rotation_alpha", "restart_rotation_beta",
                      "restart_rotation_gamma")
 
 
+#: the ``(trajectory, time)`` variables of the schema; any other such
+#: variable (outside the ``restart_`` prefix) is a sampled field
+_REC_SCHEMA = frozenset({"lon", "lat", "z", "status", "vel_u", "vel_v",
+                         "vel_w", "failure_reason"})
+
+#: particle block of the NetCDF truncated copy
+_COPY_BLOCK = 65_536
+
+
+def _fsync_file(path: str) -> None:
+    """Flush a closed file's data to the storage device."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _check_reopen(path, info, n, run_record, last_time, n_particles):
+    """Refusals of :meth:`TrajectoryWriter.reopen`, checked before any byte
+    of the store is written.
+
+    ``info`` describes the store: ``format`` (``kelp_output_format`` or
+    ``None``), ``run_record`` (``kelp_run_record`` or ``None``), ``n_traj``
+    (the ``trajectory`` size), ``lengths`` (``[(name, records)]`` of ``time``
+    and every ``(trajectory, time)`` variable), ``time_at`` (index -> the
+    stored ``time`` value) and ``chunks`` (a chunk-shape mismatch message or
+    ``None``).
+    """
+    where = f"cannot reopen {path}:"
+    fmt = info["format"]
+    if fmt is None or int(fmt) != OUTPUT_FORMAT:
+        raise ValueError(
+            f"{where} kelp_output_format is {fmt!r}; a store is reopened only "
+            f"in output format {OUTPUT_FORMAT}")
+    found = info["run_record"]
+    if found is None:
+        raise ValueError(
+            f"{where} the global attribute kelp_run_record is absent — a "
+            "store written outside resume mode, by another run")
+    if str(found) != str(run_record):
+        raise ValueError(
+            f"{where} kelp_run_record differs from this run's — written by "
+            "another run")
+    if int(info["n_traj"]) != int(n_particles):
+        raise ValueError(
+            f"{where} the trajectory dimension holds {info['n_traj']} "
+            f"particles, the run {n_particles}")
+    if info["chunks"] is not None:
+        raise ValueError(f"{where} {info['chunks']}")
+    name, m = min(info["lengths"], key=lambda x: x[1])
+    if m < n:
+        raise ValueError(
+            f"{where} {name} holds {m} records, the checkpoint needs {n}")
+    if n > 0:
+        t = np.float64(info["time_at"](n - 1))
+        if last_time is None:
+            raise ValueError(
+                f"{where} time[{n - 1}] = {float(t)!r} and the checkpoint "
+                "gives no last record time — the record clock differs")
+        lt = np.float64(last_time)
+        if t.tobytes() != lt.tobytes():
+            raise ValueError(
+                f"{where} time[{n - 1}] = {float(t)!r}, the checkpoint's "
+                f"last record time {float(lt)!r} — the record clock differs")
+
+
+def _time_units_of(attrs) -> tuple:
+    """``(units, calendar, origin note)`` from the attributes of ``time``."""
+    return (str(attrs.get("units", "seconds")), attrs.get("calendar"),
+            attrs.get("time_origin"))
+
+
 def _restart_optional_present(state, release_step, wet_streak):
     """Names of the optional restart arrays this checkpoint writes."""
     names = []
@@ -386,6 +474,124 @@ class _NetCDF4Backend:
             self._ds = None
         else:
             self._ds = ds
+
+    def reopen(self, n, run_record, last_time):
+        """Reopen an existing file at ``n`` records (see
+        :meth:`TrajectoryWriter.reopen`)."""
+        import netCDF4 as nc4
+        if not os.path.exists(self._path):
+            raise ValueError(f"cannot reopen {self._path}: the path is missing")
+        with nc4.Dataset(self._path, "r") as ds:
+            names = ds.ncattrs()
+            tvar = ds.variables["time"]
+            tvar.set_auto_maskandscale(False)
+            m = len(ds.dimensions["time"])
+            info = {
+                "format": (ds.getncattr("kelp_output_format")
+                           if "kelp_output_format" in names else None),
+                "run_record": (ds.getncattr("kelp_run_record")
+                               if "kelp_run_record" in names else None),
+                "n_traj": len(ds.dimensions["trajectory"]),
+                "lengths": [("time", m)],
+                "time_at": lambda i: tvar[i],
+                "chunks": None,
+            }
+            _check_reopen(self._path, info, n, run_record, last_time, self._np)
+            rec = [k for k, v in ds.variables.items()
+                   if v.dimensions == ("trajectory", "time")]
+            tattrs = {k: tvar.getncattr(k) for k in tvar.ncattrs()}
+        # every check passed: from here on the file may change
+        base = os.path.basename(self._path) + ".trunc"
+        folder = os.path.dirname(os.path.abspath(self._path))
+        for f in os.listdir(folder):
+            if f.startswith(base):
+                _remove_quietly(os.path.join(folder, f))
+        if m > n:
+            self._copy_truncate(n)
+        self._obs_idx = n
+        self._buf = []
+        self._opened_here = False
+        self._has_uv = "vel_u" in rec
+        self._has_w = "vel_w" in rec
+        self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
+                               and not k.startswith("restart_")]
+        self._time_units = _time_units_of(tattrs)
+        self._ds = None if self._flush_every > 0 else nc4.Dataset(
+            self._path, "a")
+        self._is_open = True
+
+    def _copy_truncate(self, n):
+        """Replace the file by a copy holding its first ``n`` records.
+
+        NetCDF-4 cannot shrink an unlimited dimension.  The copy keeps every
+        dimension, variable (dtype, filters, chunking, fill value),
+        attribute and global attribute; it is written to the sibling
+        ``<path>.trunc<pid>``, closed, fsynced and renamed into place.  An
+        interrupted copy leaves the original untouched.
+        """
+        import netCDF4 as nc4
+        tmp = f"{self._path}.trunc{os.getpid()}"
+        ok = False
+        try:
+            with nc4.Dataset(self._path, "r") as src, \
+                    nc4.Dataset(tmp, "w", format=src.data_model) as dst:
+                unlim = {k for k, d in src.dimensions.items()
+                         if d.isunlimited()}
+                for k, d in src.dimensions.items():
+                    dst.createDimension(k, None if k in unlim else len(d))
+                dst.setncatts({k: src.getncattr(k) for k in src.ncattrs()})
+                for name, var in src.variables.items():
+                    f = var.filters() or {}
+                    kw = {"zlib": bool(f.get("zlib", False)),
+                          "complevel": int(f.get("complevel", 0) or 0),
+                          "shuffle": bool(f.get("shuffle", False)),
+                          "fletcher32": bool(f.get("fletcher32", False))}
+                    chunks = var.chunking()
+                    if chunks != "contiguous":
+                        kw["chunksizes"] = chunks
+                    va = var.ncattrs()
+                    fill = (var.getncattr("_FillValue") if "_FillValue" in va
+                            else None)
+                    out = dst.createVariable(name, var.dtype, var.dimensions,
+                                             fill_value=fill, **kw)
+                    out.setncatts({k: var.getncattr(k) for k in va
+                                   if k != "_FillValue"})
+                    var.set_auto_maskandscale(False)
+                    out.set_auto_maskandscale(False)
+                    dims = var.dimensions
+                    if not dims:
+                        out.assignValue(var.getValue())
+                        continue
+                    if n == 0 and any(d in unlim for d in dims):
+                        continue
+                    sl = [slice(0, n) if d in unlim else slice(None)
+                          for d in dims]
+                    if dims[0] in unlim:
+                        out[tuple(sl)] = var[tuple(sl)]
+                        continue
+                    rows = len(src.dimensions[dims[0]])
+                    for i0 in range(0, rows, _COPY_BLOCK):
+                        blk = tuple([slice(i0, min(i0 + _COPY_BLOCK, rows))]
+                                    + sl[1:])
+                        out[blk] = var[blk]
+            _fsync_file(tmp)
+            os.replace(tmp, self._path)
+            ok = True
+        finally:
+            if not ok:
+                _remove_quietly(tmp)
+
+    def flush(self):
+        """Put every buffered record on disk (buffered mode: write the
+        batch; streaming mode: ``sync``)."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or reopen() "
+                "before flush().")
+        if self._flush_every > 0:
+            self._flush()
+        elif self._ds is not None:
+            self._ds.sync()
 
     def _create_vel_var(self, name):
         """One lazy velocity variable, NaN-filled: records written before it
@@ -896,6 +1102,83 @@ class _ZarrBackend:
         self._sampled_names = []
         self._is_open = True
 
+    def reopen(self, n, run_record, last_time):
+        """Reopen an existing store at ``n`` records (see
+        :meth:`TrajectoryWriter.reopen`).
+
+        Arrays longer than ``n`` are truncated: the fill value is written
+        into ``[n, min(M, end of n's chunk))`` first, then the array is
+        resized to ``n``.  A shrink keeps the boundary chunk, and without
+        the fill its stale records would reappear after the array grows
+        again.  An interrupted truncation leaves arrays of unequal lengths,
+        all ``>= n``; the next reopen repeats it.
+        """
+        import zarr
+        if not os.path.exists(self._path):
+            raise ValueError(f"cannot reopen {self._path}: the path is missing")
+        g = zarr.open_group(self._path, mode="r")
+        rec = [k for k in g.array_keys()
+               if tuple(getattr(g[k].metadata, "dimension_names", None)
+                        or ()) == ("trajectory", "time")]
+        tarr = g["time"]
+        lengths = [("time", int(tarr.shape[0]))] + [
+            (k, int(g[k].shape[1])) for k in rec]
+        chunks = None
+        want = (self._traj_chunk, self._obs_chunk)
+        if tuple(tarr.chunks) != (self._obs_chunk,):
+            chunks = (f"time has chunks {tuple(tarr.chunks)}, the writer "
+                      f"{(self._obs_chunk,)}")
+        for k in rec:
+            if chunks is None and tuple(g[k].chunks) != want:
+                chunks = (f"{k} has chunks {tuple(g[k].chunks)}, the writer "
+                          f"{want}")
+        attrs = dict(g.attrs)
+        info = {
+            "format": attrs.get("kelp_output_format"),
+            "run_record": attrs.get("kelp_run_record"),
+            "n_traj": int(g["trajectory"].shape[0]),
+            "lengths": lengths,
+            "time_at": lambda i: tarr[i],
+            "chunks": chunks,
+        }
+        _check_reopen(self._path, info, n, run_record, last_time, self._np)
+        tattrs = dict(tarr.attrs)
+        # every check passed: from here on the store may change.  Fresh
+        # store[name] handles carry the attributes through the resize.
+        store = zarr.open_group(self._path, mode="r+")
+        for k in rec + ["time"]:
+            arr = store[k]
+            m = int(arr.shape[-1])
+            if m <= n:
+                continue
+            c = self._obs_chunk
+            end = min(m, -(-n // c) * c)
+            lead = arr.shape[:-1]
+            if end > n:
+                arr[..., n:end] = np.full(lead + (end - n,), arr.fill_value,
+                                          dtype=arr.dtype)
+            arr.resize(lead + (n,))
+        self._store = store
+        self._obs_idx = n
+        self._flushed = n
+        self._obs_buf = []
+        self._has_uv = "vel_u" in rec
+        self._has_w = "vel_w" in rec
+        self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
+                               and not k.startswith("restart_")]
+        self._time_units = _time_units_of(tattrs)
+        self._is_open = True
+
+    def flush(self):
+        """Put every buffered record on disk and pad the lazy arrays to the
+        record count."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or reopen() "
+                "before flush().")
+        self._flush_block()
+        self._pad_lazy_vars()
+
     def _create_rec_array(self, name, dtype, fill_value, attrs):
         """A lazily created ``(trajectory, time)`` array, attrs on the live
         handle; resized to the on-disk record count so the records written
@@ -1306,6 +1589,47 @@ class TrajectoryWriter:
         self._backend.open()
         return self
 
+    def reopen(self, n_records: int, *, run_record: str,
+               last_time: Optional[float]) -> TrajectoryWriter:
+        """Open an existing format-2 store to continue it after a checkpoint
+        that holds ``n_records`` records — instead of :meth:`open`.
+
+        Refused with ``ValueError`` (naming the path and the field) when the
+        path is missing, the store is not output format 2, its global
+        attribute ``kelp_run_record`` is absent or differs from
+        ``run_record`` ("written by another run"), its ``trajectory`` size
+        differs from ``n_particles``, ``time`` or a ``(trajectory, time)``
+        variable holds fewer than ``n_records`` records, a Zarr chunk shape
+        differs from this writer's, or (``n_records > 0``) ``time[n_records
+        - 1]`` differs from ``last_time`` bit for bit ("the record clock
+        differs").  Nothing is written before every check has passed.
+
+        Records past ``n_records`` (written after the checkpoint by a job
+        that was killed) are dropped: Zarr arrays are truncated in place;
+        a NetCDF file is rewritten once as a truncated copy in the same
+        directory, and ``<path>.trunc*`` leftovers are removed.  The writer
+        then continues at record ``n_records``; the setup calls of a run
+        (:meth:`set_global_attr`, :meth:`set_time_units`,
+        :meth:`set_trajectory_ids`, :meth:`write_release`,
+        :meth:`declare_velocity`, :meth:`declare_expired_status`) may be
+        repeated with the same values.  Returns self.
+        """
+        n = int(n_records)
+        if n < 0:
+            raise ValueError(f"reopen: n_records must be >= 0, got {n}")
+        self._backend.reopen(n, str(run_record), last_time)
+        return self
+
+    def flush(self) -> None:
+        """Put every record appended so far on disk, keeping the writer open.
+
+        Zarr: the buffered records are written and the lazy arrays padded
+        to the record count; NetCDF: the buffered batch is written
+        (``flush_every > 0``) or the open file synced.  The data written
+        are the same as without the call.
+        """
+        self._backend.flush()
+
     def append(self, state: ParticleState, time_value: float,
                sampled: Optional[Dict[str, np.ndarray]] = None) -> None:
         """Write one observation (snapshot) for all particles.
@@ -1584,7 +1908,11 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
                        wet_streak=None, rotation_angles=None,
                        release_step=None, particle_offset=None,
                        uv_vertical=None, statistics: Optional[dict] = None,
-                       max_age_steps: Optional[int] = None) -> None:
+                       max_age_steps: Optional[int] = None,
+                       run_record: Optional[str] = None,
+                       n_records: Optional[int] = None,
+                       sim_time: Optional[float] = None,
+                       t_g0: Optional[float] = None) -> None:
     """Write a STANDALONE restart checkpoint (NetCDF) — readable by
     :func:`load_restart`.
 
@@ -1606,6 +1934,12 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
     ``max_age_steps`` (the resolved maximum particle age in steps) is stored
     as the attribute ``restart_max_age_steps`` when not ``None``; ``None``
     writes no attribute.
+    The resume attributes, each written only when given: ``run_record``
+    (the canonical JSON that identifies the run) as ``restart_run_record``,
+    ``n_records`` (the records in the trajectory store at this checkpoint)
+    as the int64 ``restart_n_records``, ``sim_time`` (the exact simulation
+    time after the step) as the float64 ``restart_sim_time`` and ``t_g0``
+    (the exact record clock origin) as the float64 ``restart_t_g0``.
     ``state.release_lon/lat/z``, when set, are stored as
     ``restart_release_lon/lat/z`` (read from the state like ``elem``).
 
@@ -1620,6 +1954,10 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
     statistics store's ``_fault("restart")`` kill point is called once, after
     everything is written and before the rename.  Without it the file holds
     exactly what it held before the statistics existed.
+
+    The file is written to ``<path>.tmp<pid>``, closed, fsynced and then
+    renamed into place, so an interrupted write never replaces the previous
+    restart and the renamed file is on the storage device.
 
     Raises
     ------
@@ -1685,6 +2023,14 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
             ds.setncattr("restart_uv_vertical", str(uv_vertical))
         if max_age_steps is not None:
             ds.setncattr("restart_max_age_steps", int(max_age_steps))
+        if run_record is not None:
+            ds.setncattr("restart_run_record", str(run_record))
+        if n_records is not None:
+            ds.setncattr("restart_n_records", np.int64(n_records))
+        if sim_time is not None:
+            ds.setncattr("restart_sim_time", np.float64(sim_time))
+        if t_g0 is not None:
+            ds.setncattr("restart_t_g0", np.float64(t_g0))
         ds.setncattr("restart_optional", " ".join(
             _restart_optional_present(state, rs, wet_streak)))
         if statistics is not None:
@@ -1702,12 +2048,69 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
             raise
         finally:
             if ok:
-                os.replace(tmp, path)
-            else:
                 try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+                    _fsync_file(tmp)
+                    os.replace(tmp, path)
+                except BaseException:
+                    _remove_quietly(tmp)
+                    raise
+            else:
+                _remove_quietly(tmp)
+
+
+def mark_restart_complete(path: str) -> None:
+    """Mark a standalone restart as the end of a complete run.
+
+    Copies ``path`` to ``<path>.tmp<pid>``, sets the attribute
+    ``restart_run_complete = 1`` on the copy, closes and fsyncs it, and
+    renames it into place; everything else in the file stays as it was.
+    An interruption leaves the original file unchanged.
+
+    Raises
+    ------
+    ValueError
+        When ``path`` is missing or holds no valid checkpoint
+        (``restart_valid`` is not 1).
+    """
+    import shutil
+    import netCDF4 as nc4
+    if not os.path.exists(path):
+        raise ValueError(f"cannot mark {path} complete: the path is missing")
+    with nc4.Dataset(path, "r") as ds:
+        flag = (np.ma.filled(ds.variables["restart_valid"][:], 0).ravel()
+                if "restart_valid" in ds.variables else np.zeros(0))
+    if flag.size < 1 or int(flag[0]) != 1:
+        raise ValueError(
+            f"cannot mark {path} complete: restart_valid is not 1 (no valid "
+            "checkpoint)")
+    tmp = f"{path}.tmp{os.getpid()}"
+    try:
+        shutil.copyfile(path, tmp)
+        with nc4.Dataset(tmp, "a") as ds:
+            ds.setncattr("restart_run_complete", np.int32(1))
+        _fsync_file(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        _remove_quietly(tmp)
+        raise
+
+
+#: the resume attributes of a standalone restart
+_RESUME_ATTRS = ("restart_run_record", "restart_n_records", "restart_sim_time",
+                 "restart_t_g0", "restart_run_complete")
+
+
+def _resume_attrs(attrs) -> dict:
+    """The resume keys of :func:`load_restart` from a restart's attributes
+    (absent: ``None``; ``run_complete``: ``False``)."""
+    def _get(name, cast):
+        return cast(attrs[name]) if name in attrs else None
+    return {"run_record": _get("restart_run_record", str),
+            "n_records": _get("restart_n_records", int),
+            "sim_time": _get("restart_sim_time", float),
+            "t_g0": _get("restart_t_g0", float),
+            "run_complete": bool(int(attrs.get("restart_run_complete", 0))
+                                 == 1)}
 
 
 def load_restart(path: str) -> dict:
@@ -1743,6 +2146,11 @@ def load_restart(path: str) -> dict:
         in steps: the standalone file's ``restart_max_age_steps`` or the
         trajectory file's ``max_age_steps`` attribute; ``None`` when neither is
         stored),
+        ``run_record`` (str), ``n_records`` (int), ``sim_time`` and
+        ``t_g0`` (float) — the resume attributes of
+        :func:`write_restart_file`, ``None`` when not stored —
+        ``run_complete`` (bool, set by :func:`mark_restart_complete`;
+        ``False`` when not stored),
         ``statistics`` (the in-run statistics state of a standalone restart
         written with ``write_restart_file(..., statistics=...)``:
         ``{"meta": dict, "arrays": {item: {name: numpy.ndarray}}}``, the
@@ -1773,6 +2181,7 @@ def load_restart(path: str) -> dict:
     uv_vertical = None
     max_age_steps = None
     statistics = None
+    resume = None
     release = {}
     if fmt == "zarr":
         import zarr
@@ -1828,6 +2237,7 @@ def load_restart(path: str) -> dict:
             if key in store.attrs:
                 max_age_steps = int(store.attrs[key])
                 break
+        resume = _resume_attrs(dict(store.attrs))
     else:
         import netCDF4 as nc4
         with nc4.Dataset(path, "r") as ds:
@@ -1890,6 +2300,8 @@ def load_restart(path: str) -> dict:
                     max_age_steps = int(ds.getncattr(key))
                     break
             statistics = _load_restart_statistics(ds)
+            resume = _resume_attrs({k: ds.getncattr(k) for k in ds.ncattrs()
+                                    if k in _RESUME_ATTRS})
 
     state = ParticleState(
         lon=lon, lat=lat, z=z,
@@ -1905,7 +2317,7 @@ def load_restart(path: str) -> dict:
             "wet_streak": wet_streak, "rotation_angles": rotation_angles,
             "release_step": release_step, "particle_offset": particle_offset,
             "uv_vertical": uv_vertical, "statistics": statistics,
-            "max_age_steps": max_age_steps}
+            "max_age_steps": max_age_steps, **resume}
 
 
 def load_trajectories(path: str) -> dict:

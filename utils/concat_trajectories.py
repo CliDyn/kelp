@@ -87,7 +87,7 @@ TARGET_CHUNK_BYTES = 4_000_000
 #: check — EVERYTHING else must match (blocklist, not allowlist: the
 #: writer keeps growing run-defining attrs; review 2026-08 round 3)
 _ATTR_IGNORE = ("history", "Conventions", "sharded_from", "particle_offset",
-                "n_particles_run")
+                "n_particles_run", "kelp_run_record")
 
 
 def _run_attrs(a):
@@ -400,8 +400,11 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                         OBS_CHUNK_MAX, max(n_obs, 1)))
 
     out = zarr.open_group(str(out_path), mode="w")
+    # kelp_run_record identifies one shard's resumable run (offset, seed
+    # file): it differs between the shards and describes none of the merge
     out.attrs.update({k: v for k, v in attrs0.items()
-                      if not k.startswith("restart_")})
+                      if not k.startswith("restart_")
+                      and k != "kelp_run_record"})
     out.attrs["sharded_from"] = [str(p) for p in shard_paths]
     if independent_shards:
         # shard-major order and per-shard noise: the scalar offset and seeds
