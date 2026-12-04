@@ -1744,6 +1744,32 @@ def check_label_per_entry(n_layers: int, n_entries: int, label_name: str, field_
               "label_per_entry: false")
 
 
+def check_along_across(n_along: int, n_across: int, along_name: str, across_name: str,
+                       item_name: str) -> None:
+    """Refuse an ``age_moments`` item whose ``along`` and ``across`` fields differ in entries.
+
+    Parameters
+    ----------
+    n_along, n_across : int
+        Number of field entries in ``along`` and ``across``.
+    along_name, across_name : str
+        Configured names of the two fields.
+    item_name : str
+        Name of the ``age_moments`` item.
+
+    Raises
+    ------
+    ValueError
+        ``n_along != n_across`` (names both fields and entry counts).
+    """
+    m, n = int(n_along), int(n_across)
+    if m != n:
+        raise ValueError(
+            f"statistics item {item_name!r}: along: the field {along_name!r} has "
+            f"{m} entries, the across field {across_name!r} has {n} entries; "
+            "valid: two fields with the same field dim")
+
+
 def store_format(stats: StatisticsConfig) -> int:
     """The ``kelp_statistics_format`` of the stores of a parsed section.
 
@@ -1957,6 +1983,8 @@ _SNAPSHOT_SCRATCH_BYTES = 8 + 8 + 8 + 1
 #: Bytes per particle of a weighted item's step scratch (the gathered int64
 #: ``q_p`` of the contributing particles) and of the run's ``q_p`` itself.
 _WEIGHT_BYTES = 8
+#: Bytes per particle of the per-particle int32 group index (``statistics.groups``).
+_GROUP_BYTES = 4
 #: Bytes per piece of a line set (coordinates, ids, the turns beside the
 #: coordinates, hash entries), measured on a meridian.
 _PIECE_BYTES = 116
@@ -2024,12 +2052,14 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
         gathered ``q_p``) and any item ``scratch_bytes``); ``prev_state``
         (``P * 32``, already held by the loop); ``event buffers``
         (``flush_rows`` rows per stream); ``particle state`` (the items' state,
-        the release steps ``8 * P``, with cohorts ``4 * P`` and with
-        ``statistics.weights`` the ``q_p``, ``8 * P``); ``checkpoint copies``
-        (one copy of the particle state without the ``q_p``, which is formed
-        again by every leg and never written to a checkpoint, and one of the
-        dense snapshot); ``sampler scratch`` (when non-zero); ``resident
-        snapshots`` (when non-zero).  Then ``total``, the sum of every entry
+        the release steps ``8 * P``, with cohorts ``4 * P``, with
+        ``statistics.weights`` the ``q_p``, ``8 * P``, and with
+        ``statistics.groups`` the per-particle group index, ``4 * P``);
+        ``checkpoint copies`` (one copy of the particle state without the
+        ``q_p`` and the group index, which are formed again by every leg and
+        never written to a checkpoint, and one of the dense snapshot);
+        ``sampler scratch`` (when non-zero); ``resident snapshots`` (when
+        non-zero).  Then ``total``, the sum of every entry
         before it, and ``write volume`` = the dense snapshot times
         ``n_generations`` (bytes written, not memory).
     """
@@ -2063,7 +2093,8 @@ def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
     checkpointed = (sum(int(v) for v in state_bytes.values()) + 8 * p
                     + (4 * p if stats.cohorts is not None else 0))
     q_bytes = _WEIGHT_BYTES * p if stats.weights is not None else 0
-    parts.append(("particle state", checkpointed + q_bytes))
+    g_bytes = _GROUP_BYTES * p if stats.groups is not None else 0
+    parts.append(("particle state", checkpointed + q_bytes + g_bytes))
     parts.append(("checkpoint copies", checkpointed + snapshot))
     if int(sampler_bytes):
         parts.append(("sampler scratch", int(sampler_bytes)))
@@ -2334,7 +2365,8 @@ def info_lines(config, ds) -> List[str]:
     metadata.  No label, field or reference value is read, and nothing of
     the tracking loop is imported.
 
-    A ``snapshots`` item's ages are checked against ``numerics.dt``
+    A ``snapshots`` or ``age_moments`` item's ages (including the upper edges
+    of ``age_bins`` on ``age_moments``) are checked against ``numerics.dt``
     (:func:`snapshot_steps`) when the configuration sets it; without it the
     item line ends with "ages: whole-step check known at run start" (a
     ``dt`` detected from the time axis is never used for this check).
@@ -2344,7 +2376,10 @@ def info_lines(config, ds) -> List[str]:
     resolved as the run does (tiled by ``time.n_pulses``) and the line is the
     one of the run's summary (quantum, units, ``max |q_p|``, the largest
     relative rounding error); otherwise it names the quantum and the units
-    and says the weight column is known at run start.
+    and says the weight column is known at run start.  With
+    ``statistics.groups`` a ``groups:`` line reports the file and the number
+    of groups from the ``group_values`` attribute (or that the groups are
+    known at run start without it).
 
     Raises
     ------
@@ -2356,10 +2391,16 @@ def info_lines(config, ds) -> List[str]:
         ``depth_bins`` in a 2-D run; ``w`` sampled on a sigma mesh (the
         FESOM-C reader ``mesh.type: fesomc``); a reference without
         ``depth_bins`` in a 3-D run; a reference when the ``i_max`` of ``u``
-        or ``v`` is ``2**31 - 1`` or more; a crossings, horizon or field_events
-        item with a periodic window; a calendar window on a time axis without
-        calendar epoch; the ages of a ``snapshots``
-        item that are not whole, distinct steps of ``numerics.dt``; a
+        or ``v`` is ``2**31 - 1`` or more; an ``age_moments`` item with
+        ``velocity: true`` when the ``i_max`` of ``u``/``v`` (or
+        ``u_eddy``/``v_eddy`` with a reference) is ``2**31 - 1`` or more; a
+        crossings, horizon, field_events,
+        regions or age_moments item with a periodic window; a calendar window
+        on a time axis without calendar epoch; the ages of a ``snapshots`` or
+        ``age_moments`` item that are not whole, distinct steps of
+        ``numerics.dt``; an ``age_moments`` item whose ``along`` and
+        ``across`` fields have different entry counts; a ``regions`` item
+        whose ``source_labels.layer`` is missing or out of range; a
         ``field_events`` item whose levels and offsets produce more than
         32766 distinct level-set values or whose ``label_per_entry: true``
         layer count disagrees with its field entries; the
@@ -2416,7 +2457,7 @@ def info_lines(config, ds) -> List[str]:
     three_d = bool(getattr(config.mode, "Fdrift3D", False))
     track_reason = bool(getattr(config.mode, "track_failure_reason", False))
     quants = None
-    if any(it.type == "sums" for it in stats.items):
+    if any(it.type in ("sums", "age_moments") for it in stats.items):
         from .quantities import resolve_quantities
         quants = resolve_quantities(stats, scope_steps=max(int(n_steps or 1), 1),
                                     three_d=three_d)
@@ -2447,7 +2488,7 @@ def info_lines(config, ds) -> List[str]:
     for i, it in enumerate(stats.items):
         head = f"    item {it.name} ({it.type}, by [{', '.join(it.by)}]): "
         tail = ""
-        if it.type == "snapshots":
+        if it.type in ("snapshots", "age_moments"):
             # the ages need the run's dt: the configured one only, never a dt detected
             # from the time axis (a refusal from a guessed dt would be worse than none)
             if config.numerics.dt is not None:
@@ -2468,9 +2509,32 @@ def info_lines(config, ds) -> List[str]:
             src_opt = it.options["source_labels"]
             label_layer(meta.layers[src_opt["labels"]], src_opt.get("layer"),
                         f"statistics.items[{i}].source_labels.layer")
+        if it.type == "age_moments" and it.options.get("along") is not None:
+            aname = it.options["across"]
+            lname = it.options["along"]
+            check_along_across(meta.fields[lname][0], meta.fields[aname][0],
+                               lname, aname, it.name)
         if it.type == "sums":
             q_str = ", ".join(f"{q} {quants[q].quantum:g}" for q in it.options["quantities"])
             tail += f"; quanta {q_str}"
+        if it.type == "age_moments":
+            q_names: List[str] = []
+            if it.options.get("displacement", False):
+                q_names.append("dx")
+                if quants["dy"].quantum != quants["dx"].quantum:
+                    q_names.append("dy")
+            if it.options.get("across") is not None:
+                q_names.append(it.options["across"])
+            if it.options.get("along") is not None:
+                q_names.append(it.options["along"])
+            if it.options.get("velocity", False):
+                ref = it.options.get("reference") is not None
+                uq, vq = ("u_eddy", "v_eddy") if ref else ("u", "v")
+                q_names.append(uq)
+                if quants[vq].quantum != quants[uq].quantum:
+                    q_names.append(vq)
+            q_str = ", ".join(f"{q} {quants[q].quantum:g}" for q in q_names)
+            tail = f"; quanta {q_str}" + tail
         if it.type == "horizon_crossings" and it.options.get("log", False):
             tail += "; rows 53 B per row"
         props = it.options.get("log_properties") or ()
@@ -2484,6 +2548,10 @@ def info_lines(config, ds) -> List[str]:
                 (it.options.get("area") or {}).get("labels"))
             if lname is not None and meta.n_labels.get(lname) is None:
                 unknown = "bins: known at run start (the label values are not read by kelp info)"
+        if it.type == "regions":
+            src_name = it.options["source_labels"]["labels"]
+            if meta.n_labels.get(it.labels) is None or meta.n_labels.get(src_name) is None:
+                unknown = "bins: known at run start (the label values are not read by kelp info)"
         if "cohort" in it.by and stats.cohorts is not None and "release_label" in stats.cohorts.by:
             unknown = "bins: known at run start (the label values are not read by kelp info)"
         if unknown is None and "window" in it.by and (n_steps is None or not dt):
@@ -2492,7 +2560,7 @@ def info_lines(config, ds) -> List[str]:
             unknown = "bins: known at run start (needs the release cohorts)"
         if unknown is None and "group" in it.by and groups_stub.get("values") is None:
             unknown = "bins: known at run start (no group_values attribute)"
-        if unknown is not None and it.type != "field_events":
+        if unknown is not None and it.type not in ("field_events", "regions", "age_moments"):
             out.append(head + unknown + tail)
             continue
 
@@ -2547,6 +2615,54 @@ def info_lines(config, ds) -> List[str]:
                 + f"state {sp_str} B per particle (needs the particle count), "
                 + f"rows 75 B + 8 per property{cap_str}{tail}"
             )
+        elif it.type == "regions":
+            src_name = it.options["source_labels"]["labels"]
+            reg_known = (meta.n_labels.get(it.labels) is not None
+                         and meta.n_labels.get(src_name) is not None)
+            state_parts = ["16 B per particle and layer"]
+            if it.options.get("first_entries", True):
+                state_parts.append("1 B per 8 regions")
+            if it.options.get("per_particle", False):
+                state_parts.append("50 B per particle and region")
+            state_str = " + ".join(state_parts) + " (needs the particle count)"
+            rows_str = ", rows 63 B + 8 per property" if it.options.get("log", False) else ""
+            if reg_known:
+                n_reg = int(item._n_regions)
+                n_src = int(item._n_sources)
+                prefix = (f"{n_reg} region{'s' if n_reg != 1 else ''} x "
+                          f"{n_src} source{'s' if n_src != 1 else ''}, ")
+            else:
+                prefix = ""
+            bins_str = (unknown if unknown is not None
+                        else f"{mark}{bins} bins ({mark}{format_bytes(nbytes)})")
+            out.append(head + f"{prefix}{bins_str}, state {state_str}{rows_str}{tail}")
+        elif it.type == "age_moments":
+            n_ages = len(it.options["ages_days"])
+            blocks: List[str] = []
+            if it.options.get("displacement", False):
+                blocks.append("displacement")
+            if it.options.get("across") is not None:
+                blocks.append("across")
+            if it.options.get("along") is not None:
+                blocks.append("along")
+            if it.options.get("velocity", False):
+                blocks.append("velocity")
+            if it.options.get("davis", False):
+                blocks.append("davis")
+            sp = int(item.state_bytes(1))
+            if unknown is not None:
+                body = unknown
+            else:
+                n_arr = len(shapes)
+                body = (f"{mark}{bins} bins, {n_arr} array{'s' if n_arr != 1 else ''}, "
+                        f"{mark}{format_bytes(nbytes)}{exact_b}")
+            out.append(
+                head
+                + f"{n_ages} age{'s' if n_ages != 1 else ''}, "
+                + f"blocks {', '.join(blocks)}, "
+                + f"{body}, "
+                + f"state {sp} B per particle{tail}"
+            )
         elif it.type == "sums":
             n_arr = len(shapes)
             out.append(
@@ -2558,6 +2674,14 @@ def info_lines(config, ds) -> List[str]:
             out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
     if stats.weights is not None:
         out.append("    " + _info_weights(config, stats.weights))
+    if stats.groups is not None:
+        gvals = groups_stub.get("values")
+        if gvals is not None:
+            ng = int(len(gvals))
+            out.append(f"    groups: {stats.groups.file}, {ng} group{'s' if ng != 1 else ''}")
+        else:
+            out.append(f"    groups: {stats.groups.file}, groups known at run start "
+                       "(no group_values attribute)")
     if stats.variables:
         out.append(f"    variables: {', '.join(stats.variables)} "
                    "(resident snapshots: known at run start)")
@@ -2599,6 +2723,7 @@ __all__ = [
     "Destinations",
     "parse_statistics",
     "check_label_per_entry",
+    "check_along_across",
     "store_format",
     "added_read_vars",
     "snapshot_steps",

@@ -828,6 +828,11 @@ class StatisticsSet:
                     vnames = ", ".join(self.variable_bytes)
                     tag = f" ({vnames})" if vnames else ""
                     part_lines.append(f"resident snapshots {v} B{tag} of statistics.variables")
+                elif k == "particle state" and self._memory_kw:
+                    sb = {n: int(b) for n, b in (self._memory_kw.get("state_bytes") or {}).items()
+                          if int(b) > 0}
+                    tag = f" ({', '.join(f'{n} {b} B' for n, b in sb.items())})" if sb else ""
+                    part_lines.append(f"particle state {v} B{tag}")
                 else:
                     part_lines.append(f"{k} {v} B")
             lines = "; ".join(part_lines)
@@ -882,6 +887,10 @@ class StatisticsSet:
                        f"{bins} bins, {format_bytes(nbytes)}")
         if self.weights is not None:
             out.append("    " + self.weights.summary_line())
+        if self.groups is not None and self.cfg.groups is not None:
+            ng = int(self.groups.values.size)
+            out.append(f"    groups: {self.cfg.groups.file}, "
+                       f"{ng} group{'s' if ng != 1 else ''}")
         shared_parts = [
             f"inputs {format_bytes(mem['inputs'])} ({mem['inputs']} B, once for every realization)",
             f"scratch {format_bytes(mem['scratch'])}",
@@ -1568,9 +1577,12 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                     f"{p}.{key}: w is refused on a sigma mesh: the vertical velocity there is "
                     "the flux through the sigma surfaces, not the velocity of the trajectory "
                     "output; valid: the names without w")
-    # a reference is stored as int32: the bounds of u and v need i_max < 2**31 - 1
-    q_uv = (resolve_quantities(stats, scope_steps=1, three_d=False) if stats.references
-            else None)
+    # a reference is stored as int32: the bounds of u and v need i_max < 2**31 - 1;
+    # age_moments release velocities are int32 with two reserved values (same limit)
+    need_q_uv = bool(stats.references) or any(
+        it.type == "age_moments" and it.options.get("velocity", False) for it in stats.items
+    )
+    q_uv = resolve_quantities(stats, scope_steps=1, three_d=False) if need_q_uv else None
     for name, ref in sorted(stats.references.items()):
         rp = f"statistics.references.{name}.depth_bins"
         if three_d and ref.depth_bins is None:
@@ -1583,6 +1595,18 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                              "and has no depth layers; valid: a reference without depth_bins")
         _check_int32(name, "u", q_uv["u"])
         _check_int32(name, "v", q_uv["v"])
+    for it in stats.items:
+        if it.type == "age_moments" and it.options.get("velocity", False):
+            qpair = (("u_eddy", "v_eddy") if it.options.get("reference") is not None
+                     else ("u", "v"))
+            for qn in qpair:
+                qq = q_uv[qn]
+                if int(qq.i_max) >= 2 ** 31 - 1:
+                    raise ValueError(
+                        f"statistics.quantities.{qn}: max / quantum = {qq.max!r} / "
+                        f"{qq.quantum!r} gives i_max {qq.i_max} >= 2**31 - 1; the release "
+                        "velocity is kept as int32 with two reserved values; valid: a larger "
+                        "quantum or a smaller max")
     calendar = [n for n, w in stats.windows.items() if w.every is not None]
     if calendar and time_axis_epoch(ds) is None:
         n = calendar[0]

@@ -1362,3 +1362,164 @@ def test_headroom_first_entries_and_stays(tmp_path):
         "first_entries": 1, "first_entries_outside": 1,
         "stays": 25, "stays_outside": None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Memory estimate, cap refusal, summary lines and kelp info
+# ---------------------------------------------------------------------------
+
+def test_regions_memory_parts(tmp_path):
+    """Per-particle state, checkpoint copy, pre-step scratch and row buffer for ``regions``."""
+    from kelp.statistics.config import format_bytes
+    from kelp.statistics.store import EVENT_FLUSH_ROWS
+
+    p = 1000
+    sec = REGIONS_SECTION(first_entries=True, per_particle=True, log=True)
+    case = synth.case_2d(n_time=6)
+    num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    stats = synth.stats_for(sec, case, tmp_path, n_particles=p, planned_steps=4, numerics=num)
+    item = stats.item("meander")
+
+    # 1 layer, 2 regions (A, B), 1 source layer: state 16*P*1 + P*ceil(2/8) + 50*P*2
+    want_state = 16 * p + p * 1 + 50 * p * 2
+    assert want_state == 16000 + 1000 + 100000
+    assert item.state_bytes(p) == want_state
+    # Pre-step scratch: 4 * P * (L + L_source + 2) = 4 * 1000 * 4 = 16000
+    want_scratch_item = 4 * p * (1 + 1 + 2)
+    assert item.scratch_bytes(p) == want_scratch_item
+
+    init = make_state(np.full(p, 4.25), np.full(p, LAT))
+    stats.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                    sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                    n_time_total=6, on_exhausted="stop", temporal_interp=True, dt=3600.0,
+                    direction=1, start_step_i=0, n_steps=4, particle_offset=0, realization_id=0)
+    mem = dict(stats.memory)
+    dense_bytes = sum(v for k, v in stats.memory if k.startswith("meander."))
+    assert mem["particle state"] == want_state + 8 * p
+    assert mem["checkpoint copies"] == want_state + 8 * p + dense_bytes
+    assert mem["scratch"] == p * (8 + 4 * 0) + want_scratch_item
+    assert mem["event buffers"] == EVENT_FLUSH_ROWS * 63
+
+    slines = [ln for ln in stats.summary_lines() if "meander (regions," in ln]
+    assert len(slines) == 1
+    assert f"8 bins, {format_bytes(dense_bytes)}" in slines[0], slines[0]
+
+    # Multi-layer regions (L = 2, L_source = 1): scratch = 4 * P * (2 + 1 + 2)
+    lfile = _write_two_layer_labels(tmp_path / "two_layers.nc")
+    sec2 = REGIONS_SECTION(first_entries=False, per_particle=False, log=False)
+    sec2["labels"]["sectors"] = {"grid": "g", "file": lfile, "var": "reg"}
+    stats2 = synth.stats_for(sec2, case, tmp_path / "l2", n_particles=p, planned_steps=4,
+                             numerics=num)
+    assert stats2.item("meander").scratch_bytes(p) == 4 * p * (2 + 1 + 2)
+
+
+def test_many_regions_are_refused_by_the_cap(tmp_path):
+    """1000 regions x 5e6 particles with ``per_particle: true`` is refused by
+    ``statistics.max_memory_gb`` before any output and the message names the item."""
+    lon = np.linspace(3.0, 7.0, 41)
+    lat = np.linspace(3.0, 7.0, 26)
+    nlon, nlat = lon.size - 1, lat.size - 1
+    assert nlon * nlat == 1000
+    lab_data = np.arange(1000, dtype=np.int32).reshape(nlat, nlon)
+    lpath = tmp_path / "many_regions.nc"
+    xr.Dataset(
+        {"reg": (("lat", "lon"), lab_data)},
+        coords={"lon": 0.5 * (lon[:-1] + lon[1:]), "lat": 0.5 * (lat[:-1] + lat[1:])},
+    ).to_netcdf(lpath)
+
+    sec = {
+        "max_memory_gb": 8.0,
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.1], "lat": [3.0, 7.0, 0.16]}}},
+        "labels": {
+            "many": {"grid": "g", "file": str(lpath), "var": "reg"},
+            "gates": {"grid": "g", "boxes": {"west": [3.0, 4.0, 3.0, 7.0]}},
+        },
+        "items": [{
+            "name": "meander", "type": "regions",
+            "labels": "many", "source_labels": "gates",
+            "per_particle": True, "first_entries": True,
+        }],
+    }
+    p = 5_000_000
+    case = synth.case_2d(n_time=4)
+    num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    store = tmp_path / "cap_refused.zarr"
+    stats = synth.stats_for(sec, case, tmp_path, n_particles=p, planned_steps=2,
+                            numerics=num, output_path=str(store), particle_offset=1)
+    assert stats.item("meander").state_bytes(p) == 16 * p + 125 * p + 50 * 1000 * p
+    init = make_state(np.full(p, 4.5, dtype=np.float64), np.full(p, 4.5, dtype=np.float64))
+    with pytest.raises(ValueError) as exc_info:
+        stats.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                        sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                        n_time_total=4, on_exhausted="stop", temporal_interp=True, dt=3600.0,
+                        direction=1, start_step_i=0, n_steps=2, particle_offset=1,
+                        realization_id=0)
+    msg = str(exc_info.value)
+    assert msg.startswith("statistics.max_memory_gb:"), msg
+    assert "meander" in msg, msg
+    assert f"meander {stats.item('meander').state_bytes(p)} B" in msg, msg
+    assert not store.exists()
+
+
+def test_kelp_info_with_source_labels_from_a_file(tmp_path):
+    """Box regions with file-backed ``source_labels`` print ``bins: known at run start``."""
+    lon = np.arange(3.25, 7.0, 0.5)
+    lat = np.arange(3.25, 7.0, 0.5)
+    gpath = tmp_path / "gates_file.nc"
+    xr.Dataset(
+        {"gate": (("lat", "lon"), np.zeros((lat.size, lon.size), dtype=np.int32))},
+        coords={"lon": lon, "lat": lat},
+    ).to_netcdf(gpath)
+
+    sec = REGIONS_SECTION(source_labels="gates_file", first_entries=True, per_particle=False)
+    sec["labels"]["gates_file"] = {"grid": "g", "file": str(gpath), "var": "gate"}
+    cfg = synth.case_2d_config(tmp_path / "src_file", n_particles=2, n_steps=4, statistics=sec)
+    lines = info_lines(cfg, None)
+    (rline,) = [ln for ln in lines if "item meander (regions," in ln]
+    assert "bins: known at run start (the label values are not read by kelp info)" in rline, rline
+    assert "sources" not in rline, rline
+    assert "state 16 B per particle and layer + 1 B per 8 regions (needs the particle count)" in rline
+
+    # File-backed region labels with box source_labels -> same refusal of fabricated counts
+    sec_reg = REGIONS_SECTION(first_entries=True, per_particle=True, log=True)
+    sec_reg["labels"]["sectors"] = {"grid": "g", "file": str(gpath), "var": "gate"}
+    cfg_reg = synth.case_2d_config(tmp_path / "reg_file", n_particles=2, n_steps=4,
+                                   statistics=sec_reg)
+    lines_reg = info_lines(cfg_reg, None)
+    (rline_reg,) = [ln for ln in lines_reg if "item meander (regions," in ln]
+    assert "bins: known at run start (the label values are not read by kelp info)" in rline_reg
+    assert "regions x " not in rline_reg, rline_reg
+    assert "rows 63 B + 8 per property" in rline_reg, rline_reg
+
+
+def test_kelp_info_regions_line(tmp_path):
+    """Exact ``kelp info`` line form for a ``regions`` item."""
+    from kelp.statistics.config import format_bytes
+
+    sec = REGIONS_SECTION(by=["cohort", "age"], age_bins="a1", first_entries=True,
+                          per_particle=True, log=True)
+    sec["age_bins"] = {"a1": {"every_days": 1.0 / 24.0, "max_days": 2.0 / 24.0}}
+    sec["cohorts"] = {"by": ["release_time"]}
+    cfg = synth.case_2d_config(tmp_path / "full", n_particles=2, n_steps=4, statistics=sec)
+    lines = info_lines(cfg, None)
+    (rline,) = [ln for ln in lines if "item meander (regions," in ln]
+    # 2 regions x 4 sources x 1 cohort x 2 ages = 16 bins
+    # entries (16), exits (2*3*1*2=12), first_entries (16), 3 outsides (2 each = 6) -> 50 * 8 = 400 B
+    want_bytes = (16 + 12 + 16 + 6) * 8
+    assert rline == (
+        f"    item meander (regions, by [cohort, age]): 2 regions x 4 sources, "
+        f"16 bins ({format_bytes(want_bytes)}), "
+        "state 16 B per particle and layer + 1 B per 8 regions "
+        "+ 50 B per particle and region (needs the particle count), "
+        "rows 63 B + 8 per property"
+    ), rline
+
+    # Minimal options: no first_entries, no per_particle, no log
+    sec_min = REGIONS_SECTION(first_entries=False, per_particle=False, log=False)
+    cfg_min = synth.case_2d_config(tmp_path / "min", n_particles=2, n_steps=4, statistics=sec_min)
+    (rline_min,) = [ln for ln in info_lines(cfg_min, None) if "item meander (regions," in ln]
+    assert "1 B per 8 regions" not in rline_min
+    assert "50 B per particle and region" not in rline_min
+    assert "rows 63 B" not in rline_min
+    assert "state 16 B per particle and layer (needs the particle count)" in rline_min
+

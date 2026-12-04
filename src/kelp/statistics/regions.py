@@ -352,6 +352,11 @@ class Regions(Statistic):
             total += 50 * p * self._n_regions
         return total
 
+    def scratch_bytes(self, n_particles: int) -> int:
+        """Bytes of per-step transient scratch: ``4 * P * (L + L_source + 2)``
+        for the pre-step cells and labels."""
+        return 4 * int(n_particles) * (self._n_layers + int(self._source_labels.n_layers) + 2)
+
     # -- shapes & headroom -------------------------------------------------
 
     def _by_dims_shape(self, *, windows: Mapping[str, Windows],

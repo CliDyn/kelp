@@ -57,7 +57,7 @@ from ..core.particles import ParticleStatus
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
                    StepView, register_item, scatter_add)
 from .clock import StatsClock, Windows
-from .config import ItemSpec, snapshot_steps
+from .config import ItemSpec, check_along_across, snapshot_steps
 from .items import (END_STATES, _coord_dims, _group_values, _n_cohorts, _n_groups,
                     _require_group, _require_weight_q, _strides)
 from .quantities import Quantity, integer_samples, rounded
@@ -167,13 +167,8 @@ class AgeMoments(Statistic):
         self._u_qname: str = "u_eddy" if self._ref_name is not None else "u"
         self._v_qname: str = "v_eddy" if self._ref_name is not None else "v"
         if self._along is not None:
-            m = int(self._along.n_entries)
-            n = int(self._across.n_entries)
-            if m != n:
-                raise ValueError(
-                    f"statistics item {self.name!r}: along: the field {self._along_name!r} has "
-                    f"{m} entries, the across field {self._across_name!r} has {n} entries; "
-                    "valid: two fields with the same field dim")
+            check_along_across(self._along.n_entries, self._across.n_entries,
+                               self._along_name, self._across_name, self.name)
 
         if self._displacement:
             self.primary_array = "n_disp"
@@ -473,9 +468,11 @@ class AgeMoments(Statistic):
                 self._turns = np.zeros(n_p, dtype=np.int16)
             else:
                 if "turns" not in state_in:
+                    valid_names = ("turns, u_release, v_release"
+                                   if self._velocity else "turns")
                     raise ValueError(
                         f"statistics item {self.name!r}: the restart state has no 'turns'; "
-                        "valid: turns")
+                        f"valid: {valid_names}")
                 a = np.asarray(state_in["turns"])
                 if a.shape != (n_p,):
                     raise ValueError(

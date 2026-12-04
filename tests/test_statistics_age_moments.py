@@ -2058,3 +2058,472 @@ def test_weighted_across_and_side_array_twins(tmp_path):
     assert np.all(np.isnan(ds["wmean_a"].values[1]))
 
 
+# ---------------------------------------------------------------------------
+# Memory estimate, summary lines and kelp info
+# ---------------------------------------------------------------------------
+
+def test_age_moments_memory_parts(tmp_path):
+    """Per-particle state (10 B with displacement and velocity), scratch (20 B with a field),
+    array count and byte estimate for ``age_moments``."""
+    from kelp.statistics.config import format_bytes
+
+    grid_def = {"lon": [2.0, 8.0, 1.0], "lat": [2.0, 8.0, 1.0]}
+    gs = GridSpec("g", "lonlat", lon=tuple(grid_def["lon"]), lat=tuple(grid_def["lat"]))
+    grid = build_grid(gs)
+    ny, nx = grid.lat_centres().size, grid.lon_centres().size
+    f_across = _write_field(tmp_path / "across.nc", grid_def, np.zeros((2, ny, nx)),
+                            var="f", dims=("field", "lat", "lon"))
+    f_along = _write_field(tmp_path / "along.nc", grid_def, np.zeros((2, ny, nx)),
+                           var="g", dims=("field", "lat", "lon"))
+
+    p = 1000
+    ages = [1.0 / 24.0, 2.0 / 24.0, 3.0 / 24.0, 4.0 / 24.0]
+    section = {
+        "grids": {"g": {"lonlat": grid_def}},
+        "fields": {
+            "cross": {"grid": "g", "file": f_across, "var": "f"},
+            "along_f": {"grid": "g", "file": f_along, "var": "g"},
+        },
+        "quantities": {
+            "cross": {"quantum": 50.0, "max": 5.0e6},
+            "along_f": {"quantum": 50.0, "max": 5.0e6},
+        },
+        "cohorts": {"by": ["release_time"]},
+        "items": [{
+            "name": "disp", "type": "age_moments", "by": ["cohort"],
+            "ages_days": ages, "displacement": True,
+            "across": "cross", "along": "along_f", "velocity": True, "davis": True,
+        }],
+    }
+    case = _case_2d_const(n_time=6)
+    num = _vel_numerics(dt=DT)
+    cfg = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                    time=TimeConfig(start_time_idx=0, n_steps=4),
+                    data=DataConfig(output_path=str(tmp_path / "traj.nc")),
+                    statistics=parse_statistics(section, tmp_path))
+    stats = build_statistics_set(cfg, case.mesh, case.ds, n_particles=p, planned_steps=4,
+                                 particle_offset=0)
+    item = stats.item("disp")
+    assert item.state_bytes(p) == 10 * p
+    assert item.scratch_bytes(p) == 20 * p
+
+    init = make_state(np.full(p, 4.5), np.full(p, 4.5))
+    stats.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                    sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                    n_time_total=6, on_exhausted="stop", temporal_interp=True, dt=DT,
+                    direction=1, start_step_i=0, n_steps=4, particle_offset=0, realization_id=0)
+
+    shapes = stats.plan.shapes["disp"]
+    # 8 disp + 8 field (across+along) + 15 velocity + 17 davis + 1 ended + 1 no_cohort = 50 arrays
+    assert len(shapes) == 50
+    want_dense = sum(int(np.prod(sh)) * 8 for _d, sh in shapes.values())
+    # 48 arrays of (4, 1), ended of (4, 2, 1), no_cohort of (4,) -> (48*4 + 8 + 4) * 8 = 1632 B
+    assert want_dense == (48 * 4 + 4 * 2 + 4) * 8
+
+    mem = dict(stats.memory)
+    # particle state: 10*P (item) + 8*P (release_step) + 4*P (cohort)
+    assert mem["particle state"] == 10 * p + 8 * p + 4 * p
+    # checkpoint copies: particle state (no uncheckpointed part) + dense snapshot
+    assert mem["checkpoint copies"] == 10 * p + 8 * p + 4 * p + want_dense
+    # scratch: item generic p*(8 + 4*1) + item.scratch_bytes(p) (20*P)
+    assert mem["scratch"] == p * (8 + 4 * 1) + 20 * p
+    # sampler scratch: u, v start+end -> 8 * 2 * P * 2
+    assert mem["sampler scratch"] == 8 * 2 * p * 2
+
+    slines = [ln for ln in stats.summary_lines() if "disp (age_moments," in ln]
+    assert len(slines) == 1
+    assert f"4 bins, {format_bytes(want_dense)}" in slines[0], slines[0]
+
+
+def test_kelp_info_age_moments_line(tmp_path):
+    """Exact ``kelp info`` line form for ``age_moments`` (ages, blocks, arrays, bytes, state, quanta)."""
+    from kelp.statistics.config import format_bytes
+
+    grid_def = {"lon": [2.0, 8.0, 1.0], "lat": [2.0, 8.0, 1.0]}
+    gs = GridSpec("g", "lonlat", lon=tuple(grid_def["lon"]), lat=tuple(grid_def["lat"]))
+    grid = build_grid(gs)
+    f_across = _write_field(tmp_path / "across.nc", grid_def,
+                            np.zeros((grid.lat_centres().size, grid.lon_centres().size)), var="f")
+    seeds = tmp_path / "seeds.txt"
+    seeds.write_text("4.5 4.5 0.0 0.0\n4.6 4.6 0.0 0.0\n")
+
+    ages = [float(k) for k in (1, 2, 5, 10, 25, 40, 60, 90, 120)]
+    section = {
+        "grids": {"g": {"lonlat": grid_def}},
+        "fields": {"cross": {"grid": "g", "file": f_across, "var": "f"}},
+        "quantities": {"cross": {"quantum": 50.0, "max": 5.0e6}},
+        "cohorts": {"by": ["release_time"]},
+        "items": [{
+            "name": "disp", "type": "age_moments", "by": ["cohort"],
+            "ages_days": ages, "displacement": True,
+            "across": "cross", "velocity": True, "davis": True,
+        }],
+    }
+    case = synth.case_2d(n_time=6)
+    num = NumericsConfig(dt=DT, integrator="euler", temporal_interp=True)
+    cfg = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                    time=TimeConfig(start_time_idx=0, n_steps=6),
+                    data=DataConfig(inicloud=str(seeds), output_path=str(tmp_path / "traj.nc")),
+                    statistics=parse_statistics(section, tmp_path))
+    lines = info_lines(cfg, case.ds)
+    (aline,) = [ln for ln in lines if "item disp (age_moments," in ln]
+    # 8 disp + 5 across + 15 vel + 17 davis + 1 ended + 1 no_cohort = 47 arrays
+    # 45*(9*1) + 9*2*1 + 9 = 432 elements -> 3456 B
+    want_bytes = (45 * 9 + 9 * 2 + 9) * 8
+    assert aline == (
+        "    item disp (age_moments, by [cohort]): 9 ages, "
+        "blocks displacement, across, velocity, davis, "
+        f"9 bins, 47 arrays, {format_bytes(want_bytes)} ({want_bytes} B), "
+        "state 10 B per particle; quanta dx 100, cross 50, u 0.001"
+    ), aline
+
+    # When numerics.dt is None: whole-step check deferred to run start
+    num_nodt = NumericsConfig(dt=None, integrator="euler", temporal_interp=True)
+    cfg_nodt = AppConfig(mode=case.mode, numerics=num_nodt, mesh=MeshConfig(type="fesom2"),
+                         time=TimeConfig(start_time_idx=0, n_steps=6),
+                         data=DataConfig(inicloud=str(seeds),
+                                         output_path=str(tmp_path / "traj.nc")),
+                         statistics=parse_statistics(section, tmp_path))
+    (aline_nodt,) = [ln for ln in info_lines(cfg_nodt, None) if "item disp (age_moments," in ln]
+    assert aline_nodt.endswith(
+        "; quanta dx 100, cross 50, u 0.001; ages: whole-step check known at run start"
+    ), aline_nodt
+
+
+def test_kelp_info_refuses_along_across_mismatch_with_unknown_axis(tmp_path):
+    """``kelp info`` refuses an ``along``/``across`` entry-count mismatch even when
+    a bin axis is unknown (e.g. ``release_label`` cohorts or groups without ``group_values``)."""
+    grid_def = {"lon": [2.0, 8.0, 1.0], "lat": [2.0, 8.0, 1.0]}
+    gs = GridSpec("g", "lonlat", lon=tuple(grid_def["lon"]), lat=tuple(grid_def["lat"]))
+    grid = build_grid(gs)
+    ny, nx = grid.lat_centres().size, grid.lon_centres().size
+    f_across = _write_field(tmp_path / "across.nc", grid_def, np.zeros((3, ny, nx)),
+                            var="f", dims=("field", "lat", "lon"))
+    f_along = _write_field(tmp_path / "along.nc", grid_def, np.zeros((2, ny, nx)),
+                           var="g", dims=("field", "lat", "lon"))
+    case = synth.case_2d(n_time=4)
+    num = NumericsConfig(dt=DT, integrator="euler", temporal_interp=True)
+
+    # 1. Unknown cohort axis (release_label cohorts)
+    sec_rl = {
+        "grids": {"g": {"lonlat": grid_def}},
+        "labels": {"reg": {"grid": "g", "boxes": {"a": [2.0, 5.0, 2.0, 8.0]}}},
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "reg"}},
+        "fields": {
+            "cross": {"grid": "g", "file": f_across, "var": "f"},
+            "along": {"grid": "g", "file": f_along, "var": "g"},
+        },
+        "quantities": {
+            "cross": {"quantum": 0.1, "max": 10.0},
+            "along": {"quantum": 0.1, "max": 10.0},
+        },
+        "items": [{"name": "m", "type": "age_moments", "by": ["cohort"],
+                   "ages_days": [1.0 / 24.0], "across": "cross", "along": "along"}],
+    }
+    cfg_rl = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                       time=TimeConfig(start_time_idx=0, n_steps=4),
+                       data=DataConfig(output_path=str(tmp_path / "traj.nc")),
+                       statistics=parse_statistics(sec_rl, tmp_path))
+    with pytest.raises(ValueError, match=r"along.*2 entries.*3 entries"):
+        info_lines(cfg_rl, case.ds)
+
+    # 2. Unknown group axis (groups file without group_values attribute)
+    gpath = tmp_path / "groups_no_attr.nc"
+    xr.Dataset({
+        "particle": ("row", np.array([0, 1], dtype=np.int64)),
+        "grp": ("row", np.array([0, 1], dtype=np.int32)),
+    }).to_netcdf(gpath)
+    sec_grp = {
+        "grids": {"g": {"lonlat": grid_def}},
+        "groups": {"file": str(gpath), "var": "grp"},
+        "fields": {
+            "cross": {"grid": "g", "file": f_across, "var": "f"},
+            "along": {"grid": "g", "file": f_along, "var": "g"},
+        },
+        "quantities": {
+            "cross": {"quantum": 0.1, "max": 10.0},
+            "along": {"quantum": 0.1, "max": 10.0},
+        },
+        "items": [{"name": "m", "type": "age_moments", "by": ["group"],
+                   "ages_days": [1.0 / 24.0], "across": "cross", "along": "along"}],
+    }
+    cfg_grp = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                        time=TimeConfig(start_time_idx=0, n_steps=4),
+                        data=DataConfig(output_path=str(tmp_path / "traj.nc")),
+                        statistics=parse_statistics(sec_grp, tmp_path))
+    with pytest.raises(ValueError, match=r"along.*2 entries.*3 entries"):
+        info_lines(cfg_grp, case.ds)
+
+
+def test_kelp_info_refuses_non_whole_step_ages(tmp_path):
+    """``kelp info`` checks ``age_moments`` ``ages_days`` and ``age_bins`` upper edges
+    for whole steps of ``numerics.dt`` when ``dt`` is set, like ``snapshots``."""
+    case = synth.case_2d(n_time=6)
+    num = NumericsConfig(dt=DT, integrator="euler", temporal_interp=True)
+
+    # 1. Explicit ages_days not a whole step of dt = 3600 s (1.5 hours)
+    sec_ages = {
+        "items": [{"name": "m", "type": "age_moments",
+                   "ages_days": [1.5 / 24.0], "displacement": True}],
+    }
+    cfg_ages = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                         time=TimeConfig(start_time_idx=0, n_steps=6),
+                         data=DataConfig(output_path=str(tmp_path / "traj.nc")),
+                         statistics=parse_statistics(sec_ages, tmp_path))
+    with pytest.raises(ValueError, match=r"^statistics\.items\[0\]\.ages_days\[0\]:"):
+        info_lines(cfg_ages, case.ds)
+
+    # 2. age_bins upper edges not whole steps of dt = 3600 s (every 1.5 h -> 1.5 h, 3 h, 4.5 h, 6 h)
+    sec_bins = {
+        "age_bins": {"ab": {"every_days": 1.5 / 24.0, "max_days": 6.0 / 24.0}},
+        "items": [{"name": "m", "type": "age_moments",
+                   "age_bins": "ab", "displacement": True}],
+    }
+    cfg_bins = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                         time=TimeConfig(start_time_idx=0, n_steps=6),
+                         data=DataConfig(output_path=str(tmp_path / "traj.nc")),
+                         statistics=parse_statistics(sec_bins, tmp_path))
+    with pytest.raises(ValueError, match=r"^statistics\.items\[0\]\.ages_days\[0\]:"):
+        info_lines(cfg_bins, case.ds)
+
+    # 3. With numerics.dt = None: not refused; whole-step check deferred
+    cfg_nodt = AppConfig(mode=case.mode,
+                         numerics=NumericsConfig(dt=None, integrator="euler",
+                                                 temporal_interp=True),
+                         mesh=MeshConfig(type="fesom2"),
+                         time=TimeConfig(start_time_idx=0, n_steps=6),
+                         data=DataConfig(output_path=str(tmp_path / "traj.nc")),
+                         statistics=parse_statistics(sec_bins, tmp_path))
+    lines = info_lines(cfg_nodt, None)
+    (mline,) = [ln for ln in lines if "item m (age_moments," in ln]
+    assert "ages: whole-step check known at run start" in mline, mline
+
+
+def test_int32_exact_boundary_and_kelp_info_refusal(tmp_path):
+    """Exact int32 release-velocity boundary: ``i_max == 2**31 - 1`` is refused by
+    both ``kelp info`` and ``run_tracking`` (for ``u``, ``v``, ``u_eddy``, ``v_eddy``),
+    while ``i_max == 2**31 - 2`` is accepted and stores ``-(2**31 - 2)`` distinct from
+    ``RELEASE_BEYOND``."""
+    from kelp.statistics.age_moments import RELEASE_BEYOND
+    from kelp.statistics.base import StepView
+    from kelp.tracking import run_tracking
+
+    # 1. Exact boundary i_max == 2**31 - 1 refused for u and v in both info_lines and run_tracking
+    for comp in ("u", "v"):
+        sub = tmp_path / f"exact_refuse_{comp}"
+        sub.mkdir()
+        store = sub / f"never_{comp}.zarr"
+        sec = {
+            "output_path": str(store),
+            "quantities": {comp: {"quantum": 1.0, "max": float(2 ** 31 - 1)}},
+            "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                       "velocity": True}],
+        }
+        cfg = synth.case_2d_config(sub, n_particles=1, n_steps=1, node_velocity=True,
+                                   statistics=sec)
+        pat = rf"statistics\.quantities\.{comp}:.*int32.*two reserved values"
+        with pytest.raises(ValueError, match=pat):
+            info_lines(cfg, None)
+        with pytest.raises(ValueError, match=pat):
+            run_tracking(cfg, verbose=False)
+        assert not Path(cfg.data.output_path).exists()
+        assert not store.exists()
+
+    # 2. Eddy components u_eddy and v_eddy refused in both info_lines and run_tracking
+    for comp, eddy in (("u", "u_eddy"), ("v", "v_eddy")):
+        sub = tmp_path / f"eddy_refuse_{eddy}"
+        sub.mkdir()
+        rf = _write_reference(sub / "ref.nc", [3.0, 7.0, 2.0], [3.0, 7.0, 2.0], 0.1, 0.1)
+        store = sub / f"never_{eddy}.zarr"
+        sec = {
+            "output_path": str(store),
+            "grids": {"rg": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+            "references": {"r": {"grid": "rg", "file": rf, "u": "u_ref", "v": "v_ref"}},
+            "quantities": {comp: {"quantum": 2e-9, "max": 3.0}, eddy: {"max": 6.0}},
+            "items": [{"name": "me", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                       "velocity": True, "reference": "r"}],
+        }
+        cfg = synth.case_2d_config(sub, n_particles=1, n_steps=1, node_velocity=True,
+                                   statistics=sec)
+        pat = rf"statistics\.quantities\.{eddy}:.*int32.*two reserved values"
+        with pytest.raises(ValueError, match=pat):
+            info_lines(cfg, None)
+        with pytest.raises(ValueError, match=pat):
+            run_tracking(cfg, verbose=False)
+        assert not Path(cfg.data.output_path).exists()
+        assert not store.exists()
+
+    # 3. Exact boundary i_max == 2**31 - 2 accepted; stored -(2**31 - 2) != RELEASE_BEYOND
+    sub_ok = tmp_path / "exact_accept"
+    sub_ok.mkdir()
+    store_ok = sub_ok / "ok.zarr"
+    lim_ok = 2 ** 31 - 2
+    sec_ok = {
+        "output_path": str(store_ok),
+        "quantities": {"u": {"quantum": 1.0, "max": float(lim_ok)}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "velocity": True}],
+    }
+    cfg_ok = synth.case_2d_config(sub_ok / "info", n_particles=1, n_steps=1, node_velocity=True,
+                                  statistics=sec_ok)
+    assert any("item m (age_moments," in ln for ln in info_lines(cfg_ok, None))
+
+    stats_ok, init_ok = synth.hand_set(sub_ok, sec_ok, [4.5], [4.5], [0], n_steps=1,
+                                       output_path=str(store_ok))
+
+    class _MinVelStub:
+        def sample_uv(self, where, mask):
+            return np.where(mask, float(-lim_ok), np.nan), np.where(mask, 0.0, np.nan)
+
+    view = StepView(0, stats_ok.ctx, init_ok, init_ok, init_ok.lon, init_ok.lat,
+                    init_ok.lon, init_ok.lat, sampler=_MinVelStub())
+    stats_ok.item("m").update(view)
+    stats_ok.commit(0)
+    ur_stored = int(stats_ok.item("m").state_out()["u_release"].data[0])
+    assert ur_stored == -lim_ok
+    assert ur_stored != RELEASE_BEYOND
+    ds_ok = open_statistics(str(store_ok)).items["m"]
+    assert int(ds_ok["n_vel"].values[0]) == 1
+    assert int(ds_ok["beyond_vel"].values[0]) == 0
+    assert int(ds_ok["sum_ur"].values[0]) == -lim_ok
+    assert int(ds_ok["sum_ur__ur"].values[0]) == lim_ok * lim_ok
+
+
+def test_mixed_invalid_beyond_and_step0_beaching_resuspension(tmp_path):
+    """Mixed ``RELEASE_BEYOND`` with NaN ``u_t`` or NaN ``dx`` counts as
+    ``invalid_vel`` / ``invalid_davis`` (never ``beyond_*``), and a particle beached
+    at step 0 and resuspended later keeps its step-0 release velocity."""
+    from kelp.statistics.age_moments import RELEASE_BEYOND, RELEASE_INVALID
+    from kelp.statistics.base import StepView
+
+    # 8 particles, ages [1, 2] steps:
+    # particle 0: valid everywhere
+    # particle 1: u_r = NaN, v_r = 0.1 -> invalid_vel, invalid_davis
+    # particle 2: u_r = NaN, v_r = 10.0 (beyond) -> invalid_vel (not beyond), invalid_davis
+    # particle 3: u_r = 10.0 (RELEASE_BEYOND), v_r = 0.1, u_t = NaN -> invalid_vel, invalid_davis
+    # particle 4: u_r = 10.0 (RELEASE_BEYOND), v_r = 0.1, u_t = 0.2, dx = NaN at step 0
+    #     -> beyond_vel, invalid_disp, invalid_davis (not beyond_davis)
+    # particle 5: u_r = 0.2, v_r = 0.1, u_t = 0.2, dx beyond -> beyond_disp, n_vel, beyond_davis
+    # particle 6: status0 == OUTSIDE at step 0 -> RELEASE_INVALID, ended[outside] at both ages
+    # particle 7: ALIVE at step 0 start (u_r=0.3, v_r=-0.2), BEACHED at step 0 end (ended[beached] at age 1),
+    #     resuspended ALIVE at step 1 end -> valid at age 2 with step-0 release velocity
+    class _MixedStub:
+        def sample_uv(self, where, mask):
+            if where == "start":
+                u = np.array([0.2, np.nan, np.nan, 10.0, 10.0, 0.2, 0.2, 0.3])
+                v = np.array([0.1, 0.1, 10.0, 0.1, 0.1, 0.1, 0.1, -0.2])
+            else:
+                u = np.array([0.4, 0.4, 0.4, np.nan, 0.2, 0.2, 0.2, 0.5])
+                v = np.array([0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, -0.1])
+            return np.where(mask, u, np.nan), np.where(mask, v, np.nan)
+
+    store = tmp_path / "mixed.zarr"
+    section = {
+        "beyond_max": "count",
+        "quantities": {"u": {"max": 1.0}, "v": {"max": 1.0}, "dx": {"max": 10000.0}},
+        "items": [{
+            "name": "m", "type": "age_moments",
+            "ages_days": [1.0 / 24.0, 2.0 / 24.0],
+            "displacement": True, "velocity": True, "davis": True,
+        }],
+    }
+    lon0 = np.full(8, 5.0)
+    lat0 = np.full(8, 0.0)
+    stats, init = synth.hand_set(tmp_path, section, lon0, lat0, [0] * 8, n_steps=2,
+                                 output_path=str(store))
+    st0 = init.replace(status=np.array(
+        [ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, OUTSIDE, ALIVE], dtype=np.int32))
+    st1_s0 = init.replace(
+        lon=np.array([5.01, 5.01, 5.01, 5.01, np.nan, 5.5, 5.0, 5.01]),
+        lat=np.zeros(8),
+        status=np.array([ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, OUTSIDE, BEACHED],
+                        dtype=np.int32),
+    )
+    st1_s1 = init.replace(
+        lon=np.array([5.02, 5.02, 5.02, 5.02, 5.02, 5.5, 5.0, 5.02]),
+        lat=np.zeros(8),
+        status=np.array([ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, ALIVE, OUTSIDE, ALIVE],
+                        dtype=np.int32),
+    )
+
+    stub = _MixedStub()
+    stats.item("m").update(StepView(0, stats.ctx, st0, st1_s0, st0.lon, st0.lat,
+                                    st1_s0.lon, st1_s0.lat, sampler=stub))
+    stats.item("m").update(StepView(1, stats.ctx, st1_s0, st1_s1, st1_s0.lon, st1_s0.lat,
+                                    st1_s1.lon, st1_s1.lat, sampler=stub))
+    stats.commit(1)
+
+    st_out = stats.item("m").state_out()
+    assert st_out["u_release"].data.tolist() == [
+        200, RELEASE_INVALID, RELEASE_INVALID, RELEASE_BEYOND, RELEASE_BEYOND,
+        200, RELEASE_INVALID, 300,
+    ]
+    assert st_out["v_release"].data.tolist() == [
+        100, 100, RELEASE_BEYOND, 100, 100, 100, RELEASE_INVALID, -200,
+    ]
+
+    ds = open_statistics(str(store)).items["m"]
+    # Age 0 (step 0): ended [beached=1 (p7), outside=1 (p6)]
+    assert ds["ended"].values[0].tolist() == [1, 1]
+    assert (int(ds["n_disp"].values[0]), int(ds["invalid_disp"].values[0]),
+            int(ds["beyond_disp"].values[0])) == (4, 1, 1)
+    assert (int(ds["n_vel"].values[0]), int(ds["invalid_vel"].values[0]),
+            int(ds["beyond_vel"].values[0])) == (2, 3, 1)
+    assert (int(ds["n_davis"].values[0]), int(ds["invalid_davis"].values[0]),
+            int(ds["beyond_davis"].values[0])) == (1, 4, 1)
+
+    # Age 1 (step 1): p7 resuspended ALIVE -> valid with its step-0 release velocity (300, -200)
+    assert ds["ended"].values[1].tolist() == [0, 1]
+    assert (int(ds["n_disp"].values[1]), int(ds["invalid_disp"].values[1]),
+            int(ds["beyond_disp"].values[1])) == (6, 0, 1)
+    assert (int(ds["n_vel"].values[1]), int(ds["invalid_vel"].values[1]),
+            int(ds["beyond_vel"].values[1])) == (3, 3, 1)
+    assert (int(ds["n_davis"].values[1]), int(ds["invalid_davis"].values[1]),
+            int(ds["beyond_davis"].values[1])) == (2, 3, 2)
+    assert int(ds["sum_ur"].values[1]) == 200 + 200 + 300
+    assert int(ds["sum_vr"].values[1]) == 100 + 100 - 200
+    assert int(ds["sum_ut"].values[1]) == 400 + 200 + 500
+    for k in (0, 1):
+        for blk in ("disp", "vel", "davis"):
+            tot = (int(ds[f"n_{blk}"].values[k]) + int(ds[f"invalid_{blk}"].values[k])
+                   + int(ds[f"beyond_{blk}"].values[k]) + int(ds["ended"].values[k].sum()))
+            assert tot == 8
+
+
+def test_missing_turns_restart_refusal_lists_velocity_arrays(tmp_path):
+    """When ``velocity`` is enabled alongside ``displacement``, a restart state
+    missing ``turns`` lists ``turns, u_release, v_release`` in its ``valid:`` hint."""
+    case = _case_2d_const(n_time=6, u=0.02, v=-0.01)
+    init = make_state(np.array([4.5, 4.7]), np.array([4.5, 4.7]))
+    section = {
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [2.0 / 24.0],
+                   "displacement": True, "velocity": True}],
+    }
+    num = _vel_numerics()
+    rpath = tmp_path / "vel_restart.nc"
+    l1 = tmp_path / "l1"
+    l1.mkdir()
+    _run_vel(case, init, num, section, l1, n_steps=1, planned_steps=4,
+             checkpoint_freq=1, restart_path=str(rpath))
+    loaded = load_restart(str(rpath))
+    r_stats = loaded["statistics"]
+    bad = {"meta": r_stats["meta"],
+           "arrays": {k: dict(v) for k, v in r_stats["arrays"].items()}}
+    del bad["arrays"]["m"]["turns"]
+    s2 = synth.stats_for(section, case, tmp_path, n_particles=2, planned_steps=4,
+                         numerics=num, start_step_i=1, restart=bad,
+                         output_path=str(tmp_path / "bad_turns.zarr"))
+    s2.preflight(state=loaded["state"], mesh=case.mesh, mode=case.mode, numerics=num,
+                 ds=case.ds, sim_time_start=float(DT), start_time_idx=0,
+                 file_times=case.file_times, n_time_total=6, on_exhausted="stop",
+                 temporal_interp=True, dt=DT, direction=1, start_step_i=1, n_steps=3,
+                 particle_offset=0, realization_id=0)
+    with pytest.raises(ValueError,
+                       match=r"restart state has no 'turns'; valid: turns, u_release, v_release"):
+        s2.begin(mesh=case.mesh, state=loaded["state"], mode=case.mode, numerics=num,
+                 t_g0=0.0, on_axis=True, epoch=None, dt=DT, direction=1,
+                 start_step_i=1, n_steps=3, particle_offset=0, realization_id=0)
+
+
+
+

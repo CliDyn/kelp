@@ -887,3 +887,247 @@ def test_kelp_info_runs_with_by_group(tmp_path):
             assert "48 bins" in item_lines[0]
         else:
             assert "bins: known at run start" in item_lines[0]
+
+
+# ---------------------------------------------------------------------------
+# Memory estimate, format-1 invariance and kelp info lines
+# ---------------------------------------------------------------------------
+
+def test_group_index_is_in_the_estimate(tmp_path):
+    """``memory_estimate`` adds ``4 * P`` for the per-particle group index to
+    ``particle state`` and leaves ``checkpoint copies`` unchanged."""
+    from kelp.statistics.config import memory_estimate
+
+    p = 250
+    gpath = _groups_file(
+        tmp_path, np.arange(p), np.zeros(p, dtype=np.int64), np.arange(p) % 3,
+        name="grp.nc", group_values=np.array([0, 1, 2], dtype=np.int32),
+    )
+    base_sec = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "items": [{"name": "c", "type": "counts", "by": ["cell"], "grid": "g"}],
+    }
+    grp_sec = dict(base_sec, groups={"file": str(gpath), "var": "group"})
+
+    parsed_base = parse_statistics(base_sec, tmp_path)
+    parsed_grp = parse_statistics(grp_sec, tmp_path)
+    shapes = {"c": {"count": (("cell",), (16,)), "outside": ((), ())}}
+
+    mem_base = dict(memory_estimate(parsed_base, n_particles=p, shapes=shapes,
+                                    n_generations=1, inputs_bytes=0))
+    mem_grp = dict(memory_estimate(parsed_grp, n_particles=p, shapes=shapes,
+                                   n_generations=1, inputs_bytes=0))
+    assert mem_grp["particle state"] == mem_base["particle state"] + 4 * p
+    assert mem_grp["checkpoint copies"] == mem_base["checkpoint copies"]
+    assert mem_grp["total"] == mem_base["total"] + 4 * p
+
+    # End-to-end through StatisticsSet.preflight and summary_lines
+    case = case_2d(n_time=4)
+    num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    init = make_state(np.full(p, 4.5), np.full(p, 4.5))
+    st_base = stats_for(base_sec, case, tmp_path / "b", n_particles=p, planned_steps=3,
+                        numerics=num)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        st_grp = stats_for(grp_sec, case, tmp_path / "g", n_particles=p, planned_steps=3,
+                           numerics=num)
+    for st in (st_base, st_grp):
+        st.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                     sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                     n_time_total=4, on_exhausted="stop", temporal_interp=True, dt=3600.0,
+                     direction=1, start_step_i=0, n_steps=3, particle_offset=0, realization_id=0)
+    mb = dict(st_base.memory)
+    mg = dict(st_grp.memory)
+    assert mg["particle state"] == mb["particle state"] + 4 * p
+    assert mg["checkpoint copies"] == mb["checkpoint copies"]
+    assert f"    groups: {gpath}, 3 groups" in st_grp.summary_lines()
+    assert not any("groups:" in ln for ln in st_base.summary_lines())
+
+
+def test_format1_estimate_is_unchanged(tmp_path):
+    """The literal ``memory_estimate`` list for the format-1 golden section is unchanged."""
+    from kelp.statistics.config import memory_estimate
+    from tests import _gen_statistics_golden as gen
+
+    case, init, numerics = gen._case()
+    parsed = parse_statistics(gen.SECTION, tmp_path)
+    store = tmp_path / "golden_stats.zarr"
+    stats = stats_for(parsed, case, tmp_path, n_particles=init.n_particles,
+                      planned_steps=gen.N_STEPS, numerics=numerics,
+                      output_path=str(store), particle_weights=gen.WEIGHTS)
+    stats.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=numerics,
+                    ds=case.ds, sim_time_start=None, start_time_idx=0,
+                    file_times=case.file_times, n_time_total=gen.N_TIME,
+                    on_exhausted="stop", temporal_interp=True, dt=numerics.dt,
+                    direction=1, start_step_i=0, n_steps=gen.N_STEPS,
+                    particle_offset=0, realization_id=0)
+    expected = [
+        ("inputs", 3004),
+        ("presence.count", 128000),
+        ("presence.outside", 8),
+        ("presence.weight", 128000),
+        ("presence.outside_weight", 8),
+        ("strips.count", 64),
+        ("strips.outside", 8),
+        ("lost.count", 1920),
+        ("lost.outside", 8),
+        ("sections.count", 32),
+        ("sections.outside", 8),
+        ("h40.count", 160),
+        ("h40.outside", 8),
+        ("at_age.count", 256),
+        ("at_age.outside", 16),
+        ("at_age.ended", 32),
+        ("scratch", 1330),
+        ("prev_state", 320),
+        ("event buffers", 65000000),
+        ("particle state", 1360),
+        ("checkpoint copies", 259808),
+        ("total", 65524350),
+        ("write volume", 258528),
+    ]
+    assert stats.memory == expected
+    direct = memory_estimate(
+        parsed, n_particles=init.n_particles, shapes=stats.plan.shapes,
+        n_generations=1, inputs_bytes=int(stats.inputs.nbytes),
+        state_bytes={n: int(it.state_bytes(init.n_particles))
+                     for n, it in stats._items.items()},
+        row_bytes={"sections": 65}, rotated=False,
+        scratch_bytes={n: 0 for n in stats._items},
+    )
+    assert direct == expected
+    got_summary = "\n".join(stats.summary_lines()).replace(str(store), "<store>") + "\n"
+    assert got_summary == (gen.DATA / "summary.txt").read_text()
+
+
+def test_kelp_info_lines(tmp_path, capsys):
+    """``kelp info`` prints the ``regions``, ``age_moments`` and ``groups`` line forms
+    and imports neither ``kelp.tracking``, ``kelp.statistics.sampler``, nor
+    ``kelp.numerics.sampling``."""
+    import os
+    import subprocess
+    import sys
+
+    from kelp.cli.main import main
+    from kelp.core.config import load_config
+    from kelp.statistics.config import format_bytes
+
+    # Field file for age_moments (across: cross)
+    lon_c = np.arange(2.5, 8.0, 1.0)
+    lat_c = np.arange(2.5, 8.0, 1.0)
+    fpath = tmp_path / "cross.nc"
+    xr.Dataset(
+        {"c": (("lat", "lon"), np.zeros((lat_c.size, lon_c.size), dtype=np.float64))},
+        coords={"lon": lon_c, "lat": lat_c},
+    ).to_netcdf(fpath)
+
+    # Groups files: with and without group_values attribute
+    g_with = _groups_file(
+        tmp_path, np.arange(4), np.zeros(4, dtype=np.int64), [0, 1, 2, 0],
+        name="fates_with.nc", group_values=np.array([0, 1, 2], dtype=np.int32),
+    )
+    g_without = _groups_file(
+        tmp_path, np.arange(4), np.zeros(4, dtype=np.int64), [0, 1, 2, 0],
+        name="fates_without.nc",
+    )
+
+    def _section(gpath: Path) -> Dict[str, Any]:
+        return {
+            "groups": {"file": str(gpath), "var": "group"},
+            "grids": {
+                "g": {"lonlat": {"lon": [2.0, 8.0, 1.0], "lat": [2.0, 8.0, 1.0]}},
+            },
+            "labels": {
+                "sectors": {"grid": "g", "boxes": {
+                    "A": [3.0, 5.0, 3.0, 7.0],
+                    "B": [5.0, 7.0, 3.0, 7.0],
+                }},
+                "gates": {"grid": "g", "boxes": {"west": [2.0, 3.0, 3.0, 7.0]}},
+            },
+            "fields": {"cross": {"grid": "g", "file": str(fpath), "var": "c"}},
+            "quantities": {"cross": {"quantum": 50.0, "max": 5.0e6}},
+            "age_bins": {"a1": {"every_days": 1.0 / 24.0, "max_days": 2.0 / 24.0}},
+            "cohorts": {"by": ["release_time"]},
+            "items": [
+                {
+                    "name": "meander", "type": "regions",
+                    "labels": "sectors", "source_labels": "gates",
+                    "by": ["cohort", "age"], "age_bins": "a1",
+                    "per_particle": True, "log": True,
+                },
+                {
+                    "name": "disp", "type": "age_moments",
+                    "by": ["cohort"],
+                    "ages_days": [1.0, 2.0, 5.0, 10.0, 25.0, 40.0, 60.0, 90.0, 120.0],
+                    "displacement": True, "across": "cross", "velocity": True, "davis": True,
+                },
+                {
+                    "name": "by_grp", "type": "counts",
+                    "grid": "g", "by": ["cell", "group"],
+                },
+            ],
+        }
+
+    yml_with = case_2d_yaml(tmp_path / "with_attr", n_particles=4, n_steps=4,
+                            statistics=_section(g_with))
+    cfg_with = load_config(str(yml_with))
+    lines = info_lines(cfg_with, None)
+
+    (rline,) = [ln for ln in lines if ln.lstrip().startswith("item meander ")]
+    want_r_bytes = (16 + 12 + 16 + 6) * 8
+    assert rline == (
+        f"    item meander (regions, by [cohort, age]): 2 regions x 4 sources, "
+        f"16 bins ({format_bytes(want_r_bytes)}), "
+        "state 16 B per particle and layer + 1 B per 8 regions "
+        "+ 50 B per particle and region (needs the particle count), "
+        "rows 63 B + 8 per property"
+    ), rline
+
+    (aline,) = [ln for ln in lines if ln.lstrip().startswith("item disp ")]
+    want_a_bytes = (45 * 9 + 9 * 2 + 9) * 8
+    assert aline == (
+        "    item disp (age_moments, by [cohort]): 9 ages, "
+        "blocks displacement, across, velocity, davis, "
+        f"9 bins, 47 arrays, {format_bytes(want_a_bytes)} ({want_a_bytes} B), "
+        "state 10 B per particle; quanta dx 100, cross 50, u 0.001"
+    ), aline
+
+    assert f"    groups: {g_with}, 3 groups" in lines, lines
+    (gitem,) = [ln for ln in lines if ln.lstrip().startswith("item by_grp ")]
+    assert "108 bins" in gitem, gitem
+
+    # CLI kelp info prints all three forms
+    capsys.readouterr()
+    rc = main(["info", str(yml_with)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert rline in out
+    assert aline in out
+    assert f"    groups: {g_with}, 3 groups" in out
+
+    # Without group_values attribute: groups line + by_grp item says known at run start
+    yml_without = case_2d_yaml(tmp_path / "without_attr", n_particles=4, n_steps=4,
+                               statistics=_section(g_without))
+    lines_no = info_lines(load_config(str(yml_without)), None)
+    assert (f"    groups: {g_without}, groups known at run start "
+            "(no group_values attribute)") in lines_no, lines_no
+    (gitem_no,) = [ln for ln in lines_no if ln.lstrip().startswith("item by_grp ")]
+    assert "bins: known at run start" in gitem_no, gitem_no
+
+    # Subprocess import isolation: kelp info imports neither tracking nor sampler
+    code = (
+        "import sys\n"
+        "from kelp.cli.main import main\n"
+        f"rc = main(['info', {str(yml_with)!r}])\n"
+        "assert rc == 0, f'rc={rc}'\n"
+        "print([m for m in ('kelp.tracking', 'kelp.statistics.sampler', "
+        "'kelp.numerics.sampling') if m in sys.modules])\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout.strip().endswith("[]"), proc.stdout
+
