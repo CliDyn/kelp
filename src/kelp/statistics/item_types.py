@@ -9,5 +9,6 @@ from . import age_moments  # noqa: F401
 from . import along_path  # noqa: F401
 from . import field_events  # noqa: F401
 from . import items  # noqa: F401
+from . import pair_separation  # noqa: F401
 from . import regions  # noqa: F401
 from . import sums  # noqa: F401

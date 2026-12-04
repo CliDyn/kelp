@@ -520,6 +520,22 @@ def _add_regions_open_stays(
         ds["open_stays"] = (("region",), out)
 
 
+def _add_pair_separation_derived(ds, dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]],
+                                 attrs: Dict[str, Any]) -> None:
+    """Attach float64 ``mean_d`` to a ``pair_separation`` dataset with moments."""
+    if "n" not in dense or "sum_d" not in dense:
+        return
+    qinfo = (attrs.get("quantities") or {}).get("separation")
+    if not qinfo or "quantum" not in qinfo:
+        return
+    n_raw, dims = dense["n"]
+    qq = float(qinfo["quantum"])
+    m = _div_or_nan(np.asarray(dense["sum_d"][0], dtype=np.float64) * qq,
+                    np.asarray(n_raw, dtype=np.float64))
+    u = qinfo.get("units")
+    ds["mean_d"] = (tuple(dims), m, {} if u is None else {"units": str(u)})
+
+
 def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[int, _Job]],
                   item_cfg: dict, age_bins: Dict[str, dict]):
     """The :class:`xarray.Dataset` of one item."""
@@ -548,6 +564,8 @@ def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[i
         _add_age_moments_derived(ds, dense, attrs)
     if item_cfg.get("type") == "regions":
         _add_regions_open_stays(ds, gen["tables"].get(item), gen["tables"].get("_set"))
+    if item_cfg.get("type") == "pair_separation":
+        _add_pair_separation_derived(ds, dense, attrs)
     definition = attrs.get("window_definition")
     has_release_step = "release_step" in coords and tuple(coords["release_step"][1]) == ("cohort",)
     # snapshots and age_moments count particles at an age, not particle-steps: no step denominator
