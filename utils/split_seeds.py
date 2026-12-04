@@ -27,9 +27,13 @@ the flag, output is unchanged.
 Multi-realization runs (``time.num_runs > 1``) write one store per
 realization (``<name>_rN.zarr``) — merge each realization separately.
 
-Do NOT shard configs with ``time.n_pulses > 1``: pulsed release
-replicates the SEED SET, so per-shard replication changes the particle
-ordering relative to the unsharded run.
+Do NOT shard a pulsed release (``time.n_pulses > 1``, or ``time.release_dates``
+with more than one date): it replicates the SEED SET, so per-shard replication
+changes the particle ordering relative to the unsharded run.  This tool reads
+only the seed file, not the configuration, so it cannot refuse; the run does:
+it refuses a pulsed configuration whenever the seed file carries a
+``# kelp particle_offset`` header or ``data.particle_offset`` is set, shard 0
+with offset 0 included.
 
 Determinism contract: a run sharded this way is data-identical to the
 unsharded run (every variable's values match bit for bit; container chunk
@@ -274,7 +278,9 @@ def split_seeds(seed_path, n_shards: int, outdir=None, overwrite=False,
         "shard uses the SAME diffusion/beaching seed (each shard file's "
         "'# kelp particle_offset' header keys its random draws; a driver "
         "calling run_single_realization passes particle_offset= itself); a "
-        "pulsed release (n_pulses > 1) cannot be sharded this way.",
+        "pulsed release (time.n_pulses > 1, or time.release_dates with more "
+        "than one date) cannot be sharded this way: the run refuses it on any "
+        "shard file, shard 0 included (this tool reads only the seed file).",
         stacklevel=2)
     return files
 

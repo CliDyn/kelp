@@ -162,9 +162,14 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   in the attributes: key per-particle data such as a seed row or a pulse by these ids,
   never by position, and never assume a regular spacing).
 - `z` is depth, **positive-down metres** — take `abs()` if you only want magnitude.
-- `status`: **ALIVE = 1, BEACHED = 2, OUTSIDE = 3, NOT_RELEASED = 4.** Filter to
-  `status == ALIVE` for presence maps / live paths. Positions of not-yet-released particles are
-  NaN; dead and beached particles keep their frozen last position.
+- `status`: **ALIVE = 1, BEACHED = 2, OUTSIDE = 3, NOT_RELEASED = 4**, and **EXPIRED = 5** only in
+  a run with `time.max_age_days` (the store's global attribute `max_age_steps` and the
+  `flag_values` of `status` then list it). Filter to `status == ALIVE` for presence maps / live
+  paths. Positions of not-yet-released particles are NaN; dead and beached particles keep their
+  frozen last position. An expired particle is alive through age `max_age_steps` (its last step of
+  motion), shows status 5 at its final position in the first record after that, and has NaN
+  positions in every later record: take its end position from that first status-5 record (or from
+  the last finite position), never from the last record.
 - `time`: seconds since the forcing's first RAW record (with `mesh.type: fesom14` or the stamp options
   `data.time_stamp` / `time_window`: its first RESOLVED instant), at the END of the recorded step, in BOTH
   time modes; `units = "seconds since <that record>"` + `calendar`. xarray decodes it to dates by
@@ -265,7 +270,9 @@ The handback has a section `Defaults not used / checks skipped`, one line each:
 
 ### Cohorts are arithmetic, not bookkeeping
 
-- **Pulsed release** (`time.n_pulses`): pulses are contiguous id blocks in release
+- **Pulsed release** (`time.n_pulses`, or `time.release_dates` with one pulse per date
+  and `n_pulses` = the number of dates; the dates are the store's global attribute
+  `release_dates`, comma-joined): pulses are contiguous id blocks in release
   order, so particle `i` has `pulse = i // n_seed`, `seed = i % n_seed`
   (`n_seed` = rows of the seed file):
   ```python
@@ -321,6 +328,10 @@ The handback has a section `Defaults not used / checks skipped`, one line each:
   valid position — inside the box, it counts as "inside" unless you require
   `status == ALIVE`. `BEACHED` is the one reversible status (resuspension);
   report `ALIVE` and, when beaching was on, `ALIVE|BEACHED` as a sensitivity.
+  `EXPIRED` (status 5, runs with `time.max_age_days`) is an end of its own: the
+  particle reached its maximum age, it neither left the domain nor stranded, so
+  count it as a separate row ("expired") in a fate table, not as `outside`. A lead
+  time τ beyond the maximum age is never reached: keep τ ≤ `max_age_steps · dt`.
 - **Before any table row, fill the lines that apply to the statistic in the plan**
   (`n/a — <reason>` for one that does not apply):
   ```

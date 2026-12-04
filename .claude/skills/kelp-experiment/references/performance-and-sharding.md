@@ -96,7 +96,9 @@ only queue. The scaling lever is SHARDING (particles are independent):
    every shard then needs `shards_meta.npz` beside its seed file or the run
    refuses `seed_grid`.
 1. `python utils/split_seeds.py seeds_sorted.dat --shards S --outdir
-   shards/` — contiguous, order-preserving, deterministic.
+   shards/` — contiguous, order-preserving, deterministic. Only for a release of
+   one pulse: a run of a pulsed configuration on these shard files is refused,
+   shard 0 included (see below).
 2. Run each shard as its OWN process with its OWN config (same everything,
    different `inicloud`/`output_path`). Within one exclusive node, pin one
    process per NUMA domain so each gets its own memory channels:
@@ -143,8 +145,12 @@ chain driver passes `particle_offset=` itself (the leg driver in
 [campaign-templates.md](campaign-templates.md) does). Re-splitting a shard keeps
 its offset (into a NEW `--outdir`: the splitter refuses to overwrite shard files); sorting
 a shard file is refused (sort the full file, then split).
-Do not shard `n_pulses > 1` configs through the SEED file (per-shard seed-set
-replication changes the particle ordering); shard a pulsed run through its
+Do not shard a pulsed run (`n_pulses > 1`, or `time.release_dates` with more than one
+date) through the SEED file: per-shard seed-set replication changes the particle
+ordering, so the run refuses a pulsed configuration whenever a
+`# kelp particle_offset` header or `data.particle_offset` is present, shard 0 with
+offset 0 included (`split_seeds.py` reads only the seed file, so it cannot refuse;
+the run does). Shard a pulsed run through its
 RESTART instead, **by seed block** — those shards are not contiguous blocks of
 the release, so no offset can key them like the unsharded run: give each such
 shard its OWN `diffusion.seed`/`beaching.seed` (the run stays statistically
@@ -162,7 +168,8 @@ sub = st.subset(keep)                    # EVERY per-particle array, release_lon
 wet = None if r["wet_streak"] is None else r["wet_streak"][keep]
 write_restart_file(DST, sub, r["step_i"], r["file_idx"], wet_streak=wet,
                    rotation_angles=r["rotation_angles"], release_step=sub.release_step,
-                   uv_vertical=r["uv_vertical"])   # the run's mode.uv_vertical rule; without it a linear resume is refused
+                   uv_vertical=r["uv_vertical"],      # the run's mode.uv_vertical rule; without it a linear resume is refused
+                   max_age_steps=r["max_age_steps"])  # the run's time.max_age_days in steps; without it a resume of a run with a maximum age is refused
 ```
 A hand-written field list misses fields added later (it left the release positions of output
 format 2 unsliced, and `write_restart_file` refuses such a state with a length `ValueError`).

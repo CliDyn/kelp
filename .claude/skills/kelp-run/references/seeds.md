@@ -33,7 +33,7 @@ or when particles are released over time.
   +17 % on the fused 3-D step (shuffled seeds cost +6 %); sort FIRST, then
   shard. Exception: a lattice declared in `statistics.seed_grid` is never sorted
   (the sort breaks the lattice order silently); `utils/split_seeds.py` keeps it.
-- **Released over time (delayed/staggered)?** Two ways, which compose:
+- **Released over time (delayed/staggered)?** Three ways; the seed column composes with either of the other two:
   - *Regular pulses* (same place, fixed cadence) → **config only, no seed
     work**: set `time.n_pulses` + `time.pulse_interval` (seconds). The seed
     set is re-released `n_pulses` times; total particles = seeds ×
@@ -52,10 +52,35 @@ or when particles are released over time.
     ```
     (For a regular cadence at the same place, prefer the `n_pulses` config
     keys above — no seed work. Use the column for irregular/individual times.)
+  - *The whole seed set at chosen calendar instants* (the 1st of each month, a
+    list of event days) → **config only**: `time.release_dates: ["2005-01-01T12:00",
+    "2005-02-01T12:00", ...]`, one pulse per date. By default use dates when the
+    instants are calendar dates or unevenly spaced (months of unequal length), and
+    `n_pulses` + `pulse_interval` for a fixed cadence in seconds. Each date lies on
+    the dataset's calendar, is a whole number of steps of `dt` from the run start
+    (under `time_averaging: mean` in discrete mode that start is a window centre,
+    e.g. 12:00 for daily means), and the dates are strictly ordered along the run
+    direction; `n_pulses` and `pulse_interval` stay unset. The 4th column composes
+    with the dates as with an interval. `kelp info config.yaml` prints the release
+    step of each date and refuses an off-grid one with the two nearest valid
+    instants.
   Frozen particles are written as NaN (status `not_released`) until they
   activate. **Size the window:** `n_steps · dt` must cover the LAST release
   time **plus** the drift you want to see after it — otherwise late pulses
   never activate (the run warns) or barely move.
+- **A fixed follow-up per particle** → `time.max_age_days`: every particle stops
+  that many days after its own release and turns status 5 `expired` (the value
+  must be a whole number of steps of `dt`). By default set it on a long pulsed
+  run (many pulses over years) when each pulse needs only a fixed follow-up:
+  every pulse then gets the same tracking length, and expired particles leave the
+  integration kernels. They still hold their memory and their output rows, so the
+  key does not make a run fit into less memory. With it the window is the last
+  release plus the maximum age; a longer run moves no particle in its last steps.
+- **Pulsed releases are never sharded through the seed file.** A shard file's
+  `# kelp particle_offset N` header (written by `utils/split_seeds.py`) or a
+  `data.particle_offset` next to `n_pulses > 1` or more than one release date is
+  refused, shard 0 with offset 0 included: run a pulsed release unsharded, or
+  shard it through its restart (`kelp-experiment`).
 - **A weight per particle** (a transport, a volume, a mass) for in-run statistics
   with `statistics.weights` → a **5th seed column** `weight`; columns 3 (depth)
   and 4 (`release_sec`) must then be written, 0 allowed:

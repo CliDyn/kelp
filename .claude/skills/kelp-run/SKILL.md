@@ -62,6 +62,8 @@ gate (ask, then wait for an explicit yes) holds for every run.
    | a split of any in-run statistic by a particle fate or property known only after tracking (e.g. which particles ever reached a region, crossed a section, or stranded) | two-pass run with `statistics.groups`: pass 1 records the fate (`statistics.end_record: true` for beached / outside / alive, `per_particle: true` or rows for regions and sections), write the groups file with `kelp.statistics.analysis.write_groups`, then pass 2 sets `statistics.groups: {file, var}` and adds `group` to `by` on any dense item (same flow setup, verified by trajectory key, clock origin, particle count and release fingerprint; `kelp-config` `references/statistics.md`, `kelp-experiment`) |
    | a release point/region + count | the **seeds** (step 2) |
    | "released over time / every N days / a continuous source" | `time.n_pulses` + `pulse_interval` (or a per-seed `release_sec` column) — see step 2 |
+   | "released on these dates" / at calendar instants that are not evenly spaced (the 1st of each month, chosen days) | `time.release_dates: [ISO, ...]` — one pulse per date on the dataset calendar, each a whole number of steps of `dt` from the run start; leave `n_pulses` / `pulse_interval` unset (`kelp-config`; seeds.md) |
+   | "follow each particle for N days" / a fixed follow-up per pulse in a long pulsed run | `time.max_age_days` — every particle stops N days after its own release (status 5 `expired`), a whole number of steps of `dt`; by default set it when a pulsed run lasts much longer than the follow-up it needs |
    | a duration + cadence | `dt`, `n_steps`, `temporal_interp`, `on_exhausted` |
    | which velocity layout the data has | ELEMENT layout (FESOM2 `u`/`v`, FESOM-C `u2d`/`v2d`/`u`/`v` on the element dim) → `uv_interp: leastsq` (the default, fused; it reproduces the legacy Fortran tracker's scheme); NODE layout (FESOM2 `unod`/`vnod`, HEALPix pixels) → `barycentric` (required); NEMO → `mesh.nemo_grid: cgrid` (skill `kelp-nemo`). Decide from the variable's DIMENSION in `ncdump -h` (`elem` vs `nod2`/`node`), never from the name (`kelp info` prints mesh sizes and the first/last time stamp, not the layout). On 2-D node layout pair `barycentric` with `elem_search: local` — `walk` disables the ~×9 fused barycentric kernel |
    | node-layout data (`unod`/`vnod`) or a coastal boundary-condition study | `numerics.uv_interp` (`barycentric` for node layout; `edge_leastsq` + `edge_leastsq_bc` for FESOM-style elemental interpolation) — `elem_search`: `local` on node layout (the 2-D fused barycentric kernels and the 3-D RK2 fused kernel need it); `walk` (identical results, faster containment) pays off on the unfused element-layout paths (`barycentric`/`edge_leastsq` on element layout) |
@@ -138,8 +140,8 @@ gate (ask, then wait for an explicit yes) holds for every run.
      coastal loss is physics, step-size independent, and a regional crop's open
      boundary kills like a coastline.
    - **Other seed shapes** (a cloud around a point, seeds at depth, a regular grid), **spatial
-     sorting** for large or 3-D runs and **release over time** (pulses, a per-seed release column):
-     [references/seeds.md](references/seeds.md).
+     sorting** for large or 3-D runs and **release over time** (pulses, release dates, a per-seed
+     release column, a maximum age per particle): [references/seeds.md](references/seeds.md).
 
 3. **Write the config** following the `kelp-config` skill and
    `configuration.md`. Decision guide for the knobs that need judgement:
@@ -349,5 +351,19 @@ forward for a month."*
 via `time.n_pulses: 7`, `pulse_interval: 86400` (→ 1400 particles, a pulse per
 day; pulses on days 0…6, last release at day 6); `n_steps` set so `n_steps·dt`
 covers the last release (day 6) + 30 days of drift = 36 d, i.e. `n_steps = ((7 − 1)·86400 + 30·86400)/3600 = 864`. Frozen particles read
-as NaN until their day. Ready template (continuous pulsed release):
-`examples/config_global_2d_10yr.yaml`.
+as NaN until their day. Adding `time.max_age_days: 30` (720 steps of 3600 s) stops
+every pulse after exactly 30 days, so all seven pulses get the same follow-up
+instead of the first pulse drifting 36 days. Ready template (continuous pulsed
+release): `examples/config_global_2d_10yr.yaml`.
+
+Request: *"release 200 particles near 5°E 60°N on the 1st of March, June and
+September 2005 and follow each release for 60 days."*
+→ as above, with `time.release_dates: ["2005-03-01T00:00", "2005-06-01T00:00",
+"2005-09-01T00:00"]` (no `n_pulses`, no `pulse_interval`: three dates are three
+pulses, 600 particles) and `time.max_age_days: 60`; the run starts at or before
+the first date (`start_date: "2005-03-01"`), and `n_steps` reaches the last date
+plus 60 days: `(92 + 92 + 60)·24 = 5,856` steps of 3600 s. With
+`temporal_interp: true` the run starts at the `start_date` instant, so whole-hour
+dates are on the grid; in discrete mode with `time_averaging: mean` the run starts
+at a window centre (12:00 for daily means) and the dates must be at 12:00. Check
+the pulse table with `kelp info config.yaml` before the launch.

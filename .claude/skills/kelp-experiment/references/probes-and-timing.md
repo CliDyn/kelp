@@ -27,9 +27,15 @@ segments afterwards. Rules that each cost a leg once:
 - The reported "minutes per model year" comes from such a leg
   (`steady step × steps per year`, worst shard, at a stated alive count and
   layout), not from a full re-run; quote allocated AND active
-  particle-step rates for pulsed runs with outflow.
+  particle-step rates for pulsed runs with outflow. The `-v` step line gives the
+  counts: `alive=<n>/<total>`, `beached=` with beaching, `not_released=` while
+  pulses wait, and `expired=` once particles of a run with `time.max_age_days`
+  reach their maximum age (expired particles leave the integration kernels, but
+  they stay in the total and in every record).
 - An ensemble that differs only in RELEASE TIME is ONE run with `time.n_pulses` +
-  `pulse_interval` (one pass over the forcing), never `time.num_runs` (one pass
+  `pulse_interval`, or `time.release_dates` for calendar instants (one pass over
+  the forcing; `time.max_age_days` gives every pulse the same follow-up), never
+  `time.num_runs` (one pass
   per realisation: 78 × 1.4 TB ≈ 59 TB of re-reads vs 0.9 TB — 65×). Analysis
   then masks `NOT_RELEASED` rows (NaN positions).
 - A grid/method COMPARISON freezes one numerics protocol on both arms
