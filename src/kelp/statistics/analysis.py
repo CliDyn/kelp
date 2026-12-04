@@ -25,8 +25,20 @@ store paths for :func:`compare_statistics`):
 - :func:`transit_times` — transit times from exits of an origin region to the
   first subsequent entry into a destination region;
 - :func:`connectivity` — region connectivity by first entry, by mean time
-  inside (from a ``counts`` item) or at listed ages (from a ``snapshots``
-  item);
+  inside (from a ``counts`` item), at listed ages from a ``snapshots`` item's
+  dense arrays, or at an age from a ``snapshots`` positions table with
+  caller-supplied source and destination geometries or label arrays;
+- :func:`positions_at_age` — per-particle positions and release coordinates at
+  one listed age of a ``snapshots`` item with ``per_particle: true``;
+- :func:`ftle_from_positions`, :func:`ftle` — finite-time Lyapunov exponent
+  from a release lattice and positions at an age (tangent-plane finite
+  differences, closed-form Cauchy–Green largest eigenvalue);
+- :func:`class_spread` — ensemble total or ratio and standard error across
+  hash classes (sample variance for sums, delete-one-class jackknife for
+  ratios);
+- :func:`bin_table` — post-run float64 binning (``n``, ``sum``, ``mean``,
+  ``min``, ``max``) of any numeric column of a per-particle table by cohort,
+  class, group, another per-particle table column or an integer array;
 - :func:`dispersion`, :func:`diffusivity`, :func:`davis_diffusivity`,
   :func:`velocity_autocovariance` — displacement and cross-field moments,
   finite-difference diffusivity, Davis diffusivity tensor, and lagged
@@ -61,6 +73,11 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ..core.geometry import METERS_PER_DEG_LAT
+from . import grids as _grids
+from . import groups as _groups
+from .base import table_class
+from .config import GroupsSpec
 from .field_events import (
     STATUS_AFTER_GAP,
     STATUS_BEACHED,
@@ -70,7 +87,8 @@ from .field_events import (
     STATUS_RESUSPENDED,
     elapsed,
 )
-from . import groups as _groups
+from .hashing import hash_classes
+from .items import END_STATES, POSITION_STATES
 from .read import StatisticsResult, open_statistics
 from .regions import CAUSE_BEACHED, CAUSE_LEFT, CAUSE_OUTSIDE, KIND_ENTRY, KIND_EXIT
 from .store import read_generation, stream_id
@@ -85,6 +103,11 @@ __all__ = [
     "stays",
     "transit_times",
     "connectivity",
+    "positions_at_age",
+    "ftle_from_positions",
+    "ftle",
+    "class_spread",
+    "bin_table",
     "dispersion",
     "diffusivity",
     "davis_diffusivity",
@@ -1306,6 +1329,10 @@ def _reduce_store_config(result: StatisticsResult) -> Dict[str, Any]:
     if isinstance(pairs, dict):
         pairs = {"max_cluster": pairs.get("max_cluster")}
 
+    classes = cfg.get("classes")
+    if isinstance(classes, dict):
+        classes = {"count": classes.get("count"), "seed": classes.get("seed")}
+
     items: Dict[str, Any] = {}
     for it in cfg.get("items") or []:
         ic = dict(it)
@@ -1328,6 +1355,7 @@ def _reduce_store_config(result: StatisticsResult) -> Dict[str, Any]:
         "cohorts": cfg.get("cohorts"),
         "weights": weights,
         "pairs": pairs,
+        "classes": classes,
         "quantities": dict(cfg.get("quantities") or {}),
         "beyond_max": cfg.get("beyond_max"),
         "fields": fields,
@@ -1362,10 +1390,12 @@ def compare_statistics(
     ``pending_capacity``), ``grids``, ``labels``, ``depth_bins``,
     ``age_bins``, ``windows``, ``cohorts``, ``weights`` (quantum and units),
     ``pairs`` (``max_cluster``; the cluster seed column is not compared),
+    ``classes`` (``count`` and ``seed``),
     ``quantities``, ``beyond_max``, ``fields``, ``references``, and the
     SHA-256 provenance of every file-backed input (paths themselves are
     ignored).  Never compared: ``output_path``, ``max_memory_gb``,
-    ``trajectories``, ``job``, ``headroom``, ``groups`` (the groups file path
+    ``trajectories``, ``job``, ``headroom``, ``end_record``, ``seed_grid``,
+    ``groups`` (the groups file path
     and SHA-256; differing ``group`` coordinate values on an item are refused
     by coordinate alignment), the run configuration or the forcing data.
     Stores of formats 1 and 2 may be mixed: items present in every store are
@@ -1473,6 +1503,7 @@ def compare_statistics(
         _check_val("cohorts", ref_red["cohorts"], other_red["cohorts"], opath)
         _check_val("weights", ref_red["weights"], other_red["weights"], opath)
         _check_val("statistics.pairs", ref_red["pairs"], other_red["pairs"], opath)
+        _check_val("statistics.classes", ref_red["classes"], other_red["classes"], opath)
         if strict_all:
             _check_val("beyond_max", ref_red["beyond_max"], other_red["beyond_max"], opath)
         elif ref_red["beyond_max"] is not None and other_red["beyond_max"] is not None:
@@ -2209,12 +2240,272 @@ def _cohort_sizes(result: StatisticsResult, n_cohorts: int, item: str, caller: s
     return np.bincount(coh[valid], minlength=n_cohorts).astype(np.int64, copy=False)
 
 
+def _positions_at_age_impl(
+    result: StatisticsResult,
+    item: str,
+    age_days: float,
+    *,
+    caller: str,
+):
+    """Validate and assemble the per-particle positions dataset at one listed age."""
+    import xarray as xr
+
+    ds = _require_item(result, item, "snapshots", caller)
+    if item not in result._tables:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller} requires a "
+            "positions table (run snapshots with per_particle: true)"
+        )
+    tab = result.table(item)
+    for col in ("lon", "lat", "state", "ages_days"):
+        if col not in tab:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: {caller}: "
+                f"positions table lacks column {col!r}"
+            )
+    if "_set" not in result._tables:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            "store has no '_set' table"
+        )
+    set_tab = result.table("_set")
+    for col in ("particle", "release_lon", "release_lat", "release_z", "release_n"):
+        if col not in set_tab:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: {caller}: "
+                f"tables/_set lacks column {col!r}"
+            )
+
+    ages = np.asarray(tab["ages_days"].values, dtype=np.float64)
+    valid_text = ", ".join(f"{a:g}" for a in ages.tolist()) or "none"
+    if isinstance(age_days, bool):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"age_days {age_days!r} is not one of the item's ages_days; valid: {valid_text}"
+        )
+    try:
+        age_f = float(age_days)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"age_days {age_days!r} is not one of the item's ages_days; valid: {valid_text}"
+        ) from None
+    if not math.isfinite(age_f):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"age_days {age_days!r} is not one of the item's ages_days; valid: {valid_text}"
+        )
+    matches = np.flatnonzero(ages == age_f)
+    if matches.size != 1:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"age_days {age_days!r} is not one of the item's ages_days; valid: {valid_text}"
+        )
+    age_idx = int(matches[0])
+
+    n_rows = int(tab.sizes["particle"])
+    if int(set_tab.sizes["particle"]) != n_rows:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"positions table has {n_rows} rows but tables/_set has {int(set_tab.sizes['particle'])}"
+        )
+
+    data_vars: Dict[str, Any] = {
+        "particle": (("particle",), np.asarray(set_tab["particle"].values, dtype=np.int64).copy()),
+        "lon": (("particle",), np.asarray(tab["lon"].isel(snapshot_age=age_idx).values, dtype=np.float64).copy()),
+        "lat": (("particle",), np.asarray(tab["lat"].isel(snapshot_age=age_idx).values, dtype=np.float64).copy()),
+    }
+    if "z" in tab:
+        data_vars["z"] = (
+            ("particle",),
+            np.asarray(tab["z"].isel(snapshot_age=age_idx).values, dtype=np.float64).copy(),
+        )
+    data_vars["state"] = (
+        ("particle",),
+        np.asarray(tab["state"].isel(snapshot_age=age_idx).values, dtype=np.int8).copy(),
+    )
+    data_vars["release_lon"] = (
+        ("particle",),
+        np.asarray(set_tab["release_lon"].values, dtype=np.float64).copy(),
+    )
+    data_vars["release_lat"] = (
+        ("particle",),
+        np.asarray(set_tab["release_lat"].values, dtype=np.float64).copy(),
+    )
+    data_vars["release_z"] = (
+        ("particle",),
+        np.asarray(set_tab["release_z"].values, dtype=np.float64).copy(),
+    )
+    data_vars["release_n"] = (
+        ("particle",),
+        np.asarray(set_tab["release_n"].values, dtype=np.int64).copy(),
+    )
+    if "job" in set_tab:
+        data_vars["job"] = (
+            ("particle",),
+            np.asarray(set_tab["job"].values, dtype=np.int64).copy(),
+        )
+
+    pos_states = list(ds.attrs.get("position_states", POSITION_STATES))
+    return xr.Dataset(
+        data_vars,
+        attrs={
+            "item": str(item),
+            "age_days": float(ages[age_idx]),
+            "position_states": pos_states,
+        },
+    )
+
+
+def positions_at_age(
+    result: StatisticsResult,
+    item: str,
+    age_days: float,
+):
+    """Per-particle positions and release coordinates at one listed age.
+
+    **Estimator.**  Extracts the ``snapshot_age`` slice matching ``age_days``
+    from the ``per_particle`` positions table of a ``snapshots`` item and
+    pairs it row for row with the release columns of ``tables/_set``.
+
+    **Denominator.**  Every particle row of the store (one row per global
+    ``particle``, or per ``(job, particle)`` in a jobs-merged store).
+
+    **Censoring rule.**  Particles that did not reach ``age_days`` within the
+    covered run carry ``state == 0`` (``not_reached``) with ``NaN`` positions;
+    ended particles carry ``state == 2`` (``beached``) or ``state == 3``
+    (``outside``) with their retained geographic position; active particles
+    carry ``state == 1`` (``alive``).
+
+    Parameters
+    ----------
+    result : StatisticsResult
+        Store opened with :func:`~kelp.statistics.read.open_statistics`.
+    item : str
+        Name of a ``snapshots`` item run with ``per_particle: true``.
+    age_days : float
+        Age in days; must be one of the item's listed ``ages_days``.
+
+    Returns
+    -------
+    xarray.Dataset
+        Dataset along dimension ``particle`` containing ``lon``, ``lat``,
+        ``z`` (3-D runs only), ``state``, ``release_lon``, ``release_lat``,
+        ``release_z``, ``release_n``, ``particle`` (global index) and ``job``
+        (in a jobs-merged store).
+
+    Raises
+    ------
+    ValueError
+        Unknown or non-``snapshots`` item, missing positions table or release
+        columns, or ``age_days`` not in the item's ``ages_days``.
+    """
+    return _positions_at_age_impl(result, item, age_days, caller="positions_at_age")
+
+
+def _classify_geometry(
+    spec: Any,
+    lon: np.ndarray,
+    lat: np.ndarray,
+    n_rows: int,
+    *,
+    arg_name: str,
+    store_path: str,
+    item: str,
+    caller: str,
+) -> Tuple[np.ndarray, List[str]]:
+    """Classify ``n_rows`` positions by GeoJSON polygons, a box mapping, or an
+    integer label array; returns ``(indices_in_0..M, names_ending_with_none)``."""
+    if isinstance(spec, (str, os.PathLike)):
+        polys = _grids._read_polygons(
+            str(spec), f"statistics store {store_path}: item {item!r}: {caller} ({arg_name})",
+        )
+        names = [name for name, _ in polys]
+        if "none" in names:
+            raise ValueError(
+                f"statistics store {store_path}: item {item!r}: {caller}: "
+                f"{arg_name} polygon name 'none' is reserved"
+            )
+        raw = _grids._polygons_label(lon, lat, [rings for _, rings in polys])
+        m = len(names)
+        idx = np.where(raw >= 0, raw, m).astype(np.int64, copy=False)
+        return idx, names + ["none"]
+
+    if isinstance(spec, Mapping):
+        names = []
+        boxes = []
+        for k, v in spec.items():
+            name = str(k)
+            if not name or name == "none":
+                raise ValueError(
+                    f"statistics store {store_path}: item {item!r}: {caller}: "
+                    f"invalid {arg_name} box name {k!r}; valid: non-empty names other than 'none'"
+                )
+            if not isinstance(v, (list, tuple, np.ndarray)) or len(v) != 4:
+                raise ValueError(
+                    f"statistics store {store_path}: item {item!r}: {caller}: "
+                    f"{arg_name}[{name!r}] must be [lon0, lon1, lat0, lat1], got {v!r}"
+                )
+            try:
+                vals = [float(x) for x in v]
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"statistics store {store_path}: item {item!r}: {caller}: "
+                    f"{arg_name}[{name!r}] must contain four finite numbers, got {v!r}"
+                ) from None
+            if (any(isinstance(x, bool) for x in v)
+                    or not all(math.isfinite(x) for x in vals)
+                    or not (vals[0] < vals[1] and vals[2] < vals[3])):
+                raise ValueError(
+                    f"statistics store {store_path}: item {item!r}: {caller}: "
+                    f"{arg_name}[{name!r}] must have finite lon0 < lon1 and lat0 < lat1, got {v!r}"
+                )
+            names.append(name)
+            boxes.append((vals[0], vals[1], vals[2], vals[3]))
+        raw = _grids.boxes_label(lon, lat, boxes)
+        m = len(names)
+        idx = np.where(raw >= 0, raw, m).astype(np.int64, copy=False)
+        return idx, names + ["none"]
+
+    arr = np.asarray(spec)
+    if arr.ndim != 1 or int(arr.shape[0]) != n_rows:
+        raise ValueError(
+            f"statistics store {store_path}: item {item!r}: {caller}: "
+            f"{arg_name} must be a 1-D integer array of length {n_rows}, got shape {arr.shape}"
+        )
+    if arr.dtype == bool or not np.issubdtype(arr.dtype, np.integer):
+        raise ValueError(
+            f"statistics store {store_path}: item {item!r}: {caller}: "
+            f"{arg_name} must have an integer dtype (values >= -1), got {arr.dtype}"
+        )
+    arr_i = arr.astype(np.int64, copy=False)
+    if arr_i.size > 0:
+        lo = int(arr_i.min())
+        if lo < -1:
+            raise ValueError(
+                f"statistics store {store_path}: item {item!r}: {caller}: "
+                f"{arg_name} holds value {lo}; valid: integers >= -1 (-1 for none)"
+            )
+    uniq = np.unique(arr_i[arr_i >= 0])
+    m = int(uniq.size)
+    idx = np.full(n_rows, m, dtype=np.int64)
+    pos = arr_i >= 0
+    if pos.any():
+        idx[pos] = np.searchsorted(uniq, arr_i[pos])
+    names = [str(int(v)) for v in uniq.tolist()] + ["none"]
+    return idx, names
+
+
 def connectivity(
     result: StatisticsResult,
     item: str,
     kind: str = "first_entry",
     counts_item: Optional[str] = None,
     snapshots_item: Optional[str] = None,
+    *,
+    age_days: Optional[float] = None,
+    sources: Any = None,
+    destinations: Any = None,
 ):
     """Region connectivity from ``regions``, ``counts`` or ``snapshots`` items.
 
@@ -2227,22 +2518,36 @@ def connectivity(
       each label per released particle of each cohort (seconds, units ``"s"``);
       ``every_steps`` is taken from the item's attributes so a count of every
       ``N``-th step end stands for ``N`` steps.
-    - ``kind="at_age"``: ``count / (count.sum(<non-denominator dims>) + outside
-      + ended.sum("end_state"))`` from the named ``snapshots`` item
-      (``snapshots_item`` or ``item``), per age, cohort (and group when
-      present) and layer (dimensionless, units ``"1"``).
+    - ``kind="at_age"`` without ``sources`` / ``destinations``:
+      ``count / (count.sum(<non-denominator dims>) + outside +
+      ended.sum("end_state"))`` from the named ``snapshots`` item
+      (``snapshots_item`` or ``item``), per age, cohort (and group / class
+      when present) and layer (dimensionless, units ``"1"``).
+    - ``kind="at_age"`` with ``age_days``, ``sources`` and ``destinations``:
+      integer particle counts from the ``per_particle`` positions table of the
+      named ``snapshots`` item, classifying each particle once by its source
+      (at its release position or from the source label array) and its status
+      at ``age_days``: ALIVE particles into ``count[source, destination]``,
+      BEACHED / OUTSIDE particles into ``ended[source, end_state]``, and
+      particles that did not reach ``age_days`` into ``not_reached[source]``.
 
     **Denominator.**
     - ``first_entry`` and ``time``: number of particles in each cohort from
       ``tables/_set`` (``NaN`` where a cohort has size 0).
-    - ``at_age``: the item's row sum of particles that reached each age per
-      cohort (and group when present) and layer (``NaN`` where 0).
+    - ``at_age`` (dense form): the item's row sum of particles that reached
+      each age per cohort (and group / class when present) and layer (``NaN``
+      where 0).
+    - ``at_age`` (positions-table form): integer counts only; for each source
+      row, ``count.sum("destination") + ended.sum("end_state") + not_reached``
+      equals the number of particles assigned to that source.
 
     **Censoring rule.**  ``first_entry`` and ``time`` reflect the covered
     run window (and any ``first_entry_ages_days`` / ``min_follow_up_days``
-    configured on the item); ``at_age`` censors late-released particles that
-    never reach a given age out of that age's denominator while retaining
-    ended (``beached`` / ``outside``) and out-of-label particles in it.
+    configured on the item); ``at_age`` (dense form) censors late-released
+    particles that never reach a given age out of that age's denominator while
+    retaining ended (``beached`` / ``outside``) and out-of-label particles in
+    it; ``at_age`` (positions-table form) reports particles that did not reach
+    ``age_days`` explicitly in ``not_reached``.
 
     Parameters
     ----------
@@ -2256,19 +2561,33 @@ def connectivity(
     counts_item : str, optional
         Name of a ``counts`` item by ``[label, cohort]`` (for ``kind="time"``).
     snapshots_item : str, optional
-        Name of a ``snapshots`` item by ``[cohort, label]`` (for
-        ``kind="at_age"``).
+        Name of a ``snapshots`` item (for ``kind="at_age"``).
+    age_days : float, optional
+        Keyword-only; listed age in days, required when ``sources`` and
+        ``destinations`` are given with ``kind="at_age"``.
+    sources : path-like, mapping, or array_like of int, optional
+        Keyword-only; source classification for positions-table
+        ``kind="at_age"`` (GeoJSON polygon file, mapping
+        ``name -> [lon0, lon1, lat0, lat1]``, or 1-D integer label array with
+        ``-1`` for ``none``).
+    destinations : path-like, mapping, or array_like of int, optional
+        Keyword-only; destination classification for positions-table
+        ``kind="at_age"``, in any of the same three forms.
 
     Returns
     -------
-    xarray.DataArray
-        Float64 connectivity array preserving the item's coordinates.
+    xarray.DataArray or xarray.Dataset
+        Float64 connectivity ``DataArray`` for ``first_entry``, ``time``, and
+        dense ``at_age``; int64 ``Dataset`` (``count``, ``ended``,
+        ``not_reached``) for positions-table ``at_age`` with ``sources`` and
+        ``destinations``.
 
     Raises
     ------
     ValueError
-        Unknown ``kind``, wrong or missing item, missing ``cohort`` /
-        ``label`` / ``first_entries``, or missing cohort sizes.
+        Unknown ``kind``, invalid keyword combination, wrong or missing item,
+        missing required dimensions / tables, invalid geometry or label array,
+        or missing cohort sizes.
     """
     import xarray as xr
 
@@ -2276,6 +2595,13 @@ def connectivity(
         raise ValueError(
             f"statistics store {result.path}: item {item!r}: connectivity: "
             f"unknown kind {kind!r}; valid: first_entry, time, at_age"
+        )
+
+    has_geom_arg = (age_days is not None) or (sources is not None) or (destinations is not None)
+    if kind != "at_age" and has_geom_arg:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: connectivity(kind={kind!r}): "
+            "age_days, sources and destinations are valid only with kind='at_age'"
         )
 
     if kind == "first_entry":
@@ -2329,25 +2655,1090 @@ def connectivity(
 
     # kind == "at_age"
     target = snapshots_item if snapshots_item is not None else item
-    ds = _require_item(result, target, "snapshots", "connectivity(kind='at_age')")
-    if "label" not in ds.dims or "cohort" not in ds.dims:
+    if (sources is None) != (destinations is None):
         raise ValueError(
-            f"statistics store {result.path}: item {target!r}: connectivity(kind='at_age') "
-            "requires 'cohort' and 'label' in by"
+            f"statistics store {result.path}: item {target!r}: connectivity(kind='at_age'): "
+            "sources and destinations must both be provided together"
         )
-    count = ds["count"].astype(np.float64)
-    keep_dims = {"snapshot_age", "cohort", "group", "layer"}
-    sum_dims = [d for d in count.dims if d not in keep_dims]
-    denom = (
-        count.sum(sum_dims)
-        + ds["outside"].astype(np.float64)
-        + ds["ended"].sum("end_state").astype(np.float64)
+    if sources is None and destinations is None:
+        if age_days is not None:
+            raise ValueError(
+                f"statistics store {result.path}: item {target!r}: connectivity(kind='at_age'): "
+                "age_days requires both sources and destinations"
+            )
+        ds = _require_item(result, target, "snapshots", "connectivity(kind='at_age')")
+        if "label" not in ds.dims or "cohort" not in ds.dims:
+            raise ValueError(
+                f"statistics store {result.path}: item {target!r}: connectivity(kind='at_age') "
+                "requires 'cohort' and 'label' in by"
+            )
+        count = ds["count"].astype(np.float64)
+        keep_dims = {"snapshot_age", "cohort", "group", "class", "layer"}
+        sum_dims = [d for d in count.dims if d not in keep_dims]
+        denom = (
+            count.sum(sum_dims)
+            + ds["outside"].astype(np.float64)
+            + ds["ended"].sum("end_state").astype(np.float64)
+        )
+        safe_denom = xr.where(denom > 0.0, denom, 1.0)
+        out = (count / safe_denom).where(denom > 0.0)
+        out = out.rename("connectivity")
+        out.attrs = {"units": "1", "kind": "at_age", "denominator": "reached_age"}
+        return out
+
+    # Positions-table form: both sources and destinations provided
+    if age_days is None:
+        raise ValueError(
+            f"statistics store {result.path}: item {target!r}: connectivity(kind='at_age'): "
+            "age_days is required when sources and destinations are given"
+        )
+    pos = _positions_at_age_impl(result, target, age_days, caller="connectivity(kind='at_age')")
+    n_rows = int(pos.sizes["particle"])
+    rlon = np.asarray(pos["release_lon"].values, dtype=np.float64)
+    rlat = np.asarray(pos["release_lat"].values, dtype=np.float64)
+    lon = np.asarray(pos["lon"].values, dtype=np.float64)
+    lat = np.asarray(pos["lat"].values, dtype=np.float64)
+    state = np.asarray(pos["state"].values, dtype=np.int8)
+
+    src_idx, src_names = _classify_geometry(
+        sources, rlon, rlat, n_rows,
+        arg_name="sources", store_path=result.path, item=target,
+        caller="connectivity(kind='at_age')",
     )
-    safe_denom = xr.where(denom > 0.0, denom, 1.0)
-    out = (count / safe_denom).where(denom > 0.0)
-    out = out.rename("connectivity")
-    out.attrs = {"units": "1", "kind": "at_age", "denominator": "reached_age"}
+    dst_idx, dst_names = _classify_geometry(
+        destinations, lon, lat, n_rows,
+        arg_name="destinations", store_path=result.path, item=target,
+        caller="connectivity(kind='at_age')",
+    )
+
+    n_src = len(src_names)
+    n_dst = len(dst_names)
+    count_arr = np.zeros((n_src, n_dst), dtype=np.int64)
+    ended_arr = np.zeros((n_src, 2), dtype=np.int64)
+    not_reached_arr = np.zeros((n_src,), dtype=np.int64)
+
+    alive_m = state == 1
+    if alive_m.any():
+        flat = src_idx[alive_m] * n_dst + dst_idx[alive_m]
+        count_arr = np.bincount(flat, minlength=n_src * n_dst).astype(np.int64, copy=False).reshape(
+            n_src, n_dst
+        )
+    beach_m = state == 2
+    if beach_m.any():
+        ended_arr[:, 0] = np.bincount(src_idx[beach_m], minlength=n_src).astype(np.int64, copy=False)
+    out_m = state == 3
+    if out_m.any():
+        ended_arr[:, 1] = np.bincount(src_idx[out_m], minlength=n_src).astype(np.int64, copy=False)
+    nr_m = state == 0
+    if nr_m.any():
+        not_reached_arr = np.bincount(src_idx[nr_m], minlength=n_src).astype(np.int64, copy=False)
+
+    return xr.Dataset(
+        {
+            "count": (("source", "destination"), count_arr),
+            "ended": (("source", "end_state"), ended_arr),
+            "not_reached": (("source",), not_reached_arr),
+        },
+        coords={
+            "source": np.array(src_names, dtype=str),
+            "destination": np.array(dst_names, dtype=str),
+            "end_state": np.array(END_STATES, dtype=str),
+        },
+        attrs={
+            "kind": "at_age",
+            "age_days": float(pos.attrs["age_days"]),
+            "denominator": "source_count",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# FTLE helpers: ftle_from_positions, ftle
+# ---------------------------------------------------------------------------
+
+def _wrap180_arr(dlon: np.ndarray) -> np.ndarray:
+    """Wrap longitude differences into ``(-180, 180]``."""
+    r = np.fmod(dlon, 360.0)
+    return r - 360.0 * (r > 180.0) + 360.0 * (r <= -180.0)
+
+
+def _tangent_pair_diff(
+    lon0: np.ndarray,
+    lat0: np.ndarray,
+    lon1: np.ndarray,
+    lat1: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Tangent-plane vector ``(dx, dy)`` in metres at the pair's mean latitude."""
+    c = np.cos(np.radians(0.5 * (lat0 + lat1)))
+    dx = _wrap180_arr(lon1 - lon0) * c * METERS_PER_DEG_LAT
+    dy = (lat1 - lat0) * METERS_PER_DEG_LAT
+    return dx, dy
+
+
+def _axis_lattice_diff(
+    rlon: np.ndarray,
+    rlat: np.ndarray,
+    lon: np.ndarray,
+    lat: np.ndarray,
+    valid: np.ndarray,
+    axis: int,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Central or one-sided tangent-plane differences along ``axis`` (``-2`` or ``-1``)."""
+    v = np.moveaxis(valid, axis, -1)
+    rlo = np.moveaxis(rlon, axis, -1)
+    rla = np.moveaxis(rlat, axis, -1)
+    lo = np.moveaxis(lon, axis, -1)
+    la = np.moveaxis(lat, axis, -1)
+
+    has_m = np.zeros_like(v)
+    has_m[..., 1:] = v[..., :-1]
+    has_p = np.zeros_like(v)
+    has_p[..., :-1] = v[..., 1:]
+
+    cent = v & has_m & has_p
+    fwd = v & (~has_m) & has_p
+    bwd = v & has_m & (~has_p)
+    ok = cent | fwd | bwd
+
+    use_m = cent | bwd
+    use_p = cent | fwd
+
+    def _pair(a: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        a0 = np.zeros_like(a)
+        a1 = np.zeros_like(a)
+        # Left endpoint: i - 1 for cent/bwd, i for fwd
+        a0[..., 1:] = np.where(use_m[..., 1:], a[..., :-1], a0[..., 1:])
+        a0 = np.where(fwd, a, a0)
+        # Right endpoint: i + 1 for cent/fwd, i for bwd
+        a1[..., :-1] = np.where(use_p[..., :-1], a[..., 1:], a1[..., :-1])
+        a1 = np.where(bwd, a, a1)
+        return a0, a1
+
+    rlo0, rlo1 = _pair(rlo)
+    rla0, rla1 = _pair(rla)
+    lo0, lo1 = _pair(lo)
+    la0, la1 = _pair(la)
+
+    rx, ry = _tangent_pair_diff(rlo0, rla0, rlo1, rla1)
+    fx, fy = _tangent_pair_diff(lo0, la0, lo1, la1)
+
+    return (
+        np.moveaxis(rx, -1, axis),
+        np.moveaxis(ry, -1, axis),
+        np.moveaxis(fx, -1, axis),
+        np.moveaxis(fy, -1, axis),
+        np.moveaxis(ok, -1, axis),
+    )
+
+
+def ftle_from_positions(
+    release_lon: ArrayLike,
+    release_lat: ArrayLike,
+    lon: ArrayLike,
+    lat: ArrayLike,
+    valid: ArrayLike,
+    tau_s: float,
+) -> np.ndarray:
+    """Finite-time Lyapunov exponent (FTLE) on a 2-D lattice of particle positions.
+
+    **Estimator.**  Operates over the last two axes ``(row, column)`` with any
+    number of leading axes.  Along each lattice direction, differences the two
+    valid neighbours (central), or the node and its single valid neighbour
+    (one-sided at a lattice boundary or beside an invalid neighbour); a node
+    that is itself invalid or lacks a valid pair in either direction receives
+    ``NaN``.  Each pair difference is a local tangent-plane vector in metres
+    at the pair's mean latitude (with longitude differences wrapped into
+    ``(-180, 180]``).  With release vectors ``[X_a, X_b]`` and age vectors
+    ``[x_a, x_b]``, computes the closed-form 2 × 2 deformation gradient
+    ``F = [x_a, x_b] [X_a, X_b]^{-1}``, the largest eigenvalue
+    ``lambda_max`` of ``C = F^T F``, and
+    ``FTLE = ln(sqrt(lambda_max)) / |tau_s|`` in ``s-1``.  Degenerate nodes
+    (``det == 0``, ``lambda_max <= 0``, or non-finite intermediate values)
+    yield ``NaN`` without raising or warning.
+
+    **Denominator.**  ``|tau_s|`` (integration duration in seconds).
+
+    **Censoring rule.**  Nodes with ``valid == False`` (or non-finite
+    coordinates) are excluded both as target nodes (returning ``NaN``) and as
+    neighbours of adjacent nodes (triggering one-sided differences).
+
+    Parameters
+    ----------
+    release_lon, release_lat : array_like of float
+        Geographic release longitudes and latitudes in degrees, shape
+        ``(..., row, column)`` with ``row >= 2`` and ``column >= 2``.
+    lon, lat : array_like of float
+        Geographic positions at age ``tau_s`` in degrees, same shape.
+    valid : array_like of bool
+        Boolean validity mask (``True`` for ALIVE particles at the age), same
+        shape.
+    tau_s : float
+        Integration time in seconds (finite and non-zero).
+
+    Returns
+    -------
+    numpy.ndarray of float64
+        FTLE in ``s-1``, same shape as inputs.
+
+    Raises
+    ------
+    ValueError
+        Mismatched shapes, fewer than 2 dimensions, lattice axis shorter than
+        2, or non-finite / zero ``tau_s``.
+    """
+    if isinstance(tau_s, bool):
+        raise ValueError(f"ftle_from_positions: tau_s must be a finite non-zero number, got {tau_s!r}")
+    try:
+        tau_f = float(tau_s)
+    except (TypeError, ValueError):
+        raise ValueError(f"ftle_from_positions: tau_s must be a finite non-zero number, got {tau_s!r}") from None
+    if not math.isfinite(tau_f) or tau_f == 0.0:
+        raise ValueError(f"ftle_from_positions: tau_s must be a finite non-zero number, got {tau_s!r}")
+    tau_abs = abs(tau_f)
+
+    rlon = np.asarray(release_lon, dtype=np.float64)
+    rlat = np.asarray(release_lat, dtype=np.float64)
+    plon = np.asarray(lon, dtype=np.float64)
+    plat = np.asarray(lat, dtype=np.float64)
+    val = np.asarray(valid, dtype=bool)
+
+    shape = rlon.shape
+    if not (rlat.shape == shape and plon.shape == shape and plat.shape == shape and val.shape == shape):
+        raise ValueError(
+            "ftle_from_positions: all input arrays must have identical shapes, got "
+            f"{shape}, {rlat.shape}, {plon.shape}, {plat.shape}, {val.shape}"
+        )
+    if rlon.ndim < 2 or shape[-2] < 2 or shape[-1] < 2:
+        raise ValueError(
+            f"ftle_from_positions: expected shape (..., row >= 2, column >= 2), got {shape}"
+        )
+
+    v = val & np.isfinite(rlon) & np.isfinite(rlat) & np.isfinite(plon) & np.isfinite(plat)
+    xax_r, xay_r, xax_f, xay_f, ok_a = _axis_lattice_diff(rlon, rlat, plon, plat, v, axis=-2)
+    xbx_r, xby_r, xbx_f, xby_f, ok_b = _axis_lattice_diff(rlon, rlat, plon, plat, v, axis=-1)
+    ok = v & ok_a & ok_b
+
+    det = xax_r * xby_r - xbx_r * xay_r
+    ok_det = ok & np.isfinite(det) & (det != 0.0)
+    safe_det = np.where(ok_det, det, 1.0)
+
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        f00 = np.where(ok_det, (xax_f * xby_r - xbx_f * xay_r) / safe_det, 0.0)
+        f01 = np.where(ok_det, (-xax_f * xbx_r + xbx_f * xax_r) / safe_det, 0.0)
+        f10 = np.where(ok_det, (xay_f * xby_r - xby_f * xay_r) / safe_det, 0.0)
+        f11 = np.where(ok_det, (-xay_f * xbx_r + xby_f * xax_r) / safe_det, 0.0)
+
+        a = f00 * f00 + f10 * f10
+        b = f00 * f01 + f10 * f11
+        d = f01 * f01 + f11 * f11
+        disc = (a - d) * (a - d) + 4.0 * b * b
+        lam_max = 0.5 * ((a + d) + np.sqrt(disc))
+
+    ok_lam = ok_det & np.isfinite(lam_max) & (lam_max > 0.0)
+    out = np.full(shape, np.nan, dtype=np.float64)
+    if np.any(ok_lam):
+        out[ok_lam] = np.log(np.sqrt(lam_max[ok_lam])) / tau_abs
     return out
+
+
+def _contiguous_range_from_zero(ranges: Sequence[Sequence[int]]) -> Optional[int]:
+    """If ``ranges`` joins into a single contiguous range ``[0, n)`` with
+    ``n > 0``, return ``n``; otherwise ``None``."""
+    if not ranges:
+        return None
+    pairs = sorted((int(r[0]), int(r[1])) for r in ranges)
+    if pairs[0][0] != 0:
+        return None
+    cur = 0
+    for lo, hi in pairs:
+        if lo != cur or hi <= lo:
+            return None
+        cur = hi
+    return cur
+
+
+def ftle(
+    result: StatisticsResult,
+    item: str,
+    age_days: float,
+    *,
+    job: Optional[int] = None,
+):
+    """Finite-time Lyapunov exponent (FTLE) from a ``snapshots`` positions table
+    and the store's recorded ``seed_grid``.
+
+    **Estimator.**  Reshapes the complete release lattice and positions at
+    ``age_days`` into ``(pulse, [level,] row, column)`` in C order and applies
+    :func:`ftle_from_positions` with ``valid = (state == 1)`` and
+    ``tau_s = age_days * 86400``.  In a backward run, this yields the backward
+    FTLE; FTLE ridges are an indicator of attracting or repelling structures
+    only and not a rigorous identification of hyperbolic material lines.
+
+    **Denominator.**  Integration time ``|age_days| * 86400`` seconds.  For a
+    single-job store, completeness is verified by requiring
+    ``particle_range == expected_particles``; for a jobs-merged store,
+    ``job=`` is required and its ``particle_ranges`` must join to ``[0, n_j)``
+    with ``n_j`` a multiple of ``prod(seed_grid)`` (that each job's input
+    store was itself complete is ensured by the merges before the jobs merge).
+
+    **Censoring rule.**  Particles that are not ALIVE at ``age_days``
+    (``not_reached``, ``beached``, ``outside``) have ``valid = False``,
+    producing ``NaN`` at their own lattice node and one-sided differences at
+    adjacent nodes.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+        Store opened with :func:`~kelp.statistics.read.open_statistics`.
+    item : str
+        Name of a ``snapshots`` item run with ``per_particle: true``.
+    age_days : float
+        Age in days; must be a non-zero entry of the item's ``ages_days``.
+    job : int, optional
+        Keyword-only; job key required on a jobs-merged store.
+
+    Returns
+    -------
+    xarray.DataArray
+        Float64 FTLE in ``s-1`` with dims ``("pulse", "row", "column")`` or
+        ``("pulse", "level", "row", "column")``.
+
+    Raises
+    ------
+    ValueError
+        Missing ``seed_grid`` attribute, incomplete lattice or unmerged shard,
+        missing or invalid ``job=``, missing positions table, or invalid
+        ``age_days``.
+    """
+    import xarray as xr
+
+    _require_item(result, item, "snapshots", "ftle")
+    raw_grid = result.attrs.get("seed_grid")
+    if raw_grid is None:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: ftle requires root attribute "
+            "'seed_grid' (configure statistics.seed_grid)"
+        )
+    grid_shape = tuple(int(x) for x in raw_grid)
+    if (len(grid_shape) not in (2, 3)
+            or grid_shape[-2] < 2 or grid_shape[-1] < 2
+            or (len(grid_shape) == 3 and grid_shape[0] < 1)):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: ftle: "
+            f"invalid seed_grid shape {list(grid_shape)}"
+        )
+    lattice_size = math.prod(grid_shape)
+
+    pos = _positions_at_age_impl(result, item, age_days, caller="ftle")
+    age_f = float(pos.attrs["age_days"])
+    tau_s = age_f * _SECONDS_PER_DAY
+    if tau_s == 0.0:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: ftle requires age_days > 0"
+        )
+
+    is_jobs = result.attrs.get("merged_kind") == "jobs"
+    if is_jobs:
+        jobs_meta = result.attrs.get("jobs") or []
+        by_job = {int(j["job"]): j for j in jobs_meta}
+        valid_jobs = sorted(by_job)
+        if job is None:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: ftle: "
+                f"job= is required for a jobs-merged store; valid: {', '.join(str(j) for j in valid_jobs)}"
+            )
+        if isinstance(job, bool) or not isinstance(job, (int, np.integer)) or int(job) not in by_job:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: ftle: "
+                f"unknown job {job!r}; valid: {', '.join(str(j) for j in valid_jobs)}"
+            )
+        jb = int(job)
+        j_ranges = by_job[jb].get("particle_ranges") or []
+        n_j = _contiguous_range_from_zero(j_ranges)
+        if n_j is None or n_j % lattice_size != 0:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: ftle: "
+                f"job {jb} does not hold a complete lattice "
+                f"(particle_ranges={j_ranges}, seed_grid={list(grid_shape)})"
+            )
+        mask = np.asarray(pos["job"].values, dtype=np.int64) == jb
+        pids = np.asarray(pos["particle"].values[mask], dtype=np.int64)
+        if pids.size != n_j or not np.array_equal(pids, np.arange(n_j, dtype=np.int64)):
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: ftle: "
+                f"rows of job {jb} do not match contiguous particle indices 0 .. {n_j - 1}"
+            )
+        rlon = np.asarray(pos["release_lon"].values[mask], dtype=np.float64)
+        rlat = np.asarray(pos["release_lat"].values[mask], dtype=np.float64)
+        plon = np.asarray(pos["lon"].values[mask], dtype=np.float64)
+        plat = np.asarray(pos["lat"].values[mask], dtype=np.float64)
+        state = np.asarray(pos["state"].values[mask], dtype=np.int8)
+        n_rows = n_j
+    else:
+        if job is not None:
+            store_job = int(result.attrs.get("job", 0))
+            if isinstance(job, bool) or not isinstance(job, (int, np.integer)) or int(job) != store_job:
+                raise ValueError(
+                    f"statistics store {result.path}: item {item!r}: ftle: "
+                    f"unknown job {job!r}; valid: {store_job}"
+                )
+        pr = result.attrs.get("particle_range")
+        ep = result.attrs.get("expected_particles")
+        if pr is None or ep is None:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: ftle: "
+                "store lacks 'particle_range' or 'expected_particles' to verify a complete lattice"
+            )
+        pr_pair = [int(pr[0]), int(pr[1])]
+        ep_pair = [int(ep[0]), int(ep[1])]
+        if pr_pair != ep_pair:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: ftle: "
+                f"incomplete lattice (particle_range {pr_pair} != expected_particles {ep_pair}); "
+                "merge all shards before computing FTLE"
+            )
+        n_rows = int(pos.sizes["particle"])
+        expected_n = pr_pair[1] - pr_pair[0]
+        if n_rows != expected_n or n_rows == 0 or n_rows % lattice_size != 0:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: ftle: "
+                f"row count {n_rows} does not match expected whole pulses of seed_grid {list(grid_shape)}"
+            )
+        pids = np.asarray(pos["particle"].values, dtype=np.int64)
+        if not np.array_equal(pids, np.arange(pr_pair[0], pr_pair[1], dtype=np.int64)):
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: ftle: "
+                f"particle indices are not contiguous over [{pr_pair[0]}, {pr_pair[1]})"
+            )
+        rlon = np.asarray(pos["release_lon"].values, dtype=np.float64)
+        rlat = np.asarray(pos["release_lat"].values, dtype=np.float64)
+        plon = np.asarray(pos["lon"].values, dtype=np.float64)
+        plat = np.asarray(pos["lat"].values, dtype=np.float64)
+        state = np.asarray(pos["state"].values, dtype=np.int8)
+
+    n_pulses = n_rows // lattice_size
+    full_shape = (n_pulses,) + grid_shape
+    vals = ftle_from_positions(
+        rlon.reshape(full_shape),
+        rlat.reshape(full_shape),
+        plon.reshape(full_shape),
+        plat.reshape(full_shape),
+        (state == 1).reshape(full_shape),
+        tau_s,
+    )
+    dims = (
+        ("pulse", "row", "column") if len(grid_shape) == 2
+        else ("pulse", "level", "row", "column")
+    )
+    return xr.DataArray(
+        vals,
+        dims=dims,
+        name="ftle",
+        attrs={
+            "units": "s-1",
+            "age_days": age_f,
+            "seed_grid": list(grid_shape),
+            "direction": int(result.clock.direction),
+            "denominator": "alive_lattice_neighbours",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Hash-class spread: class_spread
+# ---------------------------------------------------------------------------
+
+def _resolve_class_array(
+    result: Optional[StatisticsResult],
+    item: str,
+    spec: Any,
+    arg_name: str,
+):
+    """Resolve an array name, ``(item, array)`` pair, or ``DataArray`` carrying
+    a ``class`` dimension of size >= 2."""
+    import xarray as xr
+
+    store_path = getattr(result, "path", "<memory>") if result is not None else "<memory>"
+    if isinstance(spec, xr.DataArray):
+        da = spec
+        item_label = item
+    elif isinstance(spec, str):
+        if result is None or item not in result.items:
+            valid = ", ".join(sorted(result.items)) if result is not None else "none"
+            raise ValueError(
+                f"statistics store {store_path}: item {item!r}: class_spread: "
+                f"item not found; valid: {valid}"
+            )
+        ds = result.items[item]
+        if spec not in ds:
+            valid = ", ".join(sorted(str(k) for k in ds.data_vars)) or "none"
+            raise ValueError(
+                f"statistics store {store_path}: item {item!r}: class_spread: "
+                f"array {spec!r} not found; valid: {valid}"
+            )
+        da = ds[spec]
+        item_label = item
+    elif (isinstance(spec, tuple) and len(spec) == 2
+          and isinstance(spec[0], str) and isinstance(spec[1], str)):
+        it_name, arr_name = spec
+        if result is None or it_name not in result.items:
+            valid = ", ".join(sorted(result.items)) if result is not None else "none"
+            raise ValueError(
+                f"statistics store {store_path}: item {it_name!r}: class_spread: "
+                f"item not found; valid: {valid}"
+            )
+        ds = result.items[it_name]
+        if arr_name not in ds:
+            valid = ", ".join(sorted(str(k) for k in ds.data_vars)) or "none"
+            raise ValueError(
+                f"statistics store {store_path}: item {it_name!r}: class_spread: "
+                f"array {arr_name!r} not found; valid: {valid}"
+            )
+        da = ds[arr_name]
+        item_label = it_name
+    else:
+        raise ValueError(
+            f"statistics store {store_path}: item {item!r}: class_spread: "
+            f"{arg_name} must be an array name, (item, array) pair, or xarray.DataArray, "
+            f"got {type(spec).__name__}"
+        )
+
+    if "class" not in da.dims:
+        raise ValueError(
+            f"statistics store {store_path}: item {item_label!r}: class_spread: "
+            f"{arg_name} has no 'class' dim (dims: {da.dims})"
+        )
+    k = int(da.sizes["class"])
+    if k < 2:
+        raise ValueError(
+            f"statistics store {store_path}: item {item_label!r}: class_spread: "
+            f"{arg_name} requires at least 2 classes, got {k}"
+        )
+    return da
+
+
+def class_spread(
+    result: Optional[StatisticsResult],
+    item: str,
+    array: Any,
+    ratio_to: Any = None,
+):
+    """Total or ratio and standard error across hash classes.
+
+    The spread measures the sampling error due to finite particle sampling of
+    release points and times across the ``K`` hash classes; it does not
+    measure the physical variability of the flow.
+
+    **Estimator.**
+    - Sum (``ratio_to=None``): ``total = sum_k x_k`` and
+      ``standard_error = sqrt(K * s^2)``, where ``s^2`` is the sample variance
+      (``ddof=1``) of the ``K`` class values ``x_0, ..., x_{K-1}``.
+    - Ratio (``ratio_to`` given): ``ratio = (sum_k A_k) / (sum_k B_k)`` and
+      the delete-one-class jackknife
+      ``standard_error = sqrt(((K - 1) / K) * sum_k (R_(k) - mean(R))^2)``
+      with ``R_(k) = (sum A - A_k) / (sum B - B_k)``.
+
+    **Denominator.**  ``K - 1`` for the sample variance of a sum; ``sum_k B_k``
+    for ``ratio`` and each leave-one-out sum ``sum_k B_k - B_k`` for the
+    jackknife standard error.
+
+    **Censoring rule.**  For a ratio, ``ratio`` is ``NaN`` where
+    ``sum B == 0`` (or non-finite), and ``standard_error`` is ``NaN`` where
+    ``sum B == 0`` or any leave-one-out denominator ``sum B - B_k == 0`` (or
+    non-finite), without emitting warnings.
+
+    Parameters
+    ----------
+    result : StatisticsResult or None
+        Opened statistics store (may be ``None`` when ``array`` and any
+        ``ratio_to`` are already :class:`xarray.DataArray` objects).
+    item : str
+        Default item name used when ``array`` or ``ratio_to`` is passed as a
+        string array name.
+    array : str, (str, str), or xarray.DataArray
+        Numerator or summed array carrying a ``class`` dimension.
+    ratio_to : str, (str, str), or xarray.DataArray, optional
+        Denominator array carrying the same ``class`` coordinate.
+
+    Returns
+    -------
+    xarray.Dataset
+        Over the dimensions without ``class``: ``total`` and
+        ``standard_error`` (when ``ratio_to is None``), or ``ratio`` and
+        ``standard_error`` (when ``ratio_to`` is given).
+
+    Raises
+    ------
+    ValueError
+        Missing item or array, missing ``class`` dimension, fewer than 2
+        classes, or mismatched ``class`` coordinates between ``array`` and
+        ``ratio_to``.
+    """
+    import xarray as xr
+
+    store_path = getattr(result, "path", "<memory>") if result is not None else "<memory>"
+    da_a = _resolve_class_array(result, item, array, "array")
+
+    if ratio_to is None:
+        out_dims = tuple(d for d in da_a.dims if d != "class")
+        order = ("class",) + out_dims
+        a_vals = np.asarray(da_a.transpose(*order).values, dtype=np.float64)
+        k = a_vals.shape[0]
+        with np.errstate(invalid="ignore"):
+            total = np.asarray(np.sum(a_vals, axis=0), dtype=np.float64)
+            mean_a = total / float(k)
+            diff = a_vals - mean_a[None, ...]
+            s2 = np.sum(diff * diff, axis=0) / float(k - 1)
+            se = np.asarray(np.sqrt(float(k) * s2), dtype=np.float64)
+        coords = {c: v for c, v in da_a.coords.items() if "class" not in v.dims}
+        return xr.Dataset(
+            {
+                "total": (out_dims, total, dict(da_a.attrs)),
+                "standard_error": (out_dims, se, dict(da_a.attrs)),
+            },
+            coords=coords,
+            attrs={"n_classes": int(k), "estimator": "sum"},
+        )
+
+    da_b = _resolve_class_array(result, item, ratio_to, "ratio_to")
+    cls_a = (
+        np.asarray(da_a.coords["class"].values)
+        if "class" in da_a.coords else np.arange(int(da_a.sizes["class"]))
+    )
+    cls_b = (
+        np.asarray(da_b.coords["class"].values)
+        if "class" in da_b.coords else np.arange(int(da_b.sizes["class"]))
+    )
+    if cls_a.shape != cls_b.shape or not np.array_equal(cls_a, cls_b):
+        raise ValueError(
+            f"statistics store {store_path}: item {item!r}: class_spread: "
+            f"class coordinates differ between array ({cls_a.tolist()}) "
+            f"and ratio_to ({cls_b.tolist()})"
+        )
+
+    da_a_al, da_b_al = xr.align(da_a, da_b, join="exact")
+    da_a_bc, da_b_bc = xr.broadcast(da_a_al, da_b_al)
+    out_dims = tuple(d for d in da_a_bc.dims if d != "class")
+    order = ("class",) + out_dims
+    a_vals = np.asarray(da_a_bc.transpose(*order).values, dtype=np.float64)
+    b_vals = np.asarray(da_b_bc.transpose(*order).values, dtype=np.float64)
+    k = a_vals.shape[0]
+
+    with np.errstate(invalid="ignore", divide="ignore"):
+        sum_a = np.asarray(np.sum(a_vals, axis=0), dtype=np.float64)
+        sum_b = np.asarray(np.sum(b_vals, axis=0), dtype=np.float64)
+        ok_r = np.isfinite(sum_a) & np.isfinite(sum_b) & (sum_b != 0.0)
+        ratio = np.asarray(
+            np.where(ok_r, sum_a / np.where(ok_r, sum_b, 1.0), np.nan),
+            dtype=np.float64,
+        )
+
+        loo_a = sum_a[None, ...] - a_vals
+        loo_b = sum_b[None, ...] - b_vals
+        ok_loo = ok_r & np.all(np.isfinite(loo_a) & np.isfinite(loo_b) & (loo_b != 0.0), axis=0)
+        safe_loo_b = np.where(ok_loo[None, ...], loo_b, 1.0)
+        r_k = np.where(ok_loo[None, ...], loo_a / safe_loo_b, 0.0)
+        r_mean = np.sum(r_k, axis=0) / float(k)
+        diff = r_k - r_mean[None, ...]
+        var_jk = (float(k - 1) / float(k)) * np.sum(diff * diff, axis=0)
+        se = np.asarray(np.where(ok_loo, np.sqrt(var_jk), np.nan), dtype=np.float64)
+
+    coords = {c: v for c, v in da_a_bc.coords.items() if "class" not in v.dims}
+    return xr.Dataset(
+        {
+            "ratio": (out_dims, ratio),
+            "standard_error": (out_dims, se),
+        },
+        coords=coords,
+        attrs={"n_classes": int(k), "estimator": "jackknife_ratio"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Post-run table binning: bin_table
+# ---------------------------------------------------------------------------
+
+def bin_table(
+    result: StatisticsResult,
+    item: str,
+    column: str,
+    by: Any,
+):
+    """Bin a numeric column of a per-particle table in float64 after the run.
+
+    Sums and means are computed in float64 after the run and are not the exact
+    fixed-point integer sums accumulated inside a tracking run.
+
+    **Estimator.**  Groups rows of ``result.table(item)[column]`` along the
+    ``particle`` dimension by ``by`` and computes, over the finite entries of
+    each bin and every trailing dimension of ``column``, ``n`` (int64 count),
+    ``sum``, ``mean`` (``sum / n``), ``min`` and ``max`` (all float64).
+
+    **Denominator.**  ``n``: the number of finite values in each bin (and
+    trailing element).  A bin without a finite value keeps its place on the
+    coordinate with ``n = 0``, ``sum = 0.0``, and ``mean``, ``min``, ``max``
+    equal to ``NaN`` (without warnings).
+
+    **Censoring rule.**  Non-finite table entries (``NaN``, ``+/-inf``) are
+    excluded from ``n``, ``sum``, ``mean``, ``min`` and ``max``.  Rows without
+    a bin (``cohort == -1`` for ``by="cohort"``, or negative integer labels
+    for a table-column or array ``by``) are omitted from every bin and counted
+    in the dataset attribute ``n_without_bin``.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+        Store opened with :func:`~kelp.statistics.read.open_statistics`.
+    item : str
+        Name of a table in ``result`` whose declared row dimension is
+        ``"particle"`` (e.g. an ``along_path`` item, ``snapshots`` positions
+        table, or ``"_set"``).
+    column : str
+        Name of a numeric column of that table carrying the ``particle``
+        dimension.
+    by : {"cohort", "class", "group"} or (str, str) or array_like of int
+        Binning key:
+
+        - ``"cohort"``: ``tables/_set["cohort"]``, coordinate ``0 .. C - 1``;
+        - ``"class"``: recomputed via :func:`~kelp.statistics.hashing.hash_classes`
+          from the store's ``statistics.classes``, each row's ``job`` and its
+          global ``particle`` index, coordinate ``0 .. K - 1``;
+        - ``"group"``: loaded from the groups file named in the store's
+          ``statistics.groups`` after verifying its SHA-256 against
+          ``input_provenance["groups"]``; coordinate is the file's sorted
+          distinct group values;
+        - ``(table_item, column)``: 1-D integer column of another per-particle
+          table in ``result``; coordinate is its sorted distinct values
+          ``>= 0``;
+        - integer array: 1-D integer array with one value per row; coordinate
+          (dim ``"bin"``) is its sorted distinct values ``>= 0``.
+
+    Returns
+    -------
+    xarray.Dataset
+        Dataset with variables ``n`` (int64), ``sum``, ``mean``, ``min``,
+        ``max`` (float64) over ``(<bin_dim>, *trailing_dims)`` and attribute
+        ``n_without_bin``.
+
+    Raises
+    ------
+    ValueError
+        Unknown table, table whose row dim is not ``"particle"``, missing or
+        non-numeric column, missing required configuration or provenance
+        (``classes``, ``groups``, cohorts), groups file SHA-256 mismatch, or
+        invalid ``by``.
+    """
+    import xarray as xr
+
+    if item not in result._tables:
+        valid = ", ".join(sorted(result._tables)) or "none"
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: bin_table: "
+            f"table not found; valid: {valid}"
+        )
+    cls = table_class(
+        item, result._item_config.get(item, {}).get("type"),
+        context=f"statistics store {result.path}",
+    )
+    row_dim = str(cls.table_row_dim)
+    tab = result.table(item)
+    if row_dim != "particle" or "particle" not in tab.dims:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: bin_table requires a "
+            f"per-particle table (row dim 'particle'), got row dim {row_dim!r}"
+        )
+    if column not in tab:
+        valid = ", ".join(sorted(str(k) for k in tab.variables)) or "none"
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: bin_table: "
+            f"column {column!r} not found; valid: {valid}"
+        )
+    da_col = tab[column]
+    if "particle" not in da_col.dims:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: bin_table: "
+            f"column {column!r} has dims {da_col.dims}, which does not include 'particle'"
+        )
+    if not (np.issubdtype(da_col.dtype, np.number) or da_col.dtype == bool):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: bin_table: "
+            f"column {column!r} has non-numeric dtype {da_col.dtype}"
+        )
+    if da_col.dims[0] != "particle":
+        order = ("particle",) + tuple(d for d in da_col.dims if d != "particle")
+        da_col = da_col.transpose(*order)
+
+    vals = np.asarray(da_col.values, dtype=np.float64)
+    n_rows = int(vals.shape[0])
+    trail_dims = da_col.dims[1:]
+    trail_shape = vals.shape[1:]
+
+    def _require_set_tab() -> Any:
+        if "_set" not in result._tables:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                "store has no '_set' table"
+            )
+        st = result.table("_set")
+        if int(st.sizes["particle"]) != n_rows:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"table has {n_rows} rows but tables/_set has {int(st.sizes['particle'])}"
+            )
+        return st
+
+    # Resolve binning vector -> (bin_dim, coord_vals, bin_idx, n_without_bin)
+    if isinstance(by, str):
+        if by == "cohort":
+            set_tab = _require_set_tab()
+            if "cohort" not in set_tab or "cohort" not in set_tab.dims:
+                raise ValueError(
+                    f"statistics store {result.path}: item {item!r}: bin_table(by='cohort') "
+                    "requires cohorts in tables/_set"
+                )
+            n_bins = int(set_tab.sizes["cohort"])
+            coh = np.asarray(set_tab["cohort"].values, dtype=np.int64)
+            valid_c = (coh >= 0) & (coh < n_bins)
+            bin_idx = np.where(valid_c, coh, -1)
+            n_without_bin = int(np.count_nonzero(~valid_c))
+            bin_dim = "cohort"
+            coord_vals = np.arange(n_bins, dtype=np.int64)
+
+        elif by == "class":
+            cfg = json.loads(result.attrs["statistics_config"])
+            cls_cfg = cfg.get("classes")
+            if (not isinstance(cls_cfg, Mapping)
+                    or "count" not in cls_cfg or "seed" not in cls_cfg):
+                raise ValueError(
+                    f"statistics store {result.path}: item {item!r}: bin_table(by='class') "
+                    "requires statistics.classes in the store"
+                )
+            k_cls = int(cls_cfg["count"])
+            seed = int(cls_cfg["seed"])
+            set_tab = _require_set_tab()
+            particles = np.asarray(set_tab["particle"].values, dtype=np.int64)
+            if "job" in set_tab:
+                jobs_col = np.asarray(set_tab["job"].values, dtype=np.int64)
+                bin_idx = np.empty(n_rows, dtype=np.int64)
+                for jb in np.unique(jobs_col).tolist():
+                    m = jobs_col == jb
+                    bin_idx[m] = hash_classes(seed, int(jb), particles[m], k_cls).astype(np.int64)
+            else:
+                jb = int(result.attrs["job"])
+                bin_idx = hash_classes(seed, jb, particles, k_cls).astype(np.int64)
+            n_without_bin = 0
+            bin_dim = "class"
+            coord_vals = np.arange(k_cls, dtype=np.int64)
+
+        elif by == "group":
+            cfg = json.loads(result.attrs["statistics_config"])
+            grp_cfg = cfg.get("groups")
+            if not isinstance(grp_cfg, Mapping) or not grp_cfg.get("file"):
+                raise ValueError(
+                    f"statistics store {result.path}: item {item!r}: bin_table(by='group') "
+                    "requires statistics.groups in the store"
+                )
+            prov = json.loads(result.attrs.get("input_provenance") or "{}")
+            p_entry = prov.get("groups")
+            if not isinstance(p_entry, Mapping) or "sha256" not in p_entry:
+                raise ValueError(
+                    f"statistics store {result.path}: item {item!r}: bin_table(by='group'): "
+                    "store lacks input_provenance entry 'groups'"
+                )
+            gfile = str(grp_cfg["file"])
+            gvar = str(grp_cfg.get("var", "group"))
+            if not os.path.exists(gfile):
+                raise ValueError(
+                    f"statistics store {result.path}: item {item!r}: bin_table(by='group'): "
+                    f"groups file {gfile!r} not found"
+                )
+            got_sha = _grids.input_sha256(gfile)
+            want_sha = str(p_entry["sha256"])
+            if got_sha != want_sha:
+                raise ValueError(
+                    f"statistics store {result.path}: item {item!r}: bin_table(by='group'): "
+                    f"groups file {gfile!r} SHA-256 ({got_sha}) differs from store provenance "
+                    f"({want_sha})"
+                )
+            gspec = GroupsSpec(file=gfile, var=gvar)
+            meta = _groups.read_group_values(gspec)
+            group_values = meta["values"]
+            if "jobs" in result.attrs and result.attrs["jobs"]:
+                job_ranges = [
+                    (int(j["job"]), [list(r) for r in j["particle_ranges"]])
+                    for j in result.attrs["jobs"]
+                ]
+            else:
+                job_ranges = [
+                    (int(result.attrs["job"]), [list(result.attrs["particle_range"])])
+                ]
+            idx_parts: List[np.ndarray] = []
+            p_parts: List[np.ndarray] = []
+            j_parts: List[np.ndarray] = []
+            for jb, ranges in job_ranges:
+                for lo, hi in ranges:
+                    lo_i, hi_i = int(lo), int(hi)
+                    pg = _groups.load_groups(
+                        gspec, group_values, job=jb,
+                        particle_offset=lo_i, n_particles=hi_i - lo_i,
+                    )
+                    idx_parts.append(pg.index.astype(np.int64, copy=False))
+                    p_parts.append(np.arange(lo_i, hi_i, dtype=np.int64))
+                    j_parts.append(np.full(hi_i - lo_i, jb, dtype=np.int64))
+            bin_idx = (
+                np.concatenate(idx_parts) if idx_parts else np.empty(0, dtype=np.int64)
+            )
+            exp_p = np.concatenate(p_parts) if p_parts else np.empty(0, dtype=np.int64)
+            exp_j = np.concatenate(j_parts) if j_parts else np.empty(0, dtype=np.int64)
+            set_tab = _require_set_tab()
+            if (bin_idx.size != n_rows
+                    or not np.array_equal(exp_p, np.asarray(set_tab["particle"].values, dtype=np.int64))
+                    or ("job" in set_tab
+                        and not np.array_equal(exp_j, np.asarray(set_tab["job"].values, dtype=np.int64)))):
+                raise ValueError(
+                    f"statistics store {result.path}: item {item!r}: bin_table(by='group'): "
+                    "groups particle ranges do not match tables/_set row order"
+                )
+            n_without_bin = 0
+            bin_dim = "group"
+            coord_vals = np.array(group_values, dtype=np.int32, copy=True)
+
+        else:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"unknown by {by!r}; valid: 'cohort', 'class', 'group', "
+                "(table_item, column), or a 1-D integer array"
+            )
+    elif (isinstance(by, tuple) and len(by) == 2
+          and isinstance(by[0], str) and isinstance(by[1], str)):
+        t_item, t_col = by
+        if t_item not in result._tables:
+            valid = ", ".join(sorted(result._tables)) or "none"
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"by table {t_item!r} not found; valid: {valid}"
+            )
+        t_cls = table_class(
+            t_item, result._item_config.get(t_item, {}).get("type"),
+            context=f"statistics store {result.path}",
+        )
+        other_tab = result.table(t_item)
+        if str(t_cls.table_row_dim) != "particle" or "particle" not in other_tab.dims:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"by table {t_item!r} is not a per-particle table"
+            )
+        if int(other_tab.sizes["particle"]) != n_rows:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"by table {t_item!r} has {int(other_tab.sizes['particle'])} rows, expected {n_rows}"
+            )
+        if t_col not in other_tab:
+            valid = ", ".join(sorted(str(k) for k in other_tab.variables)) or "none"
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"column {t_col!r} not found in table {t_item!r}; valid: {valid}"
+            )
+        by_da = other_tab[t_col]
+        if by_da.dims != ("particle",):
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"by column {t_item}.{t_col} must have dims ('particle',), got {by_da.dims}"
+            )
+        raw_by = np.asarray(by_da.values)
+        if raw_by.dtype == bool or not np.issubdtype(raw_by.dtype, np.integer):
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"by column {t_item}.{t_col} must have an integer dtype, got {raw_by.dtype}"
+            )
+        raw_i = raw_by.astype(np.int64, copy=False)
+        nonneg = raw_i >= 0
+        coord_vals = np.unique(raw_i[nonneg]).astype(np.int64, copy=False)
+        bin_idx = np.full(n_rows, -1, dtype=np.int64)
+        if nonneg.any():
+            bin_idx[nonneg] = np.searchsorted(coord_vals, raw_i[nonneg])
+        n_without_bin = int(np.count_nonzero(~nonneg))
+        bin_dim = t_col if t_col not in trail_dims else "bin"
+    else:
+        raw_by = np.asarray(by)
+        if raw_by.ndim != 1 or int(raw_by.shape[0]) != n_rows:
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"by array must be 1-D of length {n_rows}, got shape {raw_by.shape}"
+            )
+        if raw_by.dtype == bool or not np.issubdtype(raw_by.dtype, np.integer):
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: bin_table: "
+                f"by array must have an integer dtype, got {raw_by.dtype}"
+            )
+        raw_i = raw_by.astype(np.int64, copy=False)
+        nonneg = raw_i >= 0
+        coord_vals = np.unique(raw_i[nonneg]).astype(np.int64, copy=False)
+        bin_idx = np.full(n_rows, -1, dtype=np.int64)
+        if nonneg.any():
+            bin_idx[nonneg] = np.searchsorted(coord_vals, raw_i[nonneg])
+        n_without_bin = int(np.count_nonzero(~nonneg))
+        bin_dim = "bin"
+
+    n_bins = int(coord_vals.size)
+    m_trail = int(math.prod(trail_shape)) if trail_shape else 1
+    flat = vals.reshape(n_rows, m_trail)
+
+    out_n = np.zeros((n_bins, m_trail), dtype=np.int64)
+    out_sum = np.zeros((n_bins, m_trail), dtype=np.float64)
+    out_mean = np.full((n_bins, m_trail), np.nan, dtype=np.float64)
+    out_min = np.full((n_bins, m_trail), np.nan, dtype=np.float64)
+    out_max = np.full((n_bins, m_trail), np.nan, dtype=np.float64)
+
+    keep = bin_idx >= 0
+    if n_bins > 0 and keep.any():
+        b_k = bin_idx[keep]
+        v_k = flat[keep]
+        for j in range(m_trail):
+            col_v = v_k[:, j]
+            fin = np.isfinite(col_v)
+            if not fin.any():
+                continue
+            bf = b_k[fin]
+            vf = col_v[fin]
+            cnt = np.bincount(bf, minlength=n_bins).astype(np.int64, copy=False)
+            s = np.bincount(bf, weights=vf, minlength=n_bins).astype(np.float64, copy=False)
+            out_n[:, j] = cnt
+            out_sum[:, j] = s
+            nz = cnt > 0
+            out_mean[nz, j] = s[nz] / cnt[nz].astype(np.float64)
+            mn = np.full(n_bins, np.inf, dtype=np.float64)
+            mx = np.full(n_bins, -np.inf, dtype=np.float64)
+            np.minimum.at(mn, bf, vf)
+            np.maximum.at(mx, bf, vf)
+            out_min[nz, j] = mn[nz]
+            out_max[nz, j] = mx[nz]
+
+    out_shape = (n_bins,) + trail_shape
+    out_dims = (bin_dim,) + trail_dims
+    coords: Dict[str, Any] = {bin_dim: coord_vals}
+    trail_set = set(trail_dims)
+    for vname, var in tab.variables.items():
+        if vname in coords or not var.dims:
+            continue
+        if set(var.dims).issubset(trail_set):
+            coords[str(vname)] = (tuple(var.dims), np.asarray(var.values).copy())
+
+    return xr.Dataset(
+        {
+            "n": (out_dims, out_n.reshape(out_shape)),
+            "sum": (out_dims, out_sum.reshape(out_shape)),
+            "mean": (out_dims, out_mean.reshape(out_shape)),
+            "min": (out_dims, out_min.reshape(out_shape)),
+            "max": (out_dims, out_max.reshape(out_shape)),
+        },
+        coords=coords,
+        attrs={
+            "item": str(item),
+            "column": str(column),
+            "n_without_bin": int(n_without_bin),
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

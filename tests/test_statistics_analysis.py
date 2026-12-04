@@ -23,6 +23,8 @@ from kelp.core.config import DataConfig, NumericsConfig
 from kelp.core.geometry import METERS_PER_DEG_LAT
 from kelp.core.particles import FailureReason, ParticleStatus, make_state
 from kelp.statistics.analysis import (
+    bin_table,
+    class_spread,
     compare_statistics,
     connectivity,
     davis_diffusivity,
@@ -33,6 +35,9 @@ from kelp.statistics.analysis import (
     excursions,
     field_intervals,
     first_stay_survival,
+    ftle,
+    ftle_from_positions,
+    positions_at_age,
     stays,
     survival,
     transit_times,
@@ -2516,6 +2521,16 @@ def _refusal_store(tmp_path_factory):
     ("davis_unweighted", "m_two", "davis_diffusivity", lambda r: davis_diffusivity(r, "m_two", weighted=True)),
     ("acv_no_block", "m_two", "velocity_autocovariance", lambda r: velocity_autocovariance(r, "m_two")),
     ("acv_unweighted", "m_vel", "velocity_autocovariance", lambda r: velocity_autocovariance(r, "m_vel", weighted=True)),
+    ("pos_no_table", "sn_bare", "positions_at_age", lambda r: positions_at_age(r, "sn_bare", 1.0 / 24.0)),
+    ("pos_wrong_type", "c", "positions_at_age", lambda r: positions_at_age(r, "c", 1.0 / 24.0)),
+    ("ftle_no_seed_grid", "sn_bare", "ftle", lambda r: ftle(r, "sn_bare", 1.0 / 24.0)),
+    ("ftle_wrong_type", "c", "ftle", lambda r: ftle(r, "c", 1.0 / 24.0)),
+    ("cs_no_class", "c", "class_spread", lambda r: class_spread(r, "c", "count")),
+    ("cs_missing_arr", "c", "class_spread", lambda r: class_spread(r, "c", "nope")),
+    ("bt_missing_table", "c", "bin_table", lambda r: bin_table(r, "c", "path_m", by="cohort")),
+    ("bt_no_classes", "_set", "bin_table", lambda r: bin_table(r, "_set", "particle", by="class")),
+    ("bt_no_groups", "_set", "bin_table", lambda r: bin_table(r, "_set", "particle", by="group")),
+    ("bt_no_cohorts", "_set", "bin_table", lambda r: bin_table(r, "_set", "particle", by="cohort")),
 ])
 def test_helper_refusals_name_store_item_and_helper(_refusal_store, case_id, item_name, helper_name, call):
     st_path, res = _refusal_store
@@ -2870,3 +2885,1309 @@ def test_connectivity_at_age_by_cohort_group_and_multilayer(tmp_path):
     frac_sum = conn.sum("label") + (sn_ds["outside"] + sn_ds["ended"].sum("end_state")) / xr.where(denom > 0, denom, 1.0)
     valid_vals = frac_sum.where(denom > 0).values
     np.testing.assert_allclose(valid_vals[~np.isnan(valid_vals)], 1.0)
+
+
+# ---------------------------------------------------------------------------
+# Positions at ages, FTLE, geometry connectivity, class_spread, bin_table,
+# and classes in compare_statistics
+# ---------------------------------------------------------------------------
+
+def _strain_lattice(nr: int, nc: int, spacing_deg: float, lat_c: float, lon_c: float,
+                    strain: float, tau_s: float):
+    """Build a regular lon-lat lattice and its pure-strain image at ``tau_s``."""
+    lats_1d = lat_c + (np.arange(nr, dtype=np.float64) - 0.5 * (nr - 1)) * spacing_deg
+    lons_1d = lon_c + (np.arange(nc, dtype=np.float64) - 0.5 * (nc - 1)) * spacing_deg
+    rlon, rlat = np.meshgrid(lons_1d, lats_1d)
+    amp = float(np.exp(strain * tau_s))
+    lon = lon_c + amp * (rlon - lon_c)
+    lat = lat_c + (rlat - lat_c) / amp
+    return rlon, rlat, lon, lat
+
+
+def _tangent_to_lonlat(lon_c: float, lat_c: float, x_m: np.ndarray, y_m: np.ndarray):
+    """Map local tangent-plane metres about ``(lon_c, lat_c)`` to ``(lon, lat)``."""
+    lat = lat_c + y_m / METERS_PER_DEG_LAT
+    lon = lon_c + x_m / (np.cos(np.radians(lat_c)) * METERS_PER_DEG_LAT)
+    return lon, lat
+
+
+def _sphere_rotate_about_centre(rlon: np.ndarray, rlat: np.ndarray,
+                                lon_c: float, lat_c: float, angle_deg: float):
+    """Exact spherical rigid rotation by ``angle_deg`` around the radial axis
+    through ``(lon_c, lat_c)`` (an exact isometry on the sphere)."""
+    # Unit vectors of the points
+    lo = np.radians(rlon)
+    la = np.radians(rlat)
+    vx = np.cos(la) * np.cos(lo)
+    vy = np.cos(la) * np.sin(lo)
+    vz = np.sin(la)
+    # Rotation axis k through (lon_c, lat_c)
+    loc = np.radians(lon_c)
+    lac = np.radians(lat_c)
+    kx = np.cos(lac) * np.cos(loc)
+    ky = np.cos(lac) * np.sin(loc)
+    kz = np.sin(lac)
+    # Rodrigues' formula: v' = v cos(a) + (k x v) sin(a) + k (k . v) (1 - cos(a))
+    a = np.radians(angle_deg)
+    ca, sa = float(np.cos(a)), float(np.sin(a))
+    kdotv = kx * vx + ky * vy + kz * vz
+    cx = ky * vz - kz * vy
+    cy = kz * vx - kx * vz
+    cz = kx * vy - ky * vx
+    rx = vx * ca + cx * sa + kx * kdotv * (1.0 - ca)
+    ry = vy * ca + cy * sa + ky * kdotv * (1.0 - ca)
+    rz = np.clip(vz * ca + cz * sa + kz * kdotv * (1.0 - ca), -1.0, 1.0)
+    return np.degrees(np.arctan2(ry, rx)), np.degrees(np.arcsin(rz))
+
+
+def _strain_case_2d(n_time: int, strain: float, lon_c: float = 5.0, lat_c: float = 5.0):
+    """2-D node-velocity case with linear strain u = s * dx, v = -s * dy about (lon_c, lat_c)."""
+    case = synth.case_2d(n_time=n_time, u=0.0, v=0.0)
+    lon_n = np.asarray(case.mesh.nodes_lon, dtype=np.float64)
+    lat_n = np.asarray(case.mesh.nodes_lat, dtype=np.float64)
+    c_ref = float(np.cos(np.radians(lat_c)))
+    u_nod = np.broadcast_to(strain * (lon_n - lon_c) * c_ref * METERS_PER_DEG_LAT,
+                            (n_time, lon_n.size)).copy()
+    v_nod = np.broadcast_to(-strain * (lat_n - lat_c) * METERS_PER_DEG_LAT,
+                            (n_time, lat_n.size)).copy()
+    case.ds["unod"] = (("time", "nod2"), u_nod)
+    case.ds["vnod"] = (("time", "nod2"), v_nod)
+    case.mode = case.mode.__class__(Fdrift2D=True, Fdrift3D=False, var_u="unod", var_v="vnod")
+    return case
+
+
+def _write_geojson_boxes(path: Path, boxes: Dict[str, Sequence[float]]) -> Path:
+    features = []
+    for name, (x0, x1, y0, y1) in boxes.items():
+        features.append({
+            "type": "Feature",
+            "properties": {"name": name},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
+            },
+        })
+    path.write_text(json.dumps({"type": "FeatureCollection", "features": features}))
+    return path
+
+
+def test_linear_strain_gives_its_strain_rate():
+    s = 2.0e-6
+    tau = 5.0 * 86400.0
+    rl, rp, lon, lat = _strain_lattice(9, 11, 0.01, 60.0, 10.0, s, tau)
+    f = ftle_from_positions(rl, rp, lon, lat, np.ones((9, 11), dtype=bool), tau)
+    assert f.shape == (9, 11)
+    assert np.all(np.isfinite(f))
+    assert np.nanmax(np.abs(f / s - 1.0)) < 2e-3
+
+
+def test_finer_lattice_is_closer():
+    s = 2.0e-6
+    tau = 5.0 * 86400.0
+    errs = []
+    for spacing in (0.02, 0.01, 0.005):
+        rl, rp, lon, lat = _strain_lattice(9, 11, spacing, 60.0, 10.0, s, tau)
+        f = ftle_from_positions(rl, rp, lon, lat, np.ones((9, 11), dtype=bool), tau)
+        errs.append(float(np.nanmax(np.abs(f / s - 1.0))))
+    assert errs[2] < errs[1] < errs[0]
+    assert errs[0] < 3e-3 and errs[1] < 2e-3 and errs[2] < 1e-3
+
+
+def test_rigid_rotation_at_60n_has_no_stretching():
+    tau = 5.0 * 86400.0
+    for spacing in (0.01, 0.2):
+        lats_1d = 60.0 + (np.arange(9, dtype=np.float64) - 4.0) * spacing
+        lons_1d = 10.0 + (np.arange(11, dtype=np.float64) - 5.0) * spacing
+        rl, rp = np.meshgrid(lons_1d, lats_1d)
+        lon, lat = _sphere_rotate_about_centre(rl, rp, 10.0, 60.0, 35.0)
+        f = ftle_from_positions(rl, rp, lon, lat, np.ones((9, 11), dtype=bool), tau)
+        assert np.all(np.isfinite(f))
+        assert float(np.nanmax(np.abs(f))) * tau < 2e-3
+
+
+def test_lattice_turned_against_the_parallels():
+    s = 2.0e-6
+    tau = 5.0 * 86400.0
+    amp = float(np.exp(s * tau))
+    lat_c, lon_c = 60.0, 10.0
+    # Build a lattice rotated 30 degrees in the local tangent plane
+    du = 1000.0
+    dv = 1500.0
+    u_ax = (np.arange(9, dtype=np.float64) - 4.0) * du
+    v_ax = (np.arange(11, dtype=np.float64) - 5.0) * dv
+    vv, uu = np.meshgrid(v_ax, u_ax)
+    theta = np.radians(30.0)
+    x0 = uu * np.cos(theta) - vv * np.sin(theta)
+    y0 = uu * np.sin(theta) + vv * np.cos(theta)
+    rl, rp = _tangent_to_lonlat(lon_c, lat_c, x0, y0)
+    # Apply pure strain along geographic axes in the tangent plane
+    lon, lat = _tangent_to_lonlat(lon_c, lat_c, amp * x0, y0 / amp)
+    f = ftle_from_positions(rl, rp, lon, lat, np.ones((9, 11), dtype=bool), tau)
+    assert np.all(np.isfinite(f))
+    assert float(np.nanmax(np.abs(f / s - 1.0))) < 3e-3
+
+
+def test_missing_neighbour_is_one_sided_and_missing_node_is_nan():
+    s = 2.0e-6
+    tau = 5.0 * 86400.0
+    spacing = 0.01
+    rl, rp, lon, lat = _strain_lattice(9, 11, spacing, 60.0, 10.0, s, tau)
+    valid = np.ones((9, 11), dtype=bool)
+    valid[4, 5] = False
+    # Shift retained position of the invalid node by 0.3 spacings
+    lon = lon.copy()
+    lat = lat.copy()
+    lon[4, 5] += 0.3 * spacing
+    lat[4, 5] -= 0.3 * spacing
+
+    f = ftle_from_positions(rl, rp, lon, lat, valid, tau)
+    assert np.isnan(f[4, 5])
+    assert int(np.count_nonzero(np.isnan(f))) == 1
+    for r, c in ((3, 5), (5, 5), (4, 4), (4, 6)):
+        assert abs(float(f[r, c]) / s - 1.0) < 2e-3
+
+
+def test_direction_without_a_valid_pair_is_nan():
+    s = 2.0e-6
+    tau = 5.0 * 86400.0
+    rl, rp, lon, lat = _strain_lattice(5, 6, 0.01, 60.0, 10.0, s, tau)
+    valid = np.ones((5, 6), dtype=bool)
+    valid[0, 1] = False
+    f = ftle_from_positions(rl, rp, lon, lat, valid, tau)
+    assert np.isnan(f[0, 0])
+    assert np.isnan(f[0, 1])
+    assert np.isfinite(f[1, 0])
+    assert np.isfinite(f[0, 2])
+
+
+def test_ftle_from_a_store(tmp_path):
+    from kelp.core.config import AppConfig, MeshConfig, TimeConfig
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import parse_statistics
+
+    s = 5.0e-6
+    dt = 3600.0
+    age_days = 0.25  # 6 steps
+    n_steps = 10
+    case = _strain_case_2d(n_time=n_steps + 2, strain=s, lon_c=5.0, lat_c=5.0)
+    num = NumericsConfig(dt=dt, integrator="rk4", temporal_interp=True, uv_interp="barycentric")
+
+    nr, nc = 5, 6
+    # Rectangular lattice with distinct row/col spacings to break row/col symmetry
+    lats_1d = 5.0 + (np.arange(nr, dtype=np.float64) - 2.0) * 0.05
+    lons_1d = 5.0 + (np.arange(nc, dtype=np.float64) - 2.5) * 0.02
+    lon_g, lat_g = np.meshgrid(lons_1d, lats_1d)
+    lon_p = np.concatenate([lon_g.ravel(), lon_g.ravel()])
+    lat_p = np.concatenate([lat_g.ravel(), lat_g.ravel()])
+    rs = np.concatenate([np.zeros(nr * nc, dtype=np.int32),
+                         np.full(nr * nc, 2, dtype=np.int32)])
+    state = make_state(lon_p, lat_p, np.zeros_like(lon_p)).replace(
+        release_step=rs,
+        status=np.where(rs > 0, _NOT_RELEASED, _ALIVE).astype(np.int32),
+    )
+
+    store = tmp_path / "strain_ftle.zarr"
+    sec = {
+        "output_path": str(store),
+        "seed_grid": {"shape": [nr, nc]},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{
+            "name": "ages",
+            "type": "snapshots",
+            "grid": "g",
+            "by": ["cell"],
+            "ages_days": [age_days],
+            "per_particle": True,
+        }],
+    }
+    parsed = parse_statistics(sec, tmp_path)
+    cfg = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                    time=TimeConfig(n_steps=n_steps, n_pulses=2, pulse_interval=2),
+                    statistics=parsed)
+    stats = build_statistics_set(cfg, case.mesh, case.ds, n_particles=2 * nr * nc,
+                                 particle_offset=0, planned_steps=n_steps,
+                                 output_path=str(store))
+    synth.run(case, state, num, n_steps=n_steps, stats=stats)
+
+    res = open_statistics(str(store))
+    da = ftle(res, "ages", age_days)
+    assert da.dims == ("pulse", "row", "column")
+    assert da.shape == (2, nr, nc)
+    assert da.attrs["units"] == "s-1"
+
+    # Matches direct call on table arrays
+    t_ages = res.table("ages")
+    t_set = res.table("_set")
+    want = ftle_from_positions(
+        t_set["release_lon"].values.reshape(2, nr, nc),
+        t_set["release_lat"].values.reshape(2, nr, nc),
+        t_ages["lon"].isel(snapshot_age=0).values.reshape(2, nr, nc),
+        t_ages["lat"].isel(snapshot_age=0).values.reshape(2, nr, nc),
+        (t_ages["state"].isel(snapshot_age=0).values == 1).reshape(2, nr, nc),
+        age_days * 86400.0,
+    )
+    np.testing.assert_array_equal(da.values, want)
+    # Also recovers the flow's strain rate tightly (sensitive to tau, reshape, release positions)
+    assert float(np.nanmax(np.abs(da.values / s - 1.0))) < 5e-3
+
+
+def test_degenerate_nodes_are_nan_not_an_error():
+    tau = 5.0 * 86400.0
+    rl, rp, lon, lat = _strain_lattice(5, 6, 0.01, 60.0, 10.0, 2.0e-6, tau)
+    valid = np.ones((5, 6), dtype=bool)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # Every particle collapsed to one point at the age (lambda_max == 0)
+        f_col = ftle_from_positions(rl, rp, np.full_like(lon, 10.0),
+                                    np.full_like(lat, 60.0), valid, tau)
+        assert f_col.shape == (5, 6)
+        assert np.all(np.isnan(f_col))
+
+        # Every row released at one latitude (det == 0)
+        f_det = ftle_from_positions(rl, np.full_like(rp, 60.0), lon, lat, valid, tau)
+        assert f_det.shape == (5, 6)
+        assert np.all(np.isnan(f_det))
+
+
+def test_leading_axes_and_three_integer_lattices(tmp_path):
+    from kelp.core.config import AppConfig, MeshConfig, TimeConfig
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import parse_statistics
+
+    tau = 5.0 * 86400.0
+    rng = np.random.default_rng(12345)
+    rl_list, rp_list, lo_list, la_list, va_list = [], [], [], [], []
+    for p in range(2):
+        rl_l, rp_l, lo_l, la_l, va_l = [], [], [], [], []
+        for lv in range(3):
+            s = (1.5 + 0.3 * p + 0.2 * lv) * 1e-6
+            rl, rp, lo, la = _strain_lattice(9, 11, 0.01, 55.0 + lv, 10.0 + p, s, tau)
+            v = rng.random((9, 11)) > 0.1
+            rl_l.append(rl); rp_l.append(rp); lo_l.append(lo); la_l.append(la); va_l.append(v)
+        rl_list.append(rl_l); rp_list.append(rp_l); lo_list.append(lo_l); la_list.append(la_l); va_list.append(va_l)
+
+    rl4 = np.asarray(rl_list)
+    rp4 = np.asarray(rp_list)
+    lo4 = np.asarray(lo_list)
+    la4 = np.asarray(la_list)
+    va4 = np.asarray(va_list)
+    got4 = ftle_from_positions(rl4, rp4, lo4, la4, va4, tau)
+    assert got4.shape == (2, 3, 9, 11)
+    for p in range(2):
+        for lv in range(3):
+            want2 = ftle_from_positions(rl4[p, lv], rp4[p, lv], lo4[p, lv], la4[p, lv], va4[p, lv], tau)
+            np.testing.assert_array_equal(got4[p, lv], want2)
+
+    # Configured 3-D run with seed_grid [2, 5, 6] and 2 pulses
+    n_lev, nr, nc = 2, 5, 6
+    n_pulse = n_lev * nr * nc
+    dt = 3600.0
+    age_days = 2.0 / 24.0
+    n_steps = 5
+    case = synth.case_3d(n_time=n_steps + 2)
+    num = NumericsConfig(dt=dt, integrator="rk2", temporal_interp=True, uv_interp="barycentric")
+
+    lats_1d = 4.6 + np.arange(nr, dtype=np.float64) * 0.05
+    lons_1d = 4.6 + np.arange(nc, dtype=np.float64) * 0.05
+    lon_g, lat_g = np.meshgrid(lons_1d, lats_1d)
+    levs = np.array([10.0, 30.0])
+    lon_3d = np.broadcast_to(lon_g[None, :, :], (n_lev, nr, nc)).ravel()
+    lat_3d = np.broadcast_to(lat_g[None, :, :], (n_lev, nr, nc)).ravel()
+    z_3d = np.broadcast_to(levs[:, None, None], (n_lev, nr, nc)).ravel()
+
+    lon_all = np.concatenate([lon_3d, lon_3d])
+    lat_all = np.concatenate([lat_3d, lat_3d])
+    z_all = np.concatenate([z_3d, z_3d])
+    rs = np.concatenate([np.zeros(n_pulse, dtype=np.int32),
+                         np.full(n_pulse, 1, dtype=np.int32)])
+    state = make_state(lon_all, lat_all, z_all).replace(
+        release_step=rs,
+        status=np.where(rs > 0, _NOT_RELEASED, _ALIVE).astype(np.int32),
+    )
+
+    store = tmp_path / "ftle3d.zarr"
+    sec = {
+        "output_path": str(store),
+        "seed_grid": {"shape": [n_lev, nr, nc]},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{
+            "name": "ages",
+            "type": "snapshots",
+            "grid": "g",
+            "by": ["cell"],
+            "ages_days": [age_days],
+            "per_particle": True,
+        }],
+    }
+    parsed = parse_statistics(sec, tmp_path)
+    cfg = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                    time=TimeConfig(n_steps=n_steps, n_pulses=2, pulse_interval=1),
+                    statistics=parsed)
+    stats = build_statistics_set(cfg, case.mesh, case.ds, n_particles=2 * n_pulse,
+                                 particle_offset=0, planned_steps=n_steps,
+                                 output_path=str(store))
+    synth.run(case, state, num, n_steps=n_steps, stats=stats)
+
+    res = open_statistics(str(store))
+    da = ftle(res, "ages", age_days)
+    assert da.dims == ("pulse", "level", "row", "column")
+    assert da.shape == (2, n_lev, nr, nc)
+    assert da.attrs["units"] == "s-1"
+    assert np.all(np.isfinite(da.values))
+
+
+def test_ftle_refuses_an_incomplete_lattice(tmp_path):
+    from kelp.core.config import AppConfig, MeshConfig, TimeConfig
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import parse_statistics
+
+    dt = 3600.0
+    age_days = 1.0 / 24.0
+    n_steps = 4
+    nr, nc = 5, 6
+    n_lat = nr * nc  # 30
+    case = _strain_case_2d(n_time=n_steps + 6, strain=5.0e-6)
+    num = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True, uv_interp="barycentric")
+
+    lats_1d = 4.6 + np.arange(nr, dtype=np.float64) * 0.05
+    lons_1d = 4.6 + np.arange(nc, dtype=np.float64) * 0.05
+    lon_g, lat_g = np.meshgrid(lons_1d, lats_1d)
+    lon2 = np.concatenate([lon_g.ravel(), lon_g.ravel()])
+    lat2 = np.concatenate([lat_g.ravel(), lat_g.ravel()])
+    rs2 = np.concatenate([np.zeros(n_lat, dtype=np.int32), np.full(n_lat, 1, dtype=np.int32)])
+    state2 = make_state(lon2, lat2, np.zeros(2 * n_lat)).replace(
+        release_step=rs2,
+        status=np.where(rs2 > 0, _NOT_RELEASED, _ALIVE).astype(np.int32),
+    )
+
+    # 1. Shard whose row count (30) happens to equal 1 * prod(shape) of a 2-pulse (60) run
+    # Write a shard seed file + shards_meta.npz so seed_grid is accepted at start
+    s0_seeds = tmp_path / "shard_0.txt"
+    s0_seeds.write_text("# kelp particle_offset 0\n" + "".join(
+        f"{lo:.6f} {la:.6f}\n" for lo, la in zip(lon2[:n_lat], lat2[:n_lat])
+    ))
+    np.savez(tmp_path / "shards_meta.npz",
+             first_offset=np.int64(0),
+             offsets=np.array([0, n_lat], dtype=np.int64),
+             counts=np.array([n_lat, n_lat], dtype=np.int64),
+             n_total=np.int64(2 * n_lat))
+    shard0 = tmp_path / "shard0.zarr"
+    sec_grid = {
+        "output_path": str(shard0),
+        "seed_grid": {"shape": [nr, nc]},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{
+            "name": "ages",
+            "type": "snapshots",
+            "grid": "g",
+            "by": ["cell"],
+            "ages_days": [age_days],
+            "per_particle": True,
+        }],
+    }
+    cfg_s0 = AppConfig(
+        mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+        data=DataConfig(inicloud=str(s0_seeds), particle_offset=0),
+        time=TimeConfig(n_steps=n_steps, n_pulses=2, pulse_interval=1),
+        statistics=parse_statistics(sec_grid, tmp_path),
+    )
+    st_s0 = build_statistics_set(cfg_s0, case.mesh, case.ds, n_particles=n_lat,
+                                 particle_offset=0, planned_steps=n_steps,
+                                 output_path=str(shard0))
+    synth.run(case, state2.subset(slice(0, n_lat)), num, n_steps=n_steps,
+              stats=st_s0, particle_offset=0)
+    res_s0 = open_statistics(str(shard0))
+    assert res_s0.attrs["particle_range"] == [0, n_lat]
+    assert res_s0.attrs["expected_particles"] == [0, 2 * n_lat]
+    with pytest.raises(ValueError, match="ftle"):
+        ftle(res_s0, "ages", age_days)
+
+    # 2. Store without seed_grid
+    no_sg = tmp_path / "no_sg.zarr"
+    sec_no_sg = dict(sec_grid, output_path=str(no_sg))
+    sec_no_sg.pop("seed_grid")
+    st_no_sg = synth.stats_for(sec_no_sg, case, tmp_path, n_particles=n_lat,
+                               planned_steps=n_steps, numerics=num)
+    synth.run(case, state2.subset(slice(0, n_lat)), num, n_steps=n_steps, stats=st_no_sg)
+    with pytest.raises(ValueError, match="seed_grid"):
+        ftle(open_statistics(str(no_sg)), "ages", age_days)
+
+    # 3. Store without positions table (per_particle: false)
+    no_pp = tmp_path / "no_pp.zarr"
+    sec_no_pp = {
+        "output_path": str(no_pp),
+        "seed_grid": {"shape": [nr, nc]},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{
+            "name": "ages",
+            "type": "snapshots",
+            "grid": "g",
+            "by": ["cell"],
+            "ages_days": [age_days],
+            "per_particle": False,
+        }],
+    }
+    st_no_pp = synth.stats_for(sec_no_pp, case, tmp_path, n_particles=n_lat,
+                               planned_steps=n_steps, numerics=num)
+    synth.run(case, state2.subset(slice(0, n_lat)), num, n_steps=n_steps, stats=st_no_pp)
+    with pytest.raises(ValueError, match="per_particle"):
+        ftle(open_statistics(str(no_pp)), "ages", age_days)
+
+    # 4. Jobs-merged store without job= is refused; with job= succeeds; bad job= refused
+    case_cal = _strain_case_2d(n_time=n_steps + 6, strain=5.0e-6)
+    case_cal.ds = case_cal.ds.assign_coords(
+        time=synth._time_coord(n_steps + 6, "proleptic_gregorian", None)
+    )
+    jstores = []
+    for jb, start_idx in ((0, 0), (1, 2)):
+        jp = tmp_path / f"ftle_j{jb}.zarr"
+        sec_j = dict(sec_grid, output_path=str(jp), job=jb,
+                     headroom={"particles": 100, "steps": 20})
+        st_j = synth.stats_for(sec_j, case_cal, tmp_path, n_particles=n_lat,
+                               planned_steps=n_steps, numerics=num)
+        synth.run(case_cal, state2.subset(slice(0, n_lat)), num, n_steps=n_steps,
+                  stats=st_j, sim_time_start=float(start_idx) * dt)
+        jstores.append(str(jp))
+    jmerged = tmp_path / "ftle_jobs.zarr"
+    concat_statistics(jstores, str(jmerged), kind="jobs")
+    res_jm = open_statistics(str(jmerged))
+    with pytest.raises(ValueError, match="job"):
+        ftle(res_jm, "ages", age_days)
+    with pytest.raises(ValueError, match="job"):
+        ftle(res_jm, "ages", age_days, job=99)
+    da_j0 = ftle(res_jm, "ages", age_days, job=0)
+    da_s0_full = ftle(open_statistics(jstores[0]), "ages", age_days)
+    np.testing.assert_array_equal(da_j0.values, da_s0_full.values)
+
+
+def test_three_shards_give_the_ftle_of_the_single_run(tmp_path):
+    from kelp.core.config import AppConfig, MeshConfig, TimeConfig
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import parse_statistics
+
+    dt = 3600.0
+    age_days = 2.0 / 24.0
+    n_steps = 4
+    nr, nc = 5, 6
+    n_total = nr * nc  # 30
+    case = _strain_case_2d(n_time=n_steps + 2, strain=5.0e-6)
+    num = NumericsConfig(dt=dt, integrator="rk2", temporal_interp=True, uv_interp="barycentric")
+
+    lats_1d = 4.6 + np.arange(nr, dtype=np.float64) * 0.05
+    lons_1d = 4.6 + np.arange(nc, dtype=np.float64) * 0.05
+    lon_g, lat_g = np.meshgrid(lons_1d, lats_1d)
+    init = make_state(lon_g.ravel(), lat_g.ravel(), np.zeros(n_total))
+
+    sec = {
+        "seed_grid": {"shape": [nr, nc]},
+        "headroom": {"particles": n_total, "steps": n_steps},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{
+            "name": "ages",
+            "type": "snapshots",
+            "grid": "g",
+            "by": ["cell"],
+            "ages_days": [age_days],
+            "per_particle": True,
+        }],
+    }
+    full = tmp_path / "full.zarr"
+    st_full = synth.stats_for(dict(sec, output_path=str(full)), case, tmp_path,
+                              n_particles=n_total, planned_steps=n_steps, numerics=num)
+    synth.run(case, init, num, n_steps=n_steps, stats=st_full)
+
+    cuts = [0, 9, 21, n_total]
+    offsets = np.array(cuts[:-1], dtype=np.int64)
+    counts = np.diff(cuts).astype(np.int64)
+    np.savez(tmp_path / "shards_meta.npz", first_offset=np.int64(0),
+             offsets=offsets, counts=counts, n_total=np.int64(n_total))
+    shard_stores = []
+    for k, (lo, hi) in enumerate(zip(cuts[:-1], cuts[1:])):
+        sf = tmp_path / f"shard_{k}.txt"
+        sf.write_text(f"# kelp particle_offset {lo}\n" + "".join(
+            f"{a:.6f} {b:.6f}\n" for a, b in zip(init.lon[lo:hi], init.lat[lo:hi])
+        ))
+        out = tmp_path / f"shard_{k}.zarr"
+        cfg_k = AppConfig(
+            mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+            data=DataConfig(inicloud=str(sf), particle_offset=lo),
+            time=TimeConfig(n_steps=n_steps),
+            statistics=parse_statistics(dict(sec, output_path=str(out)), tmp_path),
+        )
+        st_k = build_statistics_set(cfg_k, case.mesh, case.ds, n_particles=hi - lo,
+                                    particle_offset=lo, planned_steps=n_steps,
+                                    output_path=str(out))
+        synth.run(case, init.subset(slice(lo, hi)), num, n_steps=n_steps,
+                  stats=st_k, particle_offset=lo)
+        shard_stores.append(str(out))
+
+    merged = tmp_path / "shards_merged.zarr"
+    concat_statistics(shard_stores, str(merged), kind="shards", expected_particles=n_total)
+    da_full = ftle(open_statistics(str(full)), "ages", age_days)
+    da_merged = ftle(open_statistics(str(merged)), "ages", age_days)
+    np.testing.assert_array_equal(da_merged.values, da_full.values)
+
+
+def test_positions_at_age(tmp_path):
+    dt = 3600.0
+    ages = [1.0 / 24.0, 3.0 / 24.0]
+    n_steps = 4
+    case3 = synth.case_3d(n_time=n_steps + 6, calendar="proleptic_gregorian")
+    num3 = NumericsConfig(dt=dt, integrator="rk2", temporal_interp=True, uv_interp="barycentric")
+    init3 = make_state(
+        np.array([4.6, 4.7, 4.8]),
+        np.array([4.6, 4.7, 4.8]),
+        z=np.array([10.0, 20.0, 30.0]),
+    )
+    sec = {
+        "headroom": {"particles": 20, "steps": 20},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{
+            "name": "ages",
+            "type": "snapshots",
+            "grid": "g",
+            "by": ["cell"],
+            "ages_days": ages,
+            "per_particle": True,
+        }],
+    }
+    j0 = tmp_path / "p3d_j0.zarr"
+    j1 = tmp_path / "p3d_j1.zarr"
+    st0 = synth.stats_for(dict(sec, output_path=str(j0), job=0), case3, tmp_path,
+                          n_particles=3, planned_steps=n_steps, numerics=num3)
+    synth.run(case3, init3, num3, n_steps=n_steps, stats=st0, sim_time_start=0.0)
+    st1 = synth.stats_for(dict(sec, output_path=str(j1), job=1), case3, tmp_path,
+                          n_particles=3, planned_steps=n_steps, numerics=num3)
+    synth.run(case3, init3, num3, n_steps=n_steps, stats=st1, sim_time_start=2.0 * dt)
+
+    res0 = open_statistics(str(j0))
+    pos0 = positions_at_age(res0, "ages", ages[1])
+    assert dict(pos0.sizes) == {"particle": 3}
+    for col in ("lon", "lat", "z", "state", "release_lon", "release_lat", "release_z", "release_n"):
+        assert col in pos0
+    assert "particle" in pos0
+    assert "job" not in pos0
+    np.testing.assert_array_equal(pos0["particle"].values, np.array([0, 1, 2], dtype=np.int64))
+    np.testing.assert_array_equal(pos0["lon"].values, res0.table("ages")["lon"].isel(snapshot_age=1).values)
+    np.testing.assert_array_equal(pos0["z"].values, res0.table("ages")["z"].isel(snapshot_age=1).values)
+    np.testing.assert_array_equal(pos0["release_lon"].values, res0.table("_set")["release_lon"].values)
+
+    # Wrong age refused listing valid ages
+    with pytest.raises(ValueError, match="ages_days"):
+        positions_at_age(res0, "ages", 99.0)
+
+    # Jobs-merged store carries job column
+    jm = tmp_path / "p3d_jobs.zarr"
+    concat_statistics([str(j0), str(j1)], str(jm), kind="jobs")
+    res_jm = open_statistics(str(jm))
+    pos_jm = positions_at_age(res_jm, "ages", ages[0])
+    assert pos_jm.sizes["particle"] == 6
+    assert "job" in pos_jm
+    np.testing.assert_array_equal(pos_jm["job"].values, np.array([0, 0, 0, 1, 1, 1], dtype=np.int64))
+    np.testing.assert_array_equal(pos_jm["particle"].values, np.array([0, 1, 2, 0, 1, 2], dtype=np.int64))
+
+    # 2-D store omits z but keeps release_z
+    case2 = synth.case_2d(n_time=n_steps + 2)
+    num2 = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True)
+    p2 = tmp_path / "p2d.zarr"
+    st2 = synth.stats_for(dict(sec, output_path=str(p2)), case2, tmp_path,
+                          n_particles=3, planned_steps=n_steps, numerics=num2)
+    synth.run(case2, make_state(np.array([4.5, 4.6, 4.7]), np.array([4.5, 4.6, 4.7])),
+              num2, n_steps=n_steps, stats=st2)
+    pos2 = positions_at_age(open_statistics(str(p2)), "ages", ages[0])
+    assert "z" not in pos2
+    assert "release_z" in pos2
+
+
+def test_connectivity_at_age_classifies_every_particle_once(tmp_path):
+    dt = 3600.0
+    age_days = 2.0 / 24.0
+    sec = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{
+            "name": "ages",
+            "type": "snapshots",
+            "grid": "g",
+            "by": ["cell"],
+            "ages_days": [age_days],
+            "per_particle": True,
+        }],
+    }
+    # 7 particles across 2 source boxes (S0: lon 3.5..4.5, S1: lon 4.5..5.5) and none (lon 6.2):
+    # p0: S0 -> D0 (alive at n=2, lon 4.2)
+    # p1: S0 -> D1 (alive at n=2, lon 5.2)
+    # p2: S0 -> beached at n=2
+    # p3: S1 -> outside at n=2
+    # p4: S1 -> never released (release_step=5 > 2 steps) -> not_reached
+    # p5: S1 -> none dest (alive at n=2, lon 6.3)
+    # p6: none source (lon 6.2) -> D1 (alive at n=2, lon 5.3)
+    lon0 = [4.0, 4.1, 4.2, 5.0, 5.1, 5.2, 6.2]
+    lat0 = [5.0] * 7
+    rstep = [0, 0, 0, 0, 5, 0, 0]
+    track = [
+        ([4.1, 4.8, 4.2, 5.0, 5.1, 5.8, 5.8], lat0,
+         [_ALIVE, _ALIVE, _BEACHED, _OUTSIDE, _NOT_RELEASED, _ALIVE, _ALIVE]),
+        ([4.2, 5.2, 4.2, 5.0, 5.1, 6.3, 5.3], lat0,
+         [_ALIVE, _ALIVE, _BEACHED, _OUTSIDE, _NOT_RELEASED, _ALIVE, _ALIVE]),
+    ]
+    st = _drive_hand_store(tmp_path, sec, lon0, lat0, rstep, track, dt=dt, store_name="conn_hand.zarr")
+    res = open_statistics(str(st))
+
+    sources = {"S0": [3.5, 4.5, 4.0, 6.0], "S1": [4.5, 5.5, 4.0, 6.0]}
+    destinations = {"D0": [3.5, 4.5, 4.0, 6.0], "D1": [4.5, 5.5, 4.0, 6.0]}
+    out = connectivity(res, "ages", kind="at_age", age_days=age_days,
+                       sources=sources, destinations=destinations)
+
+    assert out["count"].dtype == np.int64
+    assert out["ended"].dtype == np.int64
+    assert out["not_reached"].dtype == np.int64
+    assert out.coords["source"].values.tolist() == ["S0", "S1", "none"]
+    assert out.coords["destination"].values.tolist() == ["D0", "D1", "none"]
+    assert out.coords["end_state"].values.tolist() == ["beached", "outside"]
+
+    assert int(out["count"].sum() + out["ended"].sum() + out["not_reached"].sum()) == 7
+    # Exact matrix
+    np.testing.assert_array_equal(out["count"].values, [[1, 1, 0], [0, 0, 1], [0, 1, 0]])
+    np.testing.assert_array_equal(out["ended"].values, [[1, 0], [0, 1], [0, 0]])
+    np.testing.assert_array_equal(out["not_reached"].values, [0, 1, 0])
+    # Per-source row sum
+    row_sum = out["count"].sum("destination") + out["ended"].sum("end_state") + out["not_reached"]
+    np.testing.assert_array_equal(row_sum.values, [3, 3, 1])
+
+
+def test_connectivity_with_polygons_and_with_label_arrays(tmp_path):
+    dt = 3600.0
+    age_days = 1.0 / 24.0
+    sec = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{
+            "name": "ages",
+            "type": "snapshots",
+            "grid": "g",
+            "by": ["cell"],
+            "ages_days": [age_days],
+            "per_particle": True,
+        }],
+    }
+    lon0 = [4.0, 5.0, 6.0]
+    lat0 = [5.0, 5.0, 5.0]
+    track = [([4.0, 5.0, 6.0], [5.0, 5.0, 5.0], [_ALIVE, _ALIVE, _ALIVE])]
+    st = _drive_hand_store(tmp_path, sec, lon0, lat0, [0, 0, 0], track, dt=dt, store_name="conn_poly.zarr")
+    res = open_statistics(str(st))
+
+    boxes = {"A": [3.5, 4.5, 4.5, 5.5], "B": [4.5, 5.5, 4.5, 5.5]}
+    poly_path = _write_geojson_boxes(tmp_path / "polys.geojson", boxes)
+    out_poly = connectivity(res, "ages", kind="at_age", age_days=age_days,
+                            sources=poly_path, destinations=poly_path)
+    out_box = connectivity(res, "ages", kind="at_age", age_days=age_days,
+                           sources=boxes, destinations=boxes)
+    np.testing.assert_array_equal(out_poly["count"].values, out_box["count"].values)
+    assert out_poly.coords["source"].values.tolist() == ["A", "B", "none"]
+
+    # Non-contiguous integer label arrays {-1, 3, 7}
+    src_arr = np.array([3, 7, -1], dtype=np.int64)
+    dst_arr = np.array([7, 3, 7], dtype=np.int64)
+    out_arr = connectivity(res, "ages", kind="at_age", age_days=age_days,
+                           sources=src_arr, destinations=dst_arr)
+    assert out_arr.coords["source"].values.tolist() == ["3", "7", "none"]
+    assert out_arr.coords["destination"].values.tolist() == ["3", "7", "none"]
+    np.testing.assert_array_equal(out_arr["count"].values, [[0, 1, 0], [1, 0, 0], [0, 1, 0]])
+
+    # Value < -1 or wrong length -> ValueError
+    with pytest.raises(ValueError, match="connectivity"):
+        connectivity(res, "ages", kind="at_age", age_days=age_days,
+                     sources=np.array([-2, 0, 1]), destinations=dst_arr)
+    with pytest.raises(ValueError, match="connectivity"):
+        connectivity(res, "ages", kind="at_age", age_days=age_days,
+                     sources=np.array([0, 1]), destinations=dst_arr)
+
+
+def test_connectivity_without_geometry_is_the_dense_form(tmp_path):
+    dt = 3600.0
+    age_days = 1.0 / 24.0
+    sec = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "labels": {"L": {"grid": "g", "boxes": {"A": [3.5, 4.5, 4.0, 6.0], "B": [4.5, 5.5, 4.0, 6.0]}}},
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "L"}},
+        "items": [
+            {"name": "sn", "type": "snapshots", "labels": "L",
+             "by": ["cohort", "label"], "ages_days": [age_days], "per_particle": True},
+            {"name": "reg", "type": "regions", "labels": "L", "by": ["cohort"]},
+        ],
+    }
+    track = [([4.0, 5.0], [5.0, 5.0], [_ALIVE, _ALIVE])]
+    st = _drive_hand_store(tmp_path, sec, [4.0, 5.0], [5.0, 5.0], [0, 0], track, dt=dt,
+                           store_name="conn_dense.zarr")
+    res = open_statistics(str(st))
+
+    dense = connectivity(res, "reg", kind="at_age", snapshots_item="sn")
+    assert isinstance(dense, xr.DataArray)
+    assert dense.attrs["kind"] == "at_age"
+    assert dense.attrs["units"] == "1"
+
+    boxes = {"A": [3.5, 4.5, 4.0, 6.0]}
+    # Sources alone, destinations alone, age_days alone, missing age_days, wrong kind -> ValueError
+    with pytest.raises(ValueError, match="connectivity"):
+        connectivity(res, "sn", kind="at_age", age_days=age_days, sources=boxes)
+    with pytest.raises(ValueError, match="connectivity"):
+        connectivity(res, "sn", kind="at_age", age_days=age_days, destinations=boxes)
+    with pytest.raises(ValueError, match="connectivity"):
+        connectivity(res, "sn", kind="at_age", age_days=age_days)
+    with pytest.raises(ValueError, match="connectivity"):
+        connectivity(res, "sn", kind="at_age", sources=boxes, destinations=boxes)
+    with pytest.raises(ValueError, match="connectivity"):
+        connectivity(res, "reg", kind="first_entry", age_days=age_days,
+                     sources=boxes, destinations=boxes)
+
+
+def test_connectivity_at_age_by_class_uses_per_class_denominator(tmp_path):
+    dt = 3600.0
+    age_days = 1.0 / 24.0
+    n_p = 20
+    # Particles in cohort 0, spanning 4 classes:
+    # p0..p11 inside boxes A/B (alive), p12..p15 outside boxes (alive),
+    # p16..p17 beached, p18..p19 outside domain -> outside > 0 and ended > 0.
+    lon0 = np.full(n_p, 4.0, dtype=np.float64)
+    lat0 = np.full(n_p, 5.0, dtype=np.float64)
+    lon1 = np.array(
+        [4.0, 4.2, 4.1, 4.3, 5.0, 5.2, 5.1, 5.3, 4.0, 5.0, 4.2, 5.2,
+         6.3, 6.4, 6.5, 6.6,
+         4.0, 5.0, 4.0, 5.0],
+        dtype=np.float64,
+    )
+    lat1 = np.full(n_p, 5.0, dtype=np.float64)
+    st1 = np.array(
+        [_ALIVE] * 16 + [_BEACHED, _BEACHED, _OUTSIDE, _OUTSIDE],
+        dtype=np.int8,
+    )
+    sec = {
+        "classes": {"count": 4, "seed": 20261203},
+        "cohorts": {"by": ["release_time"]},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "labels": {"L": {"grid": "g", "boxes": {"A": [3.5, 4.5, 4.0, 6.0], "B": [4.5, 5.5, 4.0, 6.0]}}},
+        "items": [{
+            "name": "sn_cls",
+            "type": "snapshots",
+            "labels": "L",
+            "by": ["cohort", "class", "label"],
+            "ages_days": [age_days],
+        }],
+    }
+    track = [(lon1.tolist(), lat1.tolist(), st1.tolist())]
+    st = _drive_hand_store(tmp_path, sec, lon0.tolist(), lat0.tolist(), [0] * n_p, track,
+                           dt=dt, store_name="conn_cls.zarr")
+    res = open_statistics(str(st))
+    ds = res.items["sn_cls"]
+    assert int(ds["outside"].sum()) > 0
+    assert int(ds["ended"].sum()) > 0
+
+    conn = connectivity(res, "sn_cls", kind="at_age")
+    assert set(conn.dims) == {"snapshot_age", "cohort", "class", "layer", "label"}
+    denom = ds["count"].sum("label") + ds["outside"] + ds["ended"].sum("end_state")
+    assert "class" in denom.dims
+    want = (ds["count"].astype(np.float64) / xr.where(denom > 0, denom, 1.0)).where(denom > 0)
+    np.testing.assert_allclose(conn.values, want.values, rtol=1e-12, atol=1e-12)
+    # Row-sum identity == 1 per (snapshot_age, cohort, class, layer) wherever denom > 0
+    frac_sum = conn.sum("label") + (ds["outside"] + ds["ended"].sum("end_state")) / xr.where(denom > 0, denom, 1.0)
+    valid_vals = frac_sum.where(denom > 0).values
+    np.testing.assert_allclose(valid_vals[~np.isnan(valid_vals)], 1.0)
+
+
+def test_bin_table_by_group_reads_the_groups_file(tmp_path):
+    dt = 3600.0
+    n_steps = 3
+    case = synth.case_2d(n_time=n_steps + 6, u=0.3, v=0.0, calendar="proleptic_gregorian")
+    num = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True)
+
+    # Groups file covering job 0 (3 particles) and job 1 (3 particles) with values [0, 10, 20]
+    gpath = tmp_path / "groups.nc"
+    gvals_j0 = np.array([0, 10, 20], dtype=np.int32)
+    gvals_j1 = np.array([20, 0, 10], dtype=np.int32)
+    xr.Dataset({
+        "particle": (("row",), np.array([0, 1, 2, 0, 1, 2], dtype=np.int64)),
+        "job": (("row",), np.array([0, 0, 0, 1, 1, 1], dtype=np.int64)),
+        "grp": (("row",), np.concatenate([gvals_j0, gvals_j1])),
+    }).to_netcdf(gpath)
+
+    sec_base = {
+        "groups": {"file": str(gpath), "var": "grp"},
+        "headroom": {"particles": 20, "steps": 20},
+        "items": [{"name": "ap", "type": "along_path", "path_length": True}],
+    }
+    state0 = make_state(np.array([4.0, 4.2, 4.4]), np.array([4.0, 5.0, 6.0]))
+    state1 = make_state(np.array([4.1, 4.3, 4.5]), np.array([4.5, 5.5, 6.0]))
+
+    s0 = tmp_path / "grp_j0.zarr"
+    s1 = tmp_path / "grp_j1.zarr"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        st0 = synth.stats_for(dict(sec_base, output_path=str(s0), job=0), case, tmp_path,
+                              n_particles=3, planned_steps=n_steps, numerics=num)
+        synth.run(case, state0, num, n_steps=n_steps, stats=st0, sim_time_start=0.0)
+        st1 = synth.stats_for(dict(sec_base, output_path=str(s1), job=1), case, tmp_path,
+                              n_particles=3, planned_steps=n_steps, numerics=num)
+        synth.run(case, state1, num, n_steps=n_steps, stats=st1, sim_time_start=2.0 * dt)
+
+    # 1. Unmerged store (root attrs have job & particle_range, NO jobs attr)
+    res0 = open_statistics(str(s0))
+    assert "jobs" not in res0.attrs
+    bt0 = bin_table(res0, "ap", "path_m", by="group")
+    assert bt0.coords["group"].values.tolist() == [0, 10, 20]
+    bt0_arr = bin_table(res0, "ap", "path_m", by=gvals_j0)
+    assert bt0_arr.coords["bin"].values.tolist() == [0, 10, 20]
+    for v in ("n", "sum", "mean", "min", "max"):
+        np.testing.assert_array_equal(bt0[v].values, bt0_arr[v].values)
+
+    # 2. Jobs-merged store
+    jm = tmp_path / "grp_jobs.zarr"
+    concat_statistics([str(s0), str(s1)], str(jm), kind="jobs")
+    res_jm = open_statistics(str(jm))
+    bt_jm = bin_table(res_jm, "ap", "path_m", by="group")
+    assert bt_jm.coords["group"].values.tolist() == [0, 10, 20]
+    bt_jm_arr = bin_table(res_jm, "ap", "path_m", by=np.concatenate([gvals_j0, gvals_j1]))
+    for v in ("n", "sum", "mean", "min", "max"):
+        np.testing.assert_array_equal(bt_jm[v].values, bt_jm_arr[v].values)
+
+    # 3. Tampered groups file is refused by SHA-256
+    xr.Dataset({
+        "particle": (("row",), np.array([0, 1, 2, 0, 1, 2], dtype=np.int64)),
+        "job": (("row",), np.array([0, 0, 0, 1, 1, 1], dtype=np.int64)),
+        "grp": (("row",), np.array([10, 0, 20, 20, 0, 10], dtype=np.int32)),
+    }).to_netcdf(gpath)
+    with pytest.raises(ValueError, match="SHA-256"):
+        bin_table(res0, "ap", "path_m", by="group")
+
+
+def test_bin_table_empty_bins_and_rows_without_a_bin(tmp_path):
+    dt = 3600.0
+    fpath = _write_lat_field(tmp_path / "lat.nc")
+    sec = {
+        "classes": {"count": 8, "seed": 7},
+        "grids": {"g": {"lonlat": {"lon": [2.875, 7.125, 0.25], "lat": [2.875, 7.125, 0.25]}}},
+        "labels": {"L": {"grid": "g", "boxes": {"A": [3.5, 4.5, 4.0, 6.0], "B": [4.5, 5.5, 4.0, 6.0]}}},
+        "fields": {"f": {"grid": "g", "file": str(fpath), "var": "f"}},
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "L"}},
+        "items": [
+            {"name": "ap", "type": "along_path", "path_length": True},
+            {"name": "fe", "type": "field_events", "field": "f", "levels": [5.0],
+             "holds": [{"offset": 0.25, "days": 1.0}], "by": ["hold"]},
+        ],
+    }
+    # 3 particles: p0 in A, p1 in B, p2 outside both boxes -> cohort == -1
+    lon0 = [4.0, 5.0, 6.2]
+    lat0 = [5.0, 5.0, 5.0]
+    track = [
+        ([4.1, 5.2, 6.3], [5.0, 5.0, 5.0], [_ALIVE, _ALIVE, _ALIVE]),
+        ([4.2, 5.4, 6.4], [5.0, 5.0, 5.0], [_ALIVE, _ALIVE, _ALIVE]),
+    ]
+    st = _drive_hand_store(tmp_path, sec, lon0, lat0, [0, 0, 0], track, dt=dt, store_name="bt_empty.zarr")
+    res = open_statistics(str(st))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        # K = 8 classes on 3 particles -> at least 5 empty bins
+        by_cls = bin_table(res, "ap", "path_m", by="class")
+        assert by_cls.coords["class"].values.tolist() == list(range(8))
+        empty = by_cls["n"].values == 0
+        assert int(np.count_nonzero(empty)) >= 5
+        assert np.all(by_cls["sum"].values[empty] == 0.0)
+        assert np.all(np.isnan(by_cls["mean"].values[empty]))
+        assert np.all(np.isnan(by_cls["min"].values[empty]))
+        assert np.all(np.isnan(by_cls["max"].values[empty]))
+        assert int(by_cls["n"].sum()) == 3
+
+        # By cohort: p2 has cohort -1 -> left out, counted in n_without_bin
+        by_coh = bin_table(res, "ap", "path_m", by="cohort")
+        assert by_coh.attrs["n_without_bin"] == 1
+        assert int(by_coh["n"].sum()) == 2
+        assert by_coh.sizes["cohort"] == int(res.table("_set").sizes["cohort"])
+
+    # Pending table of field_events has row_dim == "pending" -> ValueError
+    with pytest.raises(ValueError, match="particle"):
+        bin_table(res, "fe", "g", by="class")
+
+
+def test_class_spread_of_a_fraction_at_an_age(tmp_path):
+    dt = 3600.0
+    age_days = 1.0 / 24.0
+    n_p = 24
+    rng = np.random.default_rng(77)
+    lon0 = rng.uniform(3.6, 5.4, size=n_p)
+    lat0 = np.full(n_p, 5.0)
+    lon1 = rng.uniform(3.6, 6.2, size=n_p)
+    status1 = np.full(n_p, _ALIVE, dtype=np.int8)
+    status1[-3:] = _BEACHED
+
+    sec = {
+        "classes": {"count": 4, "seed": 19},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "labels": {"L": {"grid": "g", "boxes": {"A": [3.5, 4.5, 4.0, 6.0], "B": [4.5, 5.5, 4.0, 6.0]}}},
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "L"}},
+        "items": [
+            {"name": "sn_cls", "type": "snapshots", "labels": "L",
+             "by": ["cohort", "class", "label"], "ages_days": [age_days]},
+            {"name": "sn_plain", "type": "snapshots", "labels": "L",
+             "by": ["cohort", "label"], "ages_days": [age_days]},
+        ],
+    }
+    track = [(lon1.tolist(), lat0.tolist(), status1.tolist())]
+    st = _drive_hand_store(tmp_path, sec, lon0.tolist(), lat0.tolist(), [0] * n_p, track,
+                           dt=dt, store_name="cls_frac.zarr")
+    res = open_statistics(str(st))
+
+    ds_cls = res.items["sn_cls"]
+    ds_plain = res.items["sn_plain"]
+    denom_cls = (
+        ds_cls["count"].sum("label")
+        + ds_cls["outside"]
+        + ds_cls["ended"].sum("end_state")
+    )
+    sp = class_spread(res, "sn_cls", ds_cls["count"].isel(label=0), ratio_to=denom_cls)
+    assert "class" not in sp.dims
+    denom_plain = (
+        ds_plain["count"].sum("label")
+        + ds_plain["outside"]
+        + ds_plain["ended"].sum("end_state")
+    )
+    want_frac = (ds_plain["count"].isel(label=0) / denom_plain).values
+    np.testing.assert_allclose(sp["ratio"].values, want_frac, rtol=1e-12)
+    assert np.all(np.isfinite(sp["standard_error"].values))
+
+
+def test_class_spread_inputs_are_checked():
+    class _MockResult:
+        def __init__(self, items):
+            self.path = "<mock>"
+            self.items = items
+
+    a = xr.DataArray([10.0, 14.0, 12.0, 8.0], dims=("class",), coords={"class": [0, 1, 2, 3]})
+    b = xr.DataArray([20.0, 22.0, 20.0, 18.0], dims=("class",), coords={"class": [0, 1, 2, 3]})
+    b_no_cls = xr.DataArray([80.0], dims=("bin",))
+    b_diff_coord = xr.DataArray([20.0, 22.0, 20.0, 18.0], dims=("class",), coords={"class": [1, 2, 3, 4]})
+    res = _MockResult({
+        "it1": xr.Dataset({"num": a}),
+        "it2": xr.Dataset({"den": b}),
+    })
+
+    # ratio_to as (other_item, array) is accepted
+    sp = class_spread(res, "it1", "num", ratio_to=("it2", "den"))
+    assert float(sp["ratio"]) == pytest.approx(44.0 / 80.0)
+    assert np.isfinite(float(sp["standard_error"]))
+
+    # ratio_to without a class dim -> ValueError
+    with pytest.raises(ValueError, match="class"):
+        class_spread(res, "it1", "num", ratio_to=b_no_cls)
+
+    # different class coordinates -> ValueError
+    with pytest.raises(ValueError, match="class"):
+        class_spread(res, "it1", "num", ratio_to=b_diff_coord)
+
+    # One class holds the whole denominator (leave-one-out denominator == 0):
+    # ratio finite, standard_error NaN, zero warnings
+    a_one = xr.DataArray([5.0, 0.0, 0.0, 0.0], dims=("class",), coords={"class": [0, 1, 2, 3]})
+    b_one = xr.DataArray([10.0, 0.0, 0.0, 0.0], dims=("class",), coords={"class": [0, 1, 2, 3]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sp_one = class_spread(res, "it1", a_one, ratio_to=b_one)
+    assert float(sp_one["ratio"]) == pytest.approx(0.5)
+    assert np.isnan(float(sp_one["standard_error"]))
+
+    # All-zero denominator: both ratio and standard_error NaN, zero warnings
+    b_zero = xr.DataArray([0.0, 0.0, 0.0, 0.0], dims=("class",), coords={"class": [0, 1, 2, 3]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        sp_zero = class_spread(res, "it1", a_one, ratio_to=b_zero)
+    assert np.isnan(float(sp_zero["ratio"]))
+    assert np.isnan(float(sp_zero["standard_error"]))
+
+
+def test_compare_statistics_compares_classes(tmp_path):
+    dt = 3600.0
+    n_steps = 2
+    case = synth.case_2d(n_time=n_steps + 2)
+    num = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True)
+    state = make_state(np.array([4.0, 4.5, 5.0, 5.5]), np.array([5.0, 5.0, 5.0, 5.0]))
+
+    def _run_store(name: str, extra: dict, *, by=("cell",)):
+        p = tmp_path / f"{name}.zarr"
+        sec = {
+            "output_path": str(p),
+            "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+            "items": [{"name": "c", "type": "counts", "grid": "g", "by": list(by)}],
+        }
+        sec.update(extra)
+        st = synth.stats_for(sec, case, tmp_path, n_particles=4, planned_steps=n_steps, numerics=num)
+        synth.run(case, state, num, n_steps=n_steps, stats=st)
+        return str(p)
+
+    s_a = _run_store("a", {"classes": {"count": 4, "seed": 1}}, by=("cell", "class"))
+    s_same = _run_store("same", {"classes": {"count": 4, "seed": 1}}, by=("cell", "class"))
+    s_cnt = _run_store("cnt", {"classes": {"count": 8, "seed": 1}}, by=("cell", "class"))
+    s_seed = _run_store("seed", {"classes": {"count": 4, "seed": 2}}, by=("cell", "class"))
+    s_plain_cls = _run_store("pcls", {"classes": {"count": 4, "seed": 1}}, by=("cell",))
+    s_nocls = _run_store("nocls", {}, by=("cell",))
+    s_opts = _run_store(
+        "opts",
+        {"classes": {"count": 4, "seed": 1}, "end_record": True,
+         "seed_grid": {"shape": [2, 2]}, "trajectories": {"sample": 0.5, "seed": 3}},
+        by=("cell", "class"),
+    )
+
+    # Equal classes stack
+    stacked = compare_statistics([s_a, s_same], names=["r0", "r1"])
+    assert stacked["c"].sizes["run"] == 2
+
+    # Differences in classes.count, classes.seed, and missing classes -> refused with 'statistics.classes'
+    with pytest.raises(ValueError, match=r"statistics\.classes"):
+        compare_statistics([s_a, s_cnt])
+    with pytest.raises(ValueError, match=r"statistics\.classes"):
+        compare_statistics([s_a, s_seed])
+    with pytest.raises(ValueError, match=r"statistics\.classes"):
+        compare_statistics([s_plain_cls, s_nocls])
+
+    # Differences only in trajectories, end_record, seed_grid still stack
+    stacked_opts = compare_statistics([s_a, s_opts], names=["base", "opts"])
+    assert stacked_opts["c"].sizes["run"] == 2
+
+
+def test_class_spread_of_a_sum_and_of_a_ratio():
+    class _MockResult:
+        def __init__(self, items):
+            self.path = "<mock>"
+            self.items = items
+
+    a = np.array([10.0, 14.0, 12.0, 8.0])
+    b = np.array([20.0, 22.0, 20.0, 18.0])
+    ds = xr.Dataset({
+        "a": (("class",), a),
+        "b": (("class",), b),
+    }, coords={"class": [0, 1, 2, 3]})
+    res = _MockResult({"m": ds})
+
+    sp_sum = class_spread(res, "m", "a")
+    assert float(sp_sum["total"]) == pytest.approx(44.0)
+    want_se_sum = float(np.sqrt(4.0 * np.var(a, ddof=1)))
+    assert float(sp_sum["standard_error"]) == pytest.approx(want_se_sum, rel=1e-12)
+
+    sp_rat = class_spread(res, "m", "a", ratio_to="b")
+    assert float(sp_rat["ratio"]) == pytest.approx(0.55)
+    # Explicit delete-one-class jackknife: R_(k) = (44 - a_k) / (80 - b_k)
+    r_jk = np.array([34.0 / 60.0, 30.0 / 58.0, 32.0 / 60.0, 36.0 / 62.0])
+    want_se_rat = float(np.sqrt((3.0 / 4.0) * np.sum((r_jk - r_jk.mean()) ** 2)))
+    assert float(sp_rat["standard_error"]) == pytest.approx(want_se_rat, rel=1e-12)
+
+
+def test_class_spread_matches_the_binomial_error_on_average():
+    rng = np.random.default_rng(20261204)
+    n_bins = 2000
+    k = 8
+    n_per_class = 50
+    p_hit = 0.25
+    counts = rng.binomial(n_per_class, p_hit, size=(n_bins, k)).astype(np.float64)
+    da = xr.DataArray(counts, dims=("bin", "class"), coords={"class": np.arange(k)})
+
+    sp = class_spread(None, "x", da)
+    true_sd = float(np.sqrt(k * n_per_class * p_hit * (1.0 - p_hit)))
+    mean_se = float(sp["standard_error"].mean())
+    assert abs(mean_se / true_sd - 1.0) < 0.10
+
+
+def test_class_spread_refuses_an_array_without_class(tmp_path):
+    case = synth.case_2d(n_time=4)
+    num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    p = tmp_path / "nocls.zarr"
+    sec = {
+        "output_path": str(p),
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 1.0], "lat": [3.0, 7.0, 1.0]}}},
+        "items": [{"name": "c", "type": "counts", "grid": "g", "by": ["cell"]}],
+    }
+    st = synth.stats_for(sec, case, tmp_path, n_particles=2, planned_steps=2, numerics=num)
+    synth.run(case, make_state(np.array([4.0, 5.0]), np.array([5.0, 5.0])), num, n_steps=2, stats=st)
+    res = open_statistics(str(p))
+    with pytest.raises(ValueError, match="class_spread") as exc:
+        class_spread(res, "c", "count")
+    assert str(p) in str(exc.value) and "'c'" in str(exc.value)
+
+
+def test_bin_table_by_cohort_class_and_another_table(tmp_path):
+    from kelp.statistics.hashing import hash_classes
+
+    dt = 3600.0
+    n_steps = 4
+    n_p = 10
+    sec = {
+        "classes": {"count": 4, "seed": 17},
+        "end_record": True,
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "labels": {"L": {"grid": "g", "boxes": {"A": [3.5, 4.5, 4.0, 6.0], "B": [4.5, 5.5, 4.0, 6.0]}}},
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "L"}},
+        "items": [{
+            "name": "ap",
+            "type": "along_path",
+            "path_length": True,
+            "exposure": {"labels": "L", "decay_per_day": [0.0, 0.5]},
+        }],
+    }
+    lon0 = [3.7, 3.8, 3.9, 4.0, 4.1, 4.7, 4.8, 4.9, 5.0, 5.1]
+    lat0 = [5.0] * n_p
+    # p0..p4 in cohort A, p5..p9 in cohort B; p2 beaches, p7 goes outside
+    track = []
+    cur_lon = list(lon0)
+    cur_st = [_ALIVE] * n_p
+    for step in range(n_steps):
+        nxt_lon = [x + (0.05 * (i + 1) if cur_st[i] == _ALIVE else 0.0) for i, x in enumerate(cur_lon)]
+        nxt_st = list(cur_st)
+        if step == 1:
+            nxt_st[2] = _BEACHED
+            nxt_st[7] = _OUTSIDE
+        track.append((nxt_lon, lat0, nxt_st))
+        cur_lon, cur_st = nxt_lon, nxt_st
+
+    st = _drive_hand_store(tmp_path, sec, lon0, lat0, [0] * n_p, track, dt=dt, store_name="bt_all.zarr")
+    res = open_statistics(str(st))
+    path_m = res.table("ap")["path_m"].values
+
+    # By cohort
+    bc = bin_table(res, "ap", "path_m", by="cohort")
+    coh = res.table("_set")["cohort"].values
+    for c in range(bc.sizes["cohort"]):
+        vals = path_m[coh == c]
+        assert int(bc["n"].values[c]) == vals.size
+        assert float(bc["sum"].values[c]) == pytest.approx(float(vals.sum()))
+        assert float(bc["mean"].values[c]) == pytest.approx(float(vals.mean()))
+        assert float(bc["min"].values[c]) == pytest.approx(float(vals.min()))
+        assert float(bc["max"].values[c]) == pytest.approx(float(vals.max()))
+
+    # By class on the full store
+    bk = bin_table(res, "ap", "path_m", by="class")
+    want_cls = hash_classes(17, 0, np.arange(n_p, dtype=np.int64), 4)
+    for k in range(4):
+        vals = path_m[want_cls == k]
+        assert int(bk["n"].values[k]) == vals.size
+        if vals.size:
+            assert float(bk["sum"].values[k]) == pytest.approx(float(vals.sum()))
+
+    # By class on an UNMERGED SHARD with particle_offset > 0 (must use global particle, not row index!)
+    offset = 100
+    case = synth.case_2d(n_time=n_steps + 2, u=0.3, v=0.0)
+    num = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True)
+    sh_path = tmp_path / "bt_shard.zarr"
+    st_sh = synth.stats_for(
+        dict(sec, output_path=str(sh_path)), case, tmp_path,
+        n_particles=n_p, particle_offset=offset, planned_steps=n_steps,
+        numerics=num, data=DataConfig(particle_offset=offset),
+    )
+    init_sh = make_state(np.array(lon0), np.linspace(4.0, 6.0, n_p))
+    synth.run(case, init_sh, num, n_steps=n_steps, stats=st_sh, particle_offset=offset)
+    res_sh = open_statistics(str(sh_path))
+    bk_sh = bin_table(res_sh, "ap", "path_m", by="class")
+    pm_sh = res_sh.table("ap")["path_m"].values
+    global_cls = hash_classes(17, 0, np.arange(offset, offset + n_p, dtype=np.int64), 4)
+    local_cls = hash_classes(17, 0, np.arange(0, n_p, dtype=np.int64), 4)
+    assert not np.array_equal(global_cls, local_cls)
+    for k in range(4):
+        vals = pm_sh[global_cls == k]
+        assert int(bk_sh["n"].values[k]) == vals.size
+        if vals.size:
+            assert float(bk_sh["sum"].values[k]) == pytest.approx(float(vals.sum()))
+
+    # By another table's column: ("_set", "end_status")
+    be = bin_table(res, "ap", "path_m", by=("_set", "end_status"))
+    assert be.coords["end_status"].values.tolist() == [0, 1, 2]
+    es = res.table("_set")["end_status"].values
+    for code_i, code in enumerate((0, 1, 2)):
+        vals = path_m[es == code]
+        assert int(be["n"].values[code_i]) == vals.size
+        assert float(be["sum"].values[code_i]) == pytest.approx(float(vals.sum()))
+
+    # Multi-dim column: exposure_s (particle, region, decay)
+    bexp = bin_table(res, "ap", "exposure_s", by="cohort")
+    assert bexp["mean"].dims == ("cohort", "region", "decay")
+    assert "decay_per_day" in bexp.coords
+
+
+def test_bin_table_on_a_jobs_merged_store_uses_job_and_particle(tmp_path):
+    from kelp.statistics.hashing import hash_classes
+
+    dt = 3600.0
+    n_steps = 3
+    n_p = 8
+    case = synth.case_2d(n_time=n_steps + 6, u=0.3, v=0.0, calendar="proleptic_gregorian")
+    num = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True)
+    sec = {
+        "classes": {"count": 4, "seed": 23},
+        "headroom": {"particles": 32, "steps": 20},
+        "items": [{"name": "ap", "type": "along_path", "path_length": True}],
+    }
+    s0 = tmp_path / "bt_j0.zarr"
+    s1 = tmp_path / "bt_j1.zarr"
+    # Give job 0 and job 1 distinct latitudes so path_m differs across particles
+    state0 = make_state(np.full(n_p, 4.0), np.linspace(3.5, 6.0, n_p))
+    state1 = make_state(np.full(n_p, 4.5), np.linspace(4.0, 6.5, n_p))
+    st0 = synth.stats_for(dict(sec, output_path=str(s0), job=0), case, tmp_path,
+                          n_particles=n_p, planned_steps=n_steps, numerics=num)
+    synth.run(case, state0, num, n_steps=n_steps, stats=st0, sim_time_start=0.0)
+    st1 = synth.stats_for(dict(sec, output_path=str(s1), job=1), case, tmp_path,
+                          n_particles=n_p, planned_steps=n_steps, numerics=num)
+    synth.run(case, state1, num, n_steps=n_steps, stats=st1, sim_time_start=2.0 * dt)
+
+    jm = tmp_path / "bt_jobs.zarr"
+    concat_statistics([str(s0), str(s1)], str(jm), kind="jobs")
+    res = open_statistics(str(jm))
+    bk = bin_table(res, "ap", "path_m", by="class")
+
+    pm = res.table("ap")["path_m"].values
+    cls0 = hash_classes(23, 0, np.arange(n_p, dtype=np.int64), 4)
+    cls1 = hash_classes(23, 1, np.arange(n_p, dtype=np.int64), 4)
+    assert not np.array_equal(cls0, cls1)
+    want_cls = np.concatenate([cls0, cls1])
+    for k in range(4):
+        vals = pm[want_cls == k]
+        assert int(bk["n"].values[k]) == vals.size
+        assert float(bk["sum"].values[k]) == pytest.approx(float(vals.sum()))
+
+
+def test_analysis_is_not_imported_by_a_tables_and_classes_run(tmp_path):
+    import os
+
+    repo_root = Path(__file__).resolve().parents[1]
+    code = f"""
+import sys
+from pathlib import Path
+import numpy as np
+from kelp.core.config import NumericsConfig
+from kelp.core.particles import make_state
+from tests import _stats_synth as synth
+
+tmp = Path({str(tmp_path)!r})
+case = synth.case_2d(n_time=4, u=0.2, v=0.0)
+sec = {{
+    "output_path": str(tmp / "run.zarr"),
+    "classes": {{"count": 4, "seed": 5}},
+    "end_record": True,
+    "seed_grid": {{"shape": [2, 2]}},
+    "grids": {{"g": {{"lonlat": {{"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}}}}},
+    "items": [
+        {{"name": "ap", "type": "along_path", "path_length": True}},
+        {{"name": "ages", "type": "snapshots", "grid": "g", "by": ["cell", "class"],
+          "ages_days": [1.0 / 24.0], "per_particle": True}},
+    ],
+}}
+num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+state = make_state(np.array([4.0, 4.5, 4.0, 4.5]), np.array([4.0, 4.0, 4.5, 4.5]))
+stats = synth.stats_for(sec, case, tmp, n_particles=4, planned_steps=2, numerics=num)
+synth.run(case, state, num, n_steps=2, stats=stats)
+assert "kelp.statistics.analysis" not in sys.modules, "analysis was imported by a run"
+"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = f"{repo_root / 'src'}:{repo_root}"
+    env["OMP_NUM_THREADS"] = "2"
+    env["NUMBA_NUM_THREADS"] = "2"
+    env["OPENBLAS_NUM_THREADS"] = "1"
+    env["MKL_NUM_THREADS"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True, text=True, check=False, env=env,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
