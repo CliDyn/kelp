@@ -2250,7 +2250,7 @@ and \fn{info\_lines} (\srcfile{statistics/config.py}); \fn{\_config\_refusals}, 
 The statistics phase appears in the verbose step line as \code{stat=} (\cref{sec:perf-measure}).
 \Cref{sec:perf-stats} gives the measured cost per item on one 128-core node with 1.55~million particles. In the
 geographic frame the phase cost about 3--6~ns per particle-step for \code{failures}, 6~ns for
-\code{horizon\_crossings}, 12--22~ns for a section line of \num{4004} pieces, 28--32~ns for a \code{counts} map
+\code{horizon\_crossings}, 11--24~ns for a section line of \num{4004} pieces, 28--32~ns for a \code{counts} map
 and 40--41~ns for a \code{snapshots} item at eight ages; five such items together cost 64--77~ns, added 8.3\,\% to
 the steady step at 16 threads and took 20.8\,\% of it at 128 threads, and added \SI{0.2}{GB} to the peak memory.
 In a rotated frame every statistics step first converts the positions before and after the step to geographic
