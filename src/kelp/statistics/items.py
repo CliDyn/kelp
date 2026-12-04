@@ -59,7 +59,7 @@ from .grids import boxes_label, label_layer
 from .lines import find_crossings, find_horizon_crossings
 
 __all__ = ["Counts", "Failures", "TRANSITIONS", "REASON_CODES", "Snapshots", "END_STATES",
-           "Crossings", "HorizonCrossings", "WEIGHT_TWINS"]
+           "POSITION_STATES", "Crossings", "HorizonCrossings", "WEIGHT_TWINS"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
@@ -565,6 +565,8 @@ class Failures(_Binned):
 
 #: The coordinate of the ``end_state`` dim of a ``snapshots`` item, in this order.
 END_STATES: Tuple[str, ...] = ("beached", "outside")
+#: The codes 0, 1, 2, 3 of the ``state`` column in a ``snapshots`` positions table.
+POSITION_STATES: Tuple[str, ...] = ("not_reached", "alive", "beached", "outside")
 
 
 @register_item("snapshots")
@@ -602,6 +604,7 @@ class Snapshots(_Binned):
         opts = spec.options
         self._status = str(opts.get("status", "alive"))
         self._ages = tuple(float(a) for a in opts["ages_days"])
+        self._per_particle: bool = bool(opts.get("per_particle", False))
         self._by_cohort = "cohort" in spec.by
         self._by_group = "group" in spec.by
         self._steps: Optional[np.ndarray] = None
@@ -611,6 +614,21 @@ class Snapshots(_Binned):
         self._no_cohort_weight: Optional[np.ndarray] = None
         self._ostride: Dict[str, int] = {}
         self._estride: Dict[str, int] = {}
+        self._pos_lon: Optional[np.ndarray] = None
+        self._pos_lat: Optional[np.ndarray] = None
+        self._pos_z: Optional[np.ndarray] = None
+        self._pos_state: Optional[np.ndarray] = None
+
+    def state_bytes_for(self, n_particles: int, *, three_d: bool) -> int:
+        """Bytes of per-particle positions state: ``P * n_ages * (25 in 3-D,
+        17 in 2-D)`` with ``per_particle``, else 0."""
+        if not self._per_particle:
+            return 0
+        return int(n_particles) * len(self._ages) * (25 if three_d else 17)
+
+    def state_bytes(self, n_particles: int) -> int:
+        """Per-particle positions state bytes (3-D bound; see :meth:`state_bytes_for`)."""
+        return self.state_bytes_for(n_particles, three_d=True)
 
     def check_plan(self, clock: StatsClock, path: str) -> None:
         """Refuse ages that are not whole, distinct steps of ``clock.dt``."""
@@ -659,8 +677,8 @@ class Snapshots(_Binned):
         return _with_weight_accumulators(out, self._weighted, weight_term)
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
-        """Allocate the leg's arrays and resolve the steps ``n_k`` from
-        ``ctx.clock.dt`` (the item keeps no per-particle state)."""
+        """Allocate the leg's arrays, resolve ``n_k`` from ``ctx.clock.dt``
+        and, with ``per_particle``, allocate or restore the positions table."""
         super().start(ctx, state_in)
         self._steps = np.asarray(snapshot_steps(self._ages, ctx.clock.dt,
                                                 f"statistics item {self.name!r}"),
@@ -676,6 +694,38 @@ class Snapshots(_Binned):
             self._ended_weight = np.zeros(sh["ended"][1], dtype=np.int64)
             self._no_cohort_weight = (np.zeros(sh["no_cohort"][1], dtype=np.int64)
                                       if "no_cohort" in sh else None)
+        self._pos_lon = self._pos_lat = self._pos_z = self._pos_state = None
+        if not self._per_particle:
+            return
+        shape = (int(ctx.n_particles), len(self._ages))
+        pos_cols: List[Tuple[str, type, float]] = [
+            ("pos_lon", np.float64, np.nan),
+            ("pos_lat", np.float64, np.nan),
+        ]
+        if ctx.three_d:
+            pos_cols.append(("pos_z", np.float64, np.nan))
+        pos_cols.append(("pos_state", np.int8, 0))
+        cols: Dict[str, np.ndarray] = {}
+        for col, dtype, fill in pos_cols:
+            if state_in is None:
+                cols[col] = np.full(shape, fill, dtype=dtype)
+                continue
+            if col not in state_in:
+                raise ValueError(
+                    f"statistics item {self.name!r}: the restart has no array "
+                    f"'{self.name}/{col}', which snapshots per_particle needs; valid: "
+                    f"{', '.join(c for c, _, _ in pos_cols)}")
+            a = np.asarray(state_in[col])
+            if a.shape != shape:
+                raise ValueError(
+                    f"statistics item {self.name!r}: the restart array "
+                    f"'{self.name}/{col}' has the shape {a.shape}; valid: {shape} "
+                    "(particles, snapshot_age)")
+            cols[col] = np.array(a, dtype=dtype, order="C", copy=True)
+        self._pos_lon = cols["pos_lon"]
+        self._pos_lat = cols["pos_lat"]
+        self._pos_z = cols.get("pos_z")
+        self._pos_state = cols["pos_state"]
 
     def update(self, view: StepView) -> None:
         ctx = self._ctx
@@ -687,6 +737,16 @@ class Snapshots(_Binned):
         if sel.size == 0:
             return
         k = k[sel].astype(np.int64)
+        if self._per_particle:
+            s1_all = view.status1[sel]
+            code = np.where(s1_all == _ALIVE, 1,
+                            np.where(s1_all == _BEACHED, 2,
+                                     np.where(s1_all == _OUTSIDE, 3, 0))).astype(np.int8)
+            self._pos_lon[sel, k] = view.lon1[sel]
+            self._pos_lat[sel, k] = view.lat1[sel]
+            if self._pos_z is not None:
+                self._pos_z[sel, k] = view.z1[sel]
+            self._pos_state[sel, k] = code
         q = ctx.weight_q[sel] if self._weighted else None      # q_p of the matched particles
         coh = None
         if self._by_cohort:
@@ -757,16 +817,56 @@ class Snapshots(_Binned):
                                                      self._dims["no_cohort_weight"])
         return {name: out[name] for name in self._dims}
 
+    def state_out(self) -> Dict[str, StateArray]:
+        """Per-particle positions state (``pos_lon``, ``pos_lat``, ``pos_z``
+        in 3-D, ``pos_state``); empty without ``per_particle``."""
+        self._require()
+        if not self._per_particle:
+            return {}
+        dims = ("particle", "snapshot_age")
+        out: Dict[str, StateArray] = {
+            "pos_lon": StateArray(self._pos_lon.copy(), dims),
+            "pos_lat": StateArray(self._pos_lat.copy(), dims),
+        }
+        if self._pos_z is not None:
+            out["pos_z"] = StateArray(self._pos_z.copy(), dims)
+        out["pos_state"] = StateArray(self._pos_state.copy(), dims)
+        return out
+
+    def write_open_state(self) -> Dict[str, StateArray]:
+        """End-of-store positions table ``(particle, snapshot_age)`` plus the
+        ``ages_days`` coordinate; empty without ``per_particle``."""
+        self._require()
+        if not self._per_particle:
+            return {}
+        dims = ("particle", "snapshot_age")
+        out: Dict[str, StateArray] = {
+            "lon": StateArray(self._pos_lon.copy(), dims),
+            "lat": StateArray(self._pos_lat.copy(), dims),
+        }
+        if self._pos_z is not None:
+            out["z"] = StateArray(self._pos_z.copy(), dims)
+        out["state"] = StateArray(self._pos_state.copy(), dims)
+        out["ages_days"] = StateArray(np.array(self._ages, dtype=np.float64), ("snapshot_age",))
+        return out
+
     def _extra_coords(self) -> Dict[str, np.ndarray]:
         return {"ages_days": np.array(self._ages, dtype=np.float64),
                 "end_state": np.array(END_STATES, dtype=str)}
 
     def attrs(self) -> Dict[str, object]:
-        """``measure = "particles at age"``, ``status`` and ``snapshot_steps``
-        (the resolved ``n_k``)."""
+        """``measure = "particles at age"``, ``status``, ``snapshot_steps``
+        (the resolved ``n_k``) and, with ``per_particle``,
+        ``position_states``."""
         self._require()
-        return {"measure": "particles at age", "status": self._status,
-                "snapshot_steps": [int(s) for s in self._steps]}
+        out: Dict[str, object] = {
+            "measure": "particles at age",
+            "status": self._status,
+            "snapshot_steps": [int(s) for s in self._steps],
+        }
+        if self._per_particle:
+            out["position_states"] = list(POSITION_STATES)
+        return out
 
 
 # ===========================================================================

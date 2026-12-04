@@ -42,7 +42,7 @@ from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, l
                     load_labels)
 from .lines import build_line_set, load_lines
 from .quantities import resolve_quantities
-from .records import END_STATUS, SetRecords
+from .records import END_STATUS, SetRecords, release_columns
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
 from .weights import ParticleWeights, record_section, resolve_weights
 
@@ -1024,8 +1024,9 @@ class StatisticsSet:
                                             three_d=plan.three_d, R=self._R,
                                             dump=self.sample_dump,
                                             variables=self.cfg.variables)
-        if any(getattr(item, "needs_release_positions", False)
-               for item in self._items.values()):
+        if (any(getattr(item, "needs_release_positions", False)
+                for item in self._items.values())
+                or self._writes_release_columns()):
             rlon, rlat, rz = _release_positions(state, mesh, numerics)
             rlon = np.array(rlon, dtype=np.float64, copy=True)
             rlat = np.array(rlat, dtype=np.float64, copy=True)
@@ -1095,6 +1096,8 @@ class StatisticsSet:
             attrs["release_fingerprint"] = self.plan.release_fingerprint
         if self._records is not None:
             attrs["end_status_codes"] = list(END_STATUS)
+        if cfg.seed_grid is not None:
+            attrs["seed_grid"] = [int(d) for d in cfg.seed_grid]
         if self.compat is not None:
             attrs["compat"] = self.compat
         if self.restart is not None:
@@ -1301,12 +1304,18 @@ class StatisticsSet:
         }
         return {"meta": meta, "arrays": arrays}
 
+    def _writes_release_columns(self) -> bool:
+        """True when any ``snapshots`` item sets ``per_particle: true``."""
+        return any(it.type == "snapshots" and bool(it.options.get("per_particle", False))
+                   for it in self.cfg.items)
+
     def _set_table(self) -> Dict[str, StateArray]:
         """``tables/_set``: ``particle`` (int64 global indices); with
         cohorts, ``cohort`` (int32 per particle) and the cohort table columns
         (dim ``cohort``); with ``statistics.end_record`` the end-record
         columns (``end_n``, ``end_status``, ``end_reason``, ``end_lon``,
-        ``end_lat``, ``end_z``, ``resuspensions``)."""
+        ``end_lat``, ``end_z``, ``resuspensions``); when a ``snapshots`` item
+        sets ``per_particle: true``, the per-particle release columns."""
         ctx = self.ctx
         out = {"particle": StateArray(
             self.particle_offset + np.arange(self.n_particles, dtype=np.int64), ("particle",))}
@@ -1317,6 +1326,8 @@ class StatisticsSet:
                 out[col] = StateArray(np.asarray(v).copy(), ("cohort",))
         if self._records is not None:
             out.update(self._records.arrays())
+        if self._writes_release_columns():
+            out.update(release_columns(ctx))
         return out
 
     def retire_previous(self) -> None:

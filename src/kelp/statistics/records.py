@@ -23,7 +23,7 @@ import numpy as np
 from ..core.particles import ParticleStatus
 from .base import RunContext, StateArray, StepView
 
-__all__ = ["END_STATUS", "SET_STEP_RULES", "SetRecords"]
+__all__ = ["END_STATUS", "SET_STEP_RULES", "SetRecords", "release_columns"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
@@ -191,3 +191,46 @@ class SetRecords:
         out["end_z"] = StateArray(self._end_z.copy(), ("particle",))
         out["resuspensions"] = StateArray(self._resuspensions.copy(), ("particle",))
         return out
+
+
+def release_columns(ctx: RunContext) -> Dict[str, StateArray]:
+    """Per-particle release columns for ``tables/_set`` from ``ctx``.
+
+    Returns copies of ``release_lon``, ``release_lat``, ``release_z``
+    (float64, geographic; ``release_z`` is included in 2-D runs as the
+    seed's value) and ``release_n`` (int64, ``ctx.release_step``), each
+    along the ``("particle",)`` dimension.  These columns are derived from
+    the run context on every leg and are not stored in the statistics
+    restart.
+
+    Parameters
+    ----------
+    ctx : RunContext
+        Working context with ``release_lon``, ``release_lat`` and
+        ``release_z`` populated.
+
+    Returns
+    -------
+    dict of str to StateArray
+        ``{"release_lon", "release_lat", "release_z", "release_n"}``.
+
+    Raises
+    ------
+    RuntimeError
+        ``ctx.release_lon``, ``ctx.release_lat`` or ``ctx.release_z`` is
+        missing.
+    """
+    if ctx.release_lon is None or ctx.release_lat is None or ctx.release_z is None:
+        raise RuntimeError(
+            "statistics: release_columns() requires RunContext.release_lon/release_lat/release_z"
+        )
+    return {
+        "release_lon": StateArray(np.array(ctx.release_lon, dtype=np.float64, copy=True),
+                                  ("particle",)),
+        "release_lat": StateArray(np.array(ctx.release_lat, dtype=np.float64, copy=True),
+                                  ("particle",)),
+        "release_z": StateArray(np.array(ctx.release_z, dtype=np.float64, copy=True),
+                                ("particle",)),
+        "release_n": StateArray(np.array(ctx.release_step, dtype=np.int64, copy=True),
+                                ("particle",)),
+    }
