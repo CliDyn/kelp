@@ -5,26 +5,42 @@ external data.
 """
 from __future__ import annotations
 
+import dataclasses
+import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pytest
 import xarray as xr
 
+import kelp
 from kelp.core.config import NumericsConfig
+from kelp.core.geometry import METERS_PER_DEG_LAT
 from kelp.core.particles import FailureReason, ParticleStatus, make_state
 from kelp.statistics.analysis import (
     compare_statistics,
+    connectivity,
+    davis_diffusivity,
+    diffusivity,
+    dispersion,
     dt_crossings,
     eke,
     excursions,
     field_intervals,
+    first_stay_survival,
+    stays,
     survival,
+    transit_times,
+    velocity_autocovariance,
+    write_groups,
 )
+from kelp.statistics.base import DenseArray, StateArray
+from kelp.statistics.clock import Coverage, StatsClock
+from kelp.statistics.config import WeightsSpec
 from kelp.statistics.field_events import (
     HOLD_KIND_BEACHED,
     HOLD_KIND_CONFIRMED,
@@ -34,7 +50,11 @@ from kelp.statistics.field_events import (
 )
 from kelp.statistics.merge import concat_statistics
 from kelp.statistics.read import open_statistics
+from kelp.statistics.regions import CAUSE_BEACHED, CAUSE_LEFT, CAUSE_OUTSIDE
+from kelp.statistics.store import StatisticsStore
+from kelp.statistics.weights import resolve_weights
 from tests import _stats_synth as synth
+from tests._stats_tracks import REGIONS_SECTION, drive
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
@@ -1021,3 +1041,1009 @@ assert "kelp.statistics.analysis" not in sys.modules, "analysis was imported by 
         capture_output=True, text=True, check=False, env=env,
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# Region helpers: first_stay_survival, stays, transit_times, connectivity
+# ---------------------------------------------------------------------------
+
+_REG_LAT = 5.25
+_X, _A1, _A2, _B1, _O = 3.75, 4.25, 4.75, 5.25, 6.25
+_REG_A, _REG_B = 0, 1
+
+
+def _drive_hand_store(
+    tmp_path: Path,
+    section: Dict[str, Any],
+    lon0: Sequence[float],
+    lat0: Sequence[float],
+    release: Sequence[int],
+    track: Sequence[Tuple[Sequence[float], Sequence[float], Sequence[int]]],
+    *,
+    dt: float = 3600.0,
+    direction: int = 1,
+    t_g0: float = 0.0,
+    epoch: Optional[Tuple[str, str]] = None,
+    store_name: str = "stats.zarr",
+    particle_weights=None,
+) -> Path:
+    """Build and hand-drive a statistics set with explicit ``t_g0`` and ``epoch``."""
+    n_steps = len(track)
+    cal = None if epoch is None else epoch[1]
+    case = synth.case_2d(n_time=max(n_steps + 2, 4), calendar=cal)
+    rs = np.asarray(release, dtype=np.int32)
+    init = make_state(np.asarray(lon0, dtype=np.float64), np.asarray(lat0, dtype=np.float64))
+    init = init.replace(
+        release_step=rs,
+        status=np.where(rs > 0, _NOT_RELEASED, _ALIVE).astype(init.status.dtype),
+    )
+    store_path = tmp_path / store_name
+    sec = dict(section, output_path=str(store_path))
+    num = NumericsConfig(dt=float(dt), integrator="euler", temporal_interp=True)
+    stats = synth.stats_for(
+        sec, case, tmp_path, n_particles=init.n_particles, planned_steps=n_steps,
+        numerics=num, particle_weights=particle_weights,
+    )
+    stats.begin(
+        mesh=case.mesh, state=init, mode=case.mode, numerics=num,
+        t_g0=float(t_g0), on_axis=True, epoch=epoch, dt=float(dt),
+        direction=direction, start_step_i=0, n_steps=n_steps,
+        particle_offset=0, realization_id=0,
+    )
+    drive(stats, init, track)
+    stats.commit(n_steps - 1 if n_steps > 0 else None)
+    return store_path
+
+
+def _hand_six_particles_track():
+    """Six particles over 8 steps (dt=3600) with first stays in A of:
+    particle 0: 2 h left (plus a later 2 h stay), particle 1: 3 h left,
+    particle 2: 3 h open, particle 3: 5 h beached, particle 4: 5 h left,
+    particle 5: 7 h open."""
+    lon0 = [_X, _X, _X, _X, _X, _X]
+    lat0 = [_REG_LAT] * 6
+    release = [0] * 6
+    # Step end n = g + 1 (g = 0 .. 7 -> n = 1 .. 8):
+    # particle 0: A at g=0,1 (n=1,2), X at g=2 (n=3 exit -> 2h left), X g=3, A g=4,5 (n=5,6), X g=6,7
+    # particle 1: A at g=0,1,2, X at g=3 (n=4 exit -> 3h left), X g=4..7
+    # particle 2: X at g=0..3, A at g=4..7 (n=5 entry, open at n=8 -> 3h open)
+    # particle 3: A at g=0..4, BEACHED at g=5 (n=6 exit -> 5h beached), BEACHED g=6,7
+    # particle 4: A at g=0..4, X at g=5 (n=6 exit -> 5h left), X g=6,7
+    # particle 5: A at g=0..7 (n=1 entry, open at n=8 -> 7h open)
+    lons_per_step = [
+        [_A1, _A1, _X,  _A1, _A1, _A1],  # g=0 (n=1)
+        [_A2, _A2, _X,  _A2, _A2, _A2],  # g=1 (n=2)
+        [_O,  _A1, _X,  _A1, _A1, _A1],  # g=2 (n=3)
+        [_O,  _O,  _X,  _A2, _A2, _A2],  # g=3 (n=4)
+        [_A1, _O,  _A1, _A1, _A1, _A1],  # g=4 (n=5)
+        [_A2, _O,  _A2, _A2, _O,  _A2],  # g=5 (n=6)
+        [_O,  _O,  _A1, _A2, _O,  _A1],  # g=6 (n=7)
+        [_O,  _O,  _A2, _A2, _O,  _A2],  # g=7 (n=8)
+    ]
+    st_per_step = [
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE,   _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE,   _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE,   _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE,   _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE,   _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _BEACHED, _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _BEACHED, _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _BEACHED, _ALIVE, _ALIVE],
+    ]
+    track = [(lo, lat0, st) for lo, st in zip(lons_per_step, st_per_step)]
+    return lon0, lat0, release, track
+
+
+def test_first_stay_survival_against_a_hand_case(tmp_path):
+    lon0, lat0, release, track = _hand_six_particles_track()
+    sec = REGIONS_SECTION(per_particle=True, log=True)
+    store = _drive_hand_store(tmp_path, sec, lon0, lat0, release, track, dt=3600.0)
+    res = open_statistics(str(store))
+
+    out = first_stay_survival(res, "meander", 0, by=None)
+    np.testing.assert_allclose(out["time"], [2.0 * 3600.0, 3.0 * 3600.0, 5.0 * 3600.0])
+    np.testing.assert_allclose(out["survival"], [5.0 / 6.0, 2.0 / 3.0, 4.0 / 9.0])
+    assert out["at_risk"].tolist() == [6, 5, 3]
+    assert out["events"].tolist() == [1, 1, 1]
+    assert out["n"] == 6
+    assert (
+        out["censored_open"],
+        out["censored_beached"],
+        out["censored_outside"],
+        out["censored_fraction"],
+    ) == (2, 1, 0, 0.5)
+
+    # Region specified as (layer, label) gives the identical result
+    out_tup = first_stay_survival(res, "meander", (0, 0), by=None)
+    np.testing.assert_allclose(out_tup["survival"], out["survival"])
+
+    # Neither per_particle nor log is refused naming both options
+    sec_none = REGIONS_SECTION(per_particle=False, log=False)
+    store_none = _drive_hand_store(
+        tmp_path, sec_none, lon0, lat0, release, track, store_name="none.zarr",
+    )
+    res_none = open_statistics(str(store_none))
+    with pytest.raises(ValueError, match=r"per_particle.*log|log.*per_particle"):
+        first_stay_survival(res_none, "meander", 0, by=None)
+
+    # OUTSIDE exit is counted in censored_outside
+    sec_out = REGIONS_SECTION(per_particle=True, log=False)
+    st_out = _drive_hand_store(
+        tmp_path, sec_out, [_X, _X], [_REG_LAT, _REG_LAT], [0, 0],
+        [
+            ([_A1, _A1], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),
+            ([_A2, _A2], [_REG_LAT, _REG_LAT], [_ALIVE, _OUTSIDE]),
+            ([_O,  _A2], [_REG_LAT, _REG_LAT], [_ALIVE, _OUTSIDE]),
+        ],
+        store_name="outside.zarr",
+    )
+    out_o = first_stay_survival(open_statistics(str(st_out)), "meander", 0, by=None)
+    assert (out_o["censored_open"], out_o["censored_beached"], out_o["censored_outside"]) == (0, 0, 1)
+
+
+def test_first_stay_survival_from_rows_equals_from_the_table(tmp_path):
+    lon0, lat0, release, track = _hand_six_particles_track()
+    # Release particles 0..2 in gate west and particles 3..5 outside to test cohort grouping
+    lon0_c = [_X, _X, _X, _O, _O, _O]
+    sec_tab = dict(
+        REGIONS_SECTION(per_particle=True, log=False, by=["cohort"]),
+        cohorts={"by": ["release_label"], "release_label": {"labels": "gates"}},
+    )
+    sec_row = dict(
+        REGIONS_SECTION(per_particle=False, log=True, by=["cohort"]),
+        cohorts={"by": ["release_label"], "release_label": {"labels": "gates"}},
+    )
+    st_tab = _drive_hand_store(
+        tmp_path, sec_tab, lon0_c, lat0, release, track, store_name="tab.zarr",
+    )
+    st_row = _drive_hand_store(
+        tmp_path, sec_row, lon0_c, lat0, release, track, store_name="row.zarr",
+    )
+    r_tab = open_statistics(str(st_tab))
+    r_row = open_statistics(str(st_row))
+
+    a_all = first_stay_survival(r_tab, "meander", 0, by=None)
+    b_all = first_stay_survival(r_row, "meander", 0, by=None)
+    for k in ("time", "survival", "at_risk", "events"):
+        np.testing.assert_allclose(a_all[k], b_all[k])
+    for k in ("n", "censored_open", "censored_beached", "censored_outside", "censored_fraction"):
+        assert a_all[k] == b_all[k]
+
+    a_coh = first_stay_survival(r_tab, "meander", 0, by="cohort")
+    b_coh = first_stay_survival(r_row, "meander", 0, by="cohort")
+    assert set(a_coh.keys()) == set(b_coh.keys())
+    for c in a_coh:
+        for k in ("time", "survival", "at_risk", "events"):
+            np.testing.assert_allclose(a_coh[c][k], b_coh[c][k])
+        for k in ("n", "censored_open", "censored_beached", "censored_outside"):
+            assert a_coh[c][k] == b_coh[c][k]
+
+
+def test_first_stay_survival_on_a_jobs_merged_store(tmp_path):
+    dt = 3600.0
+    epoch = ("seconds since 2001-01-31 00:00:00", "proleptic_gregorian")
+    # Job 0: 5 steps (0..4, censor_n = 5), t_g0 = 0.
+    #   p0 enters A at g=1 (n_entry=2) and stays open -> censored at 5 - 2 = 3 h.
+    # Job 1: 10 steps (local 0..9, common 10..19, censor_n = 20), t_g0 = 10 * dt.
+    #   p0 enters A at local g=0 (common n=11), leaves at local g=4 (common n=15) -> 4 h left.
+    #   p1 enters A at local g=3 (common n=14), stays open -> censored at 20 - 14 = 6 h.
+    # True durations: [3 h open, 4 h left, 6 h open] -> at t=4 h: at_risk=2, survival=1/2.
+    # If job 0 were censored at job 1's end (20), p0 would have duration 18 h -> at_risk=3, survival=2/3!
+    track0 = [
+        ([_X],  [_REG_LAT], [_ALIVE]),  # g=0 (n=1)
+        ([_A1], [_REG_LAT], [_ALIVE]),  # g=1 (n=2, entry)
+        ([_A2], [_REG_LAT], [_ALIVE]),  # g=2
+        ([_A1], [_REG_LAT], [_ALIVE]),  # g=3
+        ([_A2], [_REG_LAT], [_ALIVE]),  # g=4 (last_covered=4 -> censor 5)
+    ]
+    track1 = [
+        ([_A1, _X],  [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=0 (n=11, p0 entry)
+        ([_A2, _X],  [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=1
+        ([_A1, _X],  [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=2
+        ([_A2, _A1], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=3 (n=14, p1 entry)
+        ([_O,  _A2], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=4 (n=15, p0 exit -> 4h)
+        ([_O,  _A1], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=5
+        ([_O,  _A2], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=6
+        ([_O,  _A1], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=7
+        ([_O,  _A2], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=8
+        ([_O,  _A1], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=9 (last_covered=19 -> censor 20)
+    ]
+    for tag, pp, lg in (("table", True, False), ("rows", False, True)):
+        base = dict(REGIONS_SECTION(per_particle=pp, log=lg), headroom={"particles": 10, "steps": 40})
+        s0 = _drive_hand_store(
+            tmp_path, dict(base, job=0), [_X], [_REG_LAT], [0], track0,
+            dt=dt, t_g0=0.0, epoch=epoch, store_name=f"{tag}_j0.zarr",
+        )
+        s1 = _drive_hand_store(
+            tmp_path, dict(base, job=1), [_X, _X], [_REG_LAT, _REG_LAT], [0, 0], track1,
+            dt=dt, t_g0=10.0 * dt, epoch=epoch, store_name=f"{tag}_j1.zarr",
+        )
+        merged = tmp_path / f"{tag}_merged.zarr"
+        concat_statistics([str(s0), str(s1)], str(merged), kind="jobs")
+        res = open_statistics(str(merged))
+        out = first_stay_survival(res, "meander", 0, by=None)
+        assert out["n"] == 3
+        np.testing.assert_allclose(out["time"], [4.0 * dt])
+        assert out["at_risk"].tolist() == [2]
+        np.testing.assert_allclose(out["survival"], [0.5])
+        assert (out["censored_open"], out["censored_beached"], out["censored_outside"]) == (2, 0, 0)
+
+
+def test_stays_and_min_days(tmp_path):
+    dt = 3600.0
+    # 6 steps (g=0..5 -> n=1..6, censor_n=6):
+    # particle 0: X | A1, X, A1, A2, A2, X -> stays [1, 2) (1 h left) and [3, 6) (3 h left)
+    # particle 1: X | A1, A2, A1, BEACHED, BEACHED, BEACHED -> stay [1, 4) (3 h beached, censored)
+    # particle 2: X | X,  X,  A1, A2, A1, A2 -> open stay [3, open@6) (3 h open, censored)
+    track = [
+        ([_A1, _A1, _X],  [_REG_LAT] * 3, [_ALIVE, _ALIVE,   _ALIVE]),  # g=0 (n=1)
+        ([_X,  _A2, _X],  [_REG_LAT] * 3, [_ALIVE, _ALIVE,   _ALIVE]),  # g=1 (n=2)
+        ([_A1, _A1, _A1], [_REG_LAT] * 3, [_ALIVE, _ALIVE,   _ALIVE]),  # g=2 (n=3)
+        ([_A2, _A1, _A2], [_REG_LAT] * 3, [_ALIVE, _BEACHED, _ALIVE]),  # g=3 (n=4)
+        ([_A2, _A1, _A1], [_REG_LAT] * 3, [_ALIVE, _BEACHED, _ALIVE]),  # g=4 (n=5)
+        ([_X,  _A1, _A2], [_REG_LAT] * 3, [_ALIVE, _BEACHED, _ALIVE]),  # g=5 (n=6)
+    ]
+    sec = REGIONS_SECTION(log=True, per_particle=False)
+    store = _drive_hand_store(tmp_path, sec, [_X] * 3, [_REG_LAT] * 3, [0] * 3, track, dt=dt)
+    res = open_statistics(str(store))
+
+    all_s = stays(res, "meander")
+    assert all_s["particle"].tolist() == [0, 0, 1, 2]
+    assert all_s["region"].tolist() == [_REG_A] * 4
+    assert all_s["entry_n"].tolist() == [1, 3, 1, 3]
+    assert all_s["exit_n"].tolist() == [2, 6, 4, -1]
+    assert all_s["cause"].tolist() == [CAUSE_LEFT, CAUSE_LEFT, CAUSE_BEACHED, -1]
+    np.testing.assert_allclose(all_s["duration_days"], [1 / 24, 3 / 24, 3 / 24, 3 / 24])
+    assert all_s["censored"].tolist() == [False, False, True, True]
+
+    # min_days = 2/24: particle 0 gets its second stay (3 h, uncensored), particle 1 beached
+    # (3 h, censored), particle 2 open stay (3 h, censored)
+    filt = stays(res, "meander", min_days=2.0 / 24.0)
+    assert filt["particle"].tolist() == [0, 1, 2]
+    assert filt["entry_n"].tolist() == [3, 1, 3]
+    assert filt["exit_n"].tolist() == [6, 4, -1]
+    np.testing.assert_allclose(filt["duration_days"], [3 / 24, 3 / 24, 3 / 24])
+    assert filt["censored"].tolist() == [False, True, True]
+
+
+def test_transit_times_last_is_the_default(tmp_path):
+    dt = 3600.0
+    # p0: released in A, stays in A (g=0, n=1), exits A (g=1, n=2), re-enters A (g=2, n=3),
+    #     exits A (g=3, n=4), enters B (g=4, n=5) -> exits of A at 2 and 4, entry into B at 5.
+    # p1: released in A, exits A (g=1, n=2), stays outside -> never arrives.
+    track = [
+        ([_A2, _A2], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=0 (n=1)
+        ([_X,  _X],  [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=1 (n=2: exits A)
+        ([_A1, _X],  [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=2 (n=3: p0 re-enters A)
+        ([_X,  _X],  [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=3 (n=4: p0 exits A)
+        ([_B1, _X],  [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=4 (n=5: p0 enters B)
+    ]
+    sec = REGIONS_SECTION(log=True, per_particle=False)
+    store = _drive_hand_store(tmp_path, sec, [_A1, _A1], [_REG_LAT, _REG_LAT], [0, 0], track, dt=dt)
+    res = open_statistics(str(store))
+
+    t_last = transit_times(res, "meander", _REG_A, _REG_B)
+    assert t_last["particle"].tolist() == [0]
+    assert t_last["exit_n"].tolist() == [4]
+    assert t_last["entry_n"].tolist() == [5]
+    np.testing.assert_allclose(t_last["transit_time_s"], [1.0 * dt])
+    assert t_last["not_arrived"]["particle"].tolist() == [1]
+    assert t_last["n_exited"] == 2
+    assert t_last["censored_fraction"] == pytest.approx(0.5)
+
+    t_first = transit_times(res, "meander", _REG_A, _REG_B, which="first")
+    assert t_first["particle"].tolist() == [0]
+    assert t_first["exit_n"].tolist() == [2]
+    assert t_first["entry_n"].tolist() == [5]
+    np.testing.assert_allclose(t_first["transit_time_s"], [3.0 * dt])
+    assert t_first["not_arrived"]["particle"].tolist() == [1]
+
+
+def test_transit_time_of_a_direct_step_is_zero(tmp_path):
+    dt = 3600.0
+    # p0: A1 | A2, B1 -> exit of A at (1, 1.0) n=2 and entry into B at (1, 1.0) n=2 -> time 0.0
+    # p1: B1 | A1, B1 -> enters B by release at n=0 (before exiting A!), exits B and enters A at n=1,
+    #     then directly exits A and enters B at n=2 -> must pick n_d=2 (not n_d=0 < n_o=2), time 0.0.
+    track = [
+        ([_A2, _A1], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=0 (n=1)
+        ([_B1, _B1], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE]),  # g=1 (n=2)
+    ]
+    sec = REGIONS_SECTION(log=True, per_particle=False)
+    store = _drive_hand_store(tmp_path, sec, [_A1, _B1], [_REG_LAT, _REG_LAT], [0, 0], track, dt=dt)
+    res = open_statistics(str(store))
+
+    for which in ("last", "first"):
+        tt = transit_times(res, "meander", _REG_A, _REG_B, which=which)
+        assert tt["particle"].tolist() == [0, 1]
+        assert tt["exit_n"].tolist() == [2, 2]
+        assert tt["entry_n"].tolist() == [2, 2]
+        np.testing.assert_allclose(tt["transit_time_s"], [0.0, 0.0])
+        assert tt["not_arrived"]["particle"].size == 0
+
+
+def test_connectivity_by_first_entry(tmp_path):
+    # 4 particles: 2 released in A (cohort A), 2 released in B (cohort B).
+    # particle 0 (A) -> enters B; particle 1 (A) -> stays in A; particle 2 (B) -> enters A;
+    # particle 3 (B) -> enters A.
+    # Fraction entering region A: cohort A = 2/2 = 1.0 (released inside), cohort B = 2/2 = 1.0.
+    # Fraction entering region B: cohort A = 1/2 = 0.5, cohort B = 2/2 = 1.0.
+    sec = dict(
+        REGIONS_SECTION(by=["cohort"], first_entries=True),
+        cohorts={"by": ["release_label"], "release_label": {"labels": "sectors"}},
+    )
+    track = [
+        ([_B1, _A2, _A1, _A2], [_REG_LAT] * 4, [_ALIVE] * 4),
+        ([_B1, _A2, _A1, _A2], [_REG_LAT] * 4, [_ALIVE] * 4),
+    ]
+    store = _drive_hand_store(
+        tmp_path, sec, [_A1, _A1, _B1, _B1], [_REG_LAT] * 4, [0] * 4, track,
+    )
+    res = open_statistics(str(store))
+    conn = connectivity(res, "meander", kind="first_entry")
+    assert conn.dims == ("region", "cohort")
+    # Identify cohort indices by release_label coordinate
+    rl = conn.coords["release_label"].values.tolist()
+    c_a = rl.index(0)
+    c_b = rl.index(1)
+    assert float(conn.values[_REG_A, c_a]) == pytest.approx(1.0)
+    assert float(conn.values[_REG_B, c_a]) == pytest.approx(0.5)
+    assert float(conn.values[_REG_A, c_b]) == pytest.approx(1.0)
+    assert float(conn.values[_REG_B, c_b]) == pytest.approx(1.0)
+
+
+def test_connectivity_by_time_and_at_age(tmp_path):
+    dt = 3600.0
+    # 4 particles: 2 released in A, 2 released in B; 4 steps (g=0..3).
+    # particle 0 (A): rests in A all 4 steps
+    # particle 1 (A): rests in A for 2 steps, then moves to O (outside labels) for 2 steps
+    # particle 2 (B): rests in B for 1 step, beaches at step 1 (BEACHED for g=1,2,3)
+    # particle 3 (B): rests in B all 4 steps
+    sec = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "labels": {
+            "sectors": {
+                "grid": "g",
+                "boxes": {"A": [4.0, 5.0, 3.0, 7.0], "B": [5.0, 6.0, 3.0, 7.0]},
+            },
+        },
+        "cohorts": {"by": ["release_label"], "release_label": {"labels": "sectors"}},
+        "items": [
+            {"name": "c1", "type": "counts", "labels": "sectors", "by": ["label", "cohort"]},
+            {"name": "c2", "type": "counts", "labels": "sectors", "by": ["label", "cohort"],
+             "every_steps": 2},
+            {"name": "sn", "type": "snapshots", "labels": "sectors", "by": ["cohort", "label"],
+             "ages_days": [2.0 / 24.0, 4.0 / 24.0]},
+        ],
+    }
+    track = [
+        ([_A1, _A1, _B1, _B1], [_REG_LAT] * 4, [_ALIVE, _ALIVE, _ALIVE,   _ALIVE]),  # g=0 (age 1)
+        ([_A1, _A1, _B1, _B1], [_REG_LAT] * 4, [_ALIVE, _ALIVE, _BEACHED, _ALIVE]),  # g=1 (age 2)
+        ([_A1, _O,  _B1, _B1], [_REG_LAT] * 4, [_ALIVE, _ALIVE, _BEACHED, _ALIVE]),  # g=2 (age 3)
+        ([_A1, _O,  _B1, _B1], [_REG_LAT] * 4, [_ALIVE, _ALIVE, _BEACHED, _ALIVE]),  # g=3 (age 4)
+    ]
+    store = _drive_hand_store(
+        tmp_path, sec, [_A1, _A1, _B1, _B1], [_REG_LAT] * 4, [0] * 4, track, dt=dt,
+    )
+    res = open_statistics(str(store))
+
+    t1 = connectivity(res, "c1", kind="time")
+    t2 = connectivity(res, "c1", kind="time", counts_item="c2")
+    rl = t1.coords["release_label"].values.tolist()
+    c_a, c_b = rl.index(0), rl.index(1)
+    # Cohort A: particle 0 has 4 steps in A, particle 1 has 2 steps in A -> mean 3 * dt s.
+    # With every_steps=2 (step ends 2 and 4, i.e. g=1 and g=3): particle 0 has 2 samples,
+    # particle 1 has 1 sample -> (2 + 1) * 2 * dt / 2 = 3 * dt s (equals the every-step value!).
+    assert float(t1.sel(layer=0, label=0).values[c_a]) == pytest.approx(3.0 * dt)
+    assert float(t2.sel(layer=0, label=0).values[c_a]) == pytest.approx(3.0 * dt)
+    # Cohort B: particle 2 has 1 step in B (g=0), particle 3 has 4 steps in B -> mean 2.5 * dt s.
+    assert float(t1.sel(layer=0, label=1).values[c_b]) == pytest.approx(2.5 * dt)
+    # With every_steps=2 (g=1, 3): particle 2 is already beached (0 samples), particle 3 has 2
+    # samples -> (0 + 2) * 2 * dt / 2 = 2 * dt s.
+    assert float(t2.sel(layer=0, label=1).values[c_b]) == pytest.approx(2.0 * dt)
+
+    # at_age from snapshots item sn:
+    at_age = connectivity(res, "c1", kind="at_age", snapshots_item="sn")
+    sn_ds = res.items["sn"]
+    rl_sn = sn_ds.coords["release_label"].values.tolist()
+    ca_s, cb_s = rl_sn.index(0), rl_sn.index(1)
+    # Age 2 steps (index 0): cohort A has 2 in A (denom 2 -> 1.0); cohort B has 1 in B, 1 beached (denom 2 -> 0.5)
+    assert float(at_age.sel(layer=0, label=0).isel(cohort=ca_s, snapshot_age=0)) == pytest.approx(1.0)
+    assert float(at_age.sel(layer=0, label=1).isel(cohort=cb_s, snapshot_age=0)) == pytest.approx(0.5)
+    # Age 4 steps (index 1): cohort A has 1 in A, 1 outside (denom 2 -> 0.5); cohort B has 1 in B, 1 beached (0.5)
+    assert float(at_age.sel(layer=0, label=0).isel(cohort=ca_s, snapshot_age=1)) == pytest.approx(0.5)
+    assert float(at_age.sel(layer=0, label=1).isel(cohort=cb_s, snapshot_age=1)) == pytest.approx(0.5)
+
+
+# ---------------------------------------------------------------------------
+# Moment helpers: dispersion, diffusivity, davis_diffusivity, velocity_autocovariance
+# ---------------------------------------------------------------------------
+
+def _write_synthetic_age_moments(
+    tmp_path: Path,
+    name: str,
+    ages_days: Sequence[float],
+    dense_map: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]],
+    *,
+    blocks: Dict[str, Dict[str, Any]],
+    symbols: Dict[str, str],
+    quantities: Dict[str, Dict[str, Any]],
+    velocity: Optional[str] = None,
+    dt: float = 3600.0,
+    n_particles: int = 2,
+    weight_quantum: Optional[float] = None,
+) -> Path:
+    """Write a minimal valid format-2 store holding one ``age_moments`` item."""
+    store_path = tmp_path / name
+    clock = StatsClock(0.0, dt, 1, None, None)
+    item_cfg: Dict[str, Any] = {
+        "name": "m",
+        "type": "age_moments",
+        "by": [],
+        "options": {
+            "ages_days": [float(a) for a in ages_days],
+            "age_bins": None,
+            "displacement": "displacement" in blocks,
+            "across": symbols.get("c"),
+            "along": symbols.get("a"),
+            "velocity": "velocity" in blocks,
+            "reference": None,
+            "davis": "davis" in blocks,
+            "weighted": weight_quantum is not None,
+        },
+    }
+    stats_cfg = {"items": [item_cfg]}
+    root_attrs: Dict[str, Any] = {
+        "statistics_config": json.dumps(stats_cfg, sort_keys=True, separators=(",", ":")),
+        "input_provenance": "{}",
+        "job": 0,
+        "realization": 0,
+        "particle_offset": 0,
+        "n_particles": n_particles,
+        "particle_range": [0, n_particles],
+        "leg_first_step": 0,
+        "planned_steps": 100,
+        "headroom_scope": [n_particles, 100],
+        "kelp_version": kelp.__version__,
+    }
+    root_attrs.update(clock.to_attrs())
+    store = StatisticsStore.create(str(store_path), root_attrs, fmt=2)
+    dense = {"m": {k: DenseArray(np.asarray(a, dtype=np.int64), dims) for k, (a, dims) in dense_map.items()}}
+    coords = {
+        "m": {
+            "ages_days": np.asarray(ages_days, dtype=np.float64),
+            "end_state": np.array(["beached", "outside"], dtype=str),
+        }
+    }
+    coord_dims = {
+        "m": {
+            "ages_days": "moment_age",
+            "end_state": "end_state",
+        }
+    }
+    iattrs: Dict[str, Any] = {
+        "measure": "particles at age",
+        "moment_steps": [int(round(a * 86400.0 / dt)) for a in ages_days],
+        "blocks": blocks,
+        "symbols": symbols,
+        "quantities": quantities,
+        "rounding_term": {q: float(v["quantum"]) ** 2 / 12.0 for q, v in quantities.items()},
+        "beyond_max": "count",
+    }
+    if velocity is not None:
+        iattrs["velocity"] = velocity
+    if weight_quantum is not None:
+        iattrs["weight_quantum"] = float(weight_quantum)
+    tables = {"_set": {"particle": StateArray(np.arange(n_particles, dtype=np.int64), ("particle",))}}
+    cov = {"m": dataclasses.asdict(Coverage(0, 99, 1, 0, None, 0))}
+    store.commit_generation(
+        0, covered=(0, 99), dense=dense, coords=coords, item_attrs={"m": iattrs},
+        tables=tables, coverage=cov, coord_dims=coord_dims,
+    )
+    return store_path
+
+
+def test_dispersion_of_known_sums(tmp_path):
+    dt = 3600.0
+    # Two particles at equator: dx = 1000 m and 3000 m, dy = 2000 m and 6000 m (exact multiples of 100 m)
+    dlon = np.array([1000.0, 3000.0]) / METERS_PER_DEG_LAT
+    dlat = np.array([2000.0, 6000.0]) / METERS_PER_DEG_LAT
+    sec = {
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "displacement": True}],
+    }
+    track = [(dlon, dlat, [_ALIVE, _ALIVE])]
+    store = _drive_hand_store(tmp_path, sec, [0.0, 0.0], [0.0, 0.0], [0, 0], track, dt=dt)
+    res = open_statistics(str(store))
+    disp = dispersion(res, "m")
+    assert int(disp["n_disp"].values[0]) == 2
+    assert float(disp["mean_dx"].values[0]) == pytest.approx(2000.0)
+    assert float(disp["mean_dy"].values[0]) == pytest.approx(4000.0)
+    assert float(disp["var_xx"].values[0]) == pytest.approx(1.0e6)
+    assert float(disp["var_yy"].values[0]) == pytest.approx(4.0e6)
+    assert float(disp["cov_xy"].values[0]) == pytest.approx(2.0e6)
+
+
+def test_dispersion_keeps_the_blocks_counts_apart(tmp_path):
+    dt = 3600.0
+    # Field f = lat valid only for lat in [4.0, 6.0]; p0 stays inside (lat 4.5 -> 5.5, c = 1.0),
+    # p1 moves outside field domain (lat 4.5 -> 6.5, c = NaN) while displacement is valid for both!
+    fpath = _write_lat_field(
+        tmp_path / "f.nc",
+        lat_mask=lambda x, y: (y >= 4.0) & (y <= 6.0),
+    )
+    sec = {
+        "grids": {"g": {"lonlat": {"lon": [2.875, 7.125, 0.25], "lat": [2.875, 7.125, 0.25]}}},
+        "fields": {"f": {"grid": "g", "file": str(fpath), "var": "f"}},
+        "quantities": {"f": {"quantum": 0.01, "max": 10.0}},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "displacement": True, "across": "f"}],
+    }
+    track = [([5.0, 5.0], [5.5, 6.5], [_ALIVE, _ALIVE])]
+    store = _drive_hand_store(tmp_path, sec, [5.0, 5.0], [4.5, 4.5], [0, 0], track, dt=dt)
+    res = open_statistics(str(store))
+    disp = dispersion(res, "m")
+    assert int(disp["n_disp"].values[0]) == 2
+    assert int(disp["n_field"].values[0]) == 1
+    assert float(disp["mean_c"].values[0]) == pytest.approx(1.0, abs=1e-6)
+    assert float(disp["var_cc"].values[0]) == pytest.approx(0.0, abs=1e-10)
+    assert float(disp["var_yy"].values[0]) > 0.0
+
+
+def test_weighted_dispersion_cancels_the_weight_quantum(tmp_path):
+    dt = 3600.0
+    dlon = np.array([1000.0, 3000.0]) / METERS_PER_DEG_LAT
+    sec = {
+        "weights": {"quantum": 1e-3, "units": "Sv"},
+        "items": [{"name": "m", "type": "age_moments", "ages_days": [1.0 / 24.0],
+                   "displacement": True, "weighted": True}],
+    }
+    w = resolve_weights(WeightsSpec(quantum=1e-3, units="Sv"), np.array([0.25, 1.5]), n_particles=2)
+    track = [(dlon, [0.0, 0.0], [_ALIVE, _ALIVE])]
+    store = _drive_hand_store(
+        tmp_path, sec, [0.0, 0.0], [0.0, 0.0], [0, 0], track, dt=dt, particle_weights=w,
+    )
+    res = open_statistics(str(store))
+    disp = dispersion(res, "m", weighted=True)
+    want_mean = (0.25 * 1000.0 + 1.5 * 3000.0) / 1.75
+    want_var = (0.25 * 1.0e6 + 1.5 * 9.0e6) / 1.75 - want_mean ** 2
+    assert float(disp["mean_dx"].values[0]) == pytest.approx(want_mean, rel=1e-9)
+    assert float(disp["var_xx"].values[0]) == pytest.approx(want_var, rel=1e-9)
+    assert float(disp["weight_disp"].values[0]) == pytest.approx(1.75, rel=1e-12)
+    assert disp["weight_disp"].attrs.get("units") == "Sv"
+
+
+def test_diffusivity_on_uneven_ages(tmp_path):
+    dt = 3600.0
+    K_true = 1000.0
+    steps = np.array([2, 4, 10, 20, 50, 80], dtype=np.int64)
+    ages_days = steps * dt / 86400.0
+    q = 100.0
+    # 2 * K * t_k / q**2 = 2 * 1000 * 3600 * step_k / 10000 = 720 * step_k (exact integer!)
+    n = np.full(steps.size, 2, dtype=np.int64)
+    sum_xx = n * (720 * steps)
+    zeros = np.zeros(steps.size, dtype=np.int64)
+    dense = {
+        "n_disp": (n, ("moment_age",)),
+        "invalid_disp": (zeros, ("moment_age",)),
+        "beyond_disp": (zeros, ("moment_age",)),
+        "sum_dx": (zeros, ("moment_age",)),
+        "sum_dy": (zeros, ("moment_age",)),
+        "sum_dx__dx": (sum_xx, ("moment_age",)),
+        "sum_dy__dy": (sum_xx, ("moment_age",)),
+        "sum_dx__dy": (zeros, ("moment_age",)),
+        "ended": (np.zeros((steps.size, 2), dtype=np.int64), ("moment_age", "end_state")),
+    }
+    blocks = {"displacement": {"count": "n_disp", "sums": ["sum_dx", "sum_dy", "sum_dx__dx", "sum_dy__dy", "sum_dx__dy"]}}
+    symbols = {"dx": "dx", "dy": "dy"}
+    quants = {"dx": {"quantum": q, "max": 5e7, "units": "m"}, "dy": {"quantum": q, "max": 5e7, "units": "m"}}
+    store = _write_synthetic_age_moments(
+        tmp_path, "uneven.zarr", ages_days, dense,
+        blocks=blocks, symbols=symbols, quantities=quants, dt=dt,
+    )
+    res = open_statistics(str(store))
+    diff = diffusivity(res, "m", "xx")
+    np.testing.assert_allclose(diff["K"].values, np.full(steps.size, K_true), rtol=1e-12, atol=1e-12)
+
+    # Single-age item is refused
+    one_store = _write_synthetic_age_moments(
+        tmp_path, "one_age.zarr", [ages_days[0]],
+        {k: (v[:1], d) for k, (v, d) in dense.items()},
+        blocks=blocks, symbols=symbols, quantities=quants, dt=dt,
+    )
+    with pytest.raises(ValueError, match="at least 2 ages"):
+        diffusivity(open_statistics(str(one_store)), "m", "xx")
+
+
+def _run_meridional_walk_diffusivity(tmp_path: Path, n_particles: int, seed: int, tag: str) -> np.ndarray:
+    dt = 3600.0
+    K_true = 1000.0
+    v_drift = 0.05  # 5 cm/s mean drift
+    steps = [2, 4, 10, 20, 50, 80]
+    ages_days = [s * dt / 86400.0 for s in steps]
+    n_steps = max(steps)
+    rng = np.random.default_rng(seed)
+    sigma_y = np.sqrt(2.0 * K_true * dt)
+    lon = np.zeros(n_particles, dtype=np.float64)
+    lat = np.zeros(n_particles, dtype=np.float64)
+    st_alive = np.full(n_particles, _ALIVE, dtype=np.int8)
+    track = []
+    cur_lat = lat.copy()
+    for _ in range(n_steps):
+        dy = v_drift * dt + sigma_y * rng.standard_normal(n_particles)
+        cur_lat = cur_lat + dy / METERS_PER_DEG_LAT
+        track.append((lon, cur_lat.copy(), st_alive))
+    sec = {
+        "items": [{"name": "m", "type": "age_moments", "ages_days": ages_days,
+                   "displacement": True}],
+    }
+    store = _drive_hand_store(
+        tmp_path, sec, lon, lat, np.zeros(n_particles, dtype=np.int32), track,
+        dt=dt, store_name=f"rw_{tag}.zarr",
+    )
+    res = open_statistics(str(store))
+    return diffusivity(res, "m", "yy")["K"].values
+
+
+def test_diffusivity_of_a_random_walk(tmp_path):
+    K_true = 1000.0
+    K_20k = _run_meridional_walk_diffusivity(tmp_path, 20000, seed=20261204, tag="20k")
+    err_20k = np.abs(K_20k / K_true - 1.0)
+    assert np.all(err_20k < 0.08), f"relative errors at 20k: {err_20k}"
+
+    K_2k = _run_meridional_walk_diffusivity(tmp_path, 2000, seed=20261204, tag="2k")
+    err_2k = np.abs(K_2k / K_true - 1.0)
+    assert float(err_2k.max()) > float(err_20k.max())
+
+
+def test_diffusivity_is_not_clipped(tmp_path):
+    dt = 3600.0
+    # Contracting ensemble: two particles start at dy=0, jump to +-5000 m at step 1, then converge
+    # to +-4000, +-2000, +-1000 m at steps 2, 3, 4 -> variance strictly decreases -> every K_k < 0.
+    d_m = [5000.0, 4000.0, 2000.0, 1000.0]
+    track = [
+        ([0.0, 0.0], np.array([-d, d]) / METERS_PER_DEG_LAT, [_ALIVE, _ALIVE])
+        for d in d_m
+    ]
+    sec = {
+        "items": [{"name": "m", "type": "age_moments",
+                   "ages_days": [1 / 24, 2 / 24, 3 / 24, 4 / 24],
+                   "displacement": True}],
+    }
+    store = _drive_hand_store(tmp_path, sec, [0.0, 0.0], [0.0, 0.0], [0, 0], track, dt=dt)
+    res = open_statistics(str(store))
+    K = diffusivity(res, "m", "yy")["K"].values
+    assert np.all(K < 0.0), f"expected all K_k < 0, got {K}"
+
+
+def test_plateau_mean_and_spread(tmp_path):
+    dt = 3600.0
+    # Ages 1, 2, 3, 4, 5 days; construct exact variances so K = [100, 200, 300, 400, 500] roughly
+    ages_days = np.array([1.0, 2.0, 3.0, 4.0, 5.0], dtype=np.float64)
+    q = 100.0
+    # Use var_k = [0, 200, 600, 1200, 2000] * 86400 ->
+    # K[0] = (200-0)/(2*1) = 100; K[1] = (600-0)/(2*2) = 150; K[2] = (1200-200)/(2*2) = 250;
+    # K[3] = (2000-600)/(2*2) = 350; K[4] = (2000-1200)/(2*1) = 400.
+    vars_m2 = np.array([0.0, 200.0, 600.0, 1200.0, 2000.0]) * 86400.0
+    n = np.full(5, 10, dtype=np.int64)
+    sum_xx = np.rint(n * vars_m2 / (q ** 2)).astype(np.int64)
+    zeros = np.zeros(5, dtype=np.int64)
+    dense = {
+        "n_disp": (n, ("moment_age",)),
+        "invalid_disp": (zeros, ("moment_age",)),
+        "beyond_disp": (zeros, ("moment_age",)),
+        "sum_dx": (zeros, ("moment_age",)),
+        "sum_dy": (zeros, ("moment_age",)),
+        "sum_dx__dx": (sum_xx, ("moment_age",)),
+        "sum_dy__dy": (zeros, ("moment_age",)),
+        "sum_dx__dy": (zeros, ("moment_age",)),
+        "ended": (np.zeros((5, 2), dtype=np.int64), ("moment_age", "end_state")),
+    }
+    blocks = {"displacement": {"count": "n_disp", "sums": ["sum_dx", "sum_dy", "sum_dx__dx", "sum_dy__dy", "sum_dx__dy"]}}
+    symbols = {"dx": "dx", "dy": "dy"}
+    quants = {"dx": {"quantum": q, "max": 5e7, "units": "m"}, "dy": {"quantum": q, "max": 5e7, "units": "m"}}
+    store = _write_synthetic_age_moments(
+        tmp_path, "plateau.zarr", ages_days, dense,
+        blocks=blocks, symbols=symbols, quantities=quants, dt=dt,
+    )
+    res = open_statistics(str(store))
+    diff = diffusivity(res, "m", "xx", plateau_days=(2.0, 4.0))
+    np.testing.assert_allclose(diff["K"].values, [100.0, 150.0, 250.0, 350.0, 400.0], rtol=1e-12)
+    assert float(diff["plateau_mean"].values) == pytest.approx(250.0, rel=1e-12)
+    assert float(diff["plateau_std"].values) == pytest.approx(np.std([150.0, 250.0, 350.0]), rel=1e-12)
+
+    with pytest.raises(ValueError, match="plateau_days"):
+        diffusivity(res, "m", "xx", plateau_days=(10.0, 20.0))
+
+
+def test_davis_diffusivity_of_a_uniform_shear(tmp_path):
+    # Uniform meridional shear u(lat) = 0.2 + 0.3 * (lat - 4.0), v = 0 -> each particle moves
+    # strictly zonally at constant speed u_p so u_t == u_r == u_p and dx == u_p * t (perfect correlation).
+    case = synth.case_2d(n_time=6, u=0.0, v=0.0)
+    lat_n = np.asarray(case.mesh.nodes_lat)
+    u_nod = np.broadcast_to(0.2 + 0.3 * (lat_n - 4.0), (6, lat_n.size)).copy()
+    v_nod = np.zeros((6, lat_n.size), dtype=np.float64)
+    case.ds["unod"] = (("time", "nod2"), u_nod)
+    case.ds["vnod"] = (("time", "nod2"), v_nod)
+    case.mode = case.mode.__class__(Fdrift2D=True, Fdrift3D=False, var_u="unod", var_v="vnod")
+
+    store_path = tmp_path / "shear.zarr"
+    dt = 3600.0
+    sec = {
+        "output_path": str(store_path),
+        "quantities": {"dx": {"quantum": 1.0, "max": 1.0e6}, "dy": {"quantum": 1.0, "max": 1.0e6}},
+        "items": [{
+            "name": "m",
+            "type": "age_moments",
+            "ages_days": [2.0 / 24.0, 4.0 / 24.0],
+            "displacement": True,
+            "velocity": True,
+            "davis": True,
+        }],
+    }
+    num = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True, uv_interp="barycentric")
+    lats = np.array([4.0, 4.5, 5.0, 5.5, 6.0], dtype=np.float64)
+    lons = np.full(lats.size, 4.0, dtype=np.float64)
+    state = make_state(lons, lats, np.zeros(lats.size))
+    stats = synth.stats_for(sec, case, tmp_path, n_particles=lats.size, planned_steps=4, numerics=num)
+    synth.run(case, state, num, n_steps=4, stats=stats)
+
+    res = open_statistics(str(store_path))
+    dav = davis_diffusivity(res, "m")
+    disp = dispersion(res, "m")
+    acv = velocity_autocovariance(res, "m")
+    std_dx = np.sqrt(disp["var_xx"].values)
+    std_u = np.sqrt(acv["R_uu"].values)  # u_r == u_t -> R_uu == var(u)
+    np.testing.assert_allclose(dav["K_end_xx"].values, std_u * std_dx, rtol=1e-6)
+    np.testing.assert_allclose(dav["K_release_xx"].values, std_u * std_dx, rtol=1e-6)
+    np.testing.assert_allclose(dav["K_end_yy"].values, 0.0, atol=1e-12)
+    np.testing.assert_allclose(dav["K_end_xy"].values, 0.0, atol=1e-12)
+    assert dav["K_end_xx"].attrs.get("units") == "m2 s-1"
+
+
+def test_velocity_autocovariance_and_time_scale(tmp_path):
+    ages_days = [1.0, 2.0, 3.0]
+    cases = [
+        ([0.5, 0.0, -0.5], 1.0, True),
+        ([0.5, -0.5, -0.9], 0.875, True),
+        ([-0.5, 0.2, 0.1], 1.0 / 3.0, True),
+        ([0.8, 0.5, 0.2], 1.9, False),
+    ]
+    q = 1e-3
+    vel_sums = [
+        "sum_ur", "sum_ut", "sum_ur__ur", "sum_ut__ut", "sum_ur__ut",
+        "sum_vr", "sum_vt", "sum_vr__vr", "sum_vt__vt", "sum_vr__vt",
+        "sum_ur__vt", "sum_vr__ut",
+    ]
+    blocks = {"velocity": {"count": "n_vel", "sums": vel_sums}}
+    symbols = {"ur": "u", "ut": "u", "vr": "v", "vt": "v"}
+    quants = {"u": {"quantum": q, "max": 6.0, "units": "m s-1"}, "v": {"quantum": q, "max": 6.0, "units": "m s-1"}}
+
+    for idx, (rhos, want_t, want_zero) in enumerate(cases):
+        n = np.full(3, 100, dtype=np.int64)
+        zeros = np.zeros(3, dtype=np.int64)
+        # var(u_r) = var(u_t) = 100 * q^2; sum_ur__ut = rhos * 10000 -> rho_uu == rhos exactly
+        diag = np.full(3, 10000, dtype=np.int64)
+        cross_u = np.rint(np.asarray(rhos) * 10000.0).astype(np.int64)
+        # Distinct vv correlation (first case) and non-zero uv/vu cross-covariance
+        cross_v = np.rint(np.asarray([0.5, 0.0, -0.5]) * 10000.0).astype(np.int64)
+        cross_uv = np.rint(np.asarray([0.25, 0.1, -0.1]) * 10000.0).astype(np.int64)
+        cross_vu = np.rint(np.asarray([-0.25, 0.0, 0.1]) * 10000.0).astype(np.int64)
+        dense = {
+            "n_vel": (n, ("moment_age",)),
+            "invalid_vel": (zeros, ("moment_age",)),
+            "beyond_vel": (zeros, ("moment_age",)),
+            "sum_ur": (zeros, ("moment_age",)),
+            "sum_ut": (zeros, ("moment_age",)),
+            "sum_ur__ur": (diag, ("moment_age",)),
+            "sum_ut__ut": (diag, ("moment_age",)),
+            "sum_ur__ut": (cross_u, ("moment_age",)),
+            "sum_vr": (zeros, ("moment_age",)),
+            "sum_vt": (zeros, ("moment_age",)),
+            "sum_vr__vr": (diag, ("moment_age",)),
+            "sum_vt__vt": (diag, ("moment_age",)),
+            "sum_vr__vt": (cross_v, ("moment_age",)),
+            "sum_ur__vt": (cross_uv, ("moment_age",)),
+            "sum_vr__ut": (cross_vu, ("moment_age",)),
+            "ended": (np.zeros((3, 2), dtype=np.int64), ("moment_age", "end_state")),
+        }
+        store = _write_synthetic_age_moments(
+            tmp_path, f"acv_{idx}.zarr", ages_days, dense,
+            blocks=blocks, symbols=symbols, quantities=quants, velocity="plain",
+        )
+        acv = velocity_autocovariance(open_statistics(str(store)), "m")
+        np.testing.assert_allclose(acv["rho_uu"].values, rhos, atol=1e-12)
+        np.testing.assert_allclose(acv["R_uu"].values, np.asarray(rhos) * 100.0 * q ** 2, atol=1e-15)
+        np.testing.assert_allclose(acv["rho_uv"].values, [0.25, 0.1, -0.1], atol=1e-12)
+        np.testing.assert_allclose(acv["rho_vu"].values, [-0.25, 0.0, 0.1], atol=1e-12)
+        assert float(acv["integral_time_uu_days"].values) == pytest.approx(want_t, rel=1e-12, abs=1e-12)
+        assert bool(acv["reached_zero_uu"].values) is want_zero
+        assert float(acv["integral_time_vv_days"].values) == pytest.approx(1.0, rel=1e-12)
+        assert bool(acv["reached_zero_vv"].values) is True
+        # Integral time scale is defined for uu and vv only
+        assert not any("uv" in v and "integral" in v for v in acv.data_vars)
+        assert not any("vu" in v and "integral" in v for v in acv.data_vars)
+
+
+# ---------------------------------------------------------------------------
+# write_groups and compare_statistics with groups
+# ---------------------------------------------------------------------------
+
+def test_write_groups_round_trip(tmp_path):
+    lon0, lat0, release, track = _hand_six_particles_track()
+    sec = REGIONS_SECTION(per_particle=True, log=False)
+    store = _drive_hand_store(tmp_path, sec, lon0, lat0, release, track, store_name="pass1.zarr")
+    res = open_statistics(str(store))
+
+    vals = np.array([2, 0, 2, 5, 0, 5], dtype=np.int32)
+    gpath = tmp_path / "groups.nc"
+    write_groups(str(gpath), res, vals)
+
+    with xr.open_dataset(gpath) as gds:
+        assert gds["particle"].values.tolist() == [0, 1, 2, 3, 4, 5]
+        assert gds["job"].values.tolist() == [0] * 6
+        assert gds["group"].values.tolist() == vals.tolist()
+        assert gds["group"].dtype == np.int32
+        gv = np.atleast_1d(np.asarray(gds.attrs["group_values"], dtype=np.int32))
+        assert gv.tolist() == [0, 2, 5]
+        assert isinstance(gds.attrs["trajectory_key"], str) and len(gds.attrs["trajectory_key"]) == 64
+        assert gds.attrs["kelp_version"] == kelp.__version__
+        jobs_attr = json.loads(gds.attrs["jobs"])
+        assert len(jobs_attr) == 1
+        assert jobs_attr[0]["job"] == 0
+        assert jobs_attr[0]["n_particles"] == 6
+        assert jobs_attr[0]["t_g0_hex"] == res.attrs["t_g0_hex"]
+
+    # When kelp.statistics.groups is present, verify full round-trip through it too
+    try:
+        from kelp.statistics.config import GroupsSpec
+        from kelp.statistics.groups import load_groups, read_group_values, trajectory_key
+    except ImportError:
+        pass
+    else:
+        spec = GroupsSpec(file=str(gpath), var="group")
+        meta = read_group_values(spec)
+        assert meta["values"].tolist() == [0, 2, 5]
+        assert meta["trajectory_key"] == trajectory_key(res.attrs["compat"])
+        loaded = load_groups(spec, meta["values"], job=0, particle_offset=0, n_particles=6)
+        np.testing.assert_array_equal(meta["values"][loaded.index], vals)
+
+    # Single-group file (NetCDF returns scalar attribute -> np.atleast_1d recovers [7])
+    gpath_one = tmp_path / "groups_one.nc"
+    write_groups(str(gpath_one), res, np.full(6, 7, dtype=np.int32), var="fate")
+    with xr.open_dataset(gpath_one) as gds:
+        assert "fate" in gds
+        assert np.atleast_1d(np.asarray(gds.attrs["group_values"], dtype=np.int32)).tolist() == [7]
+
+    # Refusals: wrong length, negative, non-integer
+    with pytest.raises(ValueError, match="length"):
+        write_groups(str(tmp_path / "bad1.nc"), res, np.array([0, 1]))
+    with pytest.raises(ValueError, match=">= 0"):
+        write_groups(str(tmp_path / "bad2.nc"), res, np.array([0, -1, 0, 0, 0, 0]))
+    with pytest.raises(ValueError, match="integer"):
+        write_groups(str(tmp_path / "bad3.nc"), res, np.array([0.5] * 6))
+
+
+def test_write_groups_from_a_jobs_merged_store(tmp_path):
+    dt = 3600.0
+    epoch = ("seconds since 2001-01-31 00:00:00", "proleptic_gregorian")
+    base = dict(REGIONS_SECTION(per_particle=True, log=False), headroom={"particles": 10, "steps": 40})
+    s0 = _drive_hand_store(
+        tmp_path, dict(base, job=0), [_A1, _X], [_REG_LAT, _REG_LAT], [0, 0],
+        [([_A2, _X], [_REG_LAT, _REG_LAT], [_ALIVE, _ALIVE])],
+        dt=dt, t_g0=0.0, epoch=epoch, store_name="wg_j0.zarr",
+    )
+    s1 = _drive_hand_store(
+        tmp_path, dict(base, job=1), [_A1, _B1, _X], [_REG_LAT] * 3, [0] * 3,
+        [([_B1, _B1, _X], [_REG_LAT] * 3, [_ALIVE] * 3)],
+        dt=dt, t_g0=12.0 * dt, epoch=epoch, store_name="wg_j1.zarr",
+    )
+    merged = tmp_path / "wg_merged.zarr"
+    concat_statistics([str(s0), str(s1)], str(merged), kind="jobs")
+    res = open_statistics(str(merged))
+
+    vals = np.array([1, 0, 2, 1, 0], dtype=np.int32)
+    gpath = tmp_path / "merged_groups.nc"
+    write_groups(str(gpath), res, vals)
+
+    with xr.open_dataset(gpath) as gds:
+        assert gds["job"].values.tolist() == [0, 0, 1, 1, 1]
+        assert gds["particle"].values.tolist() == [0, 1, 0, 1, 2]
+        assert gds["group"].values.tolist() == vals.tolist()
+        assert np.atleast_1d(np.asarray(gds.attrs["group_values"], dtype=np.int32)).tolist() == [0, 1, 2]
+        jobs_attr = json.loads(gds.attrs["jobs"])
+        by_job = {int(e["job"]): e for e in jobs_attr}
+        assert set(by_job.keys()) == {0, 1}
+        assert by_job[0]["n_particles"] == 2
+        assert by_job[0]["t_g0_hex"] == float.hex(0.0)
+        assert by_job[1]["n_particles"] == 3
+        assert by_job[1]["t_g0_hex"] == float.hex(12.0 * dt)
+
+
+def _write_grouped_counts_store(
+    tmp_path: Path,
+    name: str,
+    groups_file: str,
+    groups_sha: str,
+    group_values: Sequence[int],
+    counts_arr: np.ndarray,
+) -> Path:
+    """Write a minimal format-2 ``counts`` store with ``by: [cell, group]``."""
+    store_path = tmp_path / name
+    clock = StatsClock(0.0, 3600.0, 1, None, None)
+    cfg = {
+        "groups": {"file": groups_file, "var": "group"},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 2.0], "lat": [3.0, 7.0, 2.0]}}},
+        "items": [{
+            "name": "c",
+            "type": "counts",
+            "grid": "g",
+            "by": ["cell", "group"],
+            "options": {"status": "alive", "every_steps": 1, "weighted": False},
+        }],
+    }
+    prov = {"groups": {"sha256": groups_sha, "grid": None, "path": groups_file}}
+    root_attrs: Dict[str, Any] = {
+        "statistics_config": json.dumps(cfg, sort_keys=True, separators=(",", ":")),
+        "input_provenance": json.dumps(prov, sort_keys=True, separators=(",", ":")),
+        "job": 0,
+        "realization": 0,
+        "particle_offset": 0,
+        "n_particles": 4,
+        "particle_range": [0, 4],
+        "leg_first_step": 0,
+        "planned_steps": 2,
+        "headroom_scope": [4, 2],
+        "kelp_version": kelp.__version__,
+    }
+    root_attrs.update(clock.to_attrs())
+    store = StatisticsStore.create(str(store_path), root_attrs, fmt=2)
+    dense = {
+        "c": {
+            "count": DenseArray(np.asarray(counts_arr, dtype=np.int64), ("cell", "group")),
+            "outside": DenseArray(np.zeros((), dtype=np.int64), ()),
+        }
+    }
+    coords = {
+        "c": {
+            "cell": np.arange(counts_arr.shape[0], dtype=np.int64),
+            "group": np.asarray(group_values, dtype=np.int32),
+        }
+    }
+    coord_dims = {
+        "c": {
+            "cell": "cell",
+            "group": "group",
+        }
+    }
+    tables = {"_set": {"particle": StateArray(np.arange(4, dtype=np.int64), ("particle",))}}
+    cov = {"c": dataclasses.asdict(Coverage(0, 1, 1, 0, None, 0))}
+    store.commit_generation(
+        0, covered=(0, 1), dense=dense, coords=coords,
+        item_attrs={"c": {"status": "alive", "every_steps": 1}},
+        tables=tables, coverage=cov, coord_dims=coord_dims,
+    )
+    return store_path
+
+
+def test_compare_statistics_ignores_the_groups_file(tmp_path):
+    arr1 = np.array([[2, 1], [0, 1], [0, 0], [0, 0]], dtype=np.int64)
+    arr2 = np.array([[1, 2], [1, 0], [0, 0], [0, 0]], dtype=np.int64)
+    s1 = _write_grouped_counts_store(
+        tmp_path, "g1.zarr", "/a/groups_one.nc", "a" * 64, [0, 1], arr1,
+    )
+    s2 = _write_grouped_counts_store(
+        tmp_path, "g2.zarr", "/b/groups_two.nc", "b" * 64, [0, 1], arr2,
+    )
+    out = compare_statistics([str(s1), str(s2)], names=["run1", "run2"])
+    assert list(out.keys()) == ["c"]
+    ds = out["c"]
+    assert ds.coords["group"].values.tolist() == [0, 1]
+    np.testing.assert_array_equal(ds.sel(run="run1")["count"].values, arr1)
+    np.testing.assert_array_equal(ds.sel(run="run2")["count"].values, arr2)
+
+    # Another set of group values is another coordinate and is refused, naming the item
+    s3 = _write_grouped_counts_store(
+        tmp_path, "g3.zarr", "/c/groups_three.nc", "c" * 64, [0, 2], arr2,
+    )
+    with pytest.raises(ValueError, match=r"c.*group|group.*c"):
+        compare_statistics([str(s1), str(s3)])

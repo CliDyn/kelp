@@ -18,6 +18,22 @@ store paths for :func:`compare_statistics`):
   censored fraction;
 - :func:`eke` — eddy kinetic energy from a ``sums`` item about either the
   configured reference velocity or the bin's Lagrangian mean;
+- :func:`first_stay_survival` — Kaplan–Meier survival curve of first stays in
+  a labelled region from a ``regions`` item;
+- :func:`stays` — all stays (or first stay of at least ``min_days``) in
+  labelled regions from rows and the open-stay table;
+- :func:`transit_times` — transit times from exits of an origin region to the
+  first subsequent entry into a destination region;
+- :func:`connectivity` — region connectivity by first entry, by mean time
+  inside (from a ``counts`` item) or at listed ages (from a ``snapshots``
+  item);
+- :func:`dispersion`, :func:`diffusivity`, :func:`davis_diffusivity`,
+  :func:`velocity_autocovariance` — displacement and cross-field moments,
+  finite-difference diffusivity, Davis diffusivity tensor, and lagged
+  velocity autocovariance with integral time scales from an ``age_moments``
+  item;
+- :func:`write_groups` — write a per-particle NetCDF groups file from a
+  first-pass statistics store for a two-pass ``statistics.groups`` run;
 - :func:`compare_statistics` — validate configuration and input-provenance
   compatibility across multiple stores and stack their item datasets along
   a ``run`` dimension.
@@ -31,6 +47,8 @@ own job).
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+import hashlib
 import json
 import math
 import os
@@ -49,8 +67,10 @@ from .field_events import (
     STATUS_RESUSPENDED,
     elapsed,
 )
+from .merge import JOB_TIME_KEYS
 from .read import StatisticsResult, open_statistics
-from .store import stream_id
+from .regions import CAUSE_BEACHED, CAUSE_LEFT, CAUSE_OUTSIDE, KIND_ENTRY, KIND_EXIT
+from .store import read_generation, stream_id
 
 __all__ = [
     "field_intervals",
@@ -58,6 +78,15 @@ __all__ = [
     "excursions",
     "survival",
     "eke",
+    "first_stay_survival",
+    "stays",
+    "transit_times",
+    "connectivity",
+    "dispersion",
+    "diffusivity",
+    "davis_diffusivity",
+    "velocity_autocovariance",
+    "write_groups",
     "compare_statistics",
 ]
 
@@ -1324,10 +1353,12 @@ def compare_statistics(
     ``quantities``, ``beyond_max``, ``fields``, ``references``, and the
     SHA-256 provenance of every file-backed input (paths themselves are
     ignored).  Never compared: ``output_path``, ``max_memory_gb``,
-    ``trajectories``, ``job``, ``headroom``, the run configuration or the
-    forcing data.  Stores of formats 1 and 2 may be mixed: items present in
-    every store are stacked; an item missing in one store is refused by name
-    when formats match or when named in ``items``.
+    ``trajectories``, ``job``, ``headroom``, ``groups`` (the groups file path
+    and SHA-256; differing ``group`` coordinate values on an item are refused
+    by coordinate alignment), the run configuration or the forcing data.
+    Stores of formats 1 and 2 may be mixed: items present in every store are
+    stacked; an item missing in one store is refused by name when formats match
+    or when named in ``items``.
 
     Parameters
     ----------
@@ -1450,6 +1481,18 @@ def compare_statistics(
     out: Dict[str, Any] = {}
     for name in target_items:
         dsets = [r.items[name] for r in results]
+        if any("group" in d.coords for d in dsets):
+            ref_g = (np.asarray(dsets[0].coords["group"].values)
+                     if "group" in dsets[0].coords else None)
+            for other_res, d in zip(results[1:], dsets[1:]):
+                oth_g = (np.asarray(d.coords["group"].values)
+                         if "group" in d.coords else None)
+                if ref_g is None or oth_g is None or not np.array_equal(ref_g, oth_g):
+                    raise ValueError(
+                        f"compare_statistics: item {name!r}: group coordinate differs "
+                        f"between {ref_path} ({None if ref_g is None else ref_g.tolist()}) "
+                        f"and {other_res.path} ({None if oth_g is None else oth_g.tolist()})"
+                    )
         stacked = xr.concat(
             dsets,
             dim=run_var,
@@ -1461,3 +1504,1577 @@ def compare_statistics(
         )
         out[name] = stacked
     return out
+
+
+# ---------------------------------------------------------------------------
+# Region helpers: first_stay_survival, stays, transit_times, connectivity
+# ---------------------------------------------------------------------------
+
+def _require_item(result: StatisticsResult, item: str, expected_type: str, caller: str):
+    """Validate that ``item`` exists in ``result`` and has ``expected_type``."""
+    if item not in result.items:
+        valid = ", ".join(sorted(result.items)) or "none"
+        raise ValueError(
+            f"statistics item {item!r}: not found in {result.path}; valid: {valid}"
+        )
+    icfg = _item_config_map(result).get(item, {})
+    itype = icfg.get("type")
+    if itype != expected_type:
+        raise ValueError(
+            f"statistics item {item!r}: {caller} requires a {expected_type!r} item, "
+            f"got {itype!r}"
+        )
+    return result.items[item]
+
+
+def _resolve_region(ds: Any, region: Union[int, Tuple[int, int]], item: str,
+                    arg_name: str = "region") -> int:
+    """Resolve a region index or ``(layer, label)`` pair against a ``regions`` dataset."""
+    n_regions = int(ds.sizes["region"])
+    rlay = np.asarray(ds.coords["region_layer"].values, dtype=np.int64)
+    rlab = np.asarray(ds.coords["region_label"].values, dtype=np.int64)
+    if not isinstance(region, bool) and isinstance(region, (int, np.integer)):
+        idx = int(region)
+        if 0 <= idx < n_regions:
+            return idx
+        raise ValueError(
+            f"statistics item {item!r}: {arg_name} {idx} is out of range; "
+            f"valid: 0 .. {n_regions - 1}"
+        )
+    if (isinstance(region, (tuple, list)) and len(region) == 2
+            and not isinstance(region[0], bool) and not isinstance(region[1], bool)
+            and isinstance(region[0], (int, np.integer))
+            and isinstance(region[1], (int, np.integer))):
+        lay, lab = int(region[0]), int(region[1])
+        matches = np.flatnonzero((rlay == lay) & (rlab == lab))
+        if matches.size == 1:
+            return int(matches[0])
+        n_layers = int(rlay.max()) + 1 if rlay.size else 0
+        n_labels = int(rlab.max()) + 1 if rlab.size else 0
+        raise ValueError(
+            f"statistics item {item!r}: {arg_name} ({lay}, {lab}) is out of range; "
+            f"valid: layer in 0 .. {n_layers - 1}, label in 0 .. {n_labels - 1}"
+        )
+    raise ValueError(
+        f"statistics item {item!r}: {arg_name} must be an integer index or (layer, label) "
+        f"pair, got {region!r}"
+    )
+
+
+def _has_unnamed_stream(result: StatisticsResult, item: str) -> bool:
+    streams = result.record.get("streams") or {}
+    return stream_id(item, None) in streams
+
+
+def _reconstruct_region_stays(
+    result: StatisticsResult,
+    item: str,
+    *,
+    region_filter: Optional[int] = None,
+) -> Tuple[Dict[str, np.ndarray], bool]:
+    """Reconstruct every region stay from the item's rows and open-stay table.
+
+    Returns ``(stays_dict, is_jobs)`` where ``stays_dict`` holds ``particle``,
+    ``job`` (when ``is_jobs``), ``region``, ``entry_n``, ``exit_n`` (``-1``
+    when open), ``source``, ``cause`` (``-1`` when open) and ``censor_n``
+    (``last_covered_step + 1`` of the track's own job).
+    """
+    ds = _require_item(result, item, "regions", "stays")
+    if not _has_unnamed_stream(result, item):
+        raise ValueError(
+            f"statistics item {item!r}: region rows are not present in this store; "
+            "valid: a regions item run with log: true"
+        )
+    is_jobs = result.attrs.get("merged_kind") == "jobs"
+    default_s, per_job_s = _censor_steps(result, is_jobs)
+
+    jobs_out: List[int] = []
+    parts_out: List[int] = []
+    regs_out: List[int] = []
+    en_out: List[int] = []
+    ex_out: List[int] = []
+    src_out: List[int] = []
+    cause_out: List[int] = []
+    cens_n_out: List[int] = []
+
+    emitted_open: set = set()
+    cur_key: Optional[Tuple[int, int, int, int]] = None
+    open_entry: Optional[Tuple[int, int]] = None
+
+    def _flush_open() -> None:
+        nonlocal open_entry
+        if open_entry is None or cur_key is None:
+            return
+        jb, pid, _lay, reg = cur_key
+        censor_n = (per_job_s[jb] if is_jobs else default_s) + 1
+        en_val, src_val = open_entry
+        if is_jobs:
+            jobs_out.append(jb)
+        parts_out.append(pid)
+        regs_out.append(reg)
+        en_out.append(en_val)
+        ex_out.append(-1)
+        src_out.append(src_val)
+        cause_out.append(-1)
+        cens_n_out.append(censor_n)
+        emitted_open.add((jb, pid, reg))
+        open_entry = None
+
+    for block in result.rows(item):
+        n_rows = int(block["particle"].size)
+        if n_rows == 0:
+            continue
+        reg_col = block["region"]
+        if region_filter is not None:
+            m = reg_col == region_filter
+            if not m.any():
+                continue
+            p_col = block["particle"][m]
+            lay_col = block["layer"][m]
+            reg_col = reg_col[m]
+            g_col = block["g"][m]
+            frac_col = block["frac"][m]
+            kind_col = block["kind"][m]
+            code_col = block["code"][m]
+            jb_col = block["job"][m] if is_jobs else None
+        else:
+            p_col = block["particle"]
+            lay_col = block["layer"]
+            g_col = block["g"]
+            frac_col = block["frac"]
+            kind_col = block["kind"]
+            code_col = block["code"]
+            jb_col = block["job"] if is_jobs else None
+
+        n_col = g_col.astype(np.int64) + np.rint(frac_col).astype(np.int64)
+        for i in range(int(p_col.size)):
+            jb = int(jb_col[i]) if jb_col is not None else -1
+            key = (jb, int(p_col[i]), int(lay_col[i]), int(reg_col[i]))
+            if key != cur_key:
+                _flush_open()
+                cur_key = key
+            kind = int(kind_col[i])
+            n_val = int(n_col[i])
+            code = int(code_col[i])
+            if kind == KIND_ENTRY:
+                open_entry = (n_val, code)
+            elif kind == KIND_EXIT:
+                if open_entry is not None:
+                    en_val, src_val = open_entry
+                    open_entry = None
+                    censor_n = (per_job_s[jb] if is_jobs else default_s) + 1
+                    if is_jobs:
+                        jobs_out.append(jb)
+                    parts_out.append(key[1])
+                    regs_out.append(key[3])
+                    en_out.append(en_val)
+                    ex_out.append(n_val)
+                    src_out.append(src_val)
+                    cause_out.append(code)
+                    cens_n_out.append(censor_n)
+    _flush_open()
+
+    # Cross-check open-stay table for any open stay whose entry preceded this store (e.g. unmerged leg)
+    if item in result._tables and "_set" in result._tables:
+        tab = result.table(item)
+        set_tab = result.table("_set")
+        if "open_region" in tab:
+            open_reg = np.asarray(tab["open_region"].values, dtype=np.int64)
+            open_en = np.asarray(tab["open_entry_n"].values, dtype=np.int64)
+            open_src = np.asarray(tab["open_source"].values, dtype=np.int64)
+            last_cov = np.asarray(tab["last_covered_step"].values, dtype=np.int64)
+            particles = np.asarray(set_tab["particle"].values, dtype=np.int64)
+            jobs_col = np.asarray(set_tab["job"].values, dtype=np.int64) if is_jobs else None
+            n_regions = int(ds.sizes["region"])
+            n_layers = int(open_reg.shape[1]) if open_reg.ndim == 2 else 0
+            n_labels = n_regions // n_layers if n_layers > 0 else 0
+            for lay in range(n_layers):
+                active = np.flatnonzero(open_reg[:, lay] >= 0)
+                for idx in active.tolist():
+                    lab = int(open_reg[idx, lay])
+                    reg = lay * n_labels + lab
+                    if region_filter is not None and reg != region_filter:
+                        continue
+                    jb = int(jobs_col[idx]) if jobs_col is not None else -1
+                    pid = int(particles[idx])
+                    if (jb, pid, reg) in emitted_open:
+                        continue
+                    if is_jobs:
+                        jobs_out.append(jb)
+                    parts_out.append(pid)
+                    regs_out.append(reg)
+                    en_out.append(int(open_en[idx, lay]))
+                    ex_out.append(-1)
+                    src_out.append(int(open_src[idx, lay]))
+                    cause_out.append(-1)
+                    cens_n_out.append(int(last_cov[idx]) + 1)
+
+    out: Dict[str, np.ndarray] = {}
+    if is_jobs:
+        out["job"] = np.array(jobs_out, dtype=np.int64)
+    out.update({
+        "particle": np.array(parts_out, dtype=np.int64),
+        "region": np.array(regs_out, dtype=np.int32),
+        "entry_n": np.array(en_out, dtype=np.int64),
+        "exit_n": np.array(ex_out, dtype=np.int64),
+        "source": np.array(src_out, dtype=np.int32),
+        "cause": np.array(cause_out, dtype=np.int8),
+        "censor_n": np.array(cens_n_out, dtype=np.int64),
+    })
+    return out, is_jobs
+
+
+def first_stay_survival(
+    result: StatisticsResult,
+    item: str,
+    region: Union[int, Tuple[int, int]],
+    by: Optional[str] = "cohort",
+) -> Dict[str, Any]:
+    """Kaplan–Meier survival curve of first stays in a labelled region.
+
+    **Estimator.**  Computes the product-limit survival curve (:func:`survival`)
+    of first-stay durations ``(n_exit - n_entry) * dt`` (seconds) in ``region``,
+    read from the item's per-particle table when ``per_particle: true`` was
+    recorded and otherwise reconstructed from the event rows and open-stay
+    table (``log: true``).
+
+    **Denominator.**  All tracks that entered ``region`` at least once (per
+    cohort when ``by="cohort"``, or all tracks when ``by=None``).  Tracks that
+    never entered ``region`` are not in ``n``.  With ``by="cohort"``, particles
+    without a cohort (``cohort == -1``) belong to no cohort group.
+
+    **Censoring rule.**  A first stay is an uncensored event only when it ended
+    with cause ``left``.  A first stay that is still open at the track's last
+    covered step (duration to ``last_covered_step + 1``, per job in a
+    jobs-merged store) or ended by ``beached`` or ``outside`` is right-censored;
+    the counts ``censored_open``, ``censored_beached`` and ``censored_outside``
+    are returned alongside ``censored_fraction`` and ``n``.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of a ``regions`` item in ``result``.
+    region : int or (int, int)
+        Region index on the ``region`` dimension or ``(layer, label)`` pair.
+    by : {"cohort", None}, default "cohort"
+        Group survival curves by cohort index (``"cohort"``) or pool all
+        tracks into one curve (``None``).
+
+    Returns
+    -------
+    dict
+        When ``by=None``: dict with ``time`` (seconds), ``survival``,
+        ``at_risk``, ``events``, ``censored_fraction``, ``n``,
+        ``censored_open``, ``censored_beached``, ``censored_outside``.
+        When ``by="cohort"``: mapping ``cohort_index -> dict`` with the same
+        keys for every cohort in ``tables/_set``.
+
+    Raises
+    ------
+    ValueError
+        Unknown item or non-``regions`` item, out-of-range ``region``, invalid
+        ``by``, missing cohorts when ``by="cohort"``, or neither
+        ``per_particle`` nor ``log`` present in the store.
+    """
+    if by not in (None, "cohort"):
+        raise ValueError(
+            f"first_stay_survival: unknown by {by!r}; valid: 'cohort', None"
+        )
+    ds = _require_item(result, item, "regions", "first_stay_survival")
+    reg_idx = _resolve_region(ds, region, item)
+    dt = float(result.clock.dt)
+
+    set_tab = result.table("_set") if "_set" in result._tables else None
+    n_cohorts = 0
+    if by == "cohort":
+        if set_tab is None or "cohort" not in set_tab:
+            raise ValueError(
+                f"statistics item {item!r}: first_stay_survival(by='cohort') requires "
+                "cohorts in tables/_set; pass by=None or configure statistics.cohorts"
+            )
+        n_cohorts = int(set_tab.sizes["cohort"])
+
+    tab = result.table(item) if item in result._tables else None
+    has_table = tab is not None and "first_entry_n" in tab
+
+    if has_table:
+        entries = np.asarray(tab["entries"].values[:, reg_idx], dtype=np.int64)
+        has = entries > 0
+        n_entry = np.asarray(tab["first_entry_n"].values[has, reg_idx], dtype=np.int64)
+        n_exit = np.asarray(tab["first_exit_n"].values[has, reg_idx], dtype=np.int64)
+        cause = np.asarray(tab["first_cause"].values[has, reg_idx], dtype=np.int64)
+        censor_n = np.asarray(tab["last_covered_step"].values[has], dtype=np.int64) + 1
+        coh_sel = (
+            np.asarray(set_tab["cohort"].values[has], dtype=np.int64)
+            if by == "cohort" else None
+        )
+    else:
+        if not _has_unnamed_stream(result, item):
+            raise ValueError(
+                f"statistics item {item!r}: first_stay_survival requires either "
+                "per_particle: true or log: true in the store"
+            )
+        raw, is_jobs = _reconstruct_region_stays(result, item, region_filter=reg_idx)
+        # Keep the earliest stay (smallest entry_n) per track
+        first_by_track: Dict[Tuple[int, int], Tuple[int, int, int, int]] = {}
+        jb_arr = raw["job"] if is_jobs else None
+        p_arr = raw["particle"]
+        en_arr = raw["entry_n"]
+        ex_arr = raw["exit_n"]
+        ca_arr = raw["cause"]
+        cn_arr = raw["censor_n"]
+        for i in range(int(p_arr.size)):
+            tk = (int(jb_arr[i]) if jb_arr is not None else -1, int(p_arr[i]))
+            en_v = int(en_arr[i])
+            prev = first_by_track.get(tk)
+            if prev is None or en_v < prev[0]:
+                first_by_track[tk] = (en_v, int(ex_arr[i]), int(ca_arr[i]), int(cn_arr[i]))
+        tracks = list(first_by_track.keys())
+        n_entry = np.array([first_by_track[t][0] for t in tracks], dtype=np.int64)
+        n_exit = np.array([first_by_track[t][1] for t in tracks], dtype=np.int64)
+        cause = np.array([first_by_track[t][2] for t in tracks], dtype=np.int64)
+        censor_n = np.array([first_by_track[t][3] for t in tracks], dtype=np.int64)
+        if by == "cohort":
+            assert set_tab is not None
+            sp = np.asarray(set_tab["particle"].values, dtype=np.int64)
+            sc = np.asarray(set_tab["cohort"].values, dtype=np.int64)
+            if is_jobs:
+                sj = np.asarray(set_tab["job"].values, dtype=np.int64)
+                cmap = {(int(j), int(p)): int(c) for j, p, c in zip(sj.tolist(), sp.tolist(), sc.tolist())}
+            else:
+                cmap = {(-1, int(p)): int(c) for p, c in zip(sp.tolist(), sc.tolist())}
+            coh_sel = np.array([cmap.get(t, -1) for t in tracks], dtype=np.int64)
+        else:
+            coh_sel = None
+
+    is_open = n_exit < 0
+    n_end = np.where(is_open, censor_n, n_exit)
+    durations = (n_end - n_entry).astype(np.float64) * dt
+    is_beached = (~is_open) & (cause == CAUSE_BEACHED)
+    is_outside = (~is_open) & (cause == CAUSE_OUTSIDE)
+    censored = is_open | is_beached | is_outside
+
+    def _pack(m: Optional[np.ndarray]) -> Dict[str, Any]:
+        if m is None:
+            d, c, op, be, ou = durations, censored, is_open, is_beached, is_outside
+        else:
+            d, c = durations[m], censored[m]
+            op, be, ou = is_open[m], is_beached[m], is_outside[m]
+        res_km = survival(d, c)
+        res_km["n"] = int(d.size)
+        res_km["censored_open"] = int(np.count_nonzero(op))
+        res_km["censored_beached"] = int(np.count_nonzero(be))
+        res_km["censored_outside"] = int(np.count_nonzero(ou))
+        return res_km
+
+    if by is None:
+        return _pack(None)
+    assert coh_sel is not None
+    return {c_idx: _pack(coh_sel == c_idx) for c_idx in range(n_cohorts)}
+
+
+def stays(
+    result: StatisticsResult,
+    item: str,
+    min_days: Optional[float] = None,
+) -> Dict[str, np.ndarray]:
+    """Reconstruct region stays from event rows and the open-stay table.
+
+    **Estimator.**  Pairs each track's canonical entry and exit rows per
+    ``(layer, region)`` into stays of duration ``(n_exit - n_entry) * dt /
+    86400`` days (integer step difference first).  When ``min_days`` is set,
+    returns the first stay of each ``(particle, region)`` (or
+    ``(job, particle, region)`` in a jobs-merged store) with
+    ``duration_days >= min_days``.
+
+    **Denominator.**  Every stay recorded in the item's rows and open-stay
+    table (with ``min_days``: tracks and regions with at least one stay
+    reaching ``min_days``).
+
+    **Censoring rule.**  Follows :func:`first_stay_survival`: a stay is
+    uncensored (``censored == False``) only when it ended with cause ``left``;
+    open stays (``exit_n == -1``, ``cause == -1``, duration measured to
+    ``last_covered_step + 1`` of the track's own job) and stays ended by
+    ``beached`` or ``outside`` have ``censored == True``.  Open stays whose
+    lower-bound duration reaches ``min_days`` are included with
+    ``censored == True``.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of a ``regions`` item run with ``log: true``.
+    min_days : float, optional
+        Minimum stay duration in days (``>= 0``); when given, keep only the
+        first stay per track and region meeting ``duration_days >= min_days``.
+
+    Returns
+    -------
+    dict of str -> numpy.ndarray
+        Arrays ``job`` (on jobs-merged stores), ``particle``, ``region``,
+        ``entry_n``, ``exit_n``, ``source``, ``cause``, ``duration_days``,
+        ``censored``.
+
+    Raises
+    ------
+    ValueError
+        Unknown or non-``regions`` item, missing rows stream, or invalid
+        ``min_days``.
+    """
+    if min_days is not None:
+        try:
+            min_d = float(min_days)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"stays: min_days must be a finite number >= 0, got {min_days!r}"
+            ) from None
+        if isinstance(min_days, bool) or not math.isfinite(min_d) or min_d < 0.0:
+            raise ValueError(
+                f"stays: min_days must be a finite number >= 0, got {min_days!r}"
+            )
+    else:
+        min_d = None
+
+    raw, is_jobs = _reconstruct_region_stays(result, item)
+    dt = float(result.clock.dt)
+    n_entry = raw["entry_n"]
+    n_exit = raw["exit_n"]
+    cause = raw["cause"]
+    censor_n = raw["censor_n"]
+    is_open = n_exit < 0
+    n_end = np.where(is_open, censor_n, n_exit)
+    dur_days = ((n_end - n_entry).astype(np.float64) * dt) / _SECONDS_PER_DAY
+    censored = is_open | (cause != CAUSE_LEFT)
+
+    if min_d is not None:
+        # Select the first stay (smallest entry_n) per (job, particle, region) with dur_days >= min_d
+        jb_arr = raw["job"] if is_jobs else None
+        p_arr = raw["particle"]
+        r_arr = raw["region"]
+        best: Dict[Tuple[int, int, int], Tuple[int, int]] = {}
+        for i in range(int(p_arr.size)):
+            if dur_days[i] < min_d:
+                continue
+            key = (int(jb_arr[i]) if jb_arr is not None else -1, int(p_arr[i]), int(r_arr[i]))
+            en_v = int(n_entry[i])
+            prev = best.get(key)
+            if prev is None or en_v < prev[0]:
+                best[key] = (en_v, i)
+        keep = np.array(sorted(idx for _en, idx in best.values()), dtype=np.int64)
+    else:
+        keep = np.arange(int(n_entry.size), dtype=np.int64)
+
+    out: Dict[str, np.ndarray] = {}
+    if is_jobs:
+        out["job"] = raw["job"][keep]
+    out.update({
+        "particle": raw["particle"][keep],
+        "region": raw["region"][keep],
+        "entry_n": n_entry[keep],
+        "exit_n": n_exit[keep],
+        "source": raw["source"][keep],
+        "cause": cause[keep],
+        "duration_days": dur_days[keep],
+        "censored": censored[keep],
+    })
+    return out
+
+
+def transit_times(
+    result: StatisticsResult,
+    item: str,
+    origin: Union[int, Tuple[int, int]],
+    destination: Union[int, Tuple[int, int]],
+    which: str = "last",
+) -> Dict[str, Any]:
+    """Transit times from exits of ``origin`` to the first later entry into ``destination``.
+
+    **Estimator.**  Orders each track's ``origin`` exits and ``destination``
+    entries by step end ``n = g + int(frac)`` independently of the canonical
+    region-grouped stream order.  Let ``n_o_first`` be the track's first exit
+    of ``origin`` and ``n_d`` its first entry into ``destination`` with
+    ``n_d >= n_o_first``.  The transit time is ``(n_d - n_o) * dt`` (seconds;
+    also returned in days) where ``n_o`` is the last exit of ``origin`` with
+    ``n_o <= n_d`` (``which="last"``, default) or ``n_o_first``
+    (``which="first"``).  An exit of ``origin`` and an entry into
+    ``destination`` in the same step share one step end and give time ``0.0``.
+
+    **Denominator.**  ``n_exited``: every track (``particle``, or
+    ``(job, particle)`` in a jobs-merged store) with at least one exit of
+    ``origin``.
+
+    **Censoring rule.**  Tracks that exited ``origin`` and have no entry into
+    ``destination`` with ``n_d >= n_o_first`` are right-censored and returned
+    under ``not_arrived`` (with their lower-bound elapsed time to
+    ``last_covered_step + 1`` of their own job) alongside ``censored_fraction``
+    (``len(not_arrived) / n_exited``, ``NaN`` when ``n_exited == 0``).
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of a ``regions`` item run with ``log: true``.
+    origin : int or (int, int)
+        Origin region index or ``(layer, label)`` pair.
+    destination : int or (int, int)
+        Destination region index or ``(layer, label)`` pair.
+    which : {"last", "first"}, default "last"
+        Measure transit time from the last exit of ``origin`` at or before
+        ``n_d`` (``"last"``) or from the first exit of ``origin``
+        (``"first"``).
+
+    Returns
+    -------
+    dict
+        Arrived arrays ``job`` (on jobs-merged stores), ``particle``,
+        ``exit_n``, ``entry_n``, ``transit_time_s``, ``transit_time_days``;
+        ``not_arrived`` dict (``job`` on jobs-merged stores, ``particle``,
+        ``exit_n``, ``censored_time_s``, ``censored_time_days``); plus
+        ``n_exited`` and ``censored_fraction``.
+
+    Raises
+    ------
+    ValueError
+        Unknown or non-``regions`` item, missing rows stream, out-of-range
+        ``origin`` or ``destination``, or unknown ``which``.
+    """
+    if which not in ("last", "first"):
+        raise ValueError(
+            f"transit_times: unknown which {which!r}; valid: 'last', 'first'"
+        )
+    ds = _require_item(result, item, "regions", "transit_times")
+    if not _has_unnamed_stream(result, item):
+        raise ValueError(
+            f"statistics item {item!r}: region rows are not present in this store; "
+            "valid: a regions item run with log: true"
+        )
+    orig_idx = _resolve_region(ds, origin, item, arg_name="origin")
+    dest_idx = _resolve_region(ds, destination, item, arg_name="destination")
+    is_jobs = result.attrs.get("merged_kind") == "jobs"
+    default_s, per_job_s = _censor_steps(result, is_jobs)
+    dt = float(result.clock.dt)
+
+    arr_jobs: List[int] = []
+    arr_parts: List[int] = []
+    arr_ex: List[int] = []
+    arr_en: List[int] = []
+    arr_ts: List[float] = []
+
+    na_jobs: List[int] = []
+    na_parts: List[int] = []
+    na_ex: List[int] = []
+    na_cs: List[float] = []
+
+    cur_track: Optional[Tuple[int, int]] = None
+    orig_exits: List[int] = []
+    dest_entries: List[int] = []
+
+    def _finish_track() -> None:
+        if cur_track is None or not orig_exits:
+            return
+        jb, pid = cur_track
+        orig_exits.sort()
+        dest_entries.sort()
+        n_o_first = orig_exits[0]
+        pos_d = bisect_left(dest_entries, n_o_first)
+        if pos_d == len(dest_entries):
+            censor_n = (per_job_s[jb] if is_jobs else default_s) + 1
+            ref_exit = orig_exits[-1] if which == "last" else n_o_first
+            if is_jobs:
+                na_jobs.append(jb)
+            na_parts.append(pid)
+            na_ex.append(ref_exit)
+            na_cs.append(float(censor_n - ref_exit) * dt)
+            return
+        n_d = dest_entries[pos_d]
+        if which == "first":
+            n_o = n_o_first
+        else:
+            n_o = orig_exits[bisect_right(orig_exits, n_d) - 1]
+        if is_jobs:
+            arr_jobs.append(jb)
+        arr_parts.append(pid)
+        arr_ex.append(n_o)
+        arr_en.append(n_d)
+        arr_ts.append(float(n_d - n_o) * dt)
+
+    for block in result.rows(item):
+        n_rows = int(block["particle"].size)
+        if n_rows == 0:
+            continue
+        reg_col = block["region"]
+        kind_col = block["kind"]
+        keep = ((reg_col == orig_idx) & (kind_col == KIND_EXIT)) | (
+            (reg_col == dest_idx) & (kind_col == KIND_ENTRY)
+        )
+        if not keep.any():
+            continue
+        p_col = block["particle"][keep]
+        reg_col = reg_col[keep]
+        kind_col = kind_col[keep]
+        n_col = (block["g"][keep].astype(np.int64)
+                 + np.rint(block["frac"][keep]).astype(np.int64))
+        jb_col = block["job"][keep] if is_jobs else None
+        for i in range(int(p_col.size)):
+            tk = (int(jb_col[i]) if jb_col is not None else -1, int(p_col[i]))
+            if tk != cur_track:
+                _finish_track()
+                cur_track = tk
+                orig_exits = []
+                dest_entries = []
+            r_v = int(reg_col[i])
+            k_v = int(kind_col[i])
+            n_v = int(n_col[i])
+            if r_v == orig_idx and k_v == KIND_EXIT:
+                orig_exits.append(n_v)
+            if r_v == dest_idx and k_v == KIND_ENTRY:
+                dest_entries.append(n_v)
+    _finish_track()
+
+    arr_ts_a = np.array(arr_ts, dtype=np.float64)
+    na_cs_a = np.array(na_cs, dtype=np.float64)
+    not_arrived: Dict[str, np.ndarray] = {}
+    if is_jobs:
+        not_arrived["job"] = np.array(na_jobs, dtype=np.int64)
+    not_arrived.update({
+        "particle": np.array(na_parts, dtype=np.int64),
+        "exit_n": np.array(na_ex, dtype=np.int64),
+        "censored_time_s": na_cs_a,
+        "censored_time_days": na_cs_a / _SECONDS_PER_DAY,
+    })
+
+    n_exited = len(arr_parts) + len(na_parts)
+    cens_frac = float(len(na_parts)) / float(n_exited) if n_exited > 0 else float("nan")
+
+    out: Dict[str, Any] = {}
+    if is_jobs:
+        out["job"] = np.array(arr_jobs, dtype=np.int64)
+    out.update({
+        "particle": np.array(arr_parts, dtype=np.int64),
+        "exit_n": np.array(arr_ex, dtype=np.int64),
+        "entry_n": np.array(arr_en, dtype=np.int64),
+        "transit_time_s": arr_ts_a,
+        "transit_time_days": arr_ts_a / _SECONDS_PER_DAY,
+        "not_arrived": not_arrived,
+        "n_exited": int(n_exited),
+        "censored_fraction": cens_frac,
+    })
+    return out
+
+
+def _cohort_sizes(result: StatisticsResult, n_cohorts: int, item: str) -> np.ndarray:
+    """Count rows of ``tables/_set`` per cohort index ``0 .. n_cohorts - 1``."""
+    if "_set" not in result._tables:
+        raise ValueError(
+            f"statistics item {item!r}: store has no '_set' table for cohort sizes"
+        )
+    set_tab = result.table("_set")
+    if "cohort" not in set_tab:
+        raise ValueError(
+            f"statistics item {item!r}: tables/_set has no 'cohort' column"
+        )
+    coh = np.asarray(set_tab["cohort"].values, dtype=np.int64)
+    valid = (coh >= 0) & (coh < n_cohorts)
+    return np.bincount(coh[valid], minlength=n_cohorts).astype(np.int64, copy=False)
+
+
+def connectivity(
+    result: StatisticsResult,
+    item: str,
+    kind: str = "first_entry",
+    counts_item: Optional[str] = None,
+    snapshots_item: Optional[str] = None,
+):
+    """Region connectivity from ``regions``, ``counts`` or ``snapshots`` items.
+
+    **Estimator.**
+    - ``kind="first_entry"``: ``first_entries.sum("source") / cohort_size``,
+      the fraction of particles released in each cohort that entered each
+      region at least once (dimensionless, units ``"1"``).
+    - ``kind="time"``: ``count * dt * every_steps / cohort_size`` from the
+      named ``counts`` item (``counts_item`` or ``item``), the mean time inside
+      each label per released particle of each cohort (seconds, units ``"s"``);
+      ``every_steps`` is taken from the item's attributes so a count of every
+      ``N``-th step end stands for ``N`` steps.
+    - ``kind="at_age"``: ``count / (count.sum(<non-denominator dims>) + outside
+      + ended.sum("end_state"))`` from the named ``snapshots`` item
+      (``snapshots_item`` or ``item``), per age, cohort (and group when
+      present) and layer (dimensionless, units ``"1"``).
+
+    **Denominator.**
+    - ``first_entry`` and ``time``: number of particles in each cohort from
+      ``tables/_set`` (``NaN`` where a cohort has size 0).
+    - ``at_age``: the item's row sum of particles that reached each age per
+      cohort (and group when present) and layer (``NaN`` where 0).
+
+    **Censoring rule.**  ``first_entry`` and ``time`` reflect the covered
+    run window (and any ``first_entry_ages_days`` / ``min_follow_up_days``
+    configured on the item); ``at_age`` censors late-released particles that
+    never reach a given age out of that age's denominator while retaining
+    ended (``beached`` / ``outside``) and out-of-label particles in it.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Item name (a ``regions`` item for ``first_entry``; also accepted as
+        the target ``counts`` or ``snapshots`` item when ``counts_item`` /
+        ``snapshots_item`` is omitted).
+    kind : {"first_entry", "time", "at_age"}, default "first_entry"
+        Connectivity measure.
+    counts_item : str, optional
+        Name of a ``counts`` item by ``[label, cohort]`` (for ``kind="time"``).
+    snapshots_item : str, optional
+        Name of a ``snapshots`` item by ``[cohort, label]`` (for
+        ``kind="at_age"``).
+
+    Returns
+    -------
+    xarray.DataArray
+        Float64 connectivity array preserving the item's coordinates.
+
+    Raises
+    ------
+    ValueError
+        Unknown ``kind``, wrong or missing item, missing ``cohort`` /
+        ``label`` / ``first_entries``, or missing cohort sizes.
+    """
+    import xarray as xr
+
+    if kind not in ("first_entry", "time", "at_age"):
+        raise ValueError(
+            f"connectivity: unknown kind {kind!r}; valid: first_entry, time, at_age"
+        )
+
+    if kind == "first_entry":
+        ds = _require_item(result, item, "regions", "connectivity(kind='first_entry')")
+        if "first_entries" not in ds:
+            raise ValueError(
+                f"statistics item {item!r}: connectivity(kind='first_entry') requires "
+                "first_entries: true"
+            )
+        if "cohort" not in ds.dims:
+            raise ValueError(
+                f"statistics item {item!r}: connectivity(kind='first_entry') requires "
+                "'cohort' in by"
+            )
+        sizes = _cohort_sizes(result, int(ds.sizes["cohort"]), item).astype(np.float64)
+        sizes_da = xr.DataArray(sizes, dims=("cohort",))
+        safe_sizes = xr.where(sizes_da > 0.0, sizes_da, 1.0)
+        num = ds["first_entries"].sum("source").astype(np.float64)
+        out = (num / safe_sizes).where(sizes_da > 0.0)
+        out = out.rename("connectivity")
+        out.attrs = {"units": "1", "kind": "first_entry", "denominator": "cohort_size"}
+        return out
+
+    if kind == "time":
+        target = counts_item if counts_item is not None else item
+        ds = _require_item(result, target, "counts", "connectivity(kind='time')")
+        if "label" not in ds.dims or "cohort" not in ds.dims:
+            raise ValueError(
+                f"statistics item {target!r}: connectivity(kind='time') requires "
+                "'label' and 'cohort' in by"
+            )
+        every = int(ds.attrs.get("every_steps", 1))
+        dt = float(result.clock.dt)
+        sizes = _cohort_sizes(result, int(ds.sizes["cohort"]), target).astype(np.float64)
+        sizes_da = xr.DataArray(sizes, dims=("cohort",))
+        safe_sizes = xr.where(sizes_da > 0.0, sizes_da, 1.0)
+        num = ds["count"].astype(np.float64) * (dt * float(every))
+        out = (num / safe_sizes).where(sizes_da > 0.0)
+        out = out.rename("connectivity")
+        out.attrs = {
+            "units": "s",
+            "kind": "time",
+            "every_steps": every,
+            "denominator": "cohort_size",
+        }
+        return out
+
+    # kind == "at_age"
+    target = snapshots_item if snapshots_item is not None else item
+    ds = _require_item(result, target, "snapshots", "connectivity(kind='at_age')")
+    if "label" not in ds.dims or "cohort" not in ds.dims:
+        raise ValueError(
+            f"statistics item {target!r}: connectivity(kind='at_age') requires "
+            "'cohort' and 'label' in by"
+        )
+    count = ds["count"].astype(np.float64)
+    keep_dims = {"snapshot_age", "cohort", "group", "layer"}
+    sum_dims = [d for d in count.dims if d not in keep_dims]
+    denom = (
+        count.sum(sum_dims)
+        + ds["outside"].astype(np.float64)
+        + ds["ended"].sum("end_state").astype(np.float64)
+    )
+    safe_denom = xr.where(denom > 0.0, denom, 1.0)
+    out = (count / safe_denom).where(denom > 0.0)
+    out = out.rename("connectivity")
+    out.attrs = {"units": "1", "kind": "at_age", "denominator": "reached_age"}
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Moment helpers: dispersion, diffusivity, davis_diffusivity,
+#                 velocity_autocovariance
+# ---------------------------------------------------------------------------
+
+def _age_moments_raw(
+    result: StatisticsResult,
+    item: str,
+    weighted: bool,
+) -> Tuple[Any, Optional[Dict[str, Tuple[np.ndarray, Tuple[str, ...]]]]]:
+    """Validate an ``age_moments`` item and optionally read its raw integer arrays."""
+    ds = _require_item(result, item, "age_moments", "age_moments helper")
+    if not weighted:
+        return ds, None
+    if "weight_quantum" not in ds.attrs:
+        raise ValueError(
+            f"statistics item {item!r}: weighted=True requires an item run with weighted: true"
+        )
+    gen = read_generation(result.path, result.generation, verify=False)
+    return ds, gen["dense"][item]
+
+
+def _symbol_quantum(ds: Any, sym: str, item: str) -> Tuple[float, Optional[str]]:
+    symbols = ds.attrs.get("symbols") or {}
+    qinfo = ds.attrs.get("quantities") or {}
+    qname = symbols.get(sym)
+    if qname is None or qname not in qinfo:
+        raise ValueError(
+            f"statistics item {item!r}: missing quantum metadata for symbol {sym!r}"
+        )
+    return float(qinfo[qname]["quantum"]), qinfo[qname].get("units")
+
+
+def _sq_units(u: Optional[str]) -> Dict[str, str]:
+    if not u:
+        return {}
+    if u == "m":
+        return {"units": "m2"}
+    return {"units": f"({u})^2"}
+
+
+def _raw_arr(ds: Any, raw_dense: Optional[Mapping[str, Tuple[np.ndarray, Tuple[str, ...]]]],
+             name: str, target_dims: Optional[Tuple[str, ...]] = None) -> np.ndarray:
+    if raw_dense is not None:
+        arr, dims = raw_dense[name]
+        out = np.asarray(arr, dtype=np.float64)
+        if target_dims is not None and tuple(dims) != tuple(target_dims):
+            axes = [tuple(dims).index(d) for d in target_dims]
+            out = np.transpose(out, axes)
+        return out
+    da = ds[name]
+    if target_dims is not None and da.dims != tuple(target_dims):
+        da = da.transpose(*target_dims)
+    return np.asarray(da.values, dtype=np.float64)
+
+
+def dispersion(
+    result: StatisticsResult,
+    item: str,
+    weighted: bool = False,
+):
+    """Mean displacements and variance/covariance tensors from an ``age_moments`` item.
+
+    **Estimator.**  For the ``displacement`` block: ``mean_dx = sum_dx * q_dx /
+    n_disp``, ``var_xx = sum_dx__dx * q_dx^2 / n_disp - mean_dx^2`` (and
+    similarly ``mean_dy``, ``var_yy``, ``cov_xy``).  For the ``across``
+    (and optional ``along``) block: ``mean_c``, ``var_cc`` (and ``mean_a``,
+    ``var_aa``, ``cov_ac``) over ``n_field``.  The quantization rounding term
+    ``q^2 / 12`` is not subtracted.  With ``weighted=True``, means and
+    covariances are formed from ``wsum_*`` and the raw integer count twins read
+    from the store generation (so the weight quantum cancels exactly), and the
+    decoded weight sums are returned alongside as ``weight_disp`` and
+    ``weight_field``.
+
+    **Denominator.**  Each block keeps its own matched validity count
+    (``n_disp``, ``n_field``; or raw integer ``n_disp_weight``,
+    ``n_field_weight`` when ``weighted=True``).  Bins with zero denominator
+    return ``NaN``.
+
+    **Censoring rule.**  Each particle contributes at most once per listed age
+    when post-hook status is ``ALIVE`` and all values of the block are finite
+    and within bounds; late-released, ended, invalid and beyond-bound
+    particles are excluded from the block's denominator and tracked separately
+    in ``ended``, ``invalid_*``, ``beyond_*``, ``no_cohort`` and ``no_field``.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of an ``age_moments`` item with ``displacement`` and/or ``across``.
+    weighted : bool, default False
+        Use particle-weighted sums and raw integer weight denominators.
+
+    Returns
+    -------
+    xarray.Dataset
+        Counts (``n_disp``, ``n_field``), moments (``mean_*``, ``var_*``,
+        ``cov_*``), and with ``weighted=True`` the decoded weight twins
+        (``weight_disp``, ``weight_field``).
+
+    Raises
+    ------
+    ValueError
+        Unknown or non-``age_moments`` item, neither ``displacement`` nor
+        ``field`` block present, or ``weighted=True`` on an unweighted item.
+    """
+    import xarray as xr
+
+    ds, raw_dense = _age_moments_raw(result, item, weighted)
+    blocks = ds.attrs.get("blocks") or {}
+    has_disp = "displacement" in blocks
+    has_field = "field" in blocks
+    if not has_disp and not has_field:
+        raise ValueError(
+            f"statistics item {item!r}: dispersion requires a displacement or across block"
+        )
+
+    prefix = "wsum_" if weighted else "sum_"
+    data_vars: Dict[str, Any] = {}
+    ref_da = ds["n_disp"] if has_disp else ds["n_field"]
+    dims = ref_da.dims
+
+    if has_disp:
+        n_da = ds["n_disp"]
+        data_vars["n_disp"] = (n_da.dims, n_da.values.copy())
+        if weighted:
+            denom = _raw_arr(ds, raw_dense, "n_disp_weight")
+            wd = ds["n_disp_weight"]
+            data_vars["weight_disp"] = (wd.dims, wd.values.copy(), dict(wd.attrs))
+        else:
+            denom = np.asarray(n_da.values, dtype=np.float64)
+        qx, ux = _symbol_quantum(ds, "dx", item)
+        qy, uy = _symbol_quantum(ds, "dy", item)
+        sx = _raw_arr(ds, raw_dense, f"{prefix}dx")
+        sy = _raw_arr(ds, raw_dense, f"{prefix}dy")
+        sxx = _raw_arr(ds, raw_dense, f"{prefix}dx__dx")
+        syy = _raw_arr(ds, raw_dense, f"{prefix}dy__dy")
+        sxy = _raw_arr(ds, raw_dense, f"{prefix}dx__dy")
+        mx = _div_or_nan(sx * qx, denom)
+        my = _div_or_nan(sy * qy, denom)
+        vxx = _div_or_nan(sxx * (qx ** 2), denom) - mx * mx
+        vyy = _div_or_nan(syy * (qy ** 2), denom) - my * my
+        cxy = _div_or_nan(sxy * (qx * qy), denom) - mx * my
+        data_vars["mean_dx"] = (dims, mx, {"units": ux or "m"})
+        data_vars["mean_dy"] = (dims, my, {"units": uy or "m"})
+        data_vars["var_xx"] = (dims, vxx, _sq_units(ux or "m"))
+        data_vars["var_yy"] = (dims, vyy, _sq_units(uy or "m"))
+        data_vars["cov_xy"] = (dims, cxy, _sq_units(ux or "m"))
+
+    if has_field:
+        n_da = ds["n_field"]
+        data_vars["n_field"] = (n_da.dims, n_da.values.copy())
+        if weighted:
+            denom = _raw_arr(ds, raw_dense, "n_field_weight")
+            wf = ds["n_field_weight"]
+            data_vars["weight_field"] = (wf.dims, wf.values.copy(), dict(wf.attrs))
+        else:
+            denom = np.asarray(n_da.values, dtype=np.float64)
+        qc, uc = _symbol_quantum(ds, "c", item)
+        sc = _raw_arr(ds, raw_dense, f"{prefix}c")
+        scc = _raw_arr(ds, raw_dense, f"{prefix}c__c")
+        mc = _div_or_nan(sc * qc, denom)
+        vcc = _div_or_nan(scc * (qc ** 2), denom) - mc * mc
+        c_u = {} if uc is None else {"units": str(uc)}
+        data_vars["mean_c"] = (dims, mc, c_u)
+        data_vars["var_cc"] = (dims, vcc, _sq_units(uc))
+        if f"{prefix}a" in ds:
+            qa, ua = _symbol_quantum(ds, "a", item)
+            sa = _raw_arr(ds, raw_dense, f"{prefix}a")
+            saa = _raw_arr(ds, raw_dense, f"{prefix}a__a")
+            sac = _raw_arr(ds, raw_dense, f"{prefix}a__c")
+            ma = _div_or_nan(sa * qa, denom)
+            vaa = _div_or_nan(saa * (qa ** 2), denom) - ma * ma
+            cac = _div_or_nan(sac * (qa * qc), denom) - ma * mc
+            a_u = {} if ua is None else {"units": str(ua)}
+            data_vars["mean_a"] = (dims, ma, a_u)
+            data_vars["var_aa"] = (dims, vaa, _sq_units(ua))
+            data_vars["cov_ac"] = (dims, cac, {})
+
+    coords = {k: v for k, v in ref_da.coords.items()}
+    return xr.Dataset(data_vars, coords=coords, attrs={"weighted": bool(weighted)})
+
+
+def _nan_reduce_axis0(arr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Mean and population std (``ddof=0``) along axis 0, returning ``NaN`` for
+    all-NaN slices without emitting warnings."""
+    fin = np.isfinite(arr)
+    cnt = np.sum(fin, axis=0)
+    safe = np.where(fin, arr, 0.0)
+    mean = np.full(arr.shape[1:], np.nan, dtype=np.float64)
+    std = np.full(arr.shape[1:], np.nan, dtype=np.float64)
+    nz = cnt > 0
+    if np.any(nz):
+        if arr.ndim == 1:
+            m_val = float(np.sum(safe) / cnt)
+            diff = np.where(fin, arr - m_val, 0.0)
+            mean = np.asarray(m_val, dtype=np.float64)
+            std = np.asarray(math.sqrt(float(np.sum(diff * diff) / cnt)), dtype=np.float64)
+        else:
+            mean[nz] = np.sum(safe, axis=0)[nz] / cnt[nz]
+            diff = np.where(fin, arr - mean[None, ...], 0.0)
+            var = np.sum(diff * diff, axis=0)
+            std[nz] = np.sqrt(var[nz] / cnt[nz])
+    return mean, std
+
+
+def diffusivity(
+    result: StatisticsResult,
+    item: str,
+    component: str,
+    plateau_days: Optional[Tuple[float, float]] = None,
+    *,
+    weighted: bool = False,
+):
+    """Finite-difference Lagrangian diffusivity ``(1/2) d(var)/dt`` at listed ages.
+
+    **Estimator.**  On the listed ages ``t_k = ages_days * 86400`` (evenly
+    spaced or uneven), computes ``K_k = (var[k+1] - var[k-1]) / (2 * (t[k+1] -
+    t[k-1]))`` at interior ages, ``(var[1] - var[0]) / (2 * (t[1] - t[0]))``
+    at the first age and ``(var[-1] - var[-2]) / (2 * (t[-1] - t[-2]))`` at
+    the last age.  Values are never clipped (negative diffusivities of a
+    contracting ensemble are returned as they are).  When ``plateau_days =
+    (lo, hi)`` is given, also computes ``plateau_mean`` and ``plateau_std``
+    (population standard deviation, ``ddof=0``) over all listed ages with
+    ``lo <= ages_days <= hi``.  In backward runs differentiation is with
+    respect to ``|tau| = t_k``.
+
+    **Denominator.**  Inherits the block's denominator from :func:`dispersion`
+    (``n_disp`` for ``xx`` / ``yy``, ``n_field`` for ``cc`` / ``aa``, or raw
+    integer weights when ``weighted=True``).
+
+    **Censoring rule.**  Inherits the per-age eligibility and censoring of
+    :func:`dispersion`; an age with zero denominator produces ``NaN`` in its
+    variance and any adjacent finite difference.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of an ``age_moments`` item with at least two listed ages.
+    component : {"xx", "yy", "cc", "aa"}
+        Variance component to differentiate.
+    plateau_days : (float, float), optional
+        Inclusive age window ``(lo, hi)`` in days over which ``plateau_mean``
+        and ``plateau_std`` are returned.
+    weighted : bool, default False
+        Use particle-weighted variances from :func:`dispersion`.
+
+    Returns
+    -------
+    xarray.Dataset
+        ``K`` along ``(moment_age, <by>)``, the block's count (and weight twin
+        when ``weighted=True``), plus ``plateau_mean`` and ``plateau_std`` when
+        ``plateau_days`` is set.
+
+    Raises
+    ------
+    ValueError
+        Unknown ``component``, missing variance block, fewer than 2 listed
+        ages, or invalid/empty ``plateau_days`` range.
+    """
+    import xarray as xr
+
+    if component not in ("xx", "yy", "cc", "aa"):
+        raise ValueError(
+            f"diffusivity: unknown component {component!r}; valid: xx, yy, cc, aa"
+        )
+    disp = dispersion(result, item, weighted=weighted)
+    vname = f"var_{component}"
+    if vname not in disp:
+        raise ValueError(
+            f"statistics item {item!r}: diffusivity(component={component!r}) requires "
+            f"{vname!r}, which is not in this item"
+        )
+    var_da = disp[vname]
+    if var_da.dims[0] != "moment_age":
+        var_da = var_da.transpose("moment_age", *[d for d in var_da.dims if d != "moment_age"])
+    ages_days = np.asarray(var_da.coords["ages_days"].values, dtype=np.float64)
+    m_ages = int(ages_days.size)
+    if m_ages < 2:
+        raise ValueError(
+            f"statistics item {item!r}: diffusivity requires at least 2 ages, got {m_ages}"
+        )
+
+    t = ages_days * _SECONDS_PER_DAY
+    var = np.asarray(var_da.values, dtype=np.float64)
+    k_arr = np.empty_like(var, dtype=np.float64)
+    k_arr[0] = (var[1] - var[0]) / (2.0 * (t[1] - t[0]))
+    k_arr[-1] = (var[-1] - var[-2]) / (2.0 * (t[-1] - t[-2]))
+    if m_ages > 2:
+        dt_mid = (t[2:] - t[:-2]).reshape((-1,) + (1,) * (var.ndim - 1))
+        k_arr[1:-1] = (var[2:] - var[:-2]) / (2.0 * dt_mid)
+
+    k_units = {"units": "m2 s-1"} if component in ("xx", "yy") else {}
+    cnt_name = "n_disp" if component in ("xx", "yy") else "n_field"
+    w_name = "weight_disp" if component in ("xx", "yy") else "weight_field"
+    data_vars: Dict[str, Any] = {
+        "K": (var_da.dims, k_arr, {**k_units, "component": component, "denominator": cnt_name}),
+        cnt_name: (disp[cnt_name].dims, disp[cnt_name].values.copy()),
+    }
+    if weighted and w_name in disp:
+        data_vars[w_name] = (
+            disp[w_name].dims, disp[w_name].values.copy(), dict(disp[w_name].attrs),
+        )
+    attrs: Dict[str, Any] = {"component": component, "weighted": bool(weighted)}
+
+    if plateau_days is not None:
+        if not isinstance(plateau_days, (tuple, list)) or len(plateau_days) != 2:
+            raise ValueError(
+                f"diffusivity: plateau_days must be a (lo, hi) pair, got {plateau_days!r}"
+            )
+        lo, hi = float(plateau_days[0]), float(plateau_days[1])
+        if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
+            raise ValueError(
+                f"diffusivity: plateau_days must satisfy finite lo <= hi, got {plateau_days!r}"
+            )
+        sel = (ages_days >= lo) & (ages_days <= hi)
+        if not np.any(sel):
+            raise ValueError(
+                f"statistics item {item!r}: no ages in plateau_days ({lo:g}, {hi:g}); "
+                f"valid ages_days: {ages_days.tolist()}"
+            )
+        pmean, pstd = _nan_reduce_axis0(k_arr[sel])
+        trail_dims = var_da.dims[1:]
+        data_vars["plateau_mean"] = (trail_dims, pmean, dict(k_units))
+        data_vars["plateau_std"] = (trail_dims, pstd, dict(k_units))
+        attrs["plateau_days"] = [lo, hi]
+        attrs["plateau_n_ages"] = int(np.count_nonzero(sel))
+
+    coords = {k: v for k, v in var_da.coords.items()}
+    return xr.Dataset(data_vars, coords=coords, attrs=attrs)
+
+
+def davis_diffusivity(
+    result: StatisticsResult,
+    item: str,
+    *,
+    weighted: bool = False,
+):
+    """Davis (1991) diffusivity tensors from an ``age_moments`` item with ``davis: true``.
+
+    **Estimator.**  Computes ``K_end[i, j] = cov(u_t,i, d_j)`` and
+    ``K_release[i, j] = cov(u_r,i, d_j)`` (m^2 s^-1, means removed using the
+    Davis block's own marginal sums ``sum_davis_*``), never clipped.
+
+    **Denominator.**  ``n_davis`` (or raw integer ``n_davis_weight`` when
+    ``weighted=True``, so the weight quantum cancels exactly); bins with zero
+    denominator return ``NaN``.
+
+    **Censoring rule.**  Each sample contributes only when both its
+    displacement and velocity blocks are valid at the listed age (matched
+    validity across both blocks); ended, invalid and beyond-bound samples are
+    excluded from ``n_davis``.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of an ``age_moments`` item with ``davis: true``.
+    weighted : bool, default False
+        Use particle-weighted Davis sums and raw integer weight denominators.
+
+    Returns
+    -------
+    xarray.Dataset
+        ``n_davis`` (and ``weight_davis`` when ``weighted=True``), plus
+        ``K_end_xx``, ``K_end_xy``, ``K_end_yx``, ``K_end_yy``,
+        ``K_release_xx``, ``K_release_xy``, ``K_release_yx``, ``K_release_yy``
+        (units ``"m2 s-1"``).
+
+    Raises
+    ------
+    ValueError
+        Unknown or non-``age_moments`` item, missing ``davis`` block, or
+        ``weighted=True`` on an unweighted item.
+    """
+    import xarray as xr
+
+    ds, raw_dense = _age_moments_raw(result, item, weighted)
+    blocks = ds.attrs.get("blocks") or {}
+    if "davis" not in blocks:
+        raise ValueError(
+            f"statistics item {item!r}: davis_diffusivity requires a davis block"
+        )
+    n_da = ds["n_davis"]
+    dims = n_da.dims
+    prefix = "wsum_" if weighted else "sum_"
+    denom = (
+        _raw_arr(ds, raw_dense, "n_davis_weight")
+        if weighted else np.asarray(n_da.values, dtype=np.float64)
+    )
+    qu, _ = _symbol_quantum(ds, "davis_ut", item)
+    qv, _ = _symbol_quantum(ds, "davis_vt", item)
+    qdx, _ = _symbol_quantum(ds, "davis_dx", item)
+    qdy, _ = _symbol_quantum(ds, "davis_dy", item)
+
+    m_ut = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_ut") * qu, denom)
+    m_vt = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_vt") * qv, denom)
+    m_ur = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_ur") * qu, denom)
+    m_vr = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_vr") * qv, denom)
+    m_dx = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_dx") * qdx, denom)
+    m_dy = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_dy") * qdy, denom)
+
+    u_attr = {"units": "m2 s-1", "denominator": "n_davis"}
+    data_vars: Dict[str, Any] = {
+        "n_davis": (dims, n_da.values.copy()),
+        "K_end_xx": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut__dx") * (qu * qdx), denom) - m_ut * m_dx, dict(u_attr)),
+        "K_end_xy": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut__dy") * (qu * qdy), denom) - m_ut * m_dy, dict(u_attr)),
+        "K_end_yx": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt__dx") * (qv * qdx), denom) - m_vt * m_dx, dict(u_attr)),
+        "K_end_yy": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt__dy") * (qv * qdy), denom) - m_vt * m_dy, dict(u_attr)),
+        "K_release_xx": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__dx") * (qu * qdx), denom) - m_ur * m_dx, dict(u_attr)),
+        "K_release_xy": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__dy") * (qu * qdy), denom) - m_ur * m_dy, dict(u_attr)),
+        "K_release_yx": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__dx") * (qv * qdx), denom) - m_vr * m_dx, dict(u_attr)),
+        "K_release_yy": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__dy") * (qv * qdy), denom) - m_vr * m_dy, dict(u_attr)),
+    }
+    if weighted:
+        wd = ds["n_davis_weight"]
+        data_vars["weight_davis"] = (wd.dims, wd.values.copy(), dict(wd.attrs))
+    coords = {k: v for k, v in n_da.coords.items()}
+    return xr.Dataset(
+        data_vars,
+        coords=coords,
+        attrs={
+            "velocity": ds.attrs.get("velocity"),
+            "denominator": "n_davis",
+            "weighted": bool(weighted),
+        },
+    )
+
+
+def _integral_time_scale_1d(ages_days: np.ndarray, rho: np.ndarray) -> Tuple[float, bool]:
+    """Trapezoidal integral of autocorrelation ``rho`` from ``(0, 1)`` to the
+    first zero crossing (linearly interpolated), or to the last age."""
+    prev_t = 0.0
+    prev_r = 1.0
+    area = 0.0
+    for i in range(int(ages_days.size)):
+        t_i = float(ages_days[i])
+        r_i = float(rho[i])
+        if not math.isfinite(r_i):
+            return float("nan"), False
+        if r_i <= 0.0:
+            t_zero = prev_t + (t_i - prev_t) * prev_r / (prev_r - r_i)
+            area += 0.5 * prev_r * (t_zero - prev_t)
+            return area, True
+        area += 0.5 * (prev_r + r_i) * (t_i - prev_t)
+        prev_t = t_i
+        prev_r = r_i
+    return area, False
+
+
+def _integral_time_scale_nd(ages_days: np.ndarray, rho: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """Apply :func:`_integral_time_scale_1d` along axis 0 of ``rho``."""
+    trail = rho.shape[1:]
+    if not trail:
+        t_val, rz = _integral_time_scale_1d(ages_days, rho)
+        return np.asarray(t_val, dtype=np.float64), np.asarray(rz, dtype=bool)
+    flat = rho.reshape(rho.shape[0], -1)
+    n_col = flat.shape[1]
+    t_out = np.empty(n_col, dtype=np.float64)
+    rz_out = np.empty(n_col, dtype=bool)
+    for j in range(n_col):
+        t_out[j], rz_out[j] = _integral_time_scale_1d(ages_days, flat[:, j])
+    return t_out.reshape(trail), rz_out.reshape(trail)
+
+
+def velocity_autocovariance(
+    result: StatisticsResult,
+    item: str,
+    *,
+    weighted: bool = False,
+):
+    """Lagged velocity autocovariance, autocorrelation and integral time scale.
+
+    **Estimator.**  Computes ``R_uu(tau_k) = cov(u_r, u_t)``, ``R_vv =
+    cov(v_r, v_t)``, ``R_uv = cov(u_r, v_t)`` and ``R_vu = cov(v_r, u_t)``
+    (m^2 s^-2, means removed), and the corresponding correlations
+    ``rho_ab = R_ab / sqrt(var(a_r) * var(b_t))`` over the same samples.  For
+    ``uu`` and ``vv`` only, computes the integral time scale in days as the
+    trapezoidal integral of ``rho`` from ``(0, 1)`` over the listed ages to the
+    first age with ``rho_k <= 0`` (zero crossing placed by linear interpolation
+    between the last positive point and that age, including between ``(0, 1)``
+    and the first age when ``rho_0 <= 0``), or to the last age with
+    ``reached_zero = False`` when no age has ``rho_k <= 0``.
+
+    **Denominator.**  ``n_vel`` (or raw integer ``n_vel_weight`` when
+    ``weighted=True``, so the weight quantum cancels exactly); bins with zero
+    denominator or zero variance return ``NaN``.
+
+    **Censoring rule.**  Each particle contributes once per listed age when
+    both its release velocity and step-end velocity are finite and within
+    bounds; ended, invalid and beyond-bound samples are excluded from
+    ``n_vel``.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of an ``age_moments`` item with ``velocity: true``.
+    weighted : bool, default False
+        Use particle-weighted velocity sums and raw integer weight
+        denominators.
+
+    Returns
+    -------
+    xarray.Dataset
+        ``n_vel`` (and ``weight_vel`` when ``weighted=True``),
+        ``R_uu``, ``R_vv``, ``R_uv``, ``R_vu`` (units ``"m2 s-2"``),
+        ``rho_uu``, ``rho_vv``, ``rho_uv``, ``rho_vu`` (units ``"1"``),
+        ``integral_time_uu_days``, ``integral_time_vv_days`` (units
+        ``"days"``), ``reached_zero_uu``, ``reached_zero_vv`` (bool).
+
+    Raises
+    ------
+    ValueError
+        Unknown or non-``age_moments`` item, missing ``velocity`` block, or
+        ``weighted=True`` on an unweighted item.
+    """
+    import xarray as xr
+
+    ds, raw_dense = _age_moments_raw(result, item, weighted)
+    blocks = ds.attrs.get("blocks") or {}
+    if "velocity" not in blocks:
+        raise ValueError(
+            f"statistics item {item!r}: velocity_autocovariance requires a velocity block"
+        )
+    n_da = ds["n_vel"]
+    if n_da.dims[0] != "moment_age":
+        order = ("moment_age",) + tuple(d for d in n_da.dims if d != "moment_age")
+        ds = ds.transpose(*order, ...)
+        n_da = ds["n_vel"]
+    dims = n_da.dims
+    prefix = "wsum_" if weighted else "sum_"
+    denom = (
+        _raw_arr(ds, raw_dense, "n_vel_weight", dims)
+        if weighted else np.asarray(n_da.values, dtype=np.float64)
+    )
+    qu, _ = _symbol_quantum(ds, "ur", item)
+    qv, _ = _symbol_quantum(ds, "vr", item)
+
+    m_ur = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur", dims) * qu, denom)
+    m_ut = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut", dims) * qu, denom)
+    m_vr = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr", dims) * qv, denom)
+    m_vt = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt", dims) * qv, denom)
+
+    var_ur = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__ur", dims) * (qu ** 2), denom) - m_ur * m_ur
+    var_ut = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut__ut", dims) * (qu ** 2), denom) - m_ut * m_ut
+    var_vr = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__vr", dims) * (qv ** 2), denom) - m_vr * m_vr
+    var_vt = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt__vt", dims) * (qv ** 2), denom) - m_vt * m_vt
+
+    r_uu = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__ut", dims) * (qu ** 2), denom) - m_ur * m_ut
+    r_vv = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__vt", dims) * (qv ** 2), denom) - m_vr * m_vt
+    r_uv = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__vt", dims) * (qu * qv), denom) - m_ur * m_vt
+    r_vu = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__ut", dims) * (qv * qu), denom) - m_vr * m_ut
+
+    def _corr(cov: np.ndarray, va: np.ndarray, vb: np.ndarray) -> np.ndarray:
+        ok = np.isfinite(va) & np.isfinite(vb) & (va > 0.0) & (vb > 0.0)
+        scale = np.zeros_like(cov, dtype=np.float64)
+        scale[ok] = np.sqrt(va[ok] * vb[ok])
+        return _div_or_nan(cov, scale)
+
+    rho_uu = _corr(r_uu, var_ur, var_ut)
+    rho_vv = _corr(r_vv, var_vr, var_vt)
+    rho_uv = _corr(r_uv, var_ur, var_vt)
+    rho_vu = _corr(r_vu, var_vr, var_ut)
+
+    ages_days = np.asarray(n_da.coords["ages_days"].values, dtype=np.float64)
+    t_uu, rz_uu = _integral_time_scale_nd(ages_days, rho_uu)
+    t_vv, rz_vv = _integral_time_scale_nd(ages_days, rho_vv)
+    trail_dims = dims[1:]
+
+    r_attr = {"units": "m2 s-2", "denominator": "n_vel"}
+    rho_attr = {"units": "1", "denominator": "n_vel"}
+    data_vars: Dict[str, Any] = {
+        "n_vel": (dims, n_da.values.copy()),
+        "R_uu": (dims, r_uu, dict(r_attr)),
+        "R_vv": (dims, r_vv, dict(r_attr)),
+        "R_uv": (dims, r_uv, dict(r_attr)),
+        "R_vu": (dims, r_vu, dict(r_attr)),
+        "rho_uu": (dims, rho_uu, dict(rho_attr)),
+        "rho_vv": (dims, rho_vv, dict(rho_attr)),
+        "rho_uv": (dims, rho_uv, dict(rho_attr)),
+        "rho_vu": (dims, rho_vu, dict(rho_attr)),
+        "integral_time_uu_days": (trail_dims, t_uu, {"units": "days"}),
+        "integral_time_vv_days": (trail_dims, t_vv, {"units": "days"}),
+        "reached_zero_uu": (trail_dims, rz_uu),
+        "reached_zero_vv": (trail_dims, rz_vv),
+    }
+    if weighted:
+        wv = ds["n_vel_weight"]
+        data_vars["weight_vel"] = (wv.dims, wv.values.copy(), dict(wv.attrs))
+    coords = {k: v for k, v in n_da.coords.items()}
+    return xr.Dataset(
+        data_vars,
+        coords=coords,
+        attrs={
+            "velocity": ds.attrs.get("velocity"),
+            "denominator": "n_vel",
+            "weighted": bool(weighted),
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Groups file writer (two-pass runs)
+# ---------------------------------------------------------------------------
+
+def _trajectory_key(compat: Mapping[str, Any]) -> str:
+    """SHA-256 of the trajectory-determining compatibility fields.
+
+    Delegates to :func:`kelp.statistics.groups.trajectory_key` when available.
+    """
+    try:
+        from .groups import trajectory_key as _groups_tk
+    except ImportError:
+        pass
+    else:
+        return _groups_tk(compat)
+
+    run = json.loads(compat["run"]["text"])
+    if isinstance(run.get("time"), dict):
+        for k in JOB_TIME_KEYS:
+            run["time"].pop(k, None)
+    if isinstance(run.get("mode"), dict):
+        run["mode"].pop("sample_vars", None)
+    if isinstance(run.get("numerics"), dict):
+        run["numerics"].pop("sample_interp", None)
+    beaching = (run.get("numerics") or {}).get("beaching") or {}
+    uses_dry_mask = bool(beaching.get("enabled")) and bool(beaching.get("dry_mask_var"))
+    if not uses_dry_mask and isinstance(run.get("data"), dict):
+        run["data"].pop("ncinput_scalars", None)
+
+    resolved = json.loads(compat["resolved"]["text"])
+    resolved.pop("sample_interp", None)
+    resolved.pop("kelp_version", None)
+
+    data_stat = json.loads(compat["data_stat"]["text"])
+    if not uses_dry_mask:
+        data_stat.pop("data.ncinput_scalars", None)
+
+    payload = _canonical_json({"run": run, "resolved": resolved, "data_stat": data_stat})
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def write_groups(
+    path: Union[str, os.PathLike],
+    result: StatisticsResult,
+    values: ArrayLike,
+    var: str = "group",
+) -> None:
+    """Write a per-particle NetCDF groups file from a first-pass statistics store.
+
+    **Estimator.**  Pairs each row of ``result.table("_set")`` (in its order)
+    with its caller-supplied non-negative integer group label and records the
+    store's trajectory key, KELP version, sorted distinct ``group_values`` and
+    per-job metadata (``job``, ``n_particles``, ``t_g0_hex``, and
+    ``release_fingerprint`` when present) so a second pass with
+    ``statistics.groups`` can verify it runs the same trajectories.
+
+    **Denominator.**  Every row of ``result.table("_set")`` (one row per
+    ``particle``, or per ``(job, particle)`` in a jobs-merged store).
+
+    **Censoring rule.**  No rows are dropped or filtered; ``values`` must
+    assign a non-negative integer group to every particle of the store.
+
+    Parameters
+    ----------
+    path : path-like
+        Destination NetCDF file path.
+    result : StatisticsResult
+        First-pass store opened with :func:`~kelp.statistics.read.open_statistics`.
+    values : array_like of int
+        1-D sequence of non-negative integers, one per row of
+        ``result.table("_set")`` in its order.
+    var : str, default "group"
+        Name of the group variable written to the NetCDF file.
+
+    Raises
+    ------
+    ValueError
+        Invalid ``var``, wrong shape/dtype/sign of ``values``, or missing
+        ``_set`` table or ``compat`` metadata in ``result``.
+    """
+    import xarray as xr
+
+    if not isinstance(var, str) or not var or var in ("particle", "job"):
+        raise ValueError(
+            f"write_groups: invalid variable name {var!r}; valid: a non-empty name "
+            "other than 'particle' or 'job'"
+        )
+    if "_set" not in result._tables:
+        raise ValueError(f"write_groups: store {result.path} has no '_set' table")
+    compat = result.attrs.get("compat")
+    if not isinstance(compat, dict):
+        raise ValueError(f"write_groups: store {result.path} has no compat attribute")
+
+    set_tab = result.table("_set")
+    n_rows = int(set_tab.sizes["particle"])
+    arr = np.asarray(values)
+    if arr.ndim != 1 or int(arr.size) != n_rows:
+        raise ValueError(
+            f"write_groups: values must be 1-D of length {n_rows} (matching tables/_set), "
+            f"got shape {arr.shape}"
+        )
+    if arr.dtype == bool or not np.issubdtype(arr.dtype, np.integer):
+        raise ValueError(
+            f"write_groups: values must be integers >= 0, got dtype {arr.dtype}"
+        )
+    if arr.size > 0:
+        if int(arr.min()) < 0:
+            raise ValueError("write_groups: group values must be >= 0")
+        if int(arr.max()) > int(np.iinfo(np.int32).max):
+            raise ValueError("write_groups: group values must fit in int32")
+    vals_i32 = arr.astype(np.int32)
+
+    particles = np.asarray(set_tab["particle"].values, dtype=np.int64)
+    if "job" in set_tab:
+        jobs_col = np.asarray(set_tab["job"].values, dtype=np.int64)
+    else:
+        jobs_col = np.full(n_rows, int(result.attrs["job"]), dtype=np.int64)
+
+    tkey = _trajectory_key(compat)
+    resolved = json.loads(compat["resolved"]["text"])
+    kelp_ver = str(resolved.get("kelp_version", result.attrs.get("kelp_version", "")))
+
+    jobs_meta: List[Dict[str, Any]] = []
+    if "jobs" in result.attrs and result.attrs["jobs"]:
+        for j_entry in result.attrs["jobs"]:
+            jb = int(j_entry["job"])
+            entry: Dict[str, Any] = {
+                "job": jb,
+                "n_particles": int(np.count_nonzero(jobs_col == jb)),
+                "t_g0_hex": str(j_entry["t_g0_hex"]),
+            }
+            if j_entry.get("release_fingerprint") is not None:
+                entry["release_fingerprint"] = str(j_entry["release_fingerprint"])
+            jobs_meta.append(entry)
+    else:
+        jb = int(result.attrs["job"])
+        entry = {
+            "job": jb,
+            "n_particles": n_rows,
+            "t_g0_hex": str(result.attrs["t_g0_hex"]),
+        }
+        if result.attrs.get("release_fingerprint") is not None:
+            entry["release_fingerprint"] = str(result.attrs["release_fingerprint"])
+        jobs_meta.append(entry)
+
+    group_values = np.unique(vals_i32).astype(np.int32)
+    ds = xr.Dataset(
+        {
+            "particle": (("row",), particles),
+            "job": (("row",), jobs_col),
+            var: (("row",), vals_i32),
+        },
+        attrs={
+            "group_values": group_values,
+            "trajectory_key": tkey,
+            "kelp_version": kelp_ver,
+            "jobs": json.dumps(jobs_meta, sort_keys=True, separators=(",", ":")),
+        },
+    )
+    ds.to_netcdf(str(path))
