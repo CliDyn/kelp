@@ -5,7 +5,9 @@ Pairs are formed from positive cluster identifiers in the sixth seed column
 checked for activity: both members must be ``ALIVE`` before and after the step.
 When either member stops being ``ALIVE``, the pair closes permanently at that
 step end (cause ``"outside"`` if either member's deciding status is
-``OUTSIDE``, else ``"beached"``).
+``OUTSIDE``, else ``"beached"``; with ``time.max_age_days``, cause
+``"expired"`` when neither is ``OUTSIDE`` and either is ``EXPIRED``: the
+precedence is outside > expired > beached, :data:`CLOSE_CAUSES_EXPIRY`).
 
 Great-circle separation ``d`` and mean-latitude displacement components
 ``(dx, dy)`` are computed per pair in float64 scalar expressions on the sphere
@@ -58,6 +60,7 @@ except ImportError:  # pragma: no cover - the environment ships numba
 __all__ = [
     "R_ARC",
     "CLOSE_CAUSES",
+    "CLOSE_CAUSES_EXPIRY",
     "STATE_COLUMNS",
     "ROW_COLUMNS",
     "separation",
@@ -68,6 +71,7 @@ __all__ = [
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
+_EXPIRED = int(ParticleStatus.EXPIRED)
 
 _DEG2RAD: float = math.pi / 180.0
 _M_PER_DEG: float = float(METERS_PER_DEG_LAT)
@@ -77,6 +81,9 @@ R_ARC: float = _M_PER_DEG * 180.0 / math.pi
 
 #: Closure causes along the ``cause`` dim (0: beached, 1: outside).
 CLOSE_CAUSES: Tuple[str, ...] = ("beached", "outside")
+#: :data:`CLOSE_CAUSES` of an item with the flag ``expiry`` (``time.max_age_days``):
+#: code 2 is expired.
+CLOSE_CAUSES_EXPIRY: Tuple[str, ...] = CLOSE_CAUSES + ("expired",)
 
 #: Checkpointed per-pair state columns and their dtypes (28 bytes per pair).
 STATE_COLUMNS: Dict[str, np.dtype] = {
@@ -207,6 +214,17 @@ def _bin_right(edges: np.ndarray, val: float) -> int:
     return lo
 
 
+@njit(cache=True)
+def _close_cause(sa: int, sb: int) -> int:
+    """Closure cause of a pair from its members' deciding statuses: 1 outside,
+    else 2 expired, else 0 beached (outside > expired > beached)."""
+    if sa == _OUTSIDE or sb == _OUTSIDE:
+        return 1
+    if sa == _EXPIRED or sb == _EXPIRED:
+        return 2
+    return 0
+
+
 @njit(parallel=True, cache=True)
 def _step_pairs_kernel(
     a: np.ndarray,
@@ -255,7 +273,7 @@ def _step_pairs_kernel(
                         k_arr[p] = kk
                 else:
                     closed_n[p] = r
-                    cause[p] = 1 if (sa0 == _OUTSIDE or sb0 == _OUTSIDE) else 0
+                    cause[p] = _close_cause(sa0, sb0)
                     code_out[p] = 0
                     continue
             else:
@@ -275,7 +293,7 @@ def _step_pairs_kernel(
             code_out[p] = 1
         else:
             closed_n[p] = g + 1
-            cause[p] = 1 if (sa1 == _OUTSIDE or sb1 == _OUTSIDE) else 0
+            cause[p] = _close_cause(sa1, sb1)
             code_out[p] = 0
 
 
@@ -598,7 +616,7 @@ class PairSeparation(Statistic):
                     out[name] = bds
             out["invalid"] = bds
             out["closed"] = (("pair_age", "cause") + tuple(by_dims),
-                             (k_ages, len(CLOSE_CAUSES)) + tuple(by_shape))
+                             (k_ages, len(self._close_causes())) + tuple(by_shape))
             if self._by_cohort:
                 out["no_cohort"] = (("pair_age",), (k_ages,))
         if self._scales_km is not None:
@@ -1017,13 +1035,17 @@ class PairSeparation(Statistic):
         return {name: DenseArray(self._arrays[name].copy(), self._dims[name])
                 for name in self._dims}
 
+    def _close_causes(self) -> Tuple[str, ...]:
+        """The ``cause`` coordinate: :data:`CLOSE_CAUSES_EXPIRY` with the flag ``expiry``."""
+        return CLOSE_CAUSES_EXPIRY if self.expiry else CLOSE_CAUSES
+
     def coords(self) -> Dict[str, np.ndarray]:
         """Coordinates of the dense dims."""
         ctx = self._require()
         out: Dict[str, np.ndarray] = {}
         if self._ages:
             out["ages_days"] = np.array(self._ages, dtype=np.float64)
-            out["cause"] = np.array(CLOSE_CAUSES, dtype=str)
+            out["cause"] = np.array(self._close_causes(), dtype=str)
         if self._sep_edges_km is not None:
             edges = np.array(self._sep_edges_km, dtype=np.float64)
             out["separation_lo_km"] = edges[:-1].copy()

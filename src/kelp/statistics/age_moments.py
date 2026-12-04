@@ -10,7 +10,10 @@ matched age is decided in strict order:
 2. With ``field_index`` in ``by``, a particle without a finite field entry at
    release (``k0 == -1``) adds 1 to ``no_field[k]``.
 3. A particle whose post-hook status is not ``ALIVE`` adds 1 to
-   ``ended[k, end_state, <by>]`` (0: ``beached``, 1: ``outside``).
+   ``ended[k, end_state, <by>]`` (0: ``beached``, 1: ``outside``; with
+   ``time.max_age_days``, 2: ``expired``).  A particle whose maximum age is
+   ``N`` steps is ALIVE at age ``N`` (the end of its last step of motion) and
+   ended ``expired`` from age ``N + 1``.
 4. Otherwise each enabled block (``displacement``, ``across`` / ``along``,
    ``velocity``, ``davis``) is evaluated with matched validity across all
    values of the block: every value finite and within its bound adds to the
@@ -60,8 +63,8 @@ from .base import (Accumulator, DenseArray, PARTIAL_MAX_TOTAL_BYTES, ResolvedInp
 from .clock import StatsClock, Windows
 from .config import ItemSpec, check_along_across, snapshot_steps
 from .fields import REFERENCE_INVALID
-from .items import (END_STATES, _class_values, _coord_dims, _group_values, _n_classes,
-                    _n_cohorts, _n_groups, _require_group, _require_hash_class,
+from .items import (END_STATES, END_STATES_EXPIRY, _class_values, _coord_dims, _group_values,
+                    _n_classes, _n_cohorts, _n_groups, _require_group, _require_hash_class,
                     _require_weight_q, _strides)
 from .quantities import Quantity, integer_samples, rounded
 
@@ -81,6 +84,7 @@ __all__ = ["AgeMoments", "RELEASE_INVALID", "RELEASE_BEYOND", "DISPLACEMENT_CONV
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
+_EXPIRED = int(ParticleStatus.EXPIRED)
 #: Maximum ``n_bins * n_slots`` per thread for per-thread partial accumulation
 #: (additionally bounded across all threads by :data:`PARTIAL_MAX_TOTAL_BYTES`).
 _AGE_MOMENTS_PARTIAL_MAX_ELEMS = 262144
@@ -1005,7 +1009,8 @@ class AgeMoments(Statistic):
         bshape = (k_ages,) + tuple(by_shape)
         bds = (bdims, bshape)
         edims = ("moment_age", "end_state") + tuple(by_dims)
-        eshape = (k_ages, len(END_STATES)) + tuple(by_shape)
+        n_end = len(END_STATES_EXPIRY if self.expiry else END_STATES)
+        eshape = (k_ages, n_end) + tuple(by_shape)
 
         counts: List[str] = []
         sums: List[str] = []
@@ -1507,6 +1512,7 @@ class AgeMoments(Statistic):
             end = np.full(sel.size, -1, dtype=np.int64)
             end[not_alive & (s1 == _BEACHED)] = 0
             end[not_alive & (s1 == _OUTSIDE)] = 1
+            end[not_alive & (s1 == _EXPIRED)] = 2                 # only with time.max_age_days
             hit = end >= 0
             if hit.any():
                 es = self._estride
@@ -2035,7 +2041,7 @@ class AgeMoments(Statistic):
         ctx = self._require()
         out: Dict[str, np.ndarray] = {
             "ages_days": np.array(self._ages, dtype=np.float64),
-            "end_state": np.array(END_STATES, dtype=str),
+            "end_state": np.array(END_STATES_EXPIRY if self.expiry else END_STATES, dtype=str),
         }
         if self._by_cohort:
             for col, v in ctx.cohort_table.items():

@@ -81,6 +81,7 @@ from .config import GroupsSpec
 from .field_events import (
     STATUS_AFTER_GAP,
     STATUS_BEACHED,
+    STATUS_EXPIRED,
     STATUS_GAP,
     STATUS_OUTSIDE,
     STATUS_RELEASE,
@@ -88,9 +89,10 @@ from .field_events import (
     elapsed,
 )
 from .hashing import hash_classes
-from .items import END_STATES, POSITION_STATES
+from .items import END_STATES, END_STATES_EXPIRY, POSITION_STATES
 from .read import StatisticsResult, open_statistics
-from .regions import CAUSE_BEACHED, CAUSE_LEFT, CAUSE_OUTSIDE, KIND_ENTRY, KIND_EXIT
+from .regions import (CAUSE_BEACHED, CAUSE_EXPIRED, CAUSE_LEFT, CAUSE_OUTSIDE, KIND_ENTRY,
+                      KIND_EXIT)
 from .store import read_generation, stream_id
 
 __all__ = [
@@ -398,6 +400,8 @@ def _reconstruct_intervals(
                 end_status = "beached"
             elif kind_code == STATUS_OUTSIDE:
                 end_status = "outside"
+            elif kind_code == STATUS_EXPIRED:
+                end_status = "expired"
             is_ptr += 1
 
         # Slice value crossings of step g (in travel / ordinal order)
@@ -453,7 +457,7 @@ def _reconstruct_intervals(
                     if cur is not None:
                         cur.events.append((away, dd, g, fr, pdir))
 
-        # 4. beached / outside at (g, 1.0)
+        # 4. beached / outside / expired at (g, 1.0)
         if end_status is not None:
             if cur is not None:
                 cur.end_g = g
@@ -505,8 +509,9 @@ def field_intervals(
     **Estimator.**  Replays each track's canonical ``values`` and ``status``
     rows in step and travel order.  An interval begins at ``release``,
     ``after_gap``, ``resuspended``, or a crossing of ``level`` and ends at the
-    next crossing of ``level`` or at ``gap``, ``beached``, ``outside`` or the
-    end of the track (``open``).  ``side`` is ``+1`` where the field is at or
+    next crossing of ``level`` or at ``gap``, ``beached``, ``outside``,
+    ``expired`` (a store written with ``time.max_age_days``) or the end of the
+    track (``open``).  ``side`` is ``+1`` where the field is at or
     above the level and ``-1`` below it.  Each streamed positive offset gets
     compressed sparse row (CSR) arrays of its passes and returns per interval.
 
@@ -657,7 +662,7 @@ def dt_crossings(
     is confirmed when elapsed steps to its deciding instant are ``>= T_steps``
     (``hold_days * 86400 / dt``), failed on a disqualifying return or level
     crossing before ``T_steps``, unresolved on ``gap`` / ``beached`` /
-    ``outside`` before ``T_steps``, ``from_start`` on a pass in an interval
+    ``outside`` / ``expired`` before ``T_steps``, ``from_start`` on a pass in an interval
     begun by ``release`` / ``after_gap`` / ``resuspended``, and ``pending``
     when the interval is still open at censoring with elapsed steps
     ``< T_steps``.
@@ -668,8 +673,8 @@ def dt_crossings(
 
     **Censoring rule.**  Each track is censored at ``(S + 1, 0.0)`` where
     ``S`` is the store's last covered step (or ``covered_steps[1] + rebase``
-    of the track's own job in a jobs-merged store).  Closures ``beached`` and
-    ``outside`` at step ``g`` are evaluated at ``(g + 1, 0.0)``; ``gap`` at
+    of the track's own job in a jobs-merged store).  Closures ``beached``,
+    ``outside`` and ``expired`` at step ``g`` are evaluated at ``(g + 1, 0.0)``; ``gap`` at
     ``(g, 0.0)``.  In a jobs-merged store, tracks are grouped by
     ``(job, particle)`` and every returned category dict carries ``"job"``.
 
@@ -809,7 +814,7 @@ def dt_crossings(
                 vg, sg, level_vals[k], pair_maps[k], fwd, censor_g
             )
             for iv in ivs:
-                if iv.end_kind in ("beached", "outside"):
+                if iv.end_kind in ("beached", "outside", "expired"):
                     eval_g, eval_f = iv.end_g + 1, 0.0
                 else:
                     eval_g, eval_f = iv.end_g, iv.end_frac
@@ -913,7 +918,7 @@ def excursions(
     **Censoring rule.**  An excursion is uncensored (``censored == False``)
     only when it ends by crossing back across ``level``
     (``end_kind == "crossing"``).  Intervals ended by ``gap``, ``beached``,
-    ``outside`` or the end of the track (``open`` at ``(S + 1, 0.0)``, per job
+    ``outside``, ``expired`` or the end of the track (``open`` at ``(S + 1, 0.0)``, per job
     in a jobs-merged store) are right-censored (``censored == True``).
 
     Parameters
@@ -992,7 +997,7 @@ def excursions(
         for iv in ivs:
             if iv.side == home_side:
                 continue
-            if iv.end_kind in ("beached", "outside"):
+            if iv.end_kind in ("beached", "outside", "expired"):
                 eval_g, eval_f = iv.end_g + 1, 0.0
             else:
                 eval_g, eval_f = iv.end_g, iv.end_frac
@@ -1799,8 +1804,10 @@ def first_stay_survival(
     **Censoring rule.**  A first stay is an uncensored event only when it ended
     with cause ``left``.  A first stay that is still open at the track's last
     covered step (duration to ``last_covered_step + 1``, per job in a
-    jobs-merged store) or ended by ``beached`` or ``outside`` is right-censored;
-    the counts ``censored_open``, ``censored_beached`` and ``censored_outside``
+    jobs-merged store) or ended by ``beached``, ``outside`` or ``expired`` is
+    right-censored; the counts ``censored_open``, ``censored_beached`` and
+    ``censored_outside`` (and ``censored_expired`` when the item's ``cause``
+    coordinate holds ``expired``: a store written with ``time.max_age_days``)
     are returned alongside ``censored_fraction`` and ``n``.
 
     Parameters
@@ -1819,7 +1826,8 @@ def first_stay_survival(
     dict
         When ``by=None``: dict with ``time`` (seconds), ``survival``,
         ``at_risk``, ``events``, ``censored_fraction``, ``n``,
-        ``censored_open``, ``censored_beached``, ``censored_outside``.
+        ``censored_open``, ``censored_beached``, ``censored_outside`` (and
+        ``censored_expired`` on a store with the expired cause).
         When ``by="cohort"``: mapping ``cohort_index -> dict`` with the same
         keys for every cohort in ``tables/_set``.
 
@@ -1909,19 +1917,25 @@ def first_stay_survival(
     durations = (n_end - n_entry).astype(np.float64) * dt
     is_beached = (~is_open) & (cause == CAUSE_BEACHED)
     is_outside = (~is_open) & (cause == CAUSE_OUTSIDE)
-    censored = is_open | is_beached | is_outside
+    is_expired = (~is_open) & (cause == CAUSE_EXPIRED)
+    censored = is_open | is_beached | is_outside | is_expired
+    with_expired = ("cause" in ds.coords
+                    and "expired" in [str(c) for c in ds.coords["cause"].values.tolist()])
 
     def _pack(m: Optional[np.ndarray]) -> Dict[str, Any]:
         if m is None:
-            d, c, op, be, ou = durations, censored, is_open, is_beached, is_outside
+            d, c, op, be, ou, ex = (durations, censored, is_open, is_beached, is_outside,
+                                    is_expired)
         else:
             d, c = durations[m], censored[m]
-            op, be, ou = is_open[m], is_beached[m], is_outside[m]
+            op, be, ou, ex = is_open[m], is_beached[m], is_outside[m], is_expired[m]
         res_km = survival(d, c)
         res_km["n"] = int(d.size)
         res_km["censored_open"] = int(np.count_nonzero(op))
         res_km["censored_beached"] = int(np.count_nonzero(be))
         res_km["censored_outside"] = int(np.count_nonzero(ou))
+        if with_expired:
+            res_km["censored_expired"] = int(np.count_nonzero(ex))
         return res_km
 
     if by is None:
@@ -1952,7 +1966,7 @@ def stays(
     uncensored (``censored == False``) only when it ended with cause ``left``;
     open stays (``exit_n == -1``, ``cause == -1``, duration measured to
     ``last_covered_step + 1`` of the track's own job) and stays ended by
-    ``beached`` or ``outside`` have ``censored == True``.  Open stays whose
+    ``beached``, ``outside`` or ``expired`` have ``censored == True``.  Open stays whose
     lower-bound duration reaches ``min_days`` are included with
     ``censored == True``.
 
@@ -2373,9 +2387,10 @@ def positions_at_age(
 
     **Censoring rule.**  Particles that did not reach ``age_days`` within the
     covered run carry ``state == 0`` (``not_reached``) with ``NaN`` positions;
-    ended particles carry ``state == 2`` (``beached``) or ``state == 3``
-    (``outside``) with their retained geographic position; active particles
-    carry ``state == 1`` (``alive``).
+    ended particles carry ``state == 2`` (``beached``), ``state == 3``
+    (``outside``) or, in a store written with ``time.max_age_days``,
+    ``state == 4`` (``expired``) with their retained geographic position;
+    active particles carry ``state == 1`` (``alive``).
 
     Parameters
     ----------
@@ -2530,7 +2545,9 @@ def connectivity(
       named ``snapshots`` item, classifying each particle once by its source
       (at its release position or from the source label array) and its status
       at ``age_days``: ALIVE particles into ``count[source, destination]``,
-      BEACHED / OUTSIDE particles into ``ended[source, end_state]``, and
+      BEACHED / OUTSIDE particles (and EXPIRED ones in a store written with
+      ``time.max_age_days``, end state ``expired``) into
+      ``ended[source, end_state]``, and
       particles that did not reach ``age_days`` into ``not_reached[source]``.
 
     **Denominator.**
@@ -2547,7 +2564,7 @@ def connectivity(
     run window (and any ``first_entry_ages_days`` / ``min_follow_up_days``
     configured on the item); ``at_age`` (dense form) censors late-released
     particles that never reach a given age out of that age's denominator while
-    retaining ended (``beached`` / ``outside``) and out-of-label particles in
+    retaining ended (``beached`` / ``outside`` / ``expired``) and out-of-label particles in
     it; ``at_age`` (positions-table form) reports particles that did not reach
     ``age_days`` explicitly in ``not_reached``.
 
@@ -2716,8 +2733,10 @@ def connectivity(
 
     n_src = len(src_names)
     n_dst = len(dst_names)
+    with_expired = "expired" in list(pos.attrs.get("position_states", ()))
+    end_states = END_STATES_EXPIRY if with_expired else END_STATES
     count_arr = np.zeros((n_src, n_dst), dtype=np.int64)
-    ended_arr = np.zeros((n_src, 2), dtype=np.int64)
+    ended_arr = np.zeros((n_src, len(end_states)), dtype=np.int64)
     not_reached_arr = np.zeros((n_src,), dtype=np.int64)
 
     alive_m = state == 1
@@ -2732,6 +2751,11 @@ def connectivity(
     out_m = state == 3
     if out_m.any():
         ended_arr[:, 1] = np.bincount(src_idx[out_m], minlength=n_src).astype(np.int64, copy=False)
+    if with_expired:
+        exp_m = state == 4
+        if exp_m.any():
+            ended_arr[:, 2] = np.bincount(src_idx[exp_m],
+                                          minlength=n_src).astype(np.int64, copy=False)
     nr_m = state == 0
     if nr_m.any():
         not_reached_arr = np.bincount(src_idx[nr_m], minlength=n_src).astype(np.int64, copy=False)
@@ -2745,7 +2769,7 @@ def connectivity(
         coords={
             "source": np.array(src_names, dtype=str),
             "destination": np.array(dst_names, dtype=str),
-            "end_state": np.array(END_STATES, dtype=str),
+            "end_state": np.array(end_states, dtype=str),
         },
         attrs={
             "kind": "at_age",
@@ -4496,8 +4520,8 @@ def relative_dispersion(
     the means and returned separately in ``closed``.  Bins with ``n == 0``
     return ``NaN``.
 
-    **Censoring rule.**  Pairs that closed at or before an age (by beaching or
-    leaving the domain), pairs released too late to reach the age within the
+    **Censoring rule.**  Pairs that closed at or before an age (by beaching,
+    leaving the domain or, with ``time.max_age_days``, expiry), pairs released too late to reach the age within the
     run, and invalid or beyond-bound samples are excluded from ``n``; closed
     pairs are counted in ``closed``.
 

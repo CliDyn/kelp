@@ -14,7 +14,8 @@ For each particle and layer in global step ``g``:
    ``L0 >= 0`` (source ``released_inside``).
 2. **Exit** at ``(g, 1.0)`` (step end ``n = g + 1``) when ``L0 >= 0`` and
    ``L1 != L0`` (cause ``left`` for ``ALIVE``, ``beached`` for ``BEACHED``,
-   ``outside`` for ``OUTSIDE``).
+   ``outside`` for ``OUTSIDE``; with ``time.max_age_days``, ``expired`` for
+   ``EXPIRED``, an end cause of its own).
 3. **Step-end entry** at ``(g, 1.0)`` (step end ``n = g + 1``) when
    ``L1 >= 0`` and ``L1 != L0`` (source ``resuspended`` when pre-step status
    is ``BEACHED``, else the pre-step label on ``source_labels`` or ``none``
@@ -62,13 +63,15 @@ except ImportError:  # pragma: no cover
         return 1
 
 __all__ = [
-    "CAUSES", "SPECIAL_SOURCES", "CAUSE_LEFT", "CAUSE_BEACHED", "CAUSE_OUTSIDE",
+    "CAUSES", "CAUSES_EXPIRY", "SPECIAL_SOURCES", "CAUSE_LEFT", "CAUSE_BEACHED",
+    "CAUSE_OUTSIDE", "CAUSE_EXPIRED",
     "KIND_ENTRY", "KIND_EXIT", "ENTRY_SENSE", "ROW_COLUMNS", "OPEN_STAY_COLUMNS",
     "TABLE_COLUMNS", "step_events", "Regions",
 ]
 
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
+_EXPIRED = int(ParticleStatus.EXPIRED)
 _SECONDS_PER_DAY = 86400.0
 
 #: Exit cause codes (0, 1, 2) and coordinate values on the ``cause`` dim.
@@ -76,6 +79,11 @@ CAUSES: Tuple[str, ...] = ("left", "beached", "outside")
 CAUSE_LEFT = 0
 CAUSE_BEACHED = 1
 CAUSE_OUTSIDE = 2
+#: Exit cause code 3 of an item with the flag ``expiry`` (``time.max_age_days``):
+#: the post-step status is EXPIRED.
+CAUSE_EXPIRED = 3
+#: :data:`CAUSES` of an item with the flag ``expiry``.
+CAUSES_EXPIRY: Tuple[str, ...] = CAUSES + ("expired",)
 
 #: Special source names appended after ``0 ... n_src - 1`` on the ``source`` dim.
 SPECIAL_SOURCES: Tuple[str, ...] = ("none", "released_inside", "resuspended")
@@ -197,6 +205,8 @@ if _HAVE_NUMBA:
                     exit_c = np.int32(CAUSE_LEFT)
                 elif s1i == _BEACHED:
                     exit_c = np.int32(CAUSE_BEACHED)
+                elif s1i == _EXPIRED:
+                    exit_c = np.int32(CAUSE_EXPIRED)
                 else:
                     exit_c = np.int32(CAUSE_OUTSIDE)
                 if s0i == _BEACHED:
@@ -380,7 +390,8 @@ def step_events(status0: np.ndarray, status1: np.ndarray, lab0: np.ndarray, lab1
     s1_ev = s1[particle]
     src_ev = sr0[particle]
     exit_code = np.where(s1_ev == _ALIVE, CAUSE_LEFT,
-                         np.where(s1_ev == _BEACHED, CAUSE_BEACHED, CAUSE_OUTSIDE))
+                         np.where(s1_ev == _BEACHED, CAUSE_BEACHED,
+                                  np.where(s1_ev == _EXPIRED, CAUSE_EXPIRED, CAUSE_OUTSIDE)))
     ent_code = np.where(s0_ev == _BEACHED, ns + 2,
                         np.where(src_ev >= 0, src_ev, ns))
     code = np.where(si == 0, ns + 1, np.where(si == 1, exit_code, ent_code)).astype(np.int32)
@@ -559,6 +570,10 @@ class Regions(Statistic):
                                  f"available for a {self.type} item")
         return tuple(dims), tuple(shape)
 
+    def _causes(self) -> Tuple[str, ...]:
+        """The ``cause`` coordinate: :data:`CAUSES_EXPIRY` with the flag ``expiry``."""
+        return CAUSES_EXPIRY if self.expiry else CAUSES
+
     def shapes(self, *, windows: Mapping[str, Windows],
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
@@ -570,7 +585,7 @@ class Regions(Statistic):
         r = self._n_regions
         out: Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]] = {
             "entries": (("region", "source") + by_dims, (r, self._n_sources) + by_shape),
-            "exits": (("region", "cause") + by_dims, (r, len(CAUSES)) + by_shape),
+            "exits": (("region", "cause") + by_dims, (r, len(self._causes())) + by_shape),
             "entries_outside": (("region",), (r,)),
             "exits_outside": (("region",), (r,)),
         }
@@ -581,7 +596,7 @@ class Regions(Statistic):
         if self._duration_bins is not None:
             n_dur = int(self.inputs.age_bins[self._duration_bins].n)
             out["stays"] = (("region", "cause", "duration") + by_dims,
-                            (r, len(CAUSES), n_dur) + by_shape)
+                            (r, len(self._causes()), n_dur) + by_shape)
             out["stays_outside"] = (("region",), (r,))
         if self._weighted:
             for base in list(out):
@@ -1132,7 +1147,7 @@ class Regions(Statistic):
                 np.array(_SPECIAL_SOURCE_LABELS, dtype=np.int32),
             ]),
             "source_name": np.array(base_snames + list(SPECIAL_SOURCES), dtype=str),
-            "cause": np.array(CAUSES, dtype=str),
+            "cause": np.array(self._causes(), dtype=str),
         }
         if self._duration_bins is not None:
             de = inp.age_bins[self._duration_bins].edges_days

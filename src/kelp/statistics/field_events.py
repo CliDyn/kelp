@@ -29,7 +29,13 @@ step end written as ``(g + 1, 0.0)`` (:func:`elapsed`).  Pending passes are
 scanned at every step regardless of particle movement, decided and binned at
 their pass instant and position into ``count``, ``failed``, ``unresolved``
 (trailing dim ``cause``), ``from_start`` and their ``*_outside`` counterparts
-(plus weight twins when ``weighted: true``).  With ``label_per_entry: true``,
+(plus weight twins when ``weighted: true``).  With ``time.max_age_days``
+(item flag ``expiry``) a particle that is ALIVE -> EXPIRED in a step closes
+its pending passes like a stranding, as unresolved with cause ``expired``
+(:data:`UNRESOLVED_CAUSES_EXPIRY`, hold row kind :data:`HOLD_KIND_EXPIRED`),
+the step writes status rows ``expired`` (:data:`STATUS_KINDS_EXPIRY`), and a
+step whose post status is EXPIRED is crossing-eligible like one that ends
+BEACHED.  With ``label_per_entry: true``,
 an event of field entry ``k`` reads its label from layer ``k`` alone and the
 dense arrays carry no ``layer`` dim.
 
@@ -85,9 +91,12 @@ except ImportError:  # pragma: no cover
 __all__ = [
     "MAX_LEVEL_SET_VALUES",
     "STATUS_RELEASE", "STATUS_GAP", "STATUS_AFTER_GAP",
-    "STATUS_RESUSPENDED", "STATUS_BEACHED", "STATUS_OUTSIDE", "STATUS_KINDS",
-    "CAUSE_GAP", "CAUSE_BEACHED", "CAUSE_OUTSIDE", "UNRESOLVED_CAUSES",
+    "STATUS_RESUSPENDED", "STATUS_BEACHED", "STATUS_OUTSIDE", "STATUS_EXPIRED",
+    "STATUS_KINDS", "STATUS_KINDS_EXPIRY",
+    "CAUSE_GAP", "CAUSE_BEACHED", "CAUSE_OUTSIDE", "CAUSE_EXPIRED", "UNRESOLVED_CAUSES",
+    "UNRESOLVED_CAUSES_EXPIRY",
     "HOLD_KIND_CONFIRMED", "HOLD_KIND_GAP", "HOLD_KIND_BEACHED", "HOLD_KIND_OUTSIDE",
+    "HOLD_KIND_EXPIRED",
     "FIELD_DIRECTION_CONVENTION",
     "VALUE_COLUMNS", "STATUS_COLUMNS", "HOLD_COLUMNS", "PENDING_COLUMNS",
     "LevelSets", "StepCrossings", "build_level_sets", "band_of", "step_events", "elapsed",
@@ -100,6 +109,7 @@ MAX_LEVEL_SET_VALUES = 32766
 _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
+_EXPIRED = int(ParticleStatus.EXPIRED)
 
 #: Status row kind codes (0..5), in canonical kind order.
 STATUS_RELEASE = 0
@@ -111,18 +121,32 @@ STATUS_OUTSIDE = 5
 STATUS_KINDS: Tuple[str, ...] = (
     "release", "gap", "after_gap", "resuspended", "beached", "outside",
 )
+#: Status row kind 6 of an item with the flag ``expiry`` (``time.max_age_days``):
+#: a pre-step ALIVE or BEACHED particle whose post-step status is EXPIRED, at
+#: ``(g, 1.0)`` with the field value at the post position.
+STATUS_EXPIRED = 6
+#: :data:`STATUS_KINDS` of an item with the flag ``expiry``.
+STATUS_KINDS_EXPIRY: Tuple[str, ...] = STATUS_KINDS + ("expired",)
 
 #: Unresolved cause codes (0..2), matching the ``cause`` coordinate order.
 CAUSE_GAP = 0
 CAUSE_BEACHED = 1
 CAUSE_OUTSIDE = 2
 UNRESOLVED_CAUSES: Tuple[str, ...] = ("gap", "beached", "outside")
+#: Unresolved cause code 3 of an item with the flag ``expiry``: a pending pass
+#: of a particle that is ALIVE -> EXPIRED in the step closes with it.
+CAUSE_EXPIRED = 3
+#: :data:`UNRESOLVED_CAUSES` of an item with the flag ``expiry``.
+UNRESOLVED_CAUSES_EXPIRY: Tuple[str, ...] = UNRESOLVED_CAUSES + ("expired",)
 
 #: ``kind`` codes of the ``holds`` row stream.
 HOLD_KIND_CONFIRMED = 0
 HOLD_KIND_GAP = 1
 HOLD_KIND_BEACHED = 2
 HOLD_KIND_OUTSIDE = 3
+#: ``kind`` of a pass unresolved by expiry (``CAUSE_EXPIRED + 1``, the mapping
+#: of the other unresolved causes).
+HOLD_KIND_EXPIRED = 4
 
 #: Direction attribute on ``field_events`` items.
 FIELD_DIRECTION_CONVENTION = (
@@ -1098,7 +1122,7 @@ def _classify_step_masks_kernel(
             bea = (a0 == _ALIVE) and (a1 == _BEACHED)
             out = (a0 == _ALIVE) and (a1 == _OUTSIDE)
             el = False
-            if a0 == _ALIVE and (a1 == _ALIVE or a1 == _BEACHED):
+            if a0 == _ALIVE and (a1 == _ALIVE or a1 == _BEACHED or a1 == _EXPIRED):
                 el = (lon0[i] != lon1[i]) or (lat0[i] != lat1[i]) or (z0[i] != z1[i])
             nf1 = el or res or (has_sampled and sampled[i] and (bea or out))
             is_release[i] = rel
@@ -1153,9 +1177,9 @@ def _changed_mask_kernel(
 # ---------------------------------------------------------------------------
 
 def _crossing_eligible(view: StepView) -> np.ndarray:
-    """bool ``(P,)``: pre-step ALIVE, post-hook ALIVE or BEACHED, and moved."""
+    """bool ``(P,)``: pre-step ALIVE, post-hook ALIVE, BEACHED or EXPIRED, and moved."""
     s1 = view.status1
-    ok = (view.status0 == _ALIVE) & ((s1 == _ALIVE) | (s1 == _BEACHED))
+    ok = (view.status0 == _ALIVE) & ((s1 == _ALIVE) | (s1 == _BEACHED) | (s1 == _EXPIRED))
     if ok.any():
         ok &= view.moved
     return ok
@@ -1459,7 +1483,7 @@ class FieldEvents(Statistic):
                 raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
                                  f"available for a {self.type} item")
         base_ds = (tuple(dims), tuple(shape))
-        unres_ds = (tuple(dims) + ("cause",), tuple(shape) + (len(UNRESOLVED_CAUSES),))
+        unres_ds = (tuple(dims) + ("cause",), tuple(shape) + (len(self._unresolved_causes()),))
         if self._labelled and not self._label_per_entry:
             out_ds: Tuple[Tuple[str, ...], Tuple[int, ...]] = (("layer",), (self._n_layers,))
         else:
@@ -1907,9 +1931,13 @@ class FieldEvents(Statistic):
         is_resusp = sampled & (s0 == _BEACHED) & (s1 == _ALIVE)
         is_beached = sampled & (s0 == _ALIVE) & (s1 == _BEACHED)
         is_outside = sampled & (s0 == _ALIVE) & (s1 == _OUTSIDE)
+        is_expired = (sampled & ((s0 == _ALIVE) | (s0 == _BEACHED)) & (s1 == _EXPIRED)
+                      if self.expiry else None)
 
         need_f0 = is_release | eligible
         need_f1 = eligible | is_resusp | is_beached | is_outside
+        if is_expired is not None:
+            need_f1 = need_f1 | is_expired
         if not (need_f0.any() or need_f1.any()):
             return
 
@@ -1968,6 +1996,8 @@ class FieldEvents(Statistic):
                 (is_beached, 1.0, STATUS_BEACHED, f1, False),
                 (is_outside, 1.0, STATUS_OUTSIDE, f1, True),
             )
+            if is_expired is not None:
+                status_specs = status_specs + ((is_expired, 1.0, STATUS_EXPIRED, f1, False),)
             for mask, frac_val, kind_code, src_f, with_reason in status_specs:
                 if not mask.any():
                     continue
@@ -2226,6 +2256,17 @@ class FieldEvents(Statistic):
             if has_sampled:
                 need_f1 = need_f1 | (sampled & (is_beached | is_outside))
             has_f1 = bool(need_f1.any())
+        # Expiry (time.max_age_days only): pre ALIVE or BEACHED, post EXPIRED.  The
+        # closure of step 10 uses every such particle; the status rows the sampled ones.
+        is_expired: Optional[np.ndarray] = None
+        s_exp: Optional[np.ndarray] = None
+        if self.expiry:
+            is_expired = ((s0 == _ALIVE) | (s0 == _BEACHED)) & (s1 == _EXPIRED)
+            if has_sampled:
+                s_exp = is_expired & sampled
+                if s_exp.any():
+                    need_f1 = need_f1 | s_exp
+                    has_f1 = True
         resusp_idx = np.flatnonzero(is_resusp).astype(np.int64) if has_resusp else None
         resusp_b1: List[np.ndarray] = []
 
@@ -2464,6 +2505,8 @@ class FieldEvents(Statistic):
                     (s_bea, 1.0, STATUS_BEACHED, f1, False),
                     (s_out, 1.0, STATUS_OUTSIDE, f1, True),
                 )
+                if s_exp is not None:
+                    status_specs = status_specs + ((s_exp, 1.0, STATUS_EXPIRED, f1, False),)
                 for mask, frac_val, kind_code, src_f, with_reason in status_specs:
                     if not mask.any():
                         continue
@@ -2674,11 +2717,18 @@ class FieldEvents(Statistic):
                             sp_lon[:n_sc], sp_lat[:n_sc], sp_z[:n_sc],
                             sp_props[:n_sc] if n_hp else None)
 
-        # 10. Post-scan closures: pre ALIVE, post BEACHED or OUTSIDE
+        # 10. Post-scan closures: pre ALIVE, post BEACHED, OUTSIDE or EXPIRED (a
+        # BEACHED particle's passes closed when it stranded)
         ended = is_beached | is_outside
+        is_expired_alive: Optional[np.ndarray] = None
+        if is_expired is not None:
+            is_expired_alive = is_expired & (s0 == _ALIVE)
+            ended = ended | is_expired_alive
         if ended.any():
             end_idx = np.flatnonzero(ended).astype(np.int64)
             end_cause = np.where(is_beached[end_idx], CAUSE_BEACHED, CAUSE_OUTSIDE).astype(np.int8)
+            if is_expired_alive is not None:
+                end_cause[is_expired_alive[end_idx]] = CAUSE_EXPIRED
             self._close_slots(end_idx, end_cause, -1, g + 1, 0.0, g, 1.0)
             self._band[ended, :] = -1
             self._band_lo[ended, :] = -1
@@ -2753,6 +2803,10 @@ class FieldEvents(Statistic):
         return {name: DenseArray(arr.copy(), self._dims[name])
                 for name, arr in self._arrays.items()}
 
+    def _unresolved_causes(self) -> Tuple[str, ...]:
+        """The ``cause`` coordinate: :data:`UNRESOLVED_CAUSES_EXPIRY` with the flag ``expiry``."""
+        return UNRESOLVED_CAUSES_EXPIRY if self.expiry else UNRESOLVED_CAUSES
+
     def coords(self) -> Dict[str, np.ndarray]:
         ctx = self._require()
         out: Dict[str, np.ndarray] = {
@@ -2772,7 +2826,7 @@ class FieldEvents(Statistic):
             out["hold_kind"] = np.array(self._hold_kind, dtype=str)
             out["hold_candidate"] = np.array(self._hold_candidate, dtype=str)
             out["hold_log"] = self._hold_log.copy()
-            out["cause"] = np.array(UNRESOLVED_CAUSES, dtype=str)
+            out["cause"] = np.array(self._unresolved_causes(), dtype=str)
             sp, inp = self.spec, self.inputs
             for key in sp.by:
                 if key == "direction":
@@ -2811,7 +2865,7 @@ class FieldEvents(Statistic):
     def attrs(self) -> Dict[str, object]:
         ctx = self._require()
         out: Dict[str, object] = {
-            "status_kinds": list(STATUS_KINDS),
+            "status_kinds": list(STATUS_KINDS_EXPIRY if self.expiry else STATUS_KINDS),
             "direction_convention": FIELD_DIRECTION_CONVENTION,
             "measure": ("hold events at the pass" if self._has_holds
                         else "level-set crossings stream"),
