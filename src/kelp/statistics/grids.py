@@ -582,6 +582,11 @@ class LonLatGrid:
         span = float(self.lon_edges[-1] - self.lon_edges[0])
         self._full_turn = abs(span - 360.0) <= REL_TOL * 360.0
 
+    @property
+    def full_turn(self) -> bool:
+        """The longitude edges span 360 degrees (edge ``nlon`` is edge 0 one turn on)."""
+        return bool(self._full_turn)
+
     def lon_centres(self) -> np.ndarray:
         """Centres of the longitude cells, ``(nlon,)``."""
         return _centres_of(self.lon_edges)
