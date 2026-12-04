@@ -143,6 +143,10 @@ _STATUS_ATTRS = {
 }
 _STATUS_FLAGS = (int(ParticleStatus.ALIVE), int(ParticleStatus.BEACHED),
                  int(ParticleStatus.OUTSIDE), int(ParticleStatus.NOT_RELEASED))
+_STATUS_FLAGS_EXPIRY = _STATUS_FLAGS + (
+    int(getattr(ParticleStatus, "EXPIRED", 5)),
+)
+_STATUS_MEANINGS_EXPIRY = "alive beached outside not_released expired"
 
 
 def _failure_flag_values():
@@ -741,6 +745,22 @@ class _NetCDF4Backend:
         finally:
             self._end_write()
 
+    def declare_expired_status(self):
+        """Extend the ``status`` flag attributes with the expired status code."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_expired_status().")
+        if self._flush_every > 0:
+            self._flush()
+        self._begin_write()
+        try:
+            sv = self._ds.variables["status"]
+            sv.flag_values = np.array(_STATUS_FLAGS_EXPIRY, dtype=np.int32)
+            sv.flag_meanings = _STATUS_MEANINGS_EXPIRY
+        finally:
+            self._end_write()
+
     def close(self):
         self._is_open = False
         if self._flush_every > 0:
@@ -1166,6 +1186,18 @@ class _ZarrBackend:
         if w:
             self._ensure_w_var()
 
+    def declare_expired_status(self):
+        """Extend the ``status`` flag attributes with the expired status code."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_expired_status().")
+        self._flush_block()
+        self._store["status"].attrs.update({
+            "flag_values": list(_STATUS_FLAGS_EXPIRY),
+            "flag_meanings": _STATUS_MEANINGS_EXPIRY,
+        })
+
     def _pad_lazy_vars(self):
         """Pad any lazily-created (trajectory, time) array that is shorter
         than the record count, so every record variable shares one width.
@@ -1348,6 +1380,16 @@ class TrajectoryWriter:
         Records without a velocity read NaN either way.
         """
         self._backend.declare_velocity(bool(w))
+
+    def declare_expired_status(self) -> None:
+        """Replace the ``status`` variable's ``flag_values`` and
+        ``flag_meanings`` attributes to include the expired status code.
+
+        Leaves ``long_name`` and ``coordinates`` unchanged.  Writers that
+        never call this method keep the four-code attributes written at
+        :meth:`open`.
+        """
+        self._backend.declare_expired_status()
 
     def set_trajectory_ids(self, ids) -> None:
         """Overwrite the ``trajectory`` coordinate (default ``0..P-1``), e.g.
@@ -1541,7 +1583,8 @@ def _load_restart_statistics(ds) -> Optional[dict]:
 def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
                        wet_streak=None, rotation_angles=None,
                        release_step=None, particle_offset=None,
-                       uv_vertical=None, statistics: Optional[dict] = None) -> None:
+                       uv_vertical=None, statistics: Optional[dict] = None,
+                       max_age_steps: Optional[int] = None) -> None:
     """Write a STANDALONE restart checkpoint (NetCDF) — readable by
     :func:`load_restart`.
 
@@ -1560,6 +1603,9 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
     ``uv_vertical`` (the run's ``mode.uv_vertical``) is stored as the
     attribute ``restart_uv_vertical`` when it is ``"linear"``; ``None`` and
     ``"layer"`` store nothing (a file without it means ``"layer"``).
+    ``max_age_steps`` (the resolved maximum particle age in steps) is stored
+    as the attribute ``restart_max_age_steps`` when not ``None``; ``None``
+    writes no attribute.
     ``state.release_lon/lat/z``, when set, are stored as
     ``restart_release_lon/lat/z`` (read from the state like ``elem``).
 
@@ -1637,6 +1683,8 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
             ds.setncattr("restart_particle_offset", int(particle_offset))
         if uv_vertical is not None and str(uv_vertical) != "layer":
             ds.setncattr("restart_uv_vertical", str(uv_vertical))
+        if max_age_steps is not None:
+            ds.setncattr("restart_max_age_steps", int(max_age_steps))
         ds.setncattr("restart_optional", " ".join(
             _restart_optional_present(state, rs, wet_streak)))
         if statistics is not None:
@@ -1691,6 +1739,10 @@ def load_restart(path: str) -> dict:
         file's ``uv_vertical`` attribute; ``None`` when neither is stored,
         which means ``"layer"``; validate on resume with
         :func:`kelp.tracking._validate_restart_uv_vertical`),
+        ``max_age_steps`` (int or ``None`` — the resolved maximum particle age
+        in steps: the standalone file's ``restart_max_age_steps`` or the
+        trajectory file's ``max_age_steps`` attribute; ``None`` when neither is
+        stored),
         ``statistics`` (the in-run statistics state of a standalone restart
         written with ``write_restart_file(..., statistics=...)``:
         ``{"meta": dict, "arrays": {item: {name: numpy.ndarray}}}``, the
@@ -1719,6 +1771,7 @@ def load_restart(path: str) -> dict:
     elem = None
     particle_offset = None
     uv_vertical = None
+    max_age_steps = None
     statistics = None
     release = {}
     if fmt == "zarr":
@@ -1770,6 +1823,10 @@ def load_restart(path: str) -> dict:
         for key in ("restart_uv_vertical", "uv_vertical"):
             if key in store.attrs:
                 uv_vertical = str(store.attrs[key])
+                break
+        for key in ("restart_max_age_steps", "max_age_steps"):
+            if key in store.attrs:
+                max_age_steps = int(store.attrs[key])
                 break
     else:
         import netCDF4 as nc4
@@ -1828,6 +1885,10 @@ def load_restart(path: str) -> dict:
                 if key in ds.ncattrs():
                     uv_vertical = str(ds.getncattr(key))
                     break
+            for key in ("restart_max_age_steps", "max_age_steps"):
+                if key in ds.ncattrs():
+                    max_age_steps = int(ds.getncattr(key))
+                    break
             statistics = _load_restart_statistics(ds)
 
     state = ParticleState(
@@ -1843,7 +1904,8 @@ def load_restart(path: str) -> dict:
     return {"state": state, "step_i": step_i, "file_idx": file_idx,
             "wet_streak": wet_streak, "rotation_angles": rotation_angles,
             "release_step": release_step, "particle_offset": particle_offset,
-            "uv_vertical": uv_vertical, "statistics": statistics}
+            "uv_vertical": uv_vertical, "statistics": statistics,
+            "max_age_steps": max_age_steps}
 
 
 def load_trajectories(path: str) -> dict:
