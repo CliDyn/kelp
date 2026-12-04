@@ -34,11 +34,25 @@ run generation pinned) and the environment fingerprint
 "Statistics:" block of the uncut run, the store path replaced by
 ``<store>``.
 
+:func:`build_sampled` builds a second golden manifest
+(``manifest_sampled.json``) on the same 3-D case with linear scalars
+``thetao`` and ``so``, a static scalar field, a 3-D velocity reference, a
+small per-particle groups file and a section combining ``counts``,
+``failures``, ``crossings`` (with ``log`` and ``log_properties``),
+``horizon_crossings`` (with ``log`` and ``log_properties``), ``snapshots``
+(by ``[cohort, group, label]``), weighted ``sums`` with eddy products,
+``field_events`` (timed and zero-day holds, exploratory streams),
+``regions`` (per-particle table and log) and ``age_moments``, with ``group``
+across the dense items.  The temporary input directory is normalised to
+``<tmp>`` in the root attributes and compatibility record so repeated builds
+in different directories produce identical manifests.
+
 ``tests/test_statistics_golden.py`` builds the stores again and compares.
-Regenerate the two files only on a source whose statistics stores are the
+Regenerate the files only on a source whose statistics stores are the
 reference, as a plain script from the repository root::
 
     python tests/_gen_statistics_golden.py --write
+    python tests/_gen_statistics_golden.py --write --sampled
 """
 from __future__ import annotations
 
@@ -51,6 +65,7 @@ import os
 import re
 import sys
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -118,11 +133,87 @@ SECTION: Dict[str, Any] = {
 }
 
 
+#: Pending-hold buffer factor for the sampled golden ``field_events`` item
+#: (three levels x two timed holds per particle <= 6; 8.0 leaves headroom).
+SAMPLED_PENDING_CAPACITY = 8.0
+
+#: Lon-lat edges for the static scalar field of the sampled golden section.
+_FIELD_LON = [4.0, 6.0, 0.02]
+_FIELD_LAT = [4.0, 6.0, 0.02]
+
+SECTION_SAMPLED: Dict[str, Any] = {
+    "variables": ["thetao", "so"],
+    "quantities": {
+        "thetao": {"quantum": 1e-3, "max": 50.0},
+        "so": {"quantum": 1e-3, "max": 50.0},
+        "f": {"quantum": 1e-3, "max": 50.0},
+    },
+    "headroom": {"particles": 1000, "steps": 1000},
+    "grids": {
+        "fine": {"lonlat": {"lon": [4.0, 6.0, 0.1], "lat": [4.0, 6.0, 0.1]}},
+        "lab": {"lonlat": {"lon": [4.0, 6.0, 0.5], "lat": [4.0, 6.0, 0.5]}},
+        "fgrid": {"lonlat": {"lon": _FIELD_LON, "lat": _FIELD_LAT}},
+    },
+    "labels": {
+        "sectors": {"grid": "lab", "boxes": {"west": [4.0, 5.0, 4.0, 6.0],
+                                             "east": [5.0, 6.0, 4.0, 6.0]}},
+        "zones": {"grid": "fine", "boxes": {"mid": [4.9, 5.0, 4.0, 6.0],
+                                            "shelf": [5.0, 5.4, 4.0, 6.0]}},
+    },
+    "depth_bins": {"layers": [0.0, 10.0, 25.0, 50.0, 100.0]},
+    "age_bins": {"a": {"every_days": 0.125, "max_days": 0.5}},
+    "windows": {"q": {"every_days": 0.125, "origin": "2001-01-31T00:00"}},
+    "cohorts": {"by": ["release_time"]},
+    "weights": {"quantum": 0.25, "units": "kg"},
+    "fields": {"f": {"grid": "fgrid", "file": "field.nc", "var": "F"}},
+    "references": {"r": {"grid": "lab", "depth_bins": "layers", "file": "ref.nc",
+                         "u": "u_ref", "v": "v_ref"}},
+    "groups": {"file": "groups.nc", "var": "group"},
+    "items": [
+        {"name": "strips", "type": "counts", "labels": "sectors",
+         "by": ["label", "group"], "weighted": True},
+        {"name": "lost", "type": "failures", "grid": "lab", "by": ["cell"]},
+        {"name": "sections", "type": "crossings", "by": ["line", "direction", "group"],
+         "per_particle": True, "log": True, "log_properties": ["thetao", "so"],
+         "lines": {"inline": [{"name": "m491", "coords": [[4.91, 4.75], [4.91, 5.25]]},
+                              {"name": "m497", "coords": [[4.97, 5.25], [4.97, 4.75]]}]}},
+        {"name": "h40", "type": "horizon_crossings", "depth": 40.0, "window": "q",
+         "by": ["label", "direction", "window"], "log": True, "log_properties": ["thetao"],
+         "area": {"boxes": {"south": [4.5, 5.5, 4.5, 5.0], "north": [4.5, 5.5, 5.0, 5.5]}}},
+        {"name": "at_age", "type": "snapshots", "labels": "sectors",
+         "by": ["cohort", "group", "label"], "ages_days": [0.125, 0.25]},
+        {"name": "moments", "type": "sums", "grid": "lab", "window": "q",
+         "by": ["cell", "window", "group"],
+         "quantities": ["u", "v", "u_eddy", "v_eddy", "thetao", "age"],
+         "products": [["u_eddy", "u_eddy"], ["u_eddy", "v_eddy"]],
+         "reference": "r", "weighted": True},
+        {"name": "fronts", "type": "field_events", "field": "f",
+         "levels": [0.2, 0.5, 0.9],
+         "holds": [
+             {"offset": 0.15, "days": 0.125},
+             {"offset": 0.15, "days": 0.0},
+             {"offset": 0.15, "days": 0.0625, "hold": "offset", "candidate": "any"},
+         ],
+         "stream": True, "log": True, "log_properties": ["thetao"],
+         "by": ["hold", "level", "direction", "group"],
+         "pending_capacity": SAMPLED_PENDING_CAPACITY},
+        {"name": "stay", "type": "regions", "labels": "zones", "source_labels": "sectors",
+         "window": "q", "duration_bins": "a", "by": ["cohort", "window", "group"],
+         "first_entries": True, "first_entry_ages_days": [0.0, 0.25],
+         "per_particle": True, "log": True, "log_properties": ["thetao"],
+         "weighted": True},
+        {"name": "disp", "type": "age_moments", "ages_days": [0.125, 0.25],
+         "displacement": True, "across": "f", "velocity": True, "reference": "r",
+         "davis": True, "by": ["cohort", "group"]},
+    ],
+}
+
+
 # ---------------------------------------------------------------------------
 # The case
 # ---------------------------------------------------------------------------
 
-def _case():
+def _case(*, scalars: bool = False):
     """``(case, init, numerics)`` of the golden run."""
     from kelp.core.config import BeachingConfig, NumericsConfig
     from kelp.core.particles import ParticleStatus
@@ -134,7 +225,8 @@ def _case():
         d[(lon == 5.5) & (lat >= 4.5) & (lat <= 5.5)] = 1.0     # the strip
         return d
     eta = ([0.0, -0.45, -0.85, -0.85, -0.45, 0.0, 0.3, 0.0] * 2)[:N_TIME]
-    case = synth.case_3d(n_time=N_TIME, eta=eta, depth=depth, calendar="proleptic_gregorian")
+    case = synth.case_3d(n_time=N_TIME, eta=eta, depth=depth, calendar="proleptic_gregorian",
+                         scalars=scalars)
     ds = case.ds.copy(deep=True)
     ds["unod"][:] = 0.2
     ds["vnod"][:] = 0.0
@@ -221,6 +313,139 @@ def run_stores(tmp) -> Dict[str, Path]:
     return {"run": run, "legs": Path(legs), "shards": Path(shards)}
 
 
+def _write_sampled_inputs(tmp: Path, n_particles: int) -> None:
+    """Write the synthetic field, 3-D velocity reference and groups files into ``tmp``."""
+    import xarray as xr
+    from kelp.statistics.config import GridSpec
+    from kelp.statistics.grids import build_grid
+
+    tmp.mkdir(parents=True, exist_ok=True)
+    # Static scalar field F(lat, lon) = 10*(lon - 4.85) + 0.5*(lat - 5.0)
+    fg = build_grid(GridSpec("fgrid", "lonlat", lon=tuple(_FIELD_LON), lat=tuple(_FIELD_LAT)))
+    lon_c, lat_c = fg.lon_centres(), fg.lat_centres()
+    lon2d, lat2d = np.meshgrid(lon_c, lat_c)
+    fvals = (10.0 * (lon2d - 4.85) + 0.5 * (lat2d - 5.0)).astype(np.float64)
+    xr.Dataset(
+        {"F": (("lat", "lon"), fvals, {"units": "m"})},
+        coords={"lat": ("lat", lat_c), "lon": ("lon", lon_c)},
+    ).to_netcdf(tmp / "field.nc", engine="scipy")
+
+    # 3-D velocity reference on grid "lab" and 4 depth layers ("layers")
+    rg = build_grid(GridSpec("lab", "lonlat", lon=(4.0, 6.0, 0.5), lat=(4.0, 6.0, 0.5)))
+    rlon, rlat = rg.lon_centres(), rg.lat_centres()
+    n_layers = len(SECTION_SAMPLED["depth_bins"]["layers"]) - 1
+    u_ref = np.empty((n_layers, rg.nlat, rg.nlon), dtype=np.float64)
+    for k in range(n_layers):
+        u_ref[k] = 0.08 + 0.02 * k
+    v_ref = np.full((n_layers, rg.nlat, rg.nlon), -0.02, dtype=np.float64)
+    xr.Dataset(
+        {"u_ref": (("layer", "lat", "lon"), u_ref),
+         "v_ref": (("layer", "lat", "lon"), v_ref)},
+        coords={"layer": ("layer", np.arange(n_layers, dtype=np.int32)),
+                "lat": ("lat", rlat), "lon": ("lon", rlon)},
+    ).to_netcdf(tmp / "ref.nc", engine="scipy")
+
+    # Small groups file: one row per particle, three values by particle % 3, no attributes
+    idx = np.arange(int(n_particles), dtype=np.int32)
+    xr.Dataset(
+        {"particle": ("row", idx), "group": ("row", (idx % 3).astype(np.int32))},
+    ).to_netcdf(tmp / "groups.nc", engine="scipy")
+
+
+def _set_sampled(case, numerics, tmp: Path, store: Path, *, n_particles: int,
+                 particle_offset: int = 0, start_step_i: int = 0, restart=None,
+                 shard: bool = False):
+    """A statistics set of :data:`SECTION_SAMPLED` for ``n_particles`` particles."""
+    from kelp.core.config import AppConfig, DataConfig, MeshConfig
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import parse_statistics
+
+    data = DataConfig(particle_offset=particle_offset) if shard else DataConfig()
+    cfg = AppConfig(
+        mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
+        data=data, statistics=parse_statistics(copy.deepcopy(SECTION_SAMPLED), tmp.resolve()),
+    )
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*trajectory_key.*", category=RuntimeWarning)
+        return build_statistics_set(
+            cfg, case.mesh, case.ds, n_particles=n_particles, particle_offset=particle_offset,
+            planned_steps=N_STEPS, start_step_i=start_step_i, output_path=str(store),
+            restart=restart,
+            particle_weights=WEIGHTS[particle_offset:particle_offset + n_particles],
+        )
+
+
+def _run_sampled(case, init_state, numerics, stats, *, n_steps: int, start_step_i: int = 0,
+                 checkpoint_freq: int = 0, restart_path=None, particle_offset: int = 0,
+                 sim_time_start: Optional[float] = None, wet_streak=None) -> None:
+    """Preflight and run ``run_single_realization`` with ``stats.read_vars()``."""
+    from kelp.tracking import run_single_realization
+
+    n_time = int(case.ds.sizes["time"])
+    stats.preflight(
+        state=init_state, mesh=case.mesh, mode=case.mode, numerics=numerics, ds=case.ds,
+        sim_time_start=sim_time_start, start_time_idx=0, file_times=case.file_times,
+        n_time_total=n_time, on_exhausted="stop", temporal_interp=True,
+        dt=float(numerics.dt), direction=1, start_step_i=start_step_i, n_steps=n_steps,
+        particle_offset=particle_offset, realization_id=0,
+    )
+    kw: Dict[str, Any] = dict(
+        start_time_idx=0, n_steps=n_steps, n_time_total=n_time, verbose=False,
+        checkpoint_freq=checkpoint_freq, temporal_interp=True, file_times=case.file_times,
+        file_dt=case.file_dt, sim_time_start=sim_time_start, start_step_i=start_step_i,
+        start_wet_streak=wet_streak, particle_offset=particle_offset, realization_id=0,
+        sample_vars=stats.read_vars() or None, stats=stats,
+    )
+    if restart_path is not None:
+        kw["restart_path"] = restart_path
+    run_single_realization(case.mesh, case.ds, case.reader, init_state, case.mode, numerics, **kw)
+
+
+def run_sampled_stores(tmp) -> Dict[str, Path]:
+    """Write the three sampled golden stores below ``tmp``: ``{"run", "legs", "shards"}``."""
+    from kelp.statistics.merge import concat_statistics
+    from kelp.writers import load_restart
+
+    tmp = Path(tmp)
+    case, init, numerics = _case(scalars=True)
+    n = init.n_particles
+    dt = float(numerics.dt)
+    _write_sampled_inputs(tmp, n)
+
+    run = tmp / "run_stats.zarr"
+    _run_sampled(case, init, numerics,
+                 _set_sampled(case, numerics, tmp, run, n_particles=n),
+                 n_steps=N_STEPS)
+
+    leg1, leg2, restart = tmp / "leg1_stats.zarr", tmp / "leg2_stats.zarr", tmp / "leg1_r.nc"
+    _run_sampled(case, init, numerics,
+                 _set_sampled(case, numerics, tmp, leg1, n_particles=n),
+                 n_steps=LEG_CUT, checkpoint_freq=LEG_CUT // 2, restart_path=str(restart))
+    r = load_restart(str(restart))
+    if int(r["step_i"]) != LEG_CUT - 1:
+        raise RuntimeError(f"the first leg's restart names step {r['step_i']}, not "
+                           f"{LEG_CUT - 1}")
+    _run_sampled(case, r["state"], numerics,
+                 _set_sampled(case, numerics, tmp, leg2, n_particles=n,
+                              start_step_i=LEG_CUT, restart=r["statistics"]),
+                 n_steps=N_STEPS - LEG_CUT, start_step_i=LEG_CUT,
+                 sim_time_start=LEG_CUT * dt, wet_streak=r["wet_streak"],
+                 checkpoint_freq=LEG_CUT // 2, restart_path=str(tmp / "leg2_r.nc"))
+    legs = concat_statistics([str(leg2), str(leg1)], str(tmp / "legs_stats.zarr"), kind="legs")
+
+    shard_paths = []
+    for k, (lo, hi) in enumerate(((0, SHARD_CUT), (SHARD_CUT, n))):
+        path = tmp / f"shard{k}_stats.zarr"
+        _run_sampled(case, _subset(init, lo, hi), numerics,
+                     _set_sampled(case, numerics, tmp, path, n_particles=hi - lo,
+                                  particle_offset=lo, shard=True),
+                     n_steps=N_STEPS, particle_offset=lo)
+        shard_paths.append(str(path))
+    shards = concat_statistics(shard_paths[::-1], str(tmp / "shards_stats.zarr"),
+                               kind="shards", expected_particles=n)
+    return {"run": run, "legs": Path(legs), "shards": Path(shards)}
+
+
 # ---------------------------------------------------------------------------
 # The manifest
 # ---------------------------------------------------------------------------
@@ -243,7 +468,8 @@ def _jsonable(v: Any) -> Any:
 _VERSION_IN_TEXT = re.compile(r'"kelp_version":"[^"]*"')
 
 
-def _normalise_root(attrs: Dict[str, Any]) -> Dict[str, Any]:
+def _normalise_root(attrs: Dict[str, Any], *,
+                    normalise_dir: Optional[Path] = None) -> Dict[str, Any]:
     """The root attributes without what differs from run to run or from version
     to version (see the module docstring)."""
     out = copy.deepcopy(attrs)
@@ -257,6 +483,23 @@ def _normalise_root(attrs: Dict[str, Any]) -> Dict[str, Any]:
         text = _VERSION_IN_TEXT.sub(f'"kelp_version":"{NORMALISED}"', resolved["text"])
         resolved["text"] = text
         resolved["sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if normalise_dir is not None:
+        prefixes = sorted({str(Path(normalise_dir).resolve()), str(Path(normalise_dir))},
+                          key=len, reverse=True)
+
+        def _norm_path(s: str) -> str:
+            for pref in prefixes:
+                s = s.replace(pref, "<tmp>")
+            return s
+
+        for key in ("statistics_config", "input_provenance"):
+            if isinstance(out.get(key), str):
+                out[key] = _norm_path(out[key])
+        stats_compat = (out.get("compat") or {}).get("statistics")
+        if isinstance(stats_compat, dict) and isinstance(stats_compat.get("text"), str):
+            text = _norm_path(stats_compat["text"])
+            stats_compat["text"] = text
+            stats_compat["sha256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return out
 
 
@@ -279,7 +522,7 @@ def _array_sha256(a: np.ndarray) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
-def manifest_of(store_path) -> Dict[str, Any]:
+def manifest_of(store_path, *, normalise_dir: Optional[Path] = None) -> Dict[str, Any]:
     """The content-level description of a statistics store (see the module
     docstring): path -> group attributes, or array dtype, shape, dims,
     attributes and SHA-256, for the root (``"/"``) and everything below it."""
@@ -289,7 +532,9 @@ def manifest_of(store_path) -> Dict[str, Any]:
 
     def walk(group, path: str) -> None:
         attrs = _jsonable(dict(group.attrs))
-        out[path or "/"] = {"attrs": _normalise_root(attrs) if not path else attrs}
+        out[path or "/"] = {
+            "attrs": _normalise_root(attrs, normalise_dir=normalise_dir) if not path else attrs,
+        }
         for name, arr in sorted(group.arrays()):
             a = np.asarray(arr[...])
             dims = arr.metadata.dimension_names
@@ -383,25 +628,48 @@ def build(tmp_dir) -> Dict[str, Any]:
     return out
 
 
+def build_sampled(tmp_dir) -> Dict[str, Any]:
+    """The manifest of a fresh sampled-section build in ``tmp_dir``:
+    ``{"run", "legs", "shards"}`` (one :func:`manifest_of` each, temporary
+    input directory normalised to ``<tmp>``) and ``"env"``."""
+    from tests._bitwise import env_fingerprint
+
+    tmp_dir = Path(tmp_dir)
+    stores = run_sampled_stores(tmp_dir)
+    out: Dict[str, Any] = {
+        name: manifest_of(path, normalise_dir=tmp_dir) for name, path in stores.items()
+    }
+    out["env"] = json.loads(json.dumps(env_fingerprint()))
+    return out
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--write", action="store_true",
                     help=f"write manifest.json and summary.txt to {DATA}")
+    ap.add_argument("--sampled", action="store_true",
+                    help="build manifest_sampled.json instead of manifest.json and summary.txt")
     ap.add_argument("--out", metavar="DIR", default=None,
-                    help="write the two files to DIR instead (a comparison build)")
+                    help="write the files to DIR instead (a comparison build)")
     ap.add_argument("--workdir", metavar="DIR", default=None,
                     help="parent of the temporary run directory (default: $TMPDIR)")
     args = ap.parse_args(argv)
     if not args.write and args.out is None:
         ap.error("give --write or --out DIR")
     dest = DATA if args.out is None else Path(args.out)
-    with tempfile.TemporaryDirectory(prefix="kelp_golden_", dir=args.workdir) as tmp:
-        doc = build(Path(tmp) / "stores")
-        text = summary(Path(tmp) / "summary")
     dest.mkdir(parents=True, exist_ok=True)
-    (dest / "manifest.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
-    (dest / "summary.txt").write_text(text)
-    print(f"wrote {dest / 'manifest.json'} and {dest / 'summary.txt'}")
+    with tempfile.TemporaryDirectory(prefix="kelp_golden_", dir=args.workdir) as tmp:
+        if args.sampled:
+            doc = build_sampled(Path(tmp) / "stores")
+            (dest / "manifest_sampled.json").write_text(
+                json.dumps(doc, indent=1, sort_keys=True) + "\n")
+            print(f"wrote {dest / 'manifest_sampled.json'}")
+        else:
+            doc = build(Path(tmp) / "stores")
+            text = summary(Path(tmp) / "summary")
+            (dest / "manifest.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+            (dest / "summary.txt").write_text(text)
+            print(f"wrote {dest / 'manifest.json'} and {dest / 'summary.txt'}")
     return 0
 
 
