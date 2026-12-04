@@ -438,3 +438,81 @@ def test_resolve_particle_offset(tmp_path):
         resolve_particle_offset(str(plain), 0, n_pulses=2)
     with pytest.raises(ValueError, match="cannot be sharded"):
         resolve_particle_offset(None, 0, n_pulses=2)
+
+
+def test_release_date_offsets_window_before_grid():
+    """A date outside the run window is refused as outside the window, naming
+    its first and last instants, before the whole-step check (whose nearest
+    valid instants would lie outside the window too); a date within the band
+    of step 0 or of the last step still snaps onto it."""
+    kw = dict(t_g0=0.0, epoch=EPOCH_GREG, dt=3600.0, direction=1, n_steps=48)
+    for date in ("2001-01-30T23:30", "2001-02-01T23:30"):
+        with pytest.raises(ValueError, match="outside the run window") as exc:
+            release_date_offsets([date], **kw)
+        msg = str(exc.value)
+        assert "whole number" not in msg
+        assert "2001-01-31T00:00:00" in msg and "2001-02-01T23:00:00" in msg
+        assert "2001-01-30T23:00" not in msg
+    # within the band (1e-5 * 3600 s = 0.036 s) of step 0 and of step 47
+    np.testing.assert_array_equal(
+        release_date_offsets(["2001-01-30T23:59:59.99"], **kw), [0.0])
+    np.testing.assert_array_equal(
+        release_date_offsets(["2001-02-01T23:00:00.01"], **kw), [47 * 3600.0])
+
+    # backward: the window runs from the start back to the last step
+    with pytest.raises(ValueError, match="outside the run window") as exc_bw:
+        release_date_offsets(["2001-01-31T00:30"], t_g0=86400.0, epoch=EPOCH_GREG,
+                             dt=3600.0, direction=-1, n_steps=24)
+    msg_bw = str(exc_bw.value)
+    assert "2001-02-01T00:00:00" in msg_bw and "2001-01-31T01:00:00" in msg_bw
+
+
+def test_release_date_offsets_noleap():
+    """On a noleap calendar 2000-02-29 is no date, and 2000-02-28 to
+    2000-03-01 is one day."""
+    epoch = ("seconds since 2000-02-28 00:00:00", "noleap")
+    kw = dict(t_g0=0.0, epoch=epoch, dt=86400.0, direction=1, n_steps=3)
+    with pytest.raises(ValueError, match="not a date of the calendar 'noleap'"):
+        release_date_offsets(["2000-02-29"], **kw)
+    np.testing.assert_array_equal(
+        release_date_offsets(["2000-02-28", "2000-03-01"], **kw), [0.0, 86400.0])
+
+
+def _write_cfg(path, time_lines):
+    path.write_text(textwrap.dedent("""\
+        mode:
+        numerics:
+          dt: 3600
+        mesh:
+          type: fesom2
+          meshpath: m.nc
+        data:
+          ncinput: d.nc
+        time:
+          n_steps: 48
+    """) + "".join(f"  {line}\n" for line in time_lines))
+    return str(path)
+
+
+def test_release_dates_refuse_boolean_pulse_keys(tmp_path):
+    """Next to time.release_dates, a boolean n_pulses or pulse_interval is
+    refused by load_config (True equals 1 and False equals 0 in Python, so
+    neither passed before), and an explicit n_pulses that does not equal the
+    number of dates is named as such, not as "> 1"."""
+    dates = ["release_dates:", "  - 2001-01-31", "  - 2001-02-01"]
+    with pytest.raises(ValueError, match="n_pulses|pulse_interval"):
+        load_config(_write_cfg(tmp_path / "both.yaml",
+                               ["n_pulses: true", "pulse_interval: false"] + dates))
+    with pytest.raises(ValueError, match="time.n_pulses must be an integer"):
+        load_config(_write_cfg(tmp_path / "np.yaml", ["n_pulses: true"] + dates))
+    with pytest.raises(ValueError, match="time.pulse_interval must be a number"):
+        load_config(_write_cfg(tmp_path / "pi.yaml", ["pulse_interval: false"] + dates))
+    for bad in (0, -1, 3):
+        with pytest.raises(ValueError, match="does not equal the number") as exc:
+            TimeConfig(release_dates=["2001-01-31", "2001-02-01"], n_pulses=bad)
+        assert "> 1" not in str(exc.value)
+    # unchanged acceptance: omitted keys, n_pulses 1 or the number of dates
+    assert load_config(_write_cfg(tmp_path / "ok.yaml", dates)).time.n_pulses == 2
+    assert TimeConfig(release_dates=["2001-01-31", "2001-02-01"], n_pulses=2).n_pulses == 2
+    assert TimeConfig(release_dates=["2001-01-31", "2001-02-01"],
+                      pulse_interval=0.0).pulse_interval == 0.0

@@ -826,15 +826,24 @@ class TimeConfig:
                 text = str(item).strip()
                 parse_iso_date(text, key=f"time.release_dates[{i}]")
                 normalized.append(text)
+            if isinstance(self.pulse_interval, bool):
+                raise ValueError(
+                    "time.pulse_interval must be a number of seconds, got "
+                    f"{self.pulse_interval!r}; omit it next to time.release_dates")
             if self.pulse_interval and float(self.pulse_interval) != 0.0:
                 raise ValueError(
                     "time.release_dates cannot be combined with "
                     f"time.pulse_interval != 0 (got {self.pulse_interval!r})")
+            if isinstance(self.n_pulses, bool):
+                raise ValueError(
+                    "time.n_pulses must be an integer, got "
+                    f"{self.n_pulses!r}; omit it next to time.release_dates (it "
+                    "is set from the number of release dates)")
             if self.n_pulses not in (1, len(normalized)):
                 raise ValueError(
-                    "time.release_dates cannot be combined with "
-                    f"time.n_pulses > 1 (got n_pulses={self.n_pulses!r} with "
-                    f"{len(normalized)} dates)")
+                    f"time.n_pulses = {self.n_pulses!r} does not equal the number "
+                    f"of time.release_dates ({len(normalized)}); omit "
+                    "time.n_pulses so it is set from the number of release dates")
             if self.num_runs > 1:
                 raise ValueError(
                     "time.release_dates cannot be combined with "

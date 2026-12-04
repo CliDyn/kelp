@@ -29,6 +29,9 @@ from .particles import ParticleState, ParticleStatus, make_state
 #: Relative tolerance band for whole-step grid checks: ``band = STEP_GRID_REL_BAND * max(|dt|, 1.0)`` s.
 STEP_GRID_REL_BAND: float = 1e-5
 
+#: Largest number of steps ``time.max_age_days`` may resolve to (exclusive): ``2**62``.
+_MAX_AGE_STEPS_LIMIT: int = 1 << 62
+
 
 def parse_iso_date(
     text: str, *, key: str = "start_date",
@@ -80,24 +83,35 @@ def resolve_max_age_steps(
     days = float(max_age_days)
     age_sec = days * 86400.0
     ratio = age_sec / abs_dt
+    if not math.isfinite(ratio) or ratio >= float(_MAX_AGE_STEPS_LIMIT):
+        raise ValueError(
+            f"time.max_age_days = {days:.12g} d is too large for |dt| = "
+            f"{abs_dt:.12g} s: it is {ratio:.6g} steps, the limit is 2**62 steps"
+        )
     n_steps = int(round(ratio))
     band = STEP_GRID_REL_BAND * max(abs_dt, 1.0)
+
+    def _steps(n: int) -> str:
+        return f"{n} step" if n == 1 else f"{n} steps"
+
+    def _choices(lo_n: int, hi_n: int) -> str:
+        return (f"nearest valid values: {_steps(lo_n)} "
+                f"({lo_n * abs_dt / 86400.0:.10g} d) or {_steps(hi_n)} "
+                f"({hi_n * abs_dt / 86400.0:.10g} d)")
+
     if n_steps < 1:
-        lo_n, hi_n = 1, 2
         raise ValueError(
-            f"time.max_age_days = {days:g} d must be at least one step of "
-            f"|dt| = {abs_dt:g} s (ratio = {ratio:g} steps); nearest valid "
-            f"values: {lo_n} step ({lo_n * abs_dt / 86400.0:g} d) or "
-            f"{hi_n} steps ({hi_n * abs_dt / 86400.0:g} d)"
+            f"time.max_age_days = {days:.12g} d must be at least one step of "
+            f"|dt| = {abs_dt:.12g} s (ratio = {ratio:.12g} steps); "
+            f"{_choices(1, 2)}"
         )
     if abs(age_sec - n_steps * abs_dt) > band:
         lo_n = max(1, math.floor(ratio))
         hi_n = lo_n + 1
         raise ValueError(
-            f"time.max_age_days = {days:g} d is not a whole number of steps of "
-            f"|dt| = {abs_dt:g} s (ratio = {ratio:g} steps); nearest valid "
-            f"values: {lo_n} steps ({lo_n * abs_dt / 86400.0:g} d) or "
-            f"{hi_n} steps ({hi_n * abs_dt / 86400.0:g} d)"
+            f"time.max_age_days = {days:.12g} d is not a whole number of steps of "
+            f"|dt| = {abs_dt:.12g} s (ratio = {ratio:.12g} steps); "
+            f"{_choices(lo_n, hi_n)}"
         )
     return n_steps
 
@@ -235,9 +249,10 @@ def release_date_offsets(
     """Resolve calendar ``time.release_dates`` to exact ``k * |dt|`` offsets.
 
     Each date is parsed in the forcing calendar, checked for strict order
-    along ``direction``, verified to lie on the step grid from ``t_g0`` within
-    ``STEP_GRID_REL_BAND * max(|dt|, 1.0)`` seconds, and checked to fall in
-    steps ``0 .. n_steps - 1``.
+    along ``direction``, checked to fall in the run window (steps
+    ``0 .. n_steps - 1``, each end with the band below) and then verified to
+    lie on the step grid from ``t_g0`` within
+    ``STEP_GRID_REL_BAND * max(|dt|, 1.0)`` seconds.
     """
     if not dates:
         raise ValueError("time.release_dates must be a non-empty list of ISO dates")
@@ -266,6 +281,8 @@ def release_date_offsets(
 
     t0 = float(t_g0)
     t0_iso = _iso(t0)
+    last_off = (n_tot_steps - 1) * abs_dt
+    last_iso = _iso(t0 + last_off * dir_sign)
     steps: List[int] = []
     prev_off: Optional[float] = None
     prev_k: Optional[int] = None
@@ -289,6 +306,18 @@ def release_date_offsets(
                 "along the run direction (forward: increasing, backward: "
                 "decreasing)"
             )
+        if off < -band:
+            raise ValueError(
+                f"time.release_dates[{i}] '{text}' is before the run start: "
+                f"outside the run window {t0_iso} .. {last_iso} "
+                f"(steps 0 .. {n_tot_steps - 1})"
+            )
+        if off > last_off + band:
+            raise ValueError(
+                f"time.release_dates[{i}] '{text}' is after the last step: "
+                f"outside the run window {t0_iso} .. {last_iso} "
+                f"(steps 0 .. {n_tot_steps - 1})"
+            )
         ratio = off / abs_dt
         k = int(round(ratio))
         if abs(off - k * abs_dt) > band:
@@ -307,15 +336,11 @@ def release_date_offsets(
                 "along the run direction (forward: increasing, backward: "
                 "decreasing)"
             )
-        if k < 0:
-            raise ValueError(
-                f"time.release_dates[{i}] '{text}' is before the run start "
-                f"({t0_iso})"
-            )
-        if k > n_tot_steps - 1:
+        # a step shorter than the band can still round outside the window
+        if k < 0 or k > n_tot_steps - 1:
             raise ValueError(
                 f"time.release_dates[{i}] '{text}' (step {k}) is outside the "
-                f"run window (steps 0 .. {n_tot_steps - 1})"
+                f"run window {t0_iso} .. {last_iso} (steps 0 .. {n_tot_steps - 1})"
             )
         prev_off = off
         prev_k = k

@@ -207,3 +207,77 @@ def test_mask_dormant_hidden():
     samp_alive = {"temp": np.array([10.0, 11.0])}
     rec_same, samp_same = mask_dormant_for_record(alive, samp_alive, hidden=None)
     assert rec_same is alive and samp_same is samp_alive
+
+
+def _printed_values(msg):
+    """The rejected value and the two suggested values of a refusal, as printed."""
+    import re
+    rejected = re.search(r"time\.max_age_days = (\S+) d", msg).group(1)
+    suggested = re.findall(r"\((\S+) d\)", msg)
+    return rejected, suggested
+
+
+@pytest.mark.parametrize("days", [(86400.0 + 0.05) / 86400.0, 2000.0 / 86400.0])
+def test_resolve_max_age_steps_message_tells_values_apart(days):
+    """The refusal prints the rejected value and both suggestions so that they
+    differ as printed (a 6-digit format prints 1 d for 1.0000005787 d and
+    suggests 1 d), and says "1 step" in the singular."""
+    with pytest.raises(ValueError, match="whole number of steps") as exc:
+        resolve_max_age_steps(days, 3600.0)
+    msg = str(exc.value)
+    rejected, suggested = _printed_values(msg)
+    assert len(suggested) == 2
+    assert rejected not in suggested
+    assert float(rejected) == pytest.approx(days, rel=1e-11)
+    assert "1 steps" not in msg
+    if days < 1.0 / 24.0 * 2:
+        assert "1 step (" in msg and "2 steps (" in msg
+
+
+def test_resolve_max_age_steps_message_below_one_step():
+    """The sub-step refusal names "1 step" in the singular and keeps the
+    rejected value apart from the suggestions."""
+    with pytest.raises(ValueError, match="at least one step") as exc:
+        resolve_max_age_steps(0.01, 3600.0)
+    msg = str(exc.value)
+    rejected, suggested = _printed_values(msg)
+    assert rejected not in suggested and len(suggested) == 2
+    assert "1 step (" in msg and "1 steps" not in msg
+
+
+def test_resolve_max_age_steps_too_many_steps():
+    """A ratio that is not finite or reaches 2**62 steps is refused with a
+    ValueError naming the key, the value and |dt| (instead of an
+    OverflowError, or a step count no int64 holds); 2**61 steps still pass."""
+    with pytest.raises(ValueError, match="time.max_age_days") as exc_inf:
+        resolve_max_age_steps(1e308, 3600.0)
+    assert "1e+308" in str(exc_inf.value) and "|dt| = 3600 s" in str(exc_inf.value)
+    with pytest.raises(ValueError, match="time.max_age_days") as exc_big:
+        resolve_max_age_steps(1e15, 1.0)
+    assert "1e+15" in str(exc_big.value) and "|dt| = 1 s" in str(exc_big.value)
+    # the limit: 2**62 steps of one day refused, 2**61 accepted
+    with pytest.raises(ValueError, match="too large"):
+        resolve_max_age_steps(float(2 ** 62), 86400.0)
+    assert resolve_max_age_steps(float(2 ** 61), 86400.0) == 2 ** 61
+
+
+def test_expiry_past_int32_retirement_step():
+    """release_step (int32) + max_age_steps beyond 2**31 - 1: the retirement
+    step is computed in int64, so expiry and hiding happen at the exact step.
+    Computing r + N in int32 instead wraps or overflows and fails here."""
+    r0 = 2 ** 31 - 10
+    n_max = 100
+    e = r0 + n_max                                   # 2**31 + 90 > int32 max
+    st = make_state(np.array([1.0, 2.0]), np.array([0.0, 0.0])).replace(
+        release_step=np.array([r0, 0], dtype=np.int32),
+        status=np.array([ParticleStatus.ALIVE, ParticleStatus.ALIVE], dtype=np.int32),
+    )
+    s_before = expire_aged(st, e - 1, n_max, include_beached=False)
+    np.testing.assert_array_equal(s_before.status, [1, 5])
+    s_at = expire_aged(st, e, n_max, include_beached=False)
+    np.testing.assert_array_equal(s_at.status, [5, 5])
+
+    only_first = st.replace(
+        status=np.array([ParticleStatus.EXPIRED, ParticleStatus.ALIVE], dtype=np.int32))
+    assert expired_hidden(only_first, e, n_max, 1) is None
+    np.testing.assert_array_equal(expired_hidden(only_first, e + 1, n_max, 1), [True, False])
