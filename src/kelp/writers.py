@@ -2419,6 +2419,7 @@ __all__ = [
     "OUTPUT_FORMAT",
     "TrajectoryWriter",
     "load_restart",
+    "mark_restart_complete",
     "load_trajectories",
     "write_restart_file",
 ]
