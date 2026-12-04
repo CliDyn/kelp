@@ -5,6 +5,7 @@ Synthetic grids, fields and tracks in ``tmp_path`` only; no external data.
 from __future__ import annotations
 
 import dataclasses
+import math
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -17,7 +18,7 @@ from kelp.core.particles import FailureReason, ParticleStatus, make_state
 from kelp.statistics.collection import build_statistics_set
 from kelp.statistics.config import info_lines, memory_estimate, parse_statistics
 from kelp.statistics.field_events import (FIELD_DIRECTION_CONVENTION, STATUS_KINDS, LevelSets,
-                                          band_of, build_level_sets, step_events)
+                                          band_of, build_level_sets, elapsed, step_events)
 from kelp.statistics.hashing import PURPOSE_STREAM, hash_sampled
 from kelp.statistics.lines import find_horizon_crossings, segment_points
 from kelp.statistics.merge import concat_statistics
@@ -958,6 +959,27 @@ def test_unresolved_by_a_gap(tmp_path):
     assert hrows["at_frac"].tolist() == [0.0]
 
 
+def test_unresolved_by_leaving_the_domain(tmp_path):
+    fpath = _write_lat_field(tmp_path / "lat.nc",
+                             lon_edges=(2.875, 7.125, 0.25), lat_edges=(2.875, 7.125, 0.25))
+    holds = [{"offset": 0.5, "days": 2.5 / 24.0, "hold": "side", "candidate": "first", "log": True}]
+    sec = _exact_grid_section(fpath, _scenario_item(holds))
+    track = [4.75, 5.25, 5.25, 5.75, 5.75]
+    statuses = [_ALIVE, _ALIVE, _ALIVE, _ALIVE, _OUTSIDE]
+    store, _ = _drive_track_seq(tmp_path, sec, track, statuses_seq=statuses)
+    res = open_statistics(str(store))
+    ds = res.items["fe"]
+    assert int(ds["count"].sum()) == 0
+    assert int(ds["unresolved"].sel(cause="outside").sum()) == 1
+    assert int(ds["unresolved"].sel(cause="beached").sum()) == 0
+    assert int(ds["unresolved"].sel(cause="gap").sum()) == 0
+    assert int(res.table("fe").sizes["pending"]) == 0
+    hrows = _collect_rows(res, "fe", "holds")
+    assert hrows["kind"].tolist() == [3]
+    assert hrows["at_g"].tolist() == [3]
+    assert hrows["at_frac"].tolist() == [1.0]
+
+
 def test_level_hold_T0_counts_every_crossing(tmp_path):
     fpath = _write_lat_field(tmp_path / "lat.nc",
                              lon_edges=(2.875, 7.125, 0.25), lat_edges=(2.875, 7.125, 0.25))
@@ -1742,6 +1764,214 @@ def test_weighted_twins(tmp_path):
     assert ds["from_start_weight"].sum().item() == pytest.approx(2.5)
 
 
+def test_default_empty_by_produces_scalar_counts_and_1d_unresolved_with_weights(tmp_path):
+    fpath = _write_lat_field(
+        tmp_path / "lat.nc",
+        lon_edges=(2.875, 7.125, 0.25), lat_edges=(2.875, 7.125, 0.25),
+        lat_mask=lambda x, y: (y >= 4.0) & (y <= 6.0),
+    )
+    holds = [{"offset": 0.5, "days": 2.5 / 24.0, "hold": "side", "candidate": "first", "log": False}]
+    # Omit "by" completely so the default empty by: [] is exercised.
+    item_unw = {
+        "name": "fe", "type": "field_events", "field": "lat",
+        "levels": [5.0], "holds": holds, "log": False,
+    }
+    sec_unw = _exact_grid_section(fpath, item_unw)
+    assert parse_statistics(sec_unw, tmp_path).items[0].by == ()
+
+    item_w = dict(item_unw, weighted=True)
+    sec_w = _exact_grid_section(fpath, item_w, weights={"quantum": 0.5, "units": "kg"})
+    assert parse_statistics(sec_w, tmp_path).items[0].by == ()
+
+    # 6 particles covering every outcome and every unresolved cause:
+    # p0 (w=1.0, q=2): confirmed; p1 (w=1.5, q=3): failed; p2 (w=2.0, q=4): from_start;
+    # p3 (w=2.5, q=5): unresolved(gap); p4 (w=3.0, q=6): unresolved(beached);
+    # p5 (w=3.5, q=7): unresolved(outside)
+    lats = [
+        [4.75, 4.75, 5.25, 4.75, 4.75, 4.75],
+        [5.25, 5.25, 5.75, 5.25, 5.25, 5.25],
+        [5.75, 5.75, 5.75, 5.75, 5.75, 5.75],
+        [5.75, 4.75, 5.75, 6.50, 5.75, 5.75],
+        [5.75, 4.75, 5.75, 6.50, 5.75, 5.75],
+    ]
+    statuses = [
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE, _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE, _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE, _ALIVE, _ALIVE],
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE, _BEACHED, _OUTSIDE],
+        [_ALIVE, _ALIVE, _ALIVE, _ALIVE, _BEACHED, _OUTSIDE],
+    ]
+    weights = np.array([1.0, 1.5, 2.0, 2.5, 3.0, 3.5])
+
+    store_unw, _ = _drive_track_seq(tmp_path / "unw", sec_unw, lats, statuses_seq=statuses)
+    ds_unw = open_statistics(str(store_unw)).items["fe"]
+    for name in ("count", "failed", "from_start",
+                 "count_outside", "failed_outside", "unresolved_outside", "from_start_outside"):
+        assert ds_unw[name].dims == () and ds_unw[name].shape == (), name
+    assert ds_unw["unresolved"].dims == ("cause",) and ds_unw["unresolved"].shape == (3,)
+    assert "weight" not in ds_unw
+    assert int(ds_unw["count"].item()) == 1
+    assert int(ds_unw["failed"].item()) == 1
+    assert int(ds_unw["from_start"].item()) == 1
+    assert ds_unw["unresolved"].values.tolist() == [1, 1, 1]
+
+    store_w, _ = _drive_track_seq(
+        tmp_path / "w", sec_w, lats, statuses_seq=statuses, particle_weights=weights)
+    ds_w = open_statistics(str(store_w)).items["fe"]
+    raw_w = read_generation(str(store_w))["dense"]["fe"]
+    for name in ("count", "failed", "from_start",
+                 "weight", "failed_weight", "from_start_weight",
+                 "count_outside", "failed_outside", "unresolved_outside", "from_start_outside",
+                 "count_outside_weight", "failed_outside_weight",
+                 "unresolved_outside_weight", "from_start_outside_weight"):
+        assert ds_w[name].dims == () and ds_w[name].shape == (), name
+    for name in ("unresolved", "unresolved_weight"):
+        assert ds_w[name].dims == ("cause",) and ds_w[name].shape == (3,), name
+
+    assert int(ds_w["count"].item()) == 1
+    assert int(ds_w["failed"].item()) == 1
+    assert int(ds_w["from_start"].item()) == 1
+    assert ds_w["unresolved"].values.tolist() == [1, 1, 1]
+    assert int(raw_w["weight"][0]) == 2
+    assert int(raw_w["failed_weight"][0]) == 3
+    assert int(raw_w["from_start_weight"][0]) == 4
+    assert raw_w["unresolved_weight"][0].tolist() == [5, 6, 7]
+    assert ds_w["weight"].item() == pytest.approx(1.0)
+    assert ds_w["weight"].attrs["units"] == "kg"
+    assert ds_w["failed_weight"].item() == pytest.approx(1.5)
+    assert ds_w["from_start_weight"].item() == pytest.approx(2.0)
+    assert ds_w["unresolved_weight"].sel(cause="gap").item() == pytest.approx(2.5)
+    assert ds_w["unresolved_weight"].sel(cause="beached").item() == pytest.approx(3.0)
+    assert ds_w["unresolved_weight"].sel(cause="outside").item() == pytest.approx(3.5)
+    assert ds_w["unresolved_weight"].attrs["units"] == "kg"
+    for name in ("count_outside", "failed_outside", "unresolved_outside", "from_start_outside"):
+        assert int(ds_w[name].item()) == 0
+        assert ds_w[f"{name}_weight"].item() == pytest.approx(0.0)
+
+
+def test_more_than_eight_holds_use_uint16_done_bitmask(tmp_path):
+    fpath = _write_lat_field(tmp_path / "lat.nc",
+                             lon_edges=(2.875, 7.125, 0.25), lat_edges=(2.875, 7.125, 0.25))
+    # 10 holds: indices 0..7 confirm immediately on step 0 (bits 0..7);
+    # indices 8 and 9 use candidate: any and days > 0 (bits 8 and 9 in uint16).
+    holds = [
+        {"offset": round(0.025 * (j + 1), 4), "days": 0.0,
+         "hold": "side", "candidate": "first", "log": False}
+        for j in range(8)
+    ] + [
+        {"offset": 0.5, "days": 2.5 / 24.0, "hold": "offset", "candidate": "any", "log": False},
+        {"offset": 0.5, "days": 3.5 / 24.0, "hold": "offset", "candidate": "any", "log": True},
+    ]
+    sec = _exact_grid_section(
+        fpath, _scenario_item(holds, log=True, pending_capacity=4.0),
+    )
+
+    # 2 particles, 9 steps (0..8), cut for restart after step 1 (cut=2) while bits 0..9 are all set:
+    # p0: passes 5.5 at (1, 0.5), holds through step 3 (hold 8 confirms, bit 8 stays set),
+    #     returns at (4, 0.5) (hold 9 fails, bit 9 cleared while bit 8 stays set),
+    #     re-passes at (5, 0.5) (hold 8 blocked by bit 8; hold 9 re-admitted), holds to confirm at step 8.
+    # p1: passes 5.5 at (1, 0.5), returns at (2, 0.5) (holds 8 and 9 fail, bits 8 and 9 cleared),
+    #     re-passes at (3, 0.5), holds to confirm hold 8 at step 5 and hold 9 at step 6.
+    lats = [
+        [4.75, 4.75],
+        [5.25, 5.25],
+        [5.75, 5.75],
+        [5.75, 5.25],
+        [5.75, 5.75],
+        [5.25, 5.75],
+        [5.75, 5.75],
+        [5.75, 5.75],
+        [5.75, 5.75],
+        [5.75, 5.75],
+    ]
+    n_p, n_steps, cut = 2, 9, 2
+    case = synth.case_2d(n_time=n_steps + 2)
+    num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+
+    def _st(t):
+        return _mk_state([5.0, 5.0], lats[t]).replace(failure_reason=None)
+
+    # Uncut run
+    uncut_path = tmp_path / "uncut_stats.zarr"
+    st_u = synth.stats_for(dict(sec, output_path=str(uncut_path)), case, tmp_path / "u",
+                           n_particles=n_p, planned_steps=n_steps, numerics=num)
+    fe_u = st_u.item("fe")
+    # state_bytes: 6*E*P (bands) + 2*E*K*P (uint16 done) + cap*58 (no log_properties)
+    assert fe_u.state_bytes(10) == 6 * 10 + 2 * 10 + 40 * 58
+    st_u.begin(mesh=case.mesh, state=_st(0), mode=case.mode, numerics=num, t_g0=0.0,
+               on_axis=True, epoch=None, dt=3600.0, direction=1, start_step_i=0,
+               n_steps=n_steps, particle_offset=0, realization_id=0)
+    assert fe_u._done.dtype == np.uint16
+    for g in range(n_steps):
+        st_u.update(_st(g), _st(g + 1), g)
+    st_u.commit(n_steps - 1)
+
+    # Leg 1 (steps 0..1) + restart round trip of uint16 done with bits 8 and 9 set
+    leg1_path = tmp_path / "leg1_stats.zarr"
+    st_1 = synth.stats_for(dict(sec, output_path=str(leg1_path)), case, tmp_path / "l1",
+                           n_particles=n_p, planned_steps=n_steps, numerics=num)
+    st_1.begin(mesh=case.mesh, state=_st(0), mode=case.mode, numerics=num, t_g0=0.0,
+               on_axis=True, epoch=None, dt=3600.0, direction=1, start_step_i=0,
+               n_steps=cut, particle_offset=0, realization_id=0)
+    for g in range(cut):
+        st_1.update(_st(g), _st(g + 1), g)
+    payload = st_1.commit(cut - 1)
+    rpath = tmp_path / "leg1_restart.nc"
+    write_restart_file(str(rpath), _st(cut), cut - 1, 0, statistics=payload)
+    loaded = load_restart(str(rpath))["statistics"]
+    assert loaded["arrays"]["fe"]["done"].dtype == np.uint16
+    assert loaded["arrays"]["fe"]["done"].tolist() == [[[0x03FF]], [[0x03FF]]]
+
+    # Leg 2 (steps 2..8) resumed from restart
+    leg2_path = tmp_path / "leg2_stats.zarr"
+    st_2 = synth.stats_for(dict(sec, output_path=str(leg2_path)), case, tmp_path / "l2",
+                           n_particles=n_p, planned_steps=n_steps, numerics=num,
+                           start_step_i=cut, restart=loaded)
+    st_2.preflight(state=_st(cut), mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                   sim_time_start=cut * 3600.0, start_time_idx=0, file_times=case.file_times,
+                   n_time_total=n_steps + 2, on_exhausted="cycle", temporal_interp=True,
+                   dt=3600.0, direction=1, start_step_i=cut, n_steps=n_steps - cut,
+                   particle_offset=0, realization_id=0)
+    st_2.begin(mesh=case.mesh, state=_st(cut), mode=case.mode, numerics=num, t_g0=0.0,
+               on_axis=True, epoch=None, dt=3600.0, direction=1, start_step_i=cut,
+               n_steps=n_steps - cut, particle_offset=0, realization_id=0)
+    assert st_2.item("fe")._done.dtype == np.uint16
+    assert st_2.item("fe")._done.tolist() == [[[0x03FF]], [[0x03FF]]]
+    for g in range(cut, n_steps):
+        st_2.update(_st(g), _st(g + 1), g)
+    st_2.commit(n_steps - 1)
+
+    merged_path = tmp_path / "merged_stats.zarr"
+    concat_statistics([str(leg1_path), str(leg2_path)], str(merged_path), kind="legs")
+
+    res_u = open_statistics(str(uncut_path))
+    res_m = open_statistics(str(merged_path))
+    ds_u = res_u.items["fe"]
+    ds_m = res_m.items["fe"]
+
+    # Exact counts on holds 8 and 9 (and all 10 holds match uncut vs merged legs)
+    assert ds_u["count"].values[8, 0, :].tolist() == [2, 0]
+    assert ds_u["failed"].values[8, 0, :].tolist() == [1, 0]
+    assert ds_u["count"].values[9, 0, :].tolist() == [2, 0]
+    assert ds_u["failed"].values[9, 0, :].tolist() == [2, 0]
+    assert int(ds_u["unresolved"].values[9].sum()) == 0
+    assert int(ds_u["from_start"].values[9].sum()) == 0
+    for name in ("count", "failed", "unresolved", "from_start"):
+        assert np.array_equal(ds_m[name].values, ds_u[name].values), name
+
+    hu = _collect_rows(res_u, "fe", "holds")
+    hm = _collect_rows(res_m, "fe", "holds")
+    assert hu["particle"].tolist() == [0, 1]
+    assert hu["hold"].tolist() == [9, 9]
+    assert hu["g"].tolist() == [5, 3]
+    assert hu["frac"].tolist() == [pytest.approx(0.5), pytest.approx(0.5)]
+    assert hu["kind"].tolist() == [0, 0]
+    assert hu["at_g"].tolist() == [8, 6]
+    assert hu["at_frac"].tolist() == [1.0, 1.0]
+    for col in hu:
+        assert np.array_equal(hm[col], hu[col]), col
+
+
 def _direct_holds_reference(lats, statuses, levels, holds, dt):
     """Independent interval-by-interval computation on the exact field F = lat (NaN outside [4, 6])."""
     n_steps = len(lats) - 1
@@ -1757,18 +1987,84 @@ def _direct_holds_reference(lats, statuses, levels, holds, dt):
     def _b(v):
         return -1 if not np.isfinite(v) else int(np.searchsorted(vals, v, side="right"))
 
+    def _first_scan_step(pg, pf, T):
+        s = pg + max(0, int(math.ceil(T + pf)) - 1)
+        while s > pg and elapsed(pg, pf, s, 0.0) >= T:
+            s -= 1
+        while elapsed(pg, pf, s + 1, 0.0) < T:
+            s += 1
+        return s
+
+    def _pass_pos(p, pg, pf):
+        plon, plat, pz = segment_points(
+            np.array([5.0]), np.array([lats[pg][p]]), np.array([0.0]),
+            np.array([5.0]), np.array([lats[pg + 1][p]]), np.array([0.0]),
+            np.array([0]), np.array([pf]),
+        )
+        return float(plon[0]), float(plat[0]), float(pz[0])
+
     counts = np.zeros((len(holds), len(levels), 2), dtype=np.int64)
     failed = np.zeros((len(holds), len(levels), 2), dtype=np.int64)
     unresolved = np.zeros((len(holds), len(levels), 2, 3), dtype=np.int64)
     from_start = np.zeros((len(holds), len(levels), 2), dtype=np.int64)
     pending_keys = set()
+    hold_rows: List[dict] = []
 
     for p in range(n_p):
+        cands_by_step: Dict[int, List[tuple]] = {}
+
+        def _record_cand(pg, vi_rank, pidx, hi, row):
+            cands_by_step.setdefault(pg, []).append((vi_rank, int(pidx), hi, row))
+
+        def _make_row(k, hi, pg, pf, pdir, kind, at_g, at_frac):
+            plon, plat, pz = _pass_pos(p, pg, pf)
+            return {
+                "particle": p, "field": 0, "level": k, "hold": hi,
+                "g": pg, "frac": pf, "direction": pdir,
+                "kind": kind, "at_g": at_g, "at_frac": at_frac,
+                "lon": plon, "lat": plat, "z": pz,
+            }
+
+        def _resolve_pending(k, hi, logged, T, pend, end_g, end_f, end_kind):
+            pg, pf, pdir, vr, pidx = pend
+            s_conf = _first_scan_step(pg, pf, T)
+            if end_kind in ("return", "level"):
+                if s_conf < end_g:
+                    counts[hi, k, pdir] += 1
+                    row = _make_row(k, hi, pg, pf, pdir, 0, s_conf, 1.0) if logged else None
+                    _record_cand(pg, vr, pidx, hi, row)
+                    return True
+                if elapsed(pg, pf, end_g, end_f) >= T:
+                    counts[hi, k, pdir] += 1
+                    row = _make_row(k, hi, pg, pf, pdir, 0, end_g, end_f) if logged else None
+                    _record_cand(pg, vr, pidx, hi, row)
+                    return True
+                failed[hi, k, pdir] += 1
+                _record_cand(pg, vr, pidx, hi, None)
+                return False
+            if s_conf < end_g:
+                counts[hi, k, pdir] += 1
+                row = _make_row(k, hi, pg, pf, pdir, 0, s_conf, 1.0) if logged else None
+                _record_cand(pg, vr, pidx, hi, row)
+                return True
+            if end_kind == "open":
+                pending_keys.add((p, 0, k, hi))
+                _record_cand(pg, vr, pidx, hi, None)
+                return False
+            cidx = {"gap": 0, "beached": 1, "outside": 2}[end_kind]
+            unresolved[hi, k, pdir, cidx] += 1
+            if logged:
+                at_g = end_g if end_kind == "gap" else end_g - 1
+                at_f = 0.0 if end_kind == "gap" else 1.0
+                row = _make_row(k, hi, pg, pf, pdir, cidx + 1, at_g, at_f)
+            else:
+                row = None
+            _record_cand(pg, vr, pidx, hi, row)
+            return False
+
         # Build intervals per level directly from the track
         for k, lv in enumerate(levels):
-            # Track side relative to lv, starts, crossings, ends
-            # Replay using explicit interval records
-            intervals = []  # list of dicts: {from_start, side, crossings: [...], end: (g, f, kind)}
+            intervals = []
             cur = None
             for g in range(n_steps):
                 s0, s1 = statuses[g][p], statuses[g + 1][p]
@@ -1793,10 +2089,9 @@ def _direct_holds_reference(lats, statuses, levels, holds, dt):
                         if b0 != b1:
                             rising = b1 > b0
                             seq = range(b0, b1) if rising else range(b0 - 1, b1 - 1, -1)
-                            for vi in seq:
+                            for vi_rank, vi in enumerate(seq):
                                 fr = (vals[vi] - f0) / (f1 - f0)
                                 fr = 0.0 if fr == 0.0 else min(max(fr, 0.0), 1.0)
-                                # Check pairs of (vi, k)
                                 for pidx in np.flatnonzero((ls.pair_value == vi) & (ls.pair_level == k)):
                                     sg = int(ls.pair_sign[pidx])
                                     dd = float(ls.pair_offset[pidx])
@@ -1806,12 +2101,14 @@ def _direct_holds_reference(lats, statuses, levels, holds, dt):
                                             intervals.append(cur)
                                         cur = {"from_start": False,
                                                "side": 1 if rising else -1,
-                                               "start_crossing": (g, fr, 0 if rising else 1),
+                                               "start_crossing": (g, fr, 0 if rising else 1,
+                                                                  vi_rank, int(pidx)),
                                                "events": []}
                                     else:
                                         away = (sg > 0 and rising) or (sg < 0 and not rising)
                                         cur["events"].append(("pass" if away else "return",
-                                                              dd, g, fr, 0 if rising else 1))
+                                                              dd, g, fr, 0 if rising else 1,
+                                                              vi_rank, int(pidx)))
                 if s0 == _ALIVE and s1 in (_BEACHED, _OUTSIDE):
                     if cur is not None:
                         cur["end"] = (g + 1, 0.0, "beached" if s1 == _BEACHED else "outside")
@@ -1832,29 +2129,24 @@ def _direct_holds_reference(lats, statuses, levels, holds, dt):
                 T = float(h["days"]) * 86400.0 / dt
                 hkind = h["hold"]
                 cand_mode = h["candidate"]
+                logged = bool(h["log"])
                 for iv in intervals:
                     end_g, end_f, end_kind = iv["end"]
                     if D == 0.0:
                         if iv["from_start"]:
                             continue
-                        pg, pf, pdir = iv["start_crossing"]
+                        pg, pf, pdir, vr, pidx = iv["start_crossing"]
                         if T == 0.0:
                             counts[hi, k, pdir] += 1
+                            row = _make_row(k, hi, pg, pf, pdir, 0, pg, pf) if logged else None
+                            _record_cand(pg, vr, pidx, hi, row)
                             continue
-                        el = float(end_g - pg) + (end_f - pf)
-                        if el >= T:
-                            counts[hi, k, pdir] += 1
-                        elif end_kind == "level":
-                            failed[hi, k, pdir] += 1
-                        elif end_kind == "open":
-                            pending_keys.add((p, 0, k, hi))
-                        else:
-                            cidx = {"gap": 0, "beached": 1, "outside": 2}[end_kind]
-                            unresolved[hi, k, pdir, cidx] += 1
+                        _resolve_pending(k, hi, logged, T, (pg, pf, pdir, vr, pidx),
+                                         end_g, end_f, end_kind)
                     else:
                         done = False
                         pend = None
-                        for etype, dd, eg, ef, edir in iv["events"]:
+                        for etype, dd, eg, ef, edir, vr, pidx in iv["events"]:
                             if dd != D:
                                 continue
                             if etype == "pass":
@@ -1865,31 +2157,30 @@ def _direct_holds_reference(lats, statuses, levels, holds, dt):
                                     from_start[hi, k, edir] += 1
                                 elif T == 0.0:
                                     counts[hi, k, edir] += 1
+                                    row = _make_row(k, hi, eg, ef, edir, 0, eg, ef) if logged else None
+                                    _record_cand(eg, vr, pidx, hi, row)
                                 else:
-                                    pend = (eg, ef, edir)
+                                    pend = (eg, ef, edir, vr, pidx)
                             elif etype == "return" and hkind == "offset" and pend is not None:
-                                pg, pf, pdir = pend
+                                confirmed = _resolve_pending(
+                                    k, hi, logged, T, pend, eg, ef, "return")
                                 pend = None
-                                el = float(eg - pg) + (ef - pf)
-                                if el >= T:
-                                    counts[hi, k, pdir] += 1
-                                else:
-                                    failed[hi, k, pdir] += 1
-                                    if cand_mode == "any":
-                                        done = False
+                                if not confirmed and cand_mode == "any":
+                                    done = False
                         if pend is not None:
-                            pg, pf, pdir = pend
-                            el = float(end_g - pg) + (end_f - pf)
-                            if el >= T:
-                                counts[hi, k, pdir] += 1
-                            elif end_kind == "level":
-                                failed[hi, k, pdir] += 1
-                            elif end_kind == "open":
-                                pending_keys.add((p, 0, k, hi))
-                            else:
-                                cidx = {"gap": 0, "beached": 1, "outside": 2}[end_kind]
-                                unresolved[hi, k, pdir, cidx] += 1
-    return counts, failed, unresolved, from_start, pending_keys
+                            _resolve_pending(k, hi, logged, T, pend, end_g, end_f, end_kind)
+
+        # Assign per-step candidate ordinals in crossing order
+        for pg, entries in cands_by_step.items():
+            entries.sort(key=lambda item: (item[0], item[1], item[2]))
+            for ov, (_vr, _pidx, _hi, row) in enumerate(entries):
+                if row is not None:
+                    row["ordinal"] = ov
+                    hold_rows.append(row)
+
+    hold_rows.sort(
+        key=lambda r: (r["particle"], r["field"], r["level"], r["hold"], r["g"], r["ordinal"]))
+    return counts, failed, unresolved, from_start, pending_keys, hold_rows
 
 
 def test_in_run_counts_equal_a_direct_every_step_computation(tmp_path):
@@ -1936,7 +2227,7 @@ def test_in_run_counts_equal_a_direct_every_step_computation(tmp_path):
     store, _ = _drive_track_seq(tmp_path, sec, lats, statuses_seq=statuses)
     res = open_statistics(str(store))
     ds = res.items["fe"]
-    want_c, want_f, want_u, want_fs, want_pend = _direct_holds_reference(
+    want_c, want_f, want_u, want_fs, want_pend, want_hrows = _direct_holds_reference(
         lats, statuses, levels, holds, dt=3600.0)
     assert np.array_equal(ds["count"].values, want_c)
     assert np.array_equal(ds["failed"].values, want_f)
@@ -1946,6 +2237,16 @@ def test_in_run_counts_equal_a_direct_every_step_computation(tmp_path):
     got_pend = set(zip(tab["particle"].values.tolist(), tab["field"].values.tolist(),
                        tab["level"].values.tolist(), tab["hold"].values.tolist()))
     assert got_pend == want_pend
+    got_hrows = _collect_rows(res, "fe", "holds")
+    assert len(want_hrows) > 0
+    assert set(got_hrows["kind"].tolist()) == {0, 1, 2, 3}
+    assert got_hrows["particle"].size == len(want_hrows)
+    for col in ("particle", "field", "level", "hold", "g", "ordinal", "direction", "kind", "at_g"):
+        want_col = np.array([r[col] for r in want_hrows], dtype=got_hrows[col].dtype)
+        assert np.array_equal(got_hrows[col], want_col), col
+    for col in ("frac", "at_frac", "lon", "lat", "z"):
+        want_col = np.array([r[col] for r in want_hrows], dtype=np.float64)
+        assert np.array_equal(got_hrows[col], want_col), col
 
 
 def test_label_per_entry_bins_each_entry_from_its_own_layer_and_shrinks_arrays(tmp_path):
