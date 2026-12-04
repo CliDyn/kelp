@@ -1569,6 +1569,24 @@ def _age_moments_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
     }
 
 
+def _check_along_path_extrema_names(extrema: Sequence[str], ep: str,
+                                    field_names: Iterable[str]) -> None:
+    """Refuse ``along_path.extrema`` names that conflict with built-in extrema
+    or collide in the generated ``min_<q>`` / ``min_n_<q>`` table columns."""
+    field_set = set(field_names)
+    for k, name in enumerate(extrema):
+        if name in ALONG_PATH_EXTREMA_BUILTINS and name in field_set:
+            _fail(f"{ep}[{k}]", f"{name!r} is both a built-in quantity and a field",
+                  "rename the field")
+    name_set = set(extrema)
+    for name in extrema:
+        prefixed = f"n_{name}"
+        if prefixed in name_set:
+            _fail(ep, f"{name!r} and {prefixed!r} collide in the column names "
+                      f"min_{prefixed} / max_{prefixed}",
+                  "rename one of them, or put them in two along_path items")
+
+
 def _along_path_options(raw: Mapping[str, Any], p: str,
                         defs: Dict[str, Mapping[str, Any]],
                         variables: Sequence[str]) -> Dict[str, Any]:
@@ -1605,6 +1623,7 @@ def _along_path_options(raw: Mapping[str, Any], p: str,
             seen[name] = k
             out.append(name)
         extrema = tuple(out)
+        _check_along_path_extrema_names(extrema, ep, field_set)
 
     exposure: Optional[Dict[str, Any]] = None
     if "exposure" in raw:

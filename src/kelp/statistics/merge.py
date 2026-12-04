@@ -727,7 +727,10 @@ def _rebased(a: np.ndarray, rule: str, rebase: int, table: dict, name: str,
     """The step column ``a`` of a table plus ``rebase`` where its rule holds:
     ``count``, where the table's ``count`` is > 0; ``nonneg``, where the value
     is >= 0.  The ``count`` rule needs a ``count`` array of the column's
-    shape, checked also when ``rebase`` is 0."""
+    shape, checked also when ``rebase`` is 0.  Non-integer columns are never
+    step columns and are returned unchanged."""
+    if not np.issubdtype(a.dtype, np.integer):
+        return a
     if rule == "count":
         count = table.get("count")
         if count is None:
@@ -804,7 +807,7 @@ def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_map
                         has = a >= 0
                         mapped[has] = cohort_maps[k][a[has]]
                         a = mapped
-                    if kind == "jobs" and step_rule is not None:
+                    if kind == "jobs" and step_rule is not None and np.issubdtype(a.dtype, np.integer):
                         a = _rebased(a, step_rule, p.rebase, t, name, group)
                     pieces.append(a)
                     sizes.append(a.shape[ax])

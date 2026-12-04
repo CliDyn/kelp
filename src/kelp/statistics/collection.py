@@ -35,8 +35,9 @@ from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, Resolv
                    RunContext, RunPlan, StateArray, Statistic, StepFields, StepView,
                    check_headroom)
 from .clock import AgeBins, StatsClock
-from .config import (StatisticsConfig, TrajectorySelection, added_read_vars, format_bytes,
-                     memory_estimate, resolve_destination, store_format)
+from .config import (StatisticsConfig, TrajectorySelection, _check_along_path_extrema_names,
+                     added_read_vars, format_bytes, memory_estimate, resolve_destination,
+                     store_format)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
                     load_labels)
@@ -1697,6 +1698,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
         if it.type == "sums":
             sampled.append(("quantities", it.options["quantities"]))
         if it.type == "along_path" and it.options.get("extrema"):
+            _check_along_path_extrema_names(it.options["extrema"], f"{p}.extrema", stats.fields)
             sampled.append(("extrema", it.options["extrema"]))
         if "log_properties" in it.options:
             sampled.append(("log_properties", it.options["log_properties"]))

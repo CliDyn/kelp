@@ -1748,3 +1748,132 @@ def test_exposure_and_contact_through_merges_and_restart_checks(tmp_path):
     with pytest.raises(ValueError, match="ap.*exposure_s.*shape"):
         synth.run(case, r_chk["state"], numerics, n_steps=3, stats=st_shape,
                   start_step_i=2, sim_time_start=2.0 * numerics.dt)
+
+
+def test_jobs_merge_keeps_float_extremum_prefixed_with_n(tmp_path):
+    """A float extremum whose name begins with ``n_`` is never rebased as a
+    step column in a ``jobs`` merge; its integer step columns are rebased."""
+    lon_spec, lat_spec = (3.0, 7.0, 1.0), (3.0, 7.0, 1.0)
+    fpath, _, _ = _write_lonlat_field(
+        tmp_path / "n_phy.nc", lon_spec, lat_spec, np.full((4, 4), 2.5, dtype=np.float64),
+    )
+    case = synth.case_2d(n_time=12, calendar="proleptic_gregorian")
+    numerics = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    # Particle 2 is never released so -1 stays -1 under jobs rebase
+    init = make_state(
+        np.array([4.5, 5.0, 4.5]), np.array([4.5, 5.0, 4.5]),
+    ).replace(
+        status=np.array([_ALIVE, _ALIVE, _NOT_RELEASED], dtype=np.int32),
+        release_step=np.array([0, 0, 100], dtype=np.int32),
+    )
+
+    def _section(job: int) -> dict:
+        return {
+            "job": job,
+            "headroom": {"particles": 100, "steps": 100},
+            "grids": {"g": {"lonlat": {"lon": list(lon_spec), "lat": list(lat_spec)}}},
+            "fields": {"n_phy": {"grid": "g", "file": fpath, "var": "val"}},
+            "items": [{"name": "ap", "type": "along_path", "extrema": ["n_phy"]}],
+        }
+
+    s0, s1, sm = tmp_path / "j0.zarr", tmp_path / "j1.zarr", tmp_path / "jm.zarr"
+    st0 = synth.stats_for(_section(0), case, tmp_path, n_particles=3, planned_steps=4,
+                          numerics=numerics, output_path=str(s0))
+    synth.run(case, init, numerics, n_steps=4, stats=st0)
+    st1 = synth.stats_for(_section(1), case, tmp_path, n_particles=3, planned_steps=4,
+                          numerics=numerics, output_path=str(s1))
+    synth.run(case, init, numerics, n_steps=4, stats=st1, sim_time_start=4.0 * 3600.0)
+
+    t0 = open_statistics(str(s0)).table("ap")
+    t1 = open_statistics(str(s1)).table("ap")
+    concat_statistics([str(s0), str(s1)], str(sm), kind="jobs")
+    tm = open_statistics(str(sm)).table("ap")
+
+    for col in ("min_n_phy", "max_n_phy"):
+        want = np.concatenate([t0[col].values, t1[col].values])
+        assert tm[col].dtype == np.float64
+        assert tm[col].values.tobytes() == want.tobytes(), f"{col}: got {tm[col].values}"
+    for col in ("min_n_n_phy", "max_n_n_phy"):
+        v0 = t0[col].values
+        v1 = t1[col].values
+        want = np.concatenate([v0, np.where(v1 >= 0, v1 + 4, v1)])
+        assert tm[col].dtype == np.int64
+        np.testing.assert_array_equal(tm[col].values, want)
+        assert int(tm[col].values[2]) == -1 and int(tm[col].values[5]) == -1
+        assert int(tm[col].values[3]) == 4 and int(tm[col].values[4]) == 4
+
+
+@pytest.mark.parametrize("pair", [("z", "n_z"), ("n_z", "z"), ("phy", "n_phy")])
+def test_colliding_extrema_names_refused_by_parse_statistics(tmp_path, pair):
+    """``x`` and ``n_x`` in one item collide in ``min_n_x`` / ``max_n_x``."""
+    lon_spec, lat_spec = (3.0, 7.0, 1.0), (3.0, 7.0, 1.0)
+    fpath, _, _ = _write_lonlat_field(tmp_path / "f.nc", lon_spec, lat_spec, np.ones((4, 4)))
+    a, b = pair
+    base = a if b == f"n_{a}" else b
+    prefixed = f"n_{base}"
+    section = {
+        "grids": {"g": {"lonlat": {"lon": list(lon_spec), "lat": list(lat_spec)}}},
+        "fields": {prefixed: {"grid": "g", "file": fpath, "var": "val"}},
+        "items": [{"name": "ap", "type": "along_path", "extrema": list(pair)}],
+    }
+    if base != "z":
+        section["variables"] = [base]
+
+    with pytest.raises(ValueError) as exc:
+        parse_statistics(section, tmp_path)
+    msg = str(exc.value)
+    assert msg.startswith("statistics.items[0].extrema:"), msg
+    assert repr(base) in msg and repr(prefixed) in msg, msg
+    assert "valid: rename one of them, or put them in two along_path items" in msg, msg
+
+
+def test_colliding_extrema_names_refused_by_info_lines(tmp_path):
+    """``info_lines`` (and ``run_tracking`` before any output) refuses colliding
+    ``x`` / ``n_x`` extrema with the same message."""
+    lon_spec, lat_spec = (3.0, 7.0, 1.0), (3.0, 7.0, 1.0)
+    fpath, _, _ = _write_lonlat_field(tmp_path / "f.nc", lon_spec, lat_spec, np.ones((4, 4)))
+    valid_section = {
+        "grids": {"g": {"lonlat": {"lon": list(lon_spec), "lat": list(lat_spec)}}},
+        "fields": {"n_u": {"grid": "g", "file": fpath, "var": "val"}},
+        "items": [{"name": "ap", "type": "along_path", "extrema": ["u"]}],
+    }
+    cfg = synth.case_2d_config(tmp_path / "run", statistics=valid_section, n_steps=2)
+    bad_item = dataclasses.replace(
+        cfg.statistics.items[0],
+        options={**cfg.statistics.items[0].options, "extrema": ("u", "n_u")},
+    )
+    bad_cfg = dataclasses.replace(
+        cfg, statistics=dataclasses.replace(cfg.statistics, items=(bad_item,)),
+    )
+
+    with xr.open_dataset(bad_cfg.data.ncinput) as ds:
+        with pytest.raises(ValueError) as exc_info:
+            info_lines(bad_cfg, ds)
+    msg = str(exc_info.value)
+    assert msg.startswith("statistics.items[0].extrema:"), msg
+    assert "'u'" in msg and "'n_u'" in msg, msg
+    assert "valid: rename one of them, or put them in two along_path items" in msg, msg
+
+    with pytest.raises(ValueError) as exc_run:
+        run_tracking(bad_cfg)
+    assert str(exc_run.value) == msg
+    assert not (tmp_path / "run" / "out.nc").exists()
+    assert not (tmp_path / "run" / "out_stats.zarr").exists()
+
+
+@pytest.mark.parametrize("builtin", ("z", "u", "v", "w"))
+def test_field_named_like_builtin_extremum_is_refused(tmp_path, builtin):
+    """A ``statistics.fields`` entry named ``z``, ``u``, ``v``, or ``w`` cannot
+    be used in ``along_path.extrema`` (it would be shadowed by the built-in)."""
+    lon_spec, lat_spec = (3.0, 7.0, 1.0), (3.0, 7.0, 1.0)
+    fpath, _, _ = _write_lonlat_field(tmp_path / f"f_{builtin}.nc", lon_spec, lat_spec, np.ones((4, 4)))
+    section = {
+        "grids": {"g": {"lonlat": {"lon": list(lon_spec), "lat": list(lat_spec)}}},
+        "fields": {builtin: {"grid": "g", "file": fpath, "var": "val"}},
+        "items": [{"name": "ap", "type": "along_path", "extrema": [builtin]}],
+    }
+    with pytest.raises(ValueError) as exc:
+        parse_statistics(section, tmp_path)
+    msg = str(exc.value)
+    assert msg.startswith("statistics.items[0].extrema[0]:"), msg
+    assert f"{builtin!r} is both a built-in quantity and a field; valid: rename the field" in msg, msg
