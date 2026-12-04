@@ -19,7 +19,7 @@ import pytest
 import xarray as xr
 
 import kelp
-from kelp.core.config import NumericsConfig
+from kelp.core.config import DataConfig, NumericsConfig
 from kelp.core.geometry import METERS_PER_DEG_LAT
 from kelp.core.particles import FailureReason, ParticleStatus, make_state
 from kelp.statistics.analysis import (
@@ -2336,6 +2336,49 @@ def test_write_groups_preserves_release_fingerprint_through_legs_merge(tmp_path)
                              n_particles=4, planned_steps=4, numerics=num)
     with pytest.raises(ValueError, match=r"release fingerprint.*job 0"):
         synth.run(case, bad_state, num, n_steps=4, stats=st_bad)
+
+
+def test_shards_merge_carries_no_release_fingerprint(tmp_path):
+    # A shard's fingerprint covers only its own particles: a shards merge keeps none,
+    # so a second pass over the whole job is not refused by a partial fingerprint.
+    case = synth.case_2d(n_time=10, u=0.2, v=0.0, calendar="proleptic_gregorian")
+    dt = 3600.0
+    num = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True)
+    lons = np.array([4.0, 4.2, 4.4, 4.6], dtype=np.float64)
+    lats = np.full(4, 5.0, dtype=np.float64)
+    sec_p1 = {
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "labels": {"sectors": {"grid": "g", "boxes": {"A": [4.0, 5.0, 3.0, 7.0], "B": [5.0, 6.0, 3.0, 7.0]}}},
+        "headroom": {"particles": 4, "steps": 4},
+        "items": [{"name": "reg", "type": "regions", "labels": "sectors", "per_particle": True}],
+    }
+    stores = []
+    for k, (lo, hi) in enumerate(((0, 2), (2, 4))):
+        out = tmp_path / f"shard{k}.zarr"
+        st = synth.stats_for(dict(sec_p1, output_path=str(out)), case, tmp_path,
+                             n_particles=hi - lo, planned_steps=4, numerics=num,
+                             particle_offset=lo, data=DataConfig(particle_offset=lo))
+        synth.run(case, make_state(lons[lo:hi], lats[lo:hi], np.zeros(hi - lo)), num,
+                  n_steps=4, stats=st, path=str(tmp_path / f"traj{k}.nc"), particle_offset=lo)
+        stores.append(str(out))
+    merged = tmp_path / "shards_merged.zarr"
+    concat_statistics(stores, str(merged), kind="shards", expected_particles=4)
+    r_sh = open_statistics(str(merged))
+    assert "release_fingerprint" not in r_sh.attrs
+    assert all("release_fingerprint" not in j for j in r_sh.attrs["jobs"])
+
+    gpath = tmp_path / "g_shards.nc"
+    write_groups(str(gpath), r_sh, np.array([0, 1, 0, 1], dtype=np.int32))
+    meta = read_group_values(GroupsSpec(file=str(gpath), var="group"))
+    assert meta["jobs"][0].get("release_fingerprint") is None
+    sec_p2 = {
+        "groups": {"file": str(gpath), "var": "group"},
+        "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+        "items": [{"name": "c", "type": "counts", "grid": "g", "by": ["cell", "group"]}],
+    }
+    st2 = synth.stats_for(dict(sec_p2, output_path=str(tmp_path / "p2.zarr")), case, tmp_path,
+                          n_particles=4, planned_steps=4, numerics=num)
+    synth.run(case, make_state(lons, lats, np.zeros(4)), num, n_steps=4, stats=st2)
 
 
 def test_write_groups_preserves_release_fingerprint_through_jobs_merge(tmp_path):

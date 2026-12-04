@@ -874,7 +874,9 @@ def _root_attrs(plan: _Plan) -> Dict[str, Any]:
     total = (ref.n_particles if kind == "legs"
              else sum(p.inp.n_particles for p in parts))
     if kind == "shards":
+        # a shard's release fingerprint covers its own particles only, never the job's
         attrs.pop("resumed_from", None)
+        attrs.pop("release_fingerprint", None)
         lo, hi = parts[0].inp.particle_range[0], parts[-1].inp.particle_range[1]
         attrs.update(particle_offset=lo, n_particles=total, particle_range=[lo, hi],
                      expected_particles=list(plan.expected))
@@ -912,7 +914,9 @@ def _root_attrs(plan: _Plan) -> Dict[str, Any]:
         job_list = [_job_entry(p.job, p.inp.attrs, p.rebase, ranges(p.inp), list(p.inp.covered))
                     for p in parts]
     else:
-        job_list = [_job_entry(ref.job, ref.attrs, 0, particle_ranges, list(plan.span))]
+        ref_attrs = (ref.attrs if kind == "legs" else
+                     {k: v for k, v in ref.attrs.items() if k != "release_fingerprint"})
+        job_list = [_job_entry(ref.job, ref_attrs, 0, particle_ranges, list(plan.span))]
     attrs.update(merged_kind=kind, merged_from=[p.inp.uuid for p in parts],
                  particle_ranges=particle_ranges, n_particles_total=total, legs=leg_list,
                  covered_span=[int(plan.span[0]), int(plan.span[1])], jobs=job_list)

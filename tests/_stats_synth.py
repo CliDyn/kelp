@@ -471,8 +471,9 @@ def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps:
     ``section`` is a ``statistics:`` section (parsed with ``tmp_path`` as the
     config directory) or an already parsed ``StatisticsConfig``; the
     ``AppConfig`` around it has the case's ``mode`` and the given
-    ``numerics``.  ``**kw`` goes to ``build_statistics_set``
-    (``particle_offset`` default 0).
+    ``numerics`` (and the ``data`` section given as ``data=``, e.g. a
+    ``DataConfig(particle_offset=...)`` of a shard).  The other ``**kw`` go to
+    ``build_statistics_set`` (``particle_offset`` default 0).
     """
     from kelp.core.config import AppConfig, MeshConfig
     from kelp.statistics.collection import build_statistics_set
@@ -480,8 +481,10 @@ def stats_for(section, case: Case, tmp_path, *, n_particles: int, planned_steps:
 
     parsed = (section if isinstance(section, StatisticsConfig)
               else parse_statistics(section, Path(tmp_path)))
+    data = kw.pop("data", None)
+    extra = {} if data is None else {"data": data}
     cfg = AppConfig(mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
-                    statistics=parsed)
+                    statistics=parsed, **extra)
     kw.setdefault("particle_offset", 0)
     return build_statistics_set(cfg, case.mesh, case.ds, n_particles=n_particles,
                                 planned_steps=planned_steps, **kw)
