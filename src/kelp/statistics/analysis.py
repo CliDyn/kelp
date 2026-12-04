@@ -48,7 +48,6 @@ own job).
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-import hashlib
 import json
 import math
 import os
@@ -67,7 +66,7 @@ from .field_events import (
     STATUS_RESUSPENDED,
     elapsed,
 )
-from .merge import JOB_TIME_KEYS
+from . import groups as _groups
 from .read import StatisticsResult, open_statistics
 from .regions import CAUSE_BEACHED, CAUSE_LEFT, CAUSE_OUTSIDE, KIND_ENTRY, KIND_EXIT
 from .store import read_generation, stream_id
@@ -1515,20 +1514,27 @@ def _require_item(result: StatisticsResult, item: str, expected_type: str, calle
     if item not in result.items:
         valid = ", ".join(sorted(result.items)) or "none"
         raise ValueError(
-            f"statistics item {item!r}: not found in {result.path}; valid: {valid}"
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"item not found; valid: {valid}"
         )
     icfg = _item_config_map(result).get(item, {})
     itype = icfg.get("type")
     if itype != expected_type:
         raise ValueError(
-            f"statistics item {item!r}: {caller} requires a {expected_type!r} item, "
-            f"got {itype!r}"
+            f"statistics store {result.path}: item {item!r}: {caller} requires a "
+            f"{expected_type!r} item, got {itype!r}"
         )
     return result.items[item]
 
 
-def _resolve_region(ds: Any, region: Union[int, Tuple[int, int]], item: str,
-                    arg_name: str = "region") -> int:
+def _resolve_region(
+    result: StatisticsResult,
+    ds: Any,
+    region: Union[int, Tuple[int, int]],
+    item: str,
+    caller: str,
+    arg_name: str = "region",
+) -> int:
     """Resolve a region index or ``(layer, label)`` pair against a ``regions`` dataset."""
     n_regions = int(ds.sizes["region"])
     rlay = np.asarray(ds.coords["region_layer"].values, dtype=np.int64)
@@ -1538,8 +1544,8 @@ def _resolve_region(ds: Any, region: Union[int, Tuple[int, int]], item: str,
         if 0 <= idx < n_regions:
             return idx
         raise ValueError(
-            f"statistics item {item!r}: {arg_name} {idx} is out of range; "
-            f"valid: 0 .. {n_regions - 1}"
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"{arg_name} {idx} is out of range; valid: 0 .. {n_regions - 1}"
         )
     if (isinstance(region, (tuple, list)) and len(region) == 2
             and not isinstance(region[0], bool) and not isinstance(region[1], bool)
@@ -1552,12 +1558,13 @@ def _resolve_region(ds: Any, region: Union[int, Tuple[int, int]], item: str,
         n_layers = int(rlay.max()) + 1 if rlay.size else 0
         n_labels = int(rlab.max()) + 1 if rlab.size else 0
         raise ValueError(
-            f"statistics item {item!r}: {arg_name} ({lay}, {lab}) is out of range; "
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"{arg_name} ({lay}, {lab}) is out of range; "
             f"valid: layer in 0 .. {n_layers - 1}, label in 0 .. {n_labels - 1}"
         )
     raise ValueError(
-        f"statistics item {item!r}: {arg_name} must be an integer index or (layer, label) "
-        f"pair, got {region!r}"
+        f"statistics store {result.path}: item {item!r}: {caller}: "
+        f"{arg_name} must be an integer index or (layer, label) pair, got {region!r}"
     )
 
 
@@ -1571,6 +1578,7 @@ def _reconstruct_region_stays(
     item: str,
     *,
     region_filter: Optional[int] = None,
+    caller: str = "stays",
 ) -> Tuple[Dict[str, np.ndarray], bool]:
     """Reconstruct every region stay from the item's rows and open-stay table.
 
@@ -1579,11 +1587,11 @@ def _reconstruct_region_stays(
     when open), ``source``, ``cause`` (``-1`` when open) and ``censor_n``
     (``last_covered_step + 1`` of the track's own job).
     """
-    ds = _require_item(result, item, "regions", "stays")
+    ds = _require_item(result, item, "regions", caller)
     if not _has_unnamed_stream(result, item):
         raise ValueError(
-            f"statistics item {item!r}: region rows are not present in this store; "
-            "valid: a regions item run with log: true"
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            "region rows are not present in this store; valid: a regions item run with log: true"
         )
     is_jobs = result.attrs.get("merged_kind") == "jobs"
     default_s, per_job_s = _censor_steps(result, is_jobs)
@@ -1779,10 +1787,11 @@ def first_stay_survival(
     """
     if by not in (None, "cohort"):
         raise ValueError(
-            f"first_stay_survival: unknown by {by!r}; valid: 'cohort', None"
+            f"statistics store {result.path}: item {item!r}: first_stay_survival: "
+            f"unknown by {by!r}; valid: 'cohort', None"
         )
     ds = _require_item(result, item, "regions", "first_stay_survival")
-    reg_idx = _resolve_region(ds, region, item)
+    reg_idx = _resolve_region(result, ds, region, item, "first_stay_survival")
     dt = float(result.clock.dt)
 
     set_tab = result.table("_set") if "_set" in result._tables else None
@@ -1790,8 +1799,8 @@ def first_stay_survival(
     if by == "cohort":
         if set_tab is None or "cohort" not in set_tab:
             raise ValueError(
-                f"statistics item {item!r}: first_stay_survival(by='cohort') requires "
-                "cohorts in tables/_set; pass by=None or configure statistics.cohorts"
+                f"statistics store {result.path}: item {item!r}: first_stay_survival(by='cohort') "
+                "requires cohorts in tables/_set; pass by=None or configure statistics.cohorts"
             )
         n_cohorts = int(set_tab.sizes["cohort"])
 
@@ -1812,10 +1821,12 @@ def first_stay_survival(
     else:
         if not _has_unnamed_stream(result, item):
             raise ValueError(
-                f"statistics item {item!r}: first_stay_survival requires either "
-                "per_particle: true or log: true in the store"
+                f"statistics store {result.path}: item {item!r}: first_stay_survival requires "
+                "either per_particle: true or log: true in the store"
             )
-        raw, is_jobs = _reconstruct_region_stays(result, item, region_filter=reg_idx)
+        raw, is_jobs = _reconstruct_region_stays(
+            result, item, region_filter=reg_idx, caller="first_stay_survival",
+        )
         # Keep the earliest stay (smallest entry_n) per track
         first_by_track: Dict[Tuple[int, int], Tuple[int, int, int, int]] = {}
         jb_arr = raw["job"] if is_jobs else None
@@ -1927,16 +1938,18 @@ def stays(
             min_d = float(min_days)
         except (TypeError, ValueError):
             raise ValueError(
-                f"stays: min_days must be a finite number >= 0, got {min_days!r}"
+                f"statistics store {result.path}: item {item!r}: stays: "
+                f"min_days must be a finite number >= 0, got {min_days!r}"
             ) from None
         if isinstance(min_days, bool) or not math.isfinite(min_d) or min_d < 0.0:
             raise ValueError(
-                f"stays: min_days must be a finite number >= 0, got {min_days!r}"
+                f"statistics store {result.path}: item {item!r}: stays: "
+                f"min_days must be a finite number >= 0, got {min_days!r}"
             )
     else:
         min_d = None
 
-    raw, is_jobs = _reconstruct_region_stays(result, item)
+    raw, is_jobs = _reconstruct_region_stays(result, item, caller="stays")
     dt = float(result.clock.dt)
     n_entry = raw["entry_n"]
     n_exit = raw["exit_n"]
@@ -2041,16 +2054,17 @@ def transit_times(
     """
     if which not in ("last", "first"):
         raise ValueError(
-            f"transit_times: unknown which {which!r}; valid: 'last', 'first'"
+            f"statistics store {result.path}: item {item!r}: transit_times: "
+            f"unknown which {which!r}; valid: 'last', 'first'"
         )
     ds = _require_item(result, item, "regions", "transit_times")
     if not _has_unnamed_stream(result, item):
         raise ValueError(
-            f"statistics item {item!r}: region rows are not present in this store; "
-            "valid: a regions item run with log: true"
+            f"statistics store {result.path}: item {item!r}: transit_times: "
+            "region rows are not present in this store; valid: a regions item run with log: true"
         )
-    orig_idx = _resolve_region(ds, origin, item, arg_name="origin")
-    dest_idx = _resolve_region(ds, destination, item, arg_name="destination")
+    orig_idx = _resolve_region(result, ds, origin, item, "transit_times", arg_name="origin")
+    dest_idx = _resolve_region(result, ds, destination, item, "transit_times", arg_name="destination")
     is_jobs = result.attrs.get("merged_kind") == "jobs"
     default_s, per_job_s = _censor_steps(result, is_jobs)
     dt = float(result.clock.dt)
@@ -2163,16 +2177,18 @@ def transit_times(
     return out
 
 
-def _cohort_sizes(result: StatisticsResult, n_cohorts: int, item: str) -> np.ndarray:
+def _cohort_sizes(result: StatisticsResult, n_cohorts: int, item: str, caller: str) -> np.ndarray:
     """Count rows of ``tables/_set`` per cohort index ``0 .. n_cohorts - 1``."""
     if "_set" not in result._tables:
         raise ValueError(
-            f"statistics item {item!r}: store has no '_set' table for cohort sizes"
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            "store has no '_set' table for cohort sizes"
         )
     set_tab = result.table("_set")
     if "cohort" not in set_tab:
         raise ValueError(
-            f"statistics item {item!r}: tables/_set has no 'cohort' column"
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            "tables/_set has no 'cohort' column"
         )
     coh = np.asarray(set_tab["cohort"].values, dtype=np.int64)
     valid = (coh >= 0) & (coh < n_cohorts)
@@ -2244,22 +2260,25 @@ def connectivity(
 
     if kind not in ("first_entry", "time", "at_age"):
         raise ValueError(
-            f"connectivity: unknown kind {kind!r}; valid: first_entry, time, at_age"
+            f"statistics store {result.path}: item {item!r}: connectivity: "
+            f"unknown kind {kind!r}; valid: first_entry, time, at_age"
         )
 
     if kind == "first_entry":
         ds = _require_item(result, item, "regions", "connectivity(kind='first_entry')")
         if "first_entries" not in ds:
             raise ValueError(
-                f"statistics item {item!r}: connectivity(kind='first_entry') requires "
-                "first_entries: true"
+                f"statistics store {result.path}: item {item!r}: connectivity(kind='first_entry') "
+                "requires first_entries: true"
             )
         if "cohort" not in ds.dims:
             raise ValueError(
-                f"statistics item {item!r}: connectivity(kind='first_entry') requires "
-                "'cohort' in by"
+                f"statistics store {result.path}: item {item!r}: connectivity(kind='first_entry') "
+                "requires 'cohort' in by"
             )
-        sizes = _cohort_sizes(result, int(ds.sizes["cohort"]), item).astype(np.float64)
+        sizes = _cohort_sizes(
+            result, int(ds.sizes["cohort"]), item, "connectivity(kind='first_entry')",
+        ).astype(np.float64)
         sizes_da = xr.DataArray(sizes, dims=("cohort",))
         safe_sizes = xr.where(sizes_da > 0.0, sizes_da, 1.0)
         num = ds["first_entries"].sum("source").astype(np.float64)
@@ -2273,12 +2292,14 @@ def connectivity(
         ds = _require_item(result, target, "counts", "connectivity(kind='time')")
         if "label" not in ds.dims or "cohort" not in ds.dims:
             raise ValueError(
-                f"statistics item {target!r}: connectivity(kind='time') requires "
-                "'label' and 'cohort' in by"
+                f"statistics store {result.path}: item {target!r}: connectivity(kind='time') "
+                "requires 'label' and 'cohort' in by"
             )
         every = int(ds.attrs.get("every_steps", 1))
         dt = float(result.clock.dt)
-        sizes = _cohort_sizes(result, int(ds.sizes["cohort"]), target).astype(np.float64)
+        sizes = _cohort_sizes(
+            result, int(ds.sizes["cohort"]), target, "connectivity(kind='time')",
+        ).astype(np.float64)
         sizes_da = xr.DataArray(sizes, dims=("cohort",))
         safe_sizes = xr.where(sizes_da > 0.0, sizes_da, 1.0)
         num = ds["count"].astype(np.float64) * (dt * float(every))
@@ -2297,8 +2318,8 @@ def connectivity(
     ds = _require_item(result, target, "snapshots", "connectivity(kind='at_age')")
     if "label" not in ds.dims or "cohort" not in ds.dims:
         raise ValueError(
-            f"statistics item {target!r}: connectivity(kind='at_age') requires "
-            "'cohort' and 'label' in by"
+            f"statistics store {result.path}: item {target!r}: connectivity(kind='at_age') "
+            "requires 'cohort' and 'label' in by"
         )
     count = ds["count"].astype(np.float64)
     keep_dims = {"snapshot_age", "cohort", "group", "layer"}
@@ -2324,28 +2345,57 @@ def _age_moments_raw(
     result: StatisticsResult,
     item: str,
     weighted: bool,
+    caller: str,
 ) -> Tuple[Any, Optional[Dict[str, Tuple[np.ndarray, Tuple[str, ...]]]]]:
     """Validate an ``age_moments`` item and optionally read its raw integer arrays."""
-    ds = _require_item(result, item, "age_moments", "age_moments helper")
+    ds = _require_item(result, item, "age_moments", caller)
     if not weighted:
         return ds, None
     if "weight_quantum" not in ds.attrs:
         raise ValueError(
-            f"statistics item {item!r}: weighted=True requires an item run with weighted: true"
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            "weighted=True requires an item run with weighted: true"
         )
     gen = read_generation(result.path, result.generation, verify=False)
     return ds, gen["dense"][item]
 
 
-def _symbol_quantum(ds: Any, sym: str, item: str) -> Tuple[float, Optional[str]]:
+def _symbol_quantum(
+    result: StatisticsResult,
+    ds: Any,
+    sym: str,
+    item: str,
+    caller: str,
+) -> Tuple[float, Optional[str]]:
     symbols = ds.attrs.get("symbols") or {}
     qinfo = ds.attrs.get("quantities") or {}
     qname = symbols.get(sym)
     if qname is None or qname not in qinfo:
         raise ValueError(
-            f"statistics item {item!r}: missing quantum metadata for symbol {sym!r}"
+            f"statistics store {result.path}: item {item!r}: {caller}: "
+            f"missing quantum metadata for symbol {sym!r}"
         )
     return float(qinfo[qname]["quantum"]), qinfo[qname].get("units")
+
+
+def _centered_moment(
+    s_ab: np.ndarray,
+    mi_a: np.ndarray,
+    mi_b: np.ndarray,
+    denom: np.ndarray,
+    q_scale: float,
+    single_mask: np.ndarray,
+) -> np.ndarray:
+    """Compute ``(s_ab / denom - mi_a * mi_b) * q_scale`` in integer units first.
+
+    Bins with a single valid sample and non-zero denominator are masked to
+    exact ``0.0`` so large weighted products cannot leave a float64 rounding
+    residual.
+    """
+    out = (_div_or_nan(s_ab, denom) - mi_a * mi_b) * q_scale
+    if np.any(single_mask):
+        out = np.where(single_mask, 0.0, out)
+    return out
 
 
 def _sq_units(u: Optional[str]) -> Dict[str, str]:
@@ -2371,6 +2421,98 @@ def _raw_arr(ds: Any, raw_dense: Optional[Mapping[str, Tuple[np.ndarray, Tuple[s
     return np.asarray(da.values, dtype=np.float64)
 
 
+def _dispersion_impl(
+    result: StatisticsResult,
+    item: str,
+    weighted: bool,
+    caller: str,
+):
+    import xarray as xr
+
+    ds, raw_dense = _age_moments_raw(result, item, weighted, caller)
+    blocks = ds.attrs.get("blocks") or {}
+    has_disp = "displacement" in blocks
+    has_field = "field" in blocks
+    if not has_disp and not has_field:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller} requires a "
+            "displacement or across block"
+        )
+
+    prefix = "wsum_" if weighted else "sum_"
+    data_vars: Dict[str, Any] = {}
+    ref_da = ds["n_disp"] if has_disp else ds["n_field"]
+    dims = ref_da.dims
+
+    if has_disp:
+        n_da = ds["n_disp"]
+        n_vals = np.asarray(n_da.values, dtype=np.int64)
+        data_vars["n_disp"] = (n_da.dims, n_da.values.copy())
+        if weighted:
+            denom = _raw_arr(ds, raw_dense, "n_disp_weight")
+            wd = ds["n_disp_weight"]
+            data_vars["weight_disp"] = (wd.dims, wd.values.copy(), dict(wd.attrs))
+        else:
+            denom = n_vals.astype(np.float64)
+        single = (n_vals == 1) & (denom != 0.0)
+        qx, ux = _symbol_quantum(result, ds, "dx", item, caller)
+        qy, uy = _symbol_quantum(result, ds, "dy", item, caller)
+        sx = _raw_arr(ds, raw_dense, f"{prefix}dx")
+        sy = _raw_arr(ds, raw_dense, f"{prefix}dy")
+        sxx = _raw_arr(ds, raw_dense, f"{prefix}dx__dx")
+        syy = _raw_arr(ds, raw_dense, f"{prefix}dy__dy")
+        sxy = _raw_arr(ds, raw_dense, f"{prefix}dx__dy")
+        mix = _div_or_nan(sx, denom)
+        miy = _div_or_nan(sy, denom)
+        mx = mix * qx
+        my = miy * qy
+        vxx = _centered_moment(sxx, mix, mix, denom, qx * qx, single)
+        vyy = _centered_moment(syy, miy, miy, denom, qy * qy, single)
+        cxy = _centered_moment(sxy, mix, miy, denom, qx * qy, single)
+        data_vars["mean_dx"] = (dims, mx, {"units": ux or "m"})
+        data_vars["mean_dy"] = (dims, my, {"units": uy or "m"})
+        data_vars["var_xx"] = (dims, vxx, _sq_units(ux or "m"))
+        data_vars["var_yy"] = (dims, vyy, _sq_units(uy or "m"))
+        data_vars["cov_xy"] = (dims, cxy, _sq_units(ux or "m"))
+
+    if has_field:
+        n_da = ds["n_field"]
+        n_vals = np.asarray(n_da.values, dtype=np.int64)
+        data_vars["n_field"] = (n_da.dims, n_da.values.copy())
+        if weighted:
+            denom = _raw_arr(ds, raw_dense, "n_field_weight")
+            wf = ds["n_field_weight"]
+            data_vars["weight_field"] = (wf.dims, wf.values.copy(), dict(wf.attrs))
+        else:
+            denom = n_vals.astype(np.float64)
+        single = (n_vals == 1) & (denom != 0.0)
+        qc, uc = _symbol_quantum(result, ds, "c", item, caller)
+        sc = _raw_arr(ds, raw_dense, f"{prefix}c")
+        scc = _raw_arr(ds, raw_dense, f"{prefix}c__c")
+        mic = _div_or_nan(sc, denom)
+        mc = mic * qc
+        vcc = _centered_moment(scc, mic, mic, denom, qc * qc, single)
+        c_u = {} if uc is None else {"units": str(uc)}
+        data_vars["mean_c"] = (dims, mc, c_u)
+        data_vars["var_cc"] = (dims, vcc, _sq_units(uc))
+        if f"{prefix}a" in ds:
+            qa, ua = _symbol_quantum(result, ds, "a", item, caller)
+            sa = _raw_arr(ds, raw_dense, f"{prefix}a")
+            saa = _raw_arr(ds, raw_dense, f"{prefix}a__a")
+            sac = _raw_arr(ds, raw_dense, f"{prefix}a__c")
+            mia = _div_or_nan(sa, denom)
+            ma = mia * qa
+            vaa = _centered_moment(saa, mia, mia, denom, qa * qa, single)
+            cac = _centered_moment(sac, mia, mic, denom, qa * qc, single)
+            a_u = {} if ua is None else {"units": str(ua)}
+            data_vars["mean_a"] = (dims, ma, a_u)
+            data_vars["var_aa"] = (dims, vaa, _sq_units(ua))
+            data_vars["cov_ac"] = (dims, cac, {})
+
+    coords = {k: v for k, v in ref_da.coords.items()}
+    return xr.Dataset(data_vars, coords=coords, attrs={"weighted": bool(weighted)})
+
+
 def dispersion(
     result: StatisticsResult,
     item: str,
@@ -2378,16 +2520,18 @@ def dispersion(
 ):
     """Mean displacements and variance/covariance tensors from an ``age_moments`` item.
 
-    **Estimator.**  For the ``displacement`` block: ``mean_dx = sum_dx * q_dx /
-    n_disp``, ``var_xx = sum_dx__dx * q_dx^2 / n_disp - mean_dx^2`` (and
-    similarly ``mean_dy``, ``var_yy``, ``cov_xy``).  For the ``across``
-    (and optional ``along``) block: ``mean_c``, ``var_cc`` (and ``mean_a``,
-    ``var_aa``, ``cov_ac``) over ``n_field``.  The quantization rounding term
-    ``q^2 / 12`` is not subtracted.  With ``weighted=True``, means and
-    covariances are formed from ``wsum_*`` and the raw integer count twins read
-    from the store generation (so the weight quantum cancels exactly), and the
-    decoded weight sums are returned alongside as ``weight_disp`` and
-    ``weight_field``.
+    **Estimator.**  For the ``displacement`` block: ``mean_dx = (sum_dx /
+    n_disp) * q_dx``, ``var_xx = (sum_dx__dx / n_disp - (sum_dx / n_disp)^2) *
+    q_dx^2`` (and similarly ``mean_dy``, ``var_yy``, ``cov_xy``), forming the
+    centered second moments in integer sample units before scaling by the
+    quanta so constant-value and single-sample bins give exact ``0.0``.  For
+    the ``across`` (and optional ``along``) block: ``mean_c``, ``var_cc`` (and
+    ``mean_a``, ``var_aa``, ``cov_ac``) over ``n_field``.  The quantization
+    rounding term ``q^2 / 12`` is not subtracted.  With ``weighted=True``,
+    means and covariances are formed from ``wsum_*`` and the raw integer count
+    twins read from the store generation (so the weight quantum cancels
+    exactly), and the decoded weight sums are returned alongside as
+    ``weight_disp`` and ``weight_field``.
 
     **Denominator.**  Each block keeps its own matched validity count
     (``n_disp``, ``n_field``; or raw integer ``n_disp_weight``,
@@ -2421,81 +2565,7 @@ def dispersion(
         Unknown or non-``age_moments`` item, neither ``displacement`` nor
         ``field`` block present, or ``weighted=True`` on an unweighted item.
     """
-    import xarray as xr
-
-    ds, raw_dense = _age_moments_raw(result, item, weighted)
-    blocks = ds.attrs.get("blocks") or {}
-    has_disp = "displacement" in blocks
-    has_field = "field" in blocks
-    if not has_disp and not has_field:
-        raise ValueError(
-            f"statistics item {item!r}: dispersion requires a displacement or across block"
-        )
-
-    prefix = "wsum_" if weighted else "sum_"
-    data_vars: Dict[str, Any] = {}
-    ref_da = ds["n_disp"] if has_disp else ds["n_field"]
-    dims = ref_da.dims
-
-    if has_disp:
-        n_da = ds["n_disp"]
-        data_vars["n_disp"] = (n_da.dims, n_da.values.copy())
-        if weighted:
-            denom = _raw_arr(ds, raw_dense, "n_disp_weight")
-            wd = ds["n_disp_weight"]
-            data_vars["weight_disp"] = (wd.dims, wd.values.copy(), dict(wd.attrs))
-        else:
-            denom = np.asarray(n_da.values, dtype=np.float64)
-        qx, ux = _symbol_quantum(ds, "dx", item)
-        qy, uy = _symbol_quantum(ds, "dy", item)
-        sx = _raw_arr(ds, raw_dense, f"{prefix}dx")
-        sy = _raw_arr(ds, raw_dense, f"{prefix}dy")
-        sxx = _raw_arr(ds, raw_dense, f"{prefix}dx__dx")
-        syy = _raw_arr(ds, raw_dense, f"{prefix}dy__dy")
-        sxy = _raw_arr(ds, raw_dense, f"{prefix}dx__dy")
-        mx = _div_or_nan(sx * qx, denom)
-        my = _div_or_nan(sy * qy, denom)
-        vxx = _div_or_nan(sxx * (qx ** 2), denom) - mx * mx
-        vyy = _div_or_nan(syy * (qy ** 2), denom) - my * my
-        cxy = _div_or_nan(sxy * (qx * qy), denom) - mx * my
-        data_vars["mean_dx"] = (dims, mx, {"units": ux or "m"})
-        data_vars["mean_dy"] = (dims, my, {"units": uy or "m"})
-        data_vars["var_xx"] = (dims, vxx, _sq_units(ux or "m"))
-        data_vars["var_yy"] = (dims, vyy, _sq_units(uy or "m"))
-        data_vars["cov_xy"] = (dims, cxy, _sq_units(ux or "m"))
-
-    if has_field:
-        n_da = ds["n_field"]
-        data_vars["n_field"] = (n_da.dims, n_da.values.copy())
-        if weighted:
-            denom = _raw_arr(ds, raw_dense, "n_field_weight")
-            wf = ds["n_field_weight"]
-            data_vars["weight_field"] = (wf.dims, wf.values.copy(), dict(wf.attrs))
-        else:
-            denom = np.asarray(n_da.values, dtype=np.float64)
-        qc, uc = _symbol_quantum(ds, "c", item)
-        sc = _raw_arr(ds, raw_dense, f"{prefix}c")
-        scc = _raw_arr(ds, raw_dense, f"{prefix}c__c")
-        mc = _div_or_nan(sc * qc, denom)
-        vcc = _div_or_nan(scc * (qc ** 2), denom) - mc * mc
-        c_u = {} if uc is None else {"units": str(uc)}
-        data_vars["mean_c"] = (dims, mc, c_u)
-        data_vars["var_cc"] = (dims, vcc, _sq_units(uc))
-        if f"{prefix}a" in ds:
-            qa, ua = _symbol_quantum(ds, "a", item)
-            sa = _raw_arr(ds, raw_dense, f"{prefix}a")
-            saa = _raw_arr(ds, raw_dense, f"{prefix}a__a")
-            sac = _raw_arr(ds, raw_dense, f"{prefix}a__c")
-            ma = _div_or_nan(sa * qa, denom)
-            vaa = _div_or_nan(saa * (qa ** 2), denom) - ma * ma
-            cac = _div_or_nan(sac * (qa * qc), denom) - ma * mc
-            a_u = {} if ua is None else {"units": str(ua)}
-            data_vars["mean_a"] = (dims, ma, a_u)
-            data_vars["var_aa"] = (dims, vaa, _sq_units(ua))
-            data_vars["cov_ac"] = (dims, cac, {})
-
-    coords = {k: v for k, v in ref_da.coords.items()}
-    return xr.Dataset(data_vars, coords=coords, attrs={"weighted": bool(weighted)})
+    return _dispersion_impl(result, item, weighted, "dispersion")
 
 
 def _nan_reduce_axis0(arr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -2580,14 +2650,15 @@ def diffusivity(
 
     if component not in ("xx", "yy", "cc", "aa"):
         raise ValueError(
-            f"diffusivity: unknown component {component!r}; valid: xx, yy, cc, aa"
+            f"statistics store {result.path}: item {item!r}: diffusivity: "
+            f"unknown component {component!r}; valid: xx, yy, cc, aa"
         )
-    disp = dispersion(result, item, weighted=weighted)
+    disp = _dispersion_impl(result, item, weighted, "diffusivity")
     vname = f"var_{component}"
     if vname not in disp:
         raise ValueError(
-            f"statistics item {item!r}: diffusivity(component={component!r}) requires "
-            f"{vname!r}, which is not in this item"
+            f"statistics store {result.path}: item {item!r}: "
+            f"diffusivity(component={component!r}) requires {vname!r}, which is not in this item"
         )
     var_da = disp[vname]
     if var_da.dims[0] != "moment_age":
@@ -2596,7 +2667,8 @@ def diffusivity(
     m_ages = int(ages_days.size)
     if m_ages < 2:
         raise ValueError(
-            f"statistics item {item!r}: diffusivity requires at least 2 ages, got {m_ages}"
+            f"statistics store {result.path}: item {item!r}: "
+            f"diffusivity requires at least 2 ages, got {m_ages}"
         )
 
     t = ages_days * _SECONDS_PER_DAY
@@ -2624,18 +2696,26 @@ def diffusivity(
     if plateau_days is not None:
         if not isinstance(plateau_days, (tuple, list)) or len(plateau_days) != 2:
             raise ValueError(
-                f"diffusivity: plateau_days must be a (lo, hi) pair, got {plateau_days!r}"
+                f"statistics store {result.path}: item {item!r}: diffusivity: "
+                f"plateau_days must be a (lo, hi) pair, got {plateau_days!r}"
             )
-        lo, hi = float(plateau_days[0]), float(plateau_days[1])
+        try:
+            lo, hi = float(plateau_days[0]), float(plateau_days[1])
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"statistics store {result.path}: item {item!r}: diffusivity: "
+                f"plateau_days must satisfy finite lo <= hi, got {plateau_days!r}"
+            ) from None
         if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
             raise ValueError(
-                f"diffusivity: plateau_days must satisfy finite lo <= hi, got {plateau_days!r}"
+                f"statistics store {result.path}: item {item!r}: diffusivity: "
+                f"plateau_days must satisfy finite lo <= hi, got {plateau_days!r}"
             )
         sel = (ages_days >= lo) & (ages_days <= hi)
         if not np.any(sel):
             raise ValueError(
-                f"statistics item {item!r}: no ages in plateau_days ({lo:g}, {hi:g}); "
-                f"valid ages_days: {ages_days.tolist()}"
+                f"statistics store {result.path}: item {item!r}: diffusivity: "
+                f"no ages in plateau_days ({lo:g}, {hi:g}); valid ages_days: {ages_days.tolist()}"
             )
         pmean, pstd = _nan_reduce_axis0(k_arr[sel])
         trail_dims = var_da.dims[1:]
@@ -2693,42 +2773,45 @@ def davis_diffusivity(
     """
     import xarray as xr
 
-    ds, raw_dense = _age_moments_raw(result, item, weighted)
+    ds, raw_dense = _age_moments_raw(result, item, weighted, "davis_diffusivity")
     blocks = ds.attrs.get("blocks") or {}
     if "davis" not in blocks:
         raise ValueError(
-            f"statistics item {item!r}: davis_diffusivity requires a davis block"
+            f"statistics store {result.path}: item {item!r}: "
+            "davis_diffusivity requires a davis block"
         )
     n_da = ds["n_davis"]
+    n_vals = np.asarray(n_da.values, dtype=np.int64)
     dims = n_da.dims
     prefix = "wsum_" if weighted else "sum_"
     denom = (
         _raw_arr(ds, raw_dense, "n_davis_weight")
-        if weighted else np.asarray(n_da.values, dtype=np.float64)
+        if weighted else n_vals.astype(np.float64)
     )
-    qu, _ = _symbol_quantum(ds, "davis_ut", item)
-    qv, _ = _symbol_quantum(ds, "davis_vt", item)
-    qdx, _ = _symbol_quantum(ds, "davis_dx", item)
-    qdy, _ = _symbol_quantum(ds, "davis_dy", item)
+    single = (n_vals == 1) & (denom != 0.0)
+    qu, _ = _symbol_quantum(result, ds, "davis_ut", item, "davis_diffusivity")
+    qv, _ = _symbol_quantum(result, ds, "davis_vt", item, "davis_diffusivity")
+    qdx, _ = _symbol_quantum(result, ds, "davis_dx", item, "davis_diffusivity")
+    qdy, _ = _symbol_quantum(result, ds, "davis_dy", item, "davis_diffusivity")
 
-    m_ut = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_ut") * qu, denom)
-    m_vt = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_vt") * qv, denom)
-    m_ur = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_ur") * qu, denom)
-    m_vr = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_vr") * qv, denom)
-    m_dx = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_dx") * qdx, denom)
-    m_dy = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_dy") * qdy, denom)
+    mi_ut = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_ut"), denom)
+    mi_vt = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_vt"), denom)
+    mi_ur = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_ur"), denom)
+    mi_vr = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_vr"), denom)
+    mi_dx = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_dx"), denom)
+    mi_dy = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}davis_dy"), denom)
 
     u_attr = {"units": "m2 s-1", "denominator": "n_davis"}
     data_vars: Dict[str, Any] = {
         "n_davis": (dims, n_da.values.copy()),
-        "K_end_xx": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut__dx") * (qu * qdx), denom) - m_ut * m_dx, dict(u_attr)),
-        "K_end_xy": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut__dy") * (qu * qdy), denom) - m_ut * m_dy, dict(u_attr)),
-        "K_end_yx": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt__dx") * (qv * qdx), denom) - m_vt * m_dx, dict(u_attr)),
-        "K_end_yy": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt__dy") * (qv * qdy), denom) - m_vt * m_dy, dict(u_attr)),
-        "K_release_xx": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__dx") * (qu * qdx), denom) - m_ur * m_dx, dict(u_attr)),
-        "K_release_xy": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__dy") * (qu * qdy), denom) - m_ur * m_dy, dict(u_attr)),
-        "K_release_yx": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__dx") * (qv * qdx), denom) - m_vr * m_dx, dict(u_attr)),
-        "K_release_yy": (dims, _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__dy") * (qv * qdy), denom) - m_vr * m_dy, dict(u_attr)),
+        "K_end_xx": (dims, _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}ut__dx"), mi_ut, mi_dx, denom, qu * qdx, single), dict(u_attr)),
+        "K_end_xy": (dims, _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}ut__dy"), mi_ut, mi_dy, denom, qu * qdy, single), dict(u_attr)),
+        "K_end_yx": (dims, _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}vt__dx"), mi_vt, mi_dx, denom, qv * qdx, single), dict(u_attr)),
+        "K_end_yy": (dims, _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}vt__dy"), mi_vt, mi_dy, denom, qv * qdy, single), dict(u_attr)),
+        "K_release_xx": (dims, _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}ur__dx"), mi_ur, mi_dx, denom, qu * qdx, single), dict(u_attr)),
+        "K_release_xy": (dims, _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}ur__dy"), mi_ur, mi_dy, denom, qu * qdy, single), dict(u_attr)),
+        "K_release_yx": (dims, _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}vr__dx"), mi_vr, mi_dx, denom, qv * qdx, single), dict(u_attr)),
+        "K_release_yy": (dims, _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}vr__dy"), mi_vr, mi_dy, denom, qv * qdy, single), dict(u_attr)),
     }
     if weighted:
         wd = ds["n_davis_weight"]
@@ -2801,8 +2884,9 @@ def velocity_autocovariance(
     ``reached_zero = False`` when no age has ``rho_k <= 0``.
 
     **Denominator.**  ``n_vel`` (or raw integer ``n_vel_weight`` when
-    ``weighted=True``, so the weight quantum cancels exactly); bins with zero
-    denominator or zero variance return ``NaN``.
+    ``weighted=True``, so the weight quantum cancels exactly); bins with
+    ``n_vel <= 1``, zero denominator or zero variance have ``NaN`` correlation
+    and ``NaN`` integral time scale.
 
     **Censoring rule.**  Each particle contributes once per listed age when
     both its release velocity and step-end velocity are finite and within
@@ -2835,43 +2919,46 @@ def velocity_autocovariance(
     """
     import xarray as xr
 
-    ds, raw_dense = _age_moments_raw(result, item, weighted)
+    ds, raw_dense = _age_moments_raw(result, item, weighted, "velocity_autocovariance")
     blocks = ds.attrs.get("blocks") or {}
     if "velocity" not in blocks:
         raise ValueError(
-            f"statistics item {item!r}: velocity_autocovariance requires a velocity block"
+            f"statistics store {result.path}: item {item!r}: "
+            "velocity_autocovariance requires a velocity block"
         )
     n_da = ds["n_vel"]
     if n_da.dims[0] != "moment_age":
         order = ("moment_age",) + tuple(d for d in n_da.dims if d != "moment_age")
         ds = ds.transpose(*order, ...)
         n_da = ds["n_vel"]
+    n_vals = np.asarray(n_da.values, dtype=np.int64)
     dims = n_da.dims
     prefix = "wsum_" if weighted else "sum_"
     denom = (
         _raw_arr(ds, raw_dense, "n_vel_weight", dims)
-        if weighted else np.asarray(n_da.values, dtype=np.float64)
+        if weighted else n_vals.astype(np.float64)
     )
-    qu, _ = _symbol_quantum(ds, "ur", item)
-    qv, _ = _symbol_quantum(ds, "vr", item)
+    single = (n_vals == 1) & (denom != 0.0)
+    qu, _ = _symbol_quantum(result, ds, "ur", item, "velocity_autocovariance")
+    qv, _ = _symbol_quantum(result, ds, "vr", item, "velocity_autocovariance")
 
-    m_ur = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur", dims) * qu, denom)
-    m_ut = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut", dims) * qu, denom)
-    m_vr = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr", dims) * qv, denom)
-    m_vt = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt", dims) * qv, denom)
+    mi_ur = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur", dims), denom)
+    mi_ut = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut", dims), denom)
+    mi_vr = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr", dims), denom)
+    mi_vt = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt", dims), denom)
 
-    var_ur = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__ur", dims) * (qu ** 2), denom) - m_ur * m_ur
-    var_ut = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ut__ut", dims) * (qu ** 2), denom) - m_ut * m_ut
-    var_vr = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__vr", dims) * (qv ** 2), denom) - m_vr * m_vr
-    var_vt = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vt__vt", dims) * (qv ** 2), denom) - m_vt * m_vt
+    var_ur = _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}ur__ur", dims), mi_ur, mi_ur, denom, qu * qu, single)
+    var_ut = _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}ut__ut", dims), mi_ut, mi_ut, denom, qu * qu, single)
+    var_vr = _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}vr__vr", dims), mi_vr, mi_vr, denom, qv * qv, single)
+    var_vt = _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}vt__vt", dims), mi_vt, mi_vt, denom, qv * qv, single)
 
-    r_uu = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__ut", dims) * (qu ** 2), denom) - m_ur * m_ut
-    r_vv = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__vt", dims) * (qv ** 2), denom) - m_vr * m_vt
-    r_uv = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}ur__vt", dims) * (qu * qv), denom) - m_ur * m_vt
-    r_vu = _div_or_nan(_raw_arr(ds, raw_dense, f"{prefix}vr__ut", dims) * (qv * qu), denom) - m_vr * m_ut
+    r_uu = _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}ur__ut", dims), mi_ur, mi_ut, denom, qu * qu, single)
+    r_vv = _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}vr__vt", dims), mi_vr, mi_vt, denom, qv * qv, single)
+    r_uv = _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}ur__vt", dims), mi_ur, mi_vt, denom, qu * qv, single)
+    r_vu = _centered_moment(_raw_arr(ds, raw_dense, f"{prefix}vr__ut", dims), mi_vr, mi_ut, denom, qv * qu, single)
 
     def _corr(cov: np.ndarray, va: np.ndarray, vb: np.ndarray) -> np.ndarray:
-        ok = np.isfinite(va) & np.isfinite(vb) & (va > 0.0) & (vb > 0.0)
+        ok = (n_vals > 1) & np.isfinite(va) & np.isfinite(vb) & (va > 0.0) & (vb > 0.0)
         scale = np.zeros_like(cov, dtype=np.float64)
         scale[ok] = np.sqrt(va[ok] * vb[ok])
         return _div_or_nan(cov, scale)
@@ -2922,43 +3009,6 @@ def velocity_autocovariance(
 # Groups file writer (two-pass runs)
 # ---------------------------------------------------------------------------
 
-def _trajectory_key(compat: Mapping[str, Any]) -> str:
-    """SHA-256 of the trajectory-determining compatibility fields.
-
-    Delegates to :func:`kelp.statistics.groups.trajectory_key` when available.
-    """
-    try:
-        from .groups import trajectory_key as _groups_tk
-    except ImportError:
-        pass
-    else:
-        return _groups_tk(compat)
-
-    run = json.loads(compat["run"]["text"])
-    if isinstance(run.get("time"), dict):
-        for k in JOB_TIME_KEYS:
-            run["time"].pop(k, None)
-    if isinstance(run.get("mode"), dict):
-        run["mode"].pop("sample_vars", None)
-    if isinstance(run.get("numerics"), dict):
-        run["numerics"].pop("sample_interp", None)
-    beaching = (run.get("numerics") or {}).get("beaching") or {}
-    uses_dry_mask = bool(beaching.get("enabled")) and bool(beaching.get("dry_mask_var"))
-    if not uses_dry_mask and isinstance(run.get("data"), dict):
-        run["data"].pop("ncinput_scalars", None)
-
-    resolved = json.loads(compat["resolved"]["text"])
-    resolved.pop("sample_interp", None)
-    resolved.pop("kelp_version", None)
-
-    data_stat = json.loads(compat["data_stat"]["text"])
-    if not uses_dry_mask:
-        data_stat.pop("data.ncinput_scalars", None)
-
-    payload = _canonical_json({"run": run, "resolved": resolved, "data_stat": data_stat})
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 def write_groups(
     path: Union[str, os.PathLike],
     result: StatisticsResult,
@@ -3002,32 +3052,35 @@ def write_groups(
 
     if not isinstance(var, str) or not var or var in ("particle", "job"):
         raise ValueError(
-            f"write_groups: invalid variable name {var!r}; valid: a non-empty name "
-            "other than 'particle' or 'job'"
+            f"statistics store {result.path}: write_groups: invalid variable name {var!r}; "
+            "valid: a non-empty name other than 'particle' or 'job'"
         )
     if "_set" not in result._tables:
-        raise ValueError(f"write_groups: store {result.path} has no '_set' table")
+        raise ValueError(f"statistics store {result.path}: write_groups: store has no '_set' table")
     compat = result.attrs.get("compat")
     if not isinstance(compat, dict):
-        raise ValueError(f"write_groups: store {result.path} has no compat attribute")
+        raise ValueError(f"statistics store {result.path}: write_groups: store has no compat attribute")
 
     set_tab = result.table("_set")
     n_rows = int(set_tab.sizes["particle"])
     arr = np.asarray(values)
     if arr.ndim != 1 or int(arr.size) != n_rows:
         raise ValueError(
-            f"write_groups: values must be 1-D of length {n_rows} (matching tables/_set), "
-            f"got shape {arr.shape}"
+            f"statistics store {result.path}: write_groups: values must be 1-D of length {n_rows} "
+            f"(matching tables/_set), got shape {arr.shape}"
         )
     if arr.dtype == bool or not np.issubdtype(arr.dtype, np.integer):
         raise ValueError(
-            f"write_groups: values must be integers >= 0, got dtype {arr.dtype}"
+            f"statistics store {result.path}: write_groups: values must be integers >= 0, "
+            f"got dtype {arr.dtype}"
         )
     if arr.size > 0:
         if int(arr.min()) < 0:
-            raise ValueError("write_groups: group values must be >= 0")
+            raise ValueError(f"statistics store {result.path}: write_groups: group values must be >= 0")
         if int(arr.max()) > int(np.iinfo(np.int32).max):
-            raise ValueError("write_groups: group values must fit in int32")
+            raise ValueError(
+                f"statistics store {result.path}: write_groups: group values must fit in int32"
+            )
     vals_i32 = arr.astype(np.int32)
 
     particles = np.asarray(set_tab["particle"].values, dtype=np.int64)
@@ -3036,7 +3089,7 @@ def write_groups(
     else:
         jobs_col = np.full(n_rows, int(result.attrs["job"]), dtype=np.int64)
 
-    tkey = _trajectory_key(compat)
+    tkey = _groups.trajectory_key(compat)
     resolved = json.loads(compat["resolved"]["text"])
     kelp_ver = str(resolved.get("kelp_version", result.attrs.get("kelp_version", "")))
 

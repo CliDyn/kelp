@@ -885,7 +885,7 @@ def _root_attrs(plan: _Plan) -> Dict[str, Any]:
         leg_list = [x for p in parts for x in legs(p)]
     else:
         for key in ("resumed_from", "job", "particle_offset", "particle_range",
-                    "expected_particles"):
+                    "expected_particles", "release_fingerprint"):
             attrs.pop(key, None)
         attrs.update(n_particles=total,
                      planned_steps=max(int(p.inp.attrs["planned_steps"]) + p.rebase
@@ -893,13 +893,26 @@ def _root_attrs(plan: _Plan) -> Dict[str, Any]:
         particle_ranges = [r for p in parts for r in ranges(p.inp)]
         leg_list = [x for p in parts for x in legs(p)]
     attrs.update(leg_first_step=int(plan.span[0]), headroom_scope=scope)
+
+    def _job_entry(job_id: int, inp_attrs: Dict[str, Any], rebase: int,
+                   p_ranges: List[List[int]], covered: List[int]) -> Dict[str, Any]:
+        entry: Dict[str, Any] = {
+            "job": job_id,
+            "t_g0_hex": inp_attrs["t_g0_hex"],
+            "rebase": rebase,
+            "particle_ranges": p_ranges,
+            "covered_steps": covered,
+        }
+        rfp = inp_attrs.get("release_fingerprint")
+        if rfp is not None:
+            entry["release_fingerprint"] = str(rfp)
+        return entry
+
     if kind == "jobs":
-        job_list = [{"job": p.job, "t_g0_hex": p.inp.attrs["t_g0_hex"], "rebase": p.rebase,
-                     "particle_ranges": ranges(p.inp), "covered_steps": list(p.inp.covered)}
+        job_list = [_job_entry(p.job, p.inp.attrs, p.rebase, ranges(p.inp), list(p.inp.covered))
                     for p in parts]
     else:
-        job_list = [{"job": ref.job, "t_g0_hex": ref.attrs["t_g0_hex"], "rebase": 0,
-                     "particle_ranges": particle_ranges, "covered_steps": list(plan.span)}]
+        job_list = [_job_entry(ref.job, ref.attrs, 0, particle_ranges, list(plan.span))]
     attrs.update(merged_kind=kind, merged_from=[p.inp.uuid for p in parts],
                  particle_ranges=particle_ranges, n_particles_total=total, legs=leg_list,
                  covered_span=[int(plan.span[0]), int(plan.span[1])], jobs=job_list)
