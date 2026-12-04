@@ -99,10 +99,13 @@ def _store(tmp_path, name, *, time=None, job=None, particle_offset=0, t_g0=0.0,
                             planned_steps=n_steps, numerics=num, output_path=str(path),
                             particle_offset=particle_offset, time=time)
     lon, lat = np.full(n_particles, 5.0), np.full(n_particles, 5.0)
+    from kelp.core.release import resolve_max_age_steps
+    max_age = getattr(time, "max_age_days", None)
+    extra = {} if max_age is None else {"max_age_steps": resolve_max_age_steps(max_age, 3600.0)}
     stats.begin(mesh=case.mesh, state=make_state(lon, lat), mode=case.mode, numerics=num,
                 t_g0=float(t_g0), on_axis=True, epoch=_EPOCH, dt=3600.0, direction=1,
                 start_step_i=0, n_steps=n_steps, particle_offset=particle_offset,
-                realization_id=0)
+                realization_id=0, **extra)
     for g in range(n_steps):
         stats.update(make_state(lon, lat), make_state(lon, lat), g)
     stats.commit(n_steps - 1)
