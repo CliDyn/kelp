@@ -444,18 +444,23 @@ _MAX_NEIGHBOURS = 64
 
 
 @njit(cache=True)
-def _collect_neighbour_nodes(
+def _collect_neighbour_nodes_into(
     node_idx: int,
     node_to_elems: np.ndarray,
     node_to_elems_count: np.ndarray,
     elem_nodes: np.ndarray,
-) -> tuple[np.ndarray, int]:
-    """Collect unique neighbour nodes around *node_idx* (1-ring stencil).
+    buf: np.ndarray,
+) -> int:
+    """Collect unique 1-ring neighbour nodes around *node_idx* into *buf*.
 
-    Returns a fixed-size array and a count.  The centre node is included.
+    Writes at most ``min(buf.shape[0], _MAX_NEIGHBOURS)`` node indices into
+    *buf* (centre node first, no heap allocation) and returns the count.
     """
-    buf = np.empty(_MAX_NEIGHBOURS, dtype=np.int32)
-    count = 0
+    cap = buf.shape[0]
+    if cap > _MAX_NEIGHBOURS:
+        cap = _MAX_NEIGHBOURS
+    if cap <= 0:
+        return 0
 
     # Centre node first
     buf[0] = node_idx
@@ -478,10 +483,28 @@ def _collect_neighbour_nodes(
                 if buf[j] == nd:
                     found = True
                     break
-            if not found and count < _MAX_NEIGHBOURS:
+            if not found and count < cap:
                 buf[count] = nd
                 count += 1
 
+    return count
+
+
+@njit(cache=True)
+def _collect_neighbour_nodes(
+    node_idx: int,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+    elem_nodes: np.ndarray,
+) -> tuple[np.ndarray, int]:
+    """Collect unique neighbour nodes around *node_idx* (1-ring stencil).
+
+    Returns a fixed-size array and a count.  The centre node is included.
+    """
+    buf = np.empty(_MAX_NEIGHBOURS, dtype=np.int32)
+    count = _collect_neighbour_nodes_into(
+        node_idx, node_to_elems, node_to_elems_count, elem_nodes, buf
+    )
     return buf, count
 
 
@@ -1462,7 +1485,9 @@ __all__ = [
     "W_BARYCENTRIC",
     "W_IDW",
     "_W_METHOD_MAP",
+    "_MAX_NEIGHBOURS",
     "_collect_neighbour_nodes",
+    "_collect_neighbour_nodes_into",
     "_interp_w_leastsq_single",
     "_interp_w_barycentric_single",
     "_interp_w_idw_single",

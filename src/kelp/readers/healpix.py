@@ -72,6 +72,20 @@ from typing import List, Optional, Sequence, Union
 
 import numpy as np
 
+try:
+    from numba import njit, prange
+    HAS_NUMBA = True
+except ImportError:  # pragma: no cover
+    HAS_NUMBA = False
+
+    def njit(*args, **kwargs):
+        def decorator(func):
+            return func
+        return decorator
+
+    def prange(*args, **kwargs):
+        return range(*args)
+
 from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          find_nonconvex_quads, validate_quad_convexity)
@@ -1563,26 +1577,45 @@ def _warn_old_extract(ds, mesh, names) -> None:
         f"{big_k + 1} or more keeps that layer).")
 
 
-def _ffill_columns(arr: np.ndarray) -> np.ndarray:
-    """Forward-fill NaNs DOWN each column of a (K, N) array (returns a copy).
+@njit(parallel=True, cache=True)
+def _ffill_columns_inplace(arr: np.ndarray) -> None:
+    """Forward-fill non-finite values downward along each column in place."""
+    K = arr.shape[0]
+    N = arr.shape[1]
+    for j in prange(N):
+        has_val = False
+        last = np.nan
+        for k in range(K):
+            v = arr[k, j]
+            if np.isfinite(v):
+                last = v
+                has_val = True
+            elif has_val:
+                arr[k, j] = last
+            else:
+                arr[k, j] = np.nan
+
+
+def _ffill_columns(arr: np.ndarray, *, inplace: bool = False) -> np.ndarray:
+    """Forward-fill NaNs DOWN each column of a (K, N) array.
 
     Extends the deepest finite value to the bottom — the clamp-consistent
     treatment for sampled scalars (T/S keep bottom-water properties below
-    the variable's own last finite level; the ng5 u- and w-family bottoms
+    the variable's own last finite level; the u- and w-family bottoms can
     disagree per cell, so sampled columns can be shorter than the mesh
-    bathymetry).  Leading (surface) NaNs stay NaN.
+    bathymetry).  Leading (surface) non-finite values stay NaN.
+
+    When ``inplace=True`` and *arr* is already a C-contiguous floating array,
+    it is filled in place without allocating a copy; otherwise a C-contiguous
+    copy is allocated and filled in place.
     """
-    mask = np.isfinite(arr)
-    idx = np.where(mask, np.arange(arr.shape[0])[:, None], 0)
-    np.maximum.accumulate(idx, axis=0, out=idx)
-    filled = arr[idx, np.arange(arr.shape[1])[None, :]]
-    seen = np.maximum.accumulate(mask, axis=0)
-    filled[~seen] = np.nan
-    # Defence-in-depth: the broadcast fancy index above PRESERVES the input
-    # order (C in -> C out), and _compact_3d now always feeds C — so this is
-    # a no-op today; it pins the helper's own C-order contract for any
-    # future F-ordered caller (parallel time blends gate on C-contiguity).
-    return np.ascontiguousarray(filled)
+    dtype = arr.dtype if np.issubdtype(arr.dtype, np.floating) else np.float64
+    if inplace and arr.flags.c_contiguous and arr.dtype == dtype:
+        out = arr
+    else:
+        out = np.array(arr, dtype=dtype, order="C", copy=True)
+    _ffill_columns_inplace(out)
+    return out
 
 
 def _rotate_uv_blocked(u, v, c_n, s_n):
@@ -2539,7 +2572,7 @@ class HealpixReader:
                                   family="layers", table=table,
                                   record=record, last=last, ds=ds)
                 _refuse_empty_joined(ds, nm, arr, record)
-                out[nm] = _ffill_columns(arr)
+                out[nm] = _ffill_columns(arr, inplace=True)
             else:
                 out[nm] = _compact_to_nodes(da, mesh, nm, mode_cfg)
                 _refuse_empty_joined(ds, nm, out[nm], timestep)

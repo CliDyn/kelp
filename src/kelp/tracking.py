@@ -160,25 +160,32 @@ class TrajectoryRecord:
 # Scalar sampling at record points
 # ---------------------------------------------------------------------------
 
-def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5):
+def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
+                          names=None):
     """Sample ``vel.scalars`` at post-step particle positions (record points).
 
     Returns an obs-aligned ``{var_name: (P,) array}`` dict, or ``None`` when
-    the velocity field carries no scalars (dormant path).  Uses the fresh
-    post-step ``state.nearest_node`` and post-step positions; dead particles
-    yield ``NaN`` (the sampler's contract).  Sigma column geometry pulls eta
-    from the *same* field the scalars came from (``vel.eta``).  Sampling is
-    direction-free — no ``time_dir`` enters here.  ``Dmin`` is the run's
-    minimum sigma-column thickness (``numerics.Dmin``), the same floor the
-    step uses.
+    the velocity field carries no scalars (dormant path) or ``names`` filters
+    all of them out.  Uses the fresh post-step ``state.nearest_node`` and
+    post-step positions; dead particles yield ``NaN`` (the sampler's
+    contract).  Sigma column geometry pulls eta from the *same* field the
+    scalars came from (``vel.eta``).  Sampling is direction-free — no
+    ``time_dir`` enters here.  ``Dmin`` is the run's minimum sigma-column
+    thickness (``numerics.Dmin``), the same floor the step uses.  When
+    ``names`` is given, only variables in ``names`` are sampled.
     """
     if not getattr(vel, "scalars", None):
+        return None
+    keep = None if names is None else set(names)
+    if keep is not None and not keep:
         return None
     from .numerics.nemo_cgrid import sample_field_nemo_cgrid
     from .numerics.sampling import sample_field
     alive = state.status == ParticleStatus.ALIVE
     out = {}
     for name, arr in vel.scalars.items():
+        if keep is not None and name not in keep:
+            continue
         if getattr(mesh, "_nemo_cgrid", False):
             out[name] = sample_field_nemo_cgrid(arr, mesh, state.lon, state.lat,
                                            state.z, alive=alive,
@@ -189,7 +196,7 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5):
             zs=state.z if arr.ndim == 2 else None,
             nearest=state.nearest_node, alive=alive,
             eta=vel.eta, method=sample_interp, Dmin=Dmin)
-    return out
+    return out or None
 
 
 # ---------------------------------------------------------------------------
@@ -2844,10 +2851,12 @@ def run_single_realization(
             # the forcing axis at the end of the recorded step)
             time_val = t_g0 + (global_step_i + 1) * dt * direction
 
-            # Scalar sampling at the record point (TODO 2.4).  Dormant
-            # unless sample_vars is set.
+            # Scalar sampling at the record point (TODO 2.4).  Only run when
+            # trajectory output keeps at least one sampled variable; keep
+            # passing the full ``sample_vars`` into the velocity cache so
+            # cached snapshots retain internal-only variables for later steps.
             sampled = None
-            if sample_vars:
+            if output_sample_vars:
                 if use_tinterp:
                     # Re-lerp scalars (and eta) to the post-step sim_time —
                     # the exact recorded timestamp.  Cache hits make this
@@ -2879,7 +2888,7 @@ def run_single_realization(
                         rec_vel = vel
                     sampled = _sample_record_fields(
                         state, mesh, rec_vel, sample_interp,
-                        Dmin=numerics.Dmin)
+                        Dmin=numerics.Dmin, names=output_sample_vars)
                 else:
                     # Discrete mode: the field at the record's instant is the
                     # NEXT forcing record (the end of the step; normally a
@@ -2895,7 +2904,7 @@ def run_single_realization(
                                                 sample_vars=sample_vars)
                     sampled = _sample_record_fields(
                         state, mesh, rec_vel, sample_interp,
-                        Dmin=numerics.Dmin)
+                        Dmin=numerics.Dmin, names=output_sample_vars)
 
             # Drop internal-only sampled vars (e.g. the beaching dry_mask_var
             # read for the hook but not user-requested) before output.

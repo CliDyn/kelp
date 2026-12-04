@@ -60,7 +60,7 @@ from ..numerics.integrators import (UV_INTERP_USES_ELEMS, _compute_layers, _comp
                                     get_interpolator)
 from ..numerics.nemo_cgrid import (_cell_thickness, _level_coord, interp_nemo_cgrid3d,
                                    sample_field_nemo_cgrid)
-from ..numerics.sampling import sample_field
+from ..numerics.sampling import sample_field, sample_scalars_bracketed_compact
 from .base import SAMPLE_ENDS, Bracket, StepFields
 from .grids import geographic_vectors
 
@@ -255,8 +255,7 @@ class EndpointSampler:
                        lons=st.lon, lats=st.lat, Dmin=num.Dmin, z0b_min=num.z0b_min)
         return np.where(mask, np.asarray(W, dtype=np.float64), np.nan)
 
-    def _scalar_one(self, name: str, where: str, snap: Any, st: Any, mask: np.ndarray,
-                    nn_full: np.ndarray) -> np.ndarray:
+    def _get_scalar_array(self, snap: Any, name: str, where: str) -> np.ndarray:
         scalars = getattr(snap, "scalars", None) or {}
         if name not in scalars:
             held = ", ".join(sorted(scalars)) or "none"
@@ -267,7 +266,11 @@ class EndpointSampler:
                 "with the scalars of statistics.variables (run_tracking does; a caller of "
                 "run_single_realization appends StatisticsSet.read_vars() to its "
                 "sample_vars)")
-        values = scalars[name]
+        return scalars[name]
+
+    def _scalar_one(self, name: str, where: str, snap: Any, st: Any, mask: np.ndarray,
+                    nn_full: np.ndarray) -> np.ndarray:
+        values = self._get_scalar_array(snap, name, where)
         num = self.numerics
         if self.cgrid:
             x = sample_field_nemo_cgrid(values, self.mesh, st.lon, st.lat, st.z, alive=mask,
@@ -278,6 +281,76 @@ class EndpointSampler:
                          alive=mask, eta=getattr(snap, "eta", None),
                          method=getattr(num, "sample_interp", "leastsq"), Dmin=num.Dmin)
         return np.where(mask, np.asarray(x, dtype=np.float64), np.nan)
+
+    def sample_scalars(self, quantities: Sequence[str], where: str,
+                       mask: np.ndarray) -> List[np.ndarray]:
+        """Sample one or more node-based scalars at ``where`` for ``mask``.
+
+        Uses the fused bracketed kernel when neither NEMO C-grid nor
+        diagnostic ``dump`` recording is active, computing the neighbourhood,
+        local projection and vertical brackets once per masked particle across
+        all requested scalars and both snapshots of the bracket.
+        """
+        names = tuple(quantities)
+        st, mask = self._check(where, mask)
+        P = st.n_particles
+        if not names:
+            return []
+        idx = np.flatnonzero(mask)
+        if idx.size == 0:
+            return [np.full(P, np.nan) for _ in names]
+
+        if self.cgrid or self.dump is not None:
+            nn_full = _scatter(self._nearest(where, st, idx)[idx], idx, P)
+
+            def one(snap):
+                return [self._scalar_one(q, where, snap, st, mask, nn_full)
+                        for q in names]
+
+            alpha, xa, xb, vals = self._in_bracket(where, one)
+            out = [np.array(v, dtype=np.float64) for v in vals]
+            self._record(where, names, idx, st, alpha, xa, xb, out)
+            return out
+
+        br = self._brackets[where]
+        alpha = float(br.alpha)
+        if br.a is br.b or abs(alpha) < ALPHA_SNAP:
+            fa_list = [self._get_scalar_array(br.a, q, where) for q in names]
+            fb_list = None
+            alpha_eff = 0.0
+            eta_a = getattr(br.a, "eta", None)
+            eta_b = None
+        elif abs(alpha - 1.0) < ALPHA_SNAP:
+            fa_list = [self._get_scalar_array(br.b, q, where) for q in names]
+            fb_list = None
+            alpha_eff = 0.0
+            eta_a = getattr(br.b, "eta", None)
+            eta_b = None
+        else:
+            fa_list = [self._get_scalar_array(br.a, q, where) for q in names]
+            fb_list = [self._get_scalar_array(br.b, q, where) for q in names]
+            alpha_eff = alpha
+            eta_a = getattr(br.a, "eta", None)
+            eta_b = getattr(br.b, "eta", None)
+
+        nn = self._nearest(where, st, idx)
+        need_z = any(np.ndim(a) == 2 for a in fa_list)
+        num = self.numerics
+        compact = sample_scalars_bracketed_compact(
+            fa_list, fb_list, alpha_eff, self.mesh, st.lon, st.lat, idx,
+            zs=st.z if need_z else None,
+            nearest=nn, eta_a=eta_a, eta_b=eta_b,
+            method=getattr(num, "sample_interp", "leastsq"),
+            Dmin=num.Dmin, alpha_snap=ALPHA_SNAP,
+        )
+        if idx.size == P:
+            return compact
+        out = []
+        for c in compact:
+            full = np.full(P, np.nan, dtype=np.float64)
+            full[idx] = c
+            out.append(full)
+        return out
 
     # -- the bracket -----------------------------------------------------------
 
@@ -396,6 +469,8 @@ class EndpointSampler:
             def one(snap):
                 return [self._w_one(snap, st, mask, nn_full)]
         else:
+            if not self.cgrid and self.dump is None:
+                return self.sample_scalars((quantity,), where, mask)[0]
             nn_full = _scatter(self._nearest(where, st, idx)[idx], idx, P)
 
             def one(snap):
