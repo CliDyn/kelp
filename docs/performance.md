@@ -219,10 +219,17 @@ again since.
   ~free; avoid rk4's ×3.4). A 1-day step is already adequate in calm interiors.
 - **Localized / zoom study**: **extract the region** with `utils/extract_fesom_region.py` (one year,
   only the roles you need — e.g. u/v/ssh for 2-D). ~140× less I/O + better core scaling.
-- **Continuous / staggered release**: `time.n_pulses` + `pulse_interval` re-release the seed set.
-  Frozen (not-yet-released) particles cost **nothing** (kernel skips them; cost ∝ ALIVE). Caveat: the
-  writer stores the **full pre-allocated array** (incl. NaN not-released) every record → `n_pulses`
-  inflates output size and write time.
+- **Continuous / staggered release**: `time.n_pulses` + `pulse_interval` (or `time.release_dates`)
+  re-release the seed set; all `n_pulses × seeds` particles are allocated at the start. The
+  integrator kernels skip frozen (not-yet-released), stranded, dead and expired particles, so the
+  kernel arithmetic grows with the ALIVE particles only. The rest of a step does not: the release
+  activation, the beaching hook, the per-step array copies around the kernels and the record masks
+  run over all `P` particles every step, and the writer stores the **full pre-allocated array**
+  (incl. NaN rows) at every record. These terms are small next to the kernel while most particles
+  move, and they set the floor of a long pulsed run in which most particles are frozen or expired.
+  `time.max_age_days` stops the motion and the kernel cost of each pulse after its age; in this
+  version it frees no memory and no output rows (an expired particle keeps its row, written as NaN
+  after its last record).
 - **T/S sampling** (`sample_vars: [temp, salt]`) **≈ doubles wall time** (two extra 3-D field reads
   per snapshot; the sampling kernel itself is negligible). Omit unless you need T/S along tracks.
 - **Threads**: always set `NUMBA_NUM_THREADS` (else numba grabs every logical CPU and small kernels
@@ -273,7 +280,10 @@ again since.
   process — per NUMA domain within a node (each socket has its own memory
   channels: 2-8 pinned processes/node ≈ multiply the effective bandwidth) and
   across nodes (strictly linear) — then merge outputs with
-  `utils/concat_trajectories.py`. For DETERMINISTIC `n_pulses=1` runs the
+  `utils/concat_trajectories.py`. A pulsed release (`time.n_pulses > 1`, or `time.release_dates`
+  with more than one date) cannot be sharded through the seed file: the run refuses any shard header
+  or `data.particle_offset` next to it, shard 0 included, because the release replicates the seed
+  set and a shard's particles are not a block of the full release. For DETERMINISTIC `n_pulses=1` runs the
   merged store is **data-identical** to the unsharded run (every variable's
   values bit for bit; container chunk layout may differ; pinned by
   tests/test_sharding.py) — stochastic runs included since 2026-10-04: each

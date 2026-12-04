@@ -191,6 +191,13 @@ time:
   #                           #   n_pulses * (seeds). Frozen until release ->
   #                           #   NaN output until then. Composes with the
   #                           #   per-particle release_sec seed column.
+  # release_dates: ["2001-01-01", "2001-02-01"]  # or: one pulse per ISO date
+  #                           #   on the dataset calendar, each a whole number
+  #                           #   of steps from the run start (n_pulses = the
+  #                           #   number of dates; no pulse_interval)
+  # max_age_days: 60          # each particle stops 60 d after its own release
+  #                           #   (status 5 = expired); a whole number of
+  #                           #   steps of dt. null = no maximum age
 
 # --- In-run statistics (optional sixth section) ----------------------------
 # Statistics accumulated at every step for every particle (maps, section and

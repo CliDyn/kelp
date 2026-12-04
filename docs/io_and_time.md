@@ -500,7 +500,7 @@ axis.
 | `lon` | `(trajectory, time)` | float64 | always | `standard_name = "longitude"`, `units = "degrees_east"`; fill NaN |
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
 | `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
-| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"` |
+| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"`; in a run with `time.max_age_days` only, `flag_values = 1 2 3 4 5` and `flag_meanings = "alive beached outside not_released expired"` |
 | `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true` | `flag_values = 0 … 4` (none, interpolation_failed, out_of_bounds, surface_hit, bottom_hit), `coordinates = "lat lon z"`; fill 0 (none) |
 | `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `comment` on their meaning (§5.4), no `coordinates`; fill NaN |
 | `vel_w` | `(trajectory, time)` | float64 | 3-D runs only | as `vel_u`; positive down |
@@ -521,7 +521,14 @@ attributes of §5.8. Both back ends write the same attributes.
 was written. It is NaN for `lon/lat/z`, the velocities, the sampled fields and
 the release variables, and 0 (none) for `failure_reason`. The positions of a
 particle that is not yet released are written as NaN (its `status` stays 4,
-not_released). The writer creates `failure_reason` and the sampled fields
+not_released). In a run with `time.max_age_days`, a particle that has reached
+its maximum age has status 5 (expired) from the first record after its
+retirement step on: that record still holds its final position (velocities and
+sampled fields NaN, as for any particle that was not ALIVE through the step),
+and every later record holds NaN positions, velocities and sampled fields with
+status 5 (the status code exists only in such runs; `configuration.md` §6).
+With `numerics.output_freq > 1` the record that keeps the final position is the
+first one written at or after the retirement step. The writer creates `failure_reason` and the sampled fields
 **lazily**, the first time a record carries them, so a run without the feature
 has no empty variable. The velocities are created when the run starts
 (`vel_u`, `vel_v`; `vel_w` in a 3-D run), so every file of a run — each chain
@@ -656,6 +663,14 @@ not in the records. The four release variables keep it, with dimension
   run still gets its scheduled `release_time`, which then lies after the last
   record (backward: before it). `release_time` is never NaN and has the
   `units` and `calendar` of `time`.
+
+  With `time.release_dates` the pulses are placed at calendar dates instead of
+  `p · pulse_interval`: each date must lie on the step grid, `T_g0 + k · |dt|`
+  in the run direction with a whole `k` (refused otherwise, before any output),
+  pulse `p` gets the release step `k_p` (plus a seed's own 4th-column offset),
+  and `release_time` of a particle of pulse `p` is therefore exactly its date
+  (`configuration.md` §6, `release_dates`). `T_g0` is the same instant in both
+  places: the start of global step 0 on the record clock.
 
 The release positions travel with the particle state (`ParticleState.release_lon`,
 `release_lat`, `release_z`, held in the mesh frame like `lon`/`lat`) and every
@@ -799,7 +814,11 @@ resolved value: `mean` or `instant`, `"resolved_by_reader"` for `fesom14`,
 (`reader-converted-2026-09-23` — an output without it was written by an engine
 that used FESOM2/HEALPix W unconverted); option-dependent attributes (diffusion,
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`, …)
-only when the option is on. Each of `time_stamp`, `time_window` and
+only when the option is on. A pulsed release writes `n_pulses` (when above 1),
+a run with `time.max_age_days` writes `max_age_days` (float, days) and
+`max_age_steps` (int, the resolved number of steps), and a run with
+`time.release_dates` writes `release_dates` (the dates as configured, joined by
+commas); runs without these keys carry none of them. Each of `time_stamp`, `time_window` and
 `time_offset` that is set is written as a string attribute of that name (for
 every reader, `fesom14` included); a key that is not set is not written, so a
 run without the stamp options carries exactly the attributes it carried before.
@@ -848,7 +867,14 @@ reached, the beaching wet-step counter `wet_streak` (only when beaching is
 active), the release steps of a delayed release (`restart_release_step`), the
 carried containing elements of an edge-walk run (`restart_elem`), and the
 mesh's coordinate-frame rotation angles (only for a rotated run). The
-non-applicable pieces are simply not written.
+non-applicable pieces are simply not written. A run with `time.max_age_days`
+adds no per-particle array: a particle's age follows from its release step and
+the global step, so the restart carries only the resolved number of steps,
+`max_age_steps` — the global attribute of that name on a trajectory file with
+embedded checkpoints, the attribute `restart_max_age_steps` on a standalone
+restart (`write_restart_file(..., max_age_steps=N)`). Pulses still in flight
+(particles `NOT_RELEASED` at the checkpoint) resume from their stored release
+steps.
 
 **The restart block is created by the first checkpoint.** An output written
 without checkpoints has no `restart_*` variables at all, and `load_restart` on
@@ -874,8 +900,10 @@ position of the continuation:
 r = load_restart(path)
 _validate_restart_frame(r["rotation_angles"], mesh)   # see coordinate_frame.md
 _validate_restart_uv_vertical(r["uv_vertical"], mode)  # mode.uv_vertical unchanged
+_validate_restart_max_age(r["max_age_steps"], max_age_steps)   # time.max_age_days unchanged
 n = r["step_i"] + 1          # steps done, counted from a first call with start_step_i = 0
 run_single_realization(..., init_state=r["state"],    # carries the release positions
+                       max_age_steps=max_age_steps,   # None without time.max_age_days
                        start_step_i=n,
                        start_time_idx=start0 + n * int(time_dir),   # discrete mode; not wrapped
                        file_times=file_times,                  # the SAME axis as the first call
@@ -950,7 +978,15 @@ depth-linear horizontal velocity. `load_restart` returns the rule a checkpoint
 was written with (`r["uv_vertical"]`: the trajectory file's `uv_vertical`
 attribute, or `write_restart_file(..., uv_vertical=)`'s
 `restart_uv_vertical`; `None` = `layer`, so checkpoints of runs without the
-option hold nothing new). The reason a
+option hold nothing new). The maximum-age check
+(`tracking._validate_restart_max_age`) refuses to resume under another
+`time.max_age_days` or `numerics.dt` (another number of steps), and with the
+key added to or removed from a run: `load_restart` returns the step count a
+checkpoint was written with (`r["max_age_steps"]`, `None` for a run without
+the key or a checkpoint written before it existed), and `max_age_steps` is the
+run's own, `core.release.resolve_max_age_steps(config.time.max_age_days, dt)`.
+`run_single_realization` itself refuses an initial state that holds expired
+particles (status 5) when it is called without `max_age_steps`. The reason a
 restart reproduces the original run *bit for bit* (rather than merely
 approximately) is that the stochastic diffusion draws are keyed by the **global**
 step index, not by anything that resets on resume: continuing from step `N`
@@ -1009,7 +1045,9 @@ the library) runs a long experiment as a sequence of bounded jobs:
 2. **Run in chunks.** Advance `restart_every` steps at a time. Each chunk writes
    one trajectory **segment** (`part_<step>.zarr`) *and* one numbered standalone
    restart file (`write_restart_file(..., uv_vertical=mode.uv_vertical)`, so
-   the rule travels with it). Picking up the chunk-end state from the segment's embedded
+   the rule travels with it; with `time.max_age_days` also
+   `max_age_steps=...`, without which the next job's maximum-age check refuses
+   the resume). Picking up the chunk-end state from the segment's embedded
    checkpoint (`load_restart(segment)`) feeds the next chunk.
 3. **Stop on the job budget.** After a configured amount of model time (sized
    conservatively inside the wall-clock limit), stop — and, if the full run is

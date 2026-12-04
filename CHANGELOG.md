@@ -221,6 +221,46 @@ the tracker was developed privately from 2026-06.
   `mesh.meshpath` may point at a store without v, whose wet mask then comes from
   u alone. Until now `ncinput_v` and `ncinput_w` were refused for HEALPix; runs
   that do not set these keys are unchanged.
+- A maximum particle age, `time.max_age_days`, and a new particle status,
+  expired (code 5). Each particle moves for the given number of days after its
+  own release, which must be a whole number of time steps, and then stops for
+  good. A particle released at step r with a maximum age of N steps moves in the
+  steps r to r + N − 1 and is marked expired at the start of step r + N, so a
+  stranding or an exit in its last step of motion is still recorded as such. A
+  stranded particle expires too, unless resuspension is switched off. The first
+  record after the expiry shows the particle at its final position with status
+  5, and later records hold missing values, as for a particle not yet released.
+  The output then carries the attributes `max_age_days` and `max_age_steps` and
+  the status flag `5 expired`, restarts store the number of steps, and a resume
+  under another maximum age or time step is refused. The in-run statistics treat
+  expired as an end state of its own: `failures` gains the transitions
+  `alive_to_expired` and `beached_to_expired`, `snapshots` and `age_moments` an
+  `expired` end state, `field_events` and `regions` an `expired` cause, `budget`
+  an `expired` status and the end record the end status 3, and the analysis
+  helpers report stays and intervals ended by expiry as censored
+  (`censored_expired` in `first_stay_survival`). The integrators skip expired
+  particles, but in this version they keep their rows in memory and in the
+  output. `kelp info` prints the age in days and steps.
+- Release at calendar dates, `time.release_dates`: the seed set is released once
+  at each listed date on the calendar of the dataset, one pulse per date, in
+  place of a fixed pulse interval. Every date must lie a whole number of steps
+  after the start of the run and inside it; a date off the step grid is refused
+  before any output, with the two nearest valid instants in the message. The
+  dates are written to the output attribute `release_dates`, each particle's
+  `release_time` is its date, and `kelp info` prints the pulse table with the
+  release step of each date and, with a maximum age, the last step in which its
+  particles move.
+  Runs without the two keys are unchanged, bit for bit, and so are their
+  statistics stores and compatibility records.
+
+### Changed
+
+- A pulsed release (`time.n_pulses > 1`, or more than one release date) is now
+  refused whenever the seed file carries a shard header or
+  `data.particle_offset` is set, also for the first shard with offset 0, which
+  used to run. A shard of a pulsed release is not a block of the full release,
+  so its random draws were keyed differently from those of the unsharded run.
+  Pulsed releases are run unsharded.
 
 ## [1.2.0] - 2026-11-22
 

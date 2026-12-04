@@ -77,7 +77,12 @@ strictly by `kelp.statistics.config.parse_statistics`. (Every key is documented 
    the particle weight, is read separately by `read_seed_weights` only when
    `statistics.weights` is set); once `dt` is
    known the `ParticleState` is built by `build_release_state` (delayed-release
-   aware — not-yet-released particles start frozen as `NOT_RELEASED`).
+   aware — not-yet-released particles start frozen as `NOT_RELEASED`). With
+   `time.release_dates` the dates are first turned into pulse offsets on the
+   record clock (`release_clock_origin`, `release_date_offsets`), and with
+   `time.max_age_days` the age is resolved to a whole number of steps
+   (`resolve_max_age_steps`); both are refused here, before any output, when
+   they do not fit the step grid.
    On a rotated mesh these geographic seed coordinates are rotated into the
    mesh's own frame here (`_maybe_rotate_seeds`); on an ordinary geographic
    mesh this is a no-op and the state object is returned unchanged.
@@ -144,13 +149,18 @@ driver that calls `load_mesh` directly must apply them itself.
 
 `run_single_realization` advances the particle state one tracking step at a
 time. Every step does the same things in order: release the particles whose
-delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE), get
+delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE),
+retire the particles whose maximum age is reached (`expire_aged`: ALIVE, or
+BEACHED when resuspension is possible, → EXPIRED; only with
+`time.max_age_days`, after the pre-step state is kept and before the
+integrator, so an expired particle does not move in that step), get
 the velocity for this moment, move the particles, fold them back into the
 periodic window (when configured), optionally apply the beaching rules, hand
 the step to the in-run statistics (when configured), and — on output steps —
 sample any requested scalar fields and append the snapshot to the writer
-(still-dormant particles written as NaN positions,
-`mask_dormant_for_record`; velocities of particles not alive through the whole
+(still-dormant particles, and expired particles after their last record,
+written as NaN positions, `mask_dormant_for_record` with `expired_hidden`;
+velocities of particles not alive through the whole
 step written as NaN, `mask_inactive_velocity`; the record labelled with the time
 at the end of the step — output format 2, `io_and_time.md` §5).
 
@@ -212,7 +222,9 @@ beaching is disabled the hook is skipped entirely and the path is unchanged.
 See `beaching.md`.
 
 **In-run statistics.** With a `statistics:` section the loop keeps the state
-of each step before the integrator (after the delayed releases of that step)
+of each step before the integrator (after the delayed releases of that step,
+before the maximum-age retirement, so an expiry is seen as a status change of
+the step)
 and, after the beaching hook and the time advance, calls
 `stats.update(before, after, global_step, fields=...)` (`StatisticsSet.update`).
 When no item samples forcing quantities, `fields` is `None` and nothing extra is
@@ -246,6 +258,7 @@ sequenceDiagram
     participant W as TrajectoryWriter
     loop each step
         L->>L: activate_released (delayed release)
+        L->>L: expire_aged (time.max_age_days only)
         L->>V: velocity for this time
         V-->>L: VelocityField or LazyLerpField (+vel_next, dt_to_next)
         L->>S: step(state, vel, mesh, dt, time_dir, ...)
@@ -258,7 +271,7 @@ sequenceDiagram
         alt output step
             L->>P: sample scalars at record point
             P-->>L: sampled dict
-            L->>L: mask_dormant_for_record (NaN for NOT_RELEASED)
+            L->>L: mask_dormant_for_record (NaN for NOT_RELEASED and hidden EXPIRED)
             L->>W: append(state, time, sampled)
         end
     end
@@ -353,7 +366,7 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 |---|---|---|
 | `lon`, `lat` | `(P,)` | particle positions, degrees |
 | `z` | `(P,)` | depth, metres positive-down (zero in 2D) |
-| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE / BEACHED / OUTSIDE / NOT_RELEASED (delayed release — frozen until its step, written as a gap) |
+| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE / BEACHED / OUTSIDE / NOT_RELEASED (delayed release — frozen until its step, written as a gap) / EXPIRED (code 5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle was not alive through the step; no `w` in 2-D) |
 | `failure_reason` | `(P,)` int8 or `None` | per-particle reason a particle died (populated by all integrator paths — fused kernels included since 2026-08) |

@@ -39,7 +39,7 @@ earlier engine (\cref{sec:out-format1}). It is organized as a set of two-dimensi
 particle and by record, the \emph{trajectory} and \emph{time} dimensions (\cref{fig:output}), and both
 dimensions have a coordinate variable of the same name. Every run writes the position --- longitude,
 latitude and depth (positive down) --- the particle status as a coded flag (1 alive, 2 beached, 3 outside,
-4 not released), the record time, a trajectory identifier, and, once per particle, the release position and
+4 not released, and 5 expired in a run with \conf{time.max\_age\_days}, \cref{sec:life-maxage}), the record time, a trajectory identifier, and, once per particle, the release position and
 release time. The identifier is the particle's index in the whole release, so a shard of a sharded release
 (\cref{sec:out-merge}) numbers its particles from its first global index. Several further variables are
 written when they are present: the velocity as \code{vel\_u}, \code{vel\_v} and, in three dimensions only,
@@ -48,7 +48,7 @@ sampled scalar field (\cref{ch:sampling}). Positions, release positions and hori
 written in geographic coordinates, un-rotated from any computational frame (\cref{ch:frame}). Where nothing
 applies the arrays hold a fill value: a missing value (NaN) for positions, velocities, sampled fields and
 release variables, and zero (no failure) for the failure reason; the rows of particles not yet released are
-missing values. Positions carry the CF names and units (\code{longitude}, \code{latitude}, and
+missing values, and so are those of an expired particle after the one record that shows its final position. Positions carry the CF names and units (\code{longitude}, \code{latitude}, and
 \code{depth} with \code{positive = "down"}), the status, failure reason and sampled fields name the
 positions as their coordinates, and both backends write the same attributes. The one known departure from
 CF is the order of the dimensions: CF wants the unlimited record dimension to be the outer one, while here
@@ -59,7 +59,8 @@ from the start of the run across any restarts. The release positions are therefo
 a particle first appears at the end of a step, at least one step after its release --- and are kept in the
 separate release variables instead. The size of the output is proportional to
 the number of particles times the number of records; for a large pulsed release this product, not the number
-of live particles, sets the size, because the frozen particles occupy rows in the pre-allocated arrays. A run
+of live particles, sets the size, because the frozen particles occupy rows in the pre-allocated arrays. A maximum
+age does not shrink it: an expired particle keeps its row, written as missing values. A run
 with several realizations writes one file per realization, with the suffix \code{\_r}$N$.
 
 \paragraph{The statistics store and thinned trajectories.} With a \conf{statistics} section the run also writes a
@@ -151,7 +152,8 @@ integrator, the step, the mesh type, the direction, the start index and step cou
 three-dimensional and time-interpolated, the temporal reconstruction and time averaging, the engine version,
 the exact-anchor flag and the resolved grid-hash cell with the rule that chose it (\cref{sec:loc-cell}); in
 three dimensions the vertical-velocity combine and sign convention. Options that are off by default add their
-parameters only when they are on --- pulses, diffusion, beaching, the adaptive scheme's tolerance, periodic
+parameters only when they are on --- pulses, the release dates (\code{release\_dates}), the maximum age
+(\code{max\_age\_days} and the resolved \code{max\_age\_steps}), diffusion, beaching, the adaptive scheme's tolerance, periodic
 windows, sampling, a non-default horizontal scheme or element search, single-precision fields, read-ahead and
 the rotation angles --- so that an output written with the defaults carries none of them. A run is repeated
 from these attributes; the recorded grid-hash cell, for instance, can be pinned to reproduce the anchors of
@@ -215,6 +217,16 @@ written only for \conf{linear}. \fn{load\_restart} returns the rule as \code{uv\
 meaning \conf{layer} (a layer run, or a file written before the option existed), and the resume recipe checks
 it next to the frame: a resume with the other value is refused, and the message names both rules.
 
+\paragraph{One maximum age per trajectory.} The age of a particle follows from its release step and the global
+step, so a run with \conf{time.max\_age\_days} adds no array to the checkpoint, only the resolved number of steps:
+the global attribute \code{max\_age\_steps} of a trajectory file with an embedded checkpoint, the attribute
+\code{restart\_max\_age\_steps} of a standalone restart. \fn{load\_restart} returns it as \code{max\_age\_steps}
+(\code{None} for a run without the key or a file written before it existed), and the resume recipe checks it with
+\fn{\_validate\_restart\_max\_age}: another maximum age, another time step, and the key added or removed are
+refused, since each would move the expiry of the particles in flight. Pulses not yet released at the checkpoint
+resume from their stored release steps. A call without a maximum age refuses a state that holds expired
+particles.
+
 \paragraph{Resumable chains.} A run longer than one allocation of a batch system is split into a chain of
 jobs. Each job resumes from the newest standalone restart file --- written with \fn{write\_restart\_file}, which
 writes the same arrays to a separate NetCDF file under a temporary name and moves it into place only after a
@@ -258,7 +270,8 @@ order, after checking that the shards share their time axis, their variables and
 defines the run. A run with a single release merges into an output identical in its data to the unsharded run, stochastic
 diffusion and beaching included, because each shard keys its random draws by the particle's index in the
 full release; the merge refuses shards passed out of that order whenever the run draws random numbers (and
-warns for a deterministic run). A pulsed release is refused. Shards that are independent by design --- a
+warns for a deterministic run). A pulsed release is refused here, and already by the run itself, which refuses
+a shard header or particle offset next to more than one pulse, the first shard included. Shards that are independent by design --- a
 pulsed run split through its restart, one seed per shard --- merge on an explicit option that lifts the offset
 order, the pulsed refusal and the seed equality, refuses shards that share any seed of a random feature they
 use over the same particle indices, and records each shard's particle count, offset and seeds in the merged store. Checkpoint
@@ -286,8 +299,8 @@ cadence and checkpoint scheduling are in the time loop of \srcfile{tracking.py},
 variables in \fn{\_record\_clock\_origin} and \fn{\_release\_arrays} there; the epoch and calendar of the time
 come from \fn{time\_axis\_epoch} (\srcfile{readers/\_\_init\_\_.py}); the velocity mask is
 \fn{mask\_inactive\_velocity} (\srcfile{core/release.py}); the frame check on resume is
-\fn{\_validate\_restart\_frame} and the rule check \fn{\_validate\_restart\_uv\_vertical}
-(\srcfile{tracking.py}); sharding and merging are
+\fn{\_validate\_restart\_frame}, the rule check \fn{\_validate\_restart\_uv\_vertical} and the maximum-age
+check \fn{\_validate\_restart\_max\_age} (\srcfile{tracking.py}); sharding and merging are
 \code{utils/sort\_seeds.py}, \code{utils/split\_seeds.py} and \code{utils/concat\_trajectories.py}; the
 statistics checkpoint is \fn{\_statistics\_checkpoint} (\srcfile{tracking.py}) with the \code{statistics}
 payload of \fn{write\_restart\_file}, and the trajectory selection \fn{select\_trajectories}

@@ -1,21 +1,23 @@
 \chapter{Particle Lifecycle and Boundary Conditions}\label{ch:lifecycle}
 
 A particle is not simply a position that updates each step: it carries a status that records whether it is
-being advected, has been removed, has stranded, or has not yet been released. This chapter describes the four
-statuses and the transitions between them (\cref{fig:lifecycle}), the record of why a particle died, the
+being advected, has been removed, has stranded, has not yet been released, or has reached its maximum age.
+This chapter describes the five statuses and the transitions between them (\cref{fig:lifecycle}), the record of why a particle died, the
 treatments of the domain's boundaries --- removal at the lateral boundary, clamping at the surface and floor,
-and the optional periodic fold --- the optional beaching model, the statuses as the in-run statistics count them, and the delayed-release mechanism by which
-particles enter the simulation on a schedule.
+and the optional periodic fold --- the optional beaching model, the statuses as the in-run statistics count them, the delayed-release mechanism by which
+particles enter the simulation on a schedule, and the maximum age by which they leave it.
 
-\section{The four statuses}\label{sec:life-status}
+\section{The five statuses}\label{sec:life-status}
 
-Each particle holds one of four statuses. An \code{ALIVE} particle is advected normally and is the only kind
+Each particle holds one of five statuses. An \code{ALIVE} particle is advected normally and is the only kind
 included in the working set that the integrator processes. An \code{OUTSIDE} particle has left the domain; the
 status is terminal, and the particle is thereafter inert, its position frozen where it last was valid. A
 \code{BEACHED} particle has stranded in shallow water; uniquely among the non-alive statuses it is reversible,
 as a beached particle may refloat (\cref{sec:life-beach}). A \code{NOT\_RELEASED} particle has not yet reached
 its scheduled release time; it is excluded from the working set, frozen in place at no computational cost,
-until it is activated (\cref{sec:life-release}). Frozen positions are copied from step to step unchanged, not
+until it is activated (\cref{sec:life-release}). An \code{EXPIRED} particle has reached the maximum age of
+\conf{time.max\_age\_days}; the status is terminal, like \code{OUTSIDE}, and exists only in a run with that key
+(\cref{sec:life-maxage}). Frozen positions are copied from step to step unchanged, not
 re-wrapped, so a dead particle at longitude $180^\circ$ stays there.
 
 \begin{figure}[t]
@@ -25,19 +27,24 @@ re-wrapped, so a dead particle at longitude $180^\circ$ stays there.
   \node[statebox,fill=laggreen!14,right=of NR] (AL) {\code{ALIVE}};
   \node[statebox,fill=kelp!12,right=of AL] (OUT) {\code{OUTSIDE}};
   \node[statebox,fill=lagelem!14,below=of AL] (BE) {\code{BEACHED}};
+  \node[statebox,fill=gray!30,below=of NR] (EX) {\code{EXPIRED}};
   \draw[trans] (NR)--(AL) node[midway,above,font=\footnotesize]{release};
   \draw[trans] (AL)--(OUT) node[midway,above,font=\footnotesize,align=center]{leaves domain\\(step reverted)};
   \draw[trans,transform canvas={xshift=-3pt}] (AL)--(BE) node[midway,left,font=\footnotesize]{beach};
   \draw[trans,transform canvas={xshift=3pt}] (BE)--(AL) node[midway,right,font=\footnotesize]{resuspend};
   \draw[trans,densely dashed] (OUT) |- node[pos=0.25,right,font=\footnotesize,align=left]{shallow or\\coastal anchor} (BE);
   \draw[trans] (AL) edge[loop above,looseness=5] node[font=\footnotesize,above,align=center]{surface/floor clamp;\\periodic fold} (AL);
+  \draw[trans,densely dotted] (AL)--(EX) node[midway,above left,font=\footnotesize]{maximum age};
+  \draw[trans,densely dotted] (BE)--(EX) node[midway,below,font=\footnotesize,align=center]{maximum age\\(resuspension on)};
 \end{tikzpicture}
 \caption{The particle status state machine. A particle is released from \code{NOT\_RELEASED} into
 \code{ALIVE} at its scheduled time; it is removed to \code{OUTSIDE} if it leaves the domain (its step undone).
 With beaching enabled, \code{ALIVE} and \code{BEACHED} interconvert, and a particle removed in the same step
 with a shallow or coastal anchor is reclassified as \code{BEACHED} (dashed). Reaching the surface or floor
 does not change the status: the depth is clamped and the particle remains \code{ALIVE}; nor does a fold back
-into a periodic window (the self-loop).}
+into a periodic window (the self-loop). With \conf{time.max\_age\_days} a particle that has moved for its
+maximum age becomes \code{EXPIRED} for good, from \code{ALIVE} or, when resuspension is possible, from
+\code{BEACHED} (dotted).}
 \label{fig:lifecycle}
 \end{figure}
 
@@ -129,7 +136,10 @@ reached, by its status then (\code{BEACHED} and \code{OUTSIDE} particles in a se
 removal that the \conf{on\_failure} criterion turns into a stranding is therefore counted as a stranding, while a
 particle that the hook strands and resuspends within the same call appears \code{ALIVE} in both states and is not
 counted. A particle released in a step is \code{ALIVE} in its pre-step state, at its release position, and a
-\code{NOT\_RELEASED} or \code{OUTSIDE} particle contributes nothing. The statistics never change a status.
+\code{NOT\_RELEASED} or \code{OUTSIDE} particle contributes nothing. In a run with a maximum age the pre-step
+state is taken before the expiry of the step, so an expiry is the observable change \code{ALIVE}$\to$\code{EXPIRED}
+or \code{BEACHED}$\to$\code{EXPIRED}, with the same position before and after, and every item counts it as an
+end state of its own (\cref{sec:stats-hook}). The statistics never change a status.
 
 \section{Delayed and pulsed release}\label{sec:life-release}
 
@@ -163,10 +173,49 @@ unscheduled case. A fifth column of the seed file, the particle's weight, is rea
 statistics with \conf{statistics.weights} (\cref{sec:stats-weights}); with it, the depth and the release
 offset must be written, and every pulse of a seed carries the weight of its row.
 
+Instead of a fixed interval the pulses can follow the calendar: \conf{time.release\_dates} lists the instants,
+as ISO dates on the calendar of the forcing's time axis, at which the seed set is released, one pulse per date.
+Each date must lie a whole number of steps from $\tau_{\text{run}}$, the time at which global step zero
+starts on the record clock (\cref{eq:out-time}), and inside the run,
+\begin{equation}\label{eq:life-dates}
+  t_p = \tau_{\text{run}} + k_p\,\lvert\dt\rvert\,\tdir, \qquad k_p\in\{0,\dots,N_{\text{steps}}-1\},
+\end{equation}
+with the $k_p$ strictly increasing, and the whole-step test passed to within
+$10^{-5}\max(\lvert\dt\rvert,\SI{1}{s})$. Pulse $p$ then has the release offset $k_p\lvert\dt\rvert$ in
+\cref{eq:life-release} in place of $p\,\Delta t_{\text{pulse}}$, and its release time in the output is its date.
+A date off the grid --- for example a date at midnight when the run starts at the centre of a daily mean --- is
+refused before any output, with the two nearest valid instants in the message; so are dates out of order, two
+dates on one step, a date outside the run, a date the calendar does not have, and a time axis without a
+calendar epoch. The number of pulses is the number of dates, so \conf{n\_pulses}, \conf{pulse\_interval} and
+several realizations are refused beside it. A pulsed release of either kind cannot be run in shards of the seed
+file: the pulses replicate the whole seed set, so a shard is not a block of the full release, and any shard
+header or particle offset next to more than one pulse is refused, the first shard included.
+
+\section{Maximum age}\label{sec:life-maxage}
+
+A long pulsed release would keep every pulse moving to the end of the run. \conf{time.max\_age\_days} stops each
+particle after a fixed time from its own release. The age is resolved once to a whole number of steps,
+$N=\text{days}\cdot86400/\lvert\dt\rvert$, and refused unless $N$ is whole to the band above and at least one.
+A particle with release step $r$ (zero without a delayed release) moves in the steps $r,\dots,r+N-1$; at the
+start of step $r+N$, after the releases of that step and before the integrator, it becomes \code{EXPIRED}. An
+\code{ALIVE} particle always expires; a \code{BEACHED} one only when resuspension is possible (under
+\conf{resuspension: never} it stays \code{BEACHED}); an \code{OUTSIDE} particle stays \code{OUTSIDE}. Because
+the expiry comes at the start of the following step, a stranding or an exit in the last step of motion is
+recorded as such, and the state at age $N$ is an ordinary \code{ALIVE} state. The integrators copy an expired
+particle unchanged and the beaching hook leaves it alone, so the status cannot be undone. The first record
+written after step $r+N$ (with \conf{output\_freq} $>1$, the first at or after it) holds the particle at its
+final position with status~5, its velocity and sampled fields missing; every later record holds missing values
+with status~5, as for a particle not yet released. The kernels skip expired particles, but they keep their rows
+in memory and in the output (\cref{sec:perf-model}). The status code, its flag in the output and the
+\code{expired} end state of the statistics appear only in a run with the key, so a run without it is
+unchanged bit for bit.
+
 \codeanchor{The statuses and failure reasons are the enumerations \fn{ParticleStatus} and \fn{FailureReason} in
 \srcfile{core/particles.py}; lateral removal and the revert are in the integrator kernels of
 \srcfile{numerics/integrators.py}; the periodic fold and its checks are \fn{\_apply\_periodic\_wrap} and
 \fn{\_validate\_periodic\_windows}, the beaching hook is \fn{\_apply\_beaching\_hook} (\srcfile{tracking.py})
 over \fn{evaluate\_beaching} (\srcfile{numerics/beaching.py}); the release schedule is
 \fn{build\_release\_state}, \fn{activate\_released} and \fn{mask\_dormant\_for\_record}
-(\srcfile{core/release.py}).}
+(\srcfile{core/release.py}); the release dates are \fn{release\_clock\_origin} and \fn{release\_date\_offsets},
+the maximum age \fn{resolve\_max\_age\_steps}, \fn{expire\_aged} and \fn{expired\_hidden}, and the shard rule
+\fn{resolve\_particle\_offset}, all in \srcfile{core/release.py}.}

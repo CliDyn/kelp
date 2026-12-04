@@ -59,6 +59,7 @@ dev_core:
   code:
   - src/kelp/core/particles.py:ParticleState
   - src/kelp/core/release.py:build_release_state
+  - src/kelp/core/release.py:expire_aged
   - src/kelp/core/particles_gen.py:generate_grid
   - src/kelp/core/io.py:VelocityField
   - src/kelp/core/io.py:LazyLerpField
@@ -255,7 +256,7 @@ io_and_time:
   - src/kelp/readers/__init__.py:_detect_engine
   - src/kelp/readers/fesom2.py:open_dataset
   - src/kelp/tracking.py:_VelCache
-  - src/kelp/tracking.py:_shift_to_midpoints
+  - src/kelp/readers/__init__.py:_shift_to_midpoints
   - src/kelp/writers.py:TrajectoryWriter
   - src/kelp/writers.py:load_restart
   - src/kelp/writers.py:write_restart_file

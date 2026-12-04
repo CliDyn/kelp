@@ -332,6 +332,8 @@ annotated template: [`config.yaml`](config.yaml).
 | `run_interval` | `0` | file-index shift between realizations |
 | `n_pulses` | `1` | delayed release: re-release the seed set N times (same coords) |
 | `pulse_interval` | `0.0` | seconds between pulses |
+| `release_dates` | `null` | release the seed set at these ISO dates on the dataset calendar, one pulse each (whole steps from the run start; not with `n_pulses > 1` or `pulse_interval`) |
+| `max_age_days` | `null` | maximum particle age: each particle stops this many days after its own release, status `expired` (5); a whole number of steps of `dt` |
 
 ### `statistics` (optional)
 

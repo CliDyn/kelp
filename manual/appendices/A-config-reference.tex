@@ -173,7 +173,9 @@ on\_exhausted & str & \code{stop} & At the end of the forcing: \code{stop} or \c
 num\_runs & int & \code{1} & Independent realizations (ensemble; \cref{ch:diffusion}). \\
 run\_interval & int & \code{0} & Snapshot-index offset between successive realizations. \\
 n\_pulses & int & \code{1} & Re-release the seed set this many times (\cref{sec:life-release}). \\
-pulse\_interval & float (s) & \code{0.0} & Interval between pulses (required when \conf{n\_pulses} $>1$). \\
+pulse\_interval & float (s) & \code{0.0} & Interval between pulses (required when \conf{n\_pulses} $>1$; 0 with \conf{release\_dates}). \\
+release\_dates & list of str & --- & ISO dates on the forcing calendar, one pulse each, in place of the interval; each a whole number of steps from the start of the run and inside it; sets \conf{n\_pulses}; refused beside \conf{n\_pulses} $>1$, \conf{pulse\_interval} and \conf{num\_runs} $>1$ (\cref{sec:life-release}). \\
+max\_age\_days & float & --- & Maximum particle age: each particle moves this many days after its own release, a whole number of steps, then becomes \code{EXPIRED} (status~5) for good (\cref{sec:life-maxage}). \\
 \bottomrule
 \end{longtable}
 

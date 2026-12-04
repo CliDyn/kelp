@@ -105,11 +105,18 @@ Release tracers from the same place(s) at different times in one run/output file
 (status `not_released`, written as NaN gaps) until their release time. The
 output records each particle's release position and release instant
 (`release_lon/lat/z`, `release_time`; see [`io_and_time.md`](io_and_time.md)
-§5.3). Two ways, which compose additively:
+§5.3). Three ways; a seed-file offset adds to either kind of pulse:
 
 - **Repeated pulses** (config): `time.n_pulses` re-releases the whole seed set,
   `time.pulse_interval` seconds apart. With `n` seeds this makes `n × n_pulses`
   particles.
+- **Pulses at calendar dates** (config): `time.release_dates` lists the dates at
+  which the whole seed set is released, one pulse per date, on the calendar of
+  the dataset's time axis. Each date must lie a whole number of steps after the
+  start of the run (refused before any output otherwise, with the nearest valid
+  instants named); `n_pulses` is the number of dates and `pulse_interval` stays
+  0. Use dates when the releases follow the calendar (the first of each month,
+  a spawning season); use an interval for a steady source.
 - **Per-particle release time** (seed file): a 4th column `release_sec` — an
   offset in seconds from the run start — per seed line. A 5th column, the
   particle's weight, is read only by the in-run statistics with
@@ -124,6 +131,52 @@ time:
 
 The schedule is saved in restart checkpoints. Defaults (`n_pulses: 1`,
 `pulse_interval: 0`, no 4th column) are byte-identical to no delayed release.
+
+**Maximum age.** `time.max_age_days` stops every particle a fixed time after
+its own release: it moves for `N = max_age_days · 86400 / dt` steps (a whole
+number, refused otherwise) and is then marked `expired` (status 5) for the rest
+of the run. Its last position is written once with status 5, then the records
+hold NaN like those of a particle not yet released. With beaching on, a
+stranded particle expires too unless `resuspension: never`. A long pulsed run
+with a maximum age keeps only the pulses still within their age moving; the
+expired ones no longer cost integrator time, but every particle keeps its row
+in memory and in the output (`performance.md` §3). Monthly releases on a daily
+step, each followed for 60 days, on daily snapshots stamped at 00:00:
+
+```yaml
+numerics:
+  dt: 86400
+time:
+  start_date: "2001-01-01T00:00"
+  duration_days: 150
+  release_dates: ["2001-01-01", "2001-02-01", "2001-03-01"]
+  max_age_days: 60
+```
+
+The dates are checked against the run's own clock, which starts at the start
+record's time. Under `data.time_averaging: mean` (the default for FESOM2 and
+HEALPix) that is the window centre, 12:00 for daily means, so in the same run on
+daily means the dates must be written at 12:00 (`"2001-01-01T12:00"`); the
+message of a refused date names the two nearest instants that would do.
+
+`kelp info config.yaml` prints the resolved age and the pulse table before
+anything is run: the release step of each date and, with a maximum age, the
+last step in which its particles move (release step + N − 1; they are expired
+from the step after). For three dates on an hourly step with a two-day age it
+reads
+
+```
+  Max age:           2 d = 48 steps of 3600 s
+  Release pulses:    3 at dates (release step, last step of motion):
+    pulse 0  2001-01-31T00:00  step 0  last step 47
+    pulse 1  2001-01-31T06:00  step 6  last step 53
+    pulse 2  2001-02-01T00:00  step 24  last step 71
+```
+
+and a date or an age that the run would refuse is refused there too
+(`error: time: …`, exit status 1). A pulsed release cannot be sharded through
+the seed file: a shard header or `data.particle_offset` next to more than one
+pulse is refused, shard 0 included (`configuration.md` §5).
 
 ## Optional subsystems
 

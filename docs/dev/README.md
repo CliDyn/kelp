@@ -60,7 +60,8 @@ Paths are below `src/kelp/`.
   the seam-safe projection origin as the interpolators use them in
   [numerics.md](numerics.md).
 - **`core/particles.py`** — `ParticleState` (immutable: `.replace()` returns a new
-  state), `ParticleStatus` (ALIVE, BEACHED, OUTSIDE, NOT_RELEASED),
+  state), `ParticleStatus` (ALIVE, BEACHED, OUTSIDE, NOT_RELEASED, and EXPIRED,
+  which only `time.max_age_days` produces),
   `FailureReason`. A new optional per-particle array goes into `_OPTIONAL_ARRAYS`;
   split a state with `.subset()`, never field by field. Notes: [core.md](core.md).
 - **`core/particles_gen.py`** — seeding: a regular grid over the mesh, or a
@@ -71,8 +72,15 @@ Paths are below `src/kelp/`.
 - **`core/release.py`** — delayed and staggered release: particles are allocated
   up front as `NOT_RELEASED` and frozen until their release step; output masking
   of dormant particles and inactive velocities. The trivial schedule returns a
-  plain state (byte-identical runs). Notes: [core.md](core.md); the pulse keys in
-  [config.md](config.md) (`TimeConfig`); the seed-file header `# kelp particle_offset N`
+  plain state (byte-identical runs). Also the pure rules of the maximum age
+  (`resolve_max_age_steps`, `expire_aged` at the start of a step, the record mask
+  `expired_hidden`) and of the release dates (`release_clock_origin`,
+  `release_date_offsets`, `release_schedule_rows`), and the shard-offset rule
+  `resolve_particle_offset` (a pulsed release with any shard header or offset is
+  refused). Trap: code 5 must never occur without the key — every statistics
+  branch tests it unconditionally. Notes: [core.md](core.md); the pulse, date and
+  age keys in [config.md](config.md) (`TimeConfig`); the call sites in
+  [tracking.md](tracking.md); the seed-file header `# kelp particle_offset N`
   and its checks in [numerics.md](numerics.md) (diffusion, "Shards").
 - **`core/io.py`** — `VelocityField` (u/v on elements or nodes, `w` positive down
   at interfaces, optional Kh, Az and sampled scalars; `uv_vertical`, the vertical

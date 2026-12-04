@@ -24,7 +24,12 @@ the particle count and of where the particles are. The \emph{blend} term forms t
 step's time from the bracketing snapshots (\cref{ch:temporal}); it is paid only for the fields a
 consumer actually reads, because the payload of a step blends a field on its first access and not
 before. The \emph{kernel} term is the tracking itself --- locate, interpolate, advance --- and grows
-with the number of live particles; dead and not-yet-released particles cost nothing. The
+with the number of live particles: the kernels skip dead, stranded, not-yet-released and expired particles.
+The rest of a step does not shrink with them: the release activation, the beaching hook, the per-step array
+copies around the kernels and the record masks run over every allocated particle, and the record writes them
+all, so a long pulsed release in which most particles are frozen or expired keeps a floor proportional to
+the allocated, not the live, particles. A maximum age (\cref{sec:life-maxage}) stops the kernel cost of each
+pulse after its age but, in this version, frees no memory. The
 \emph{record} term writes a trajectory record every \conf{output\_freq} steps. The phases inside the
 kernel are not separable in the fused kernels (\cref{ch:fused}); the verbose split is the finest
 the engine reports. A run with in-run statistics adds a fifth term, the statistics hook after each step,
@@ -367,7 +372,7 @@ particle and record uncompressed (positions, status, velocity diagnostics and tw
 velocity diagnostics some 40\,\%), and about \SI{37}{B} on disk in the one measured compressed store
 (six million particles, one year); \conf{output\_freq} is the
 lever, and sampled variables add their own columns. A pulsed release stores the whole pre-allocated
-array at every record, released or not.
+array at every record, released, expired or not.
 
 \codeanchor{Read window and shared snapshots: \fn{\_VelCache} in \srcfile{tracking.py},
 \fn{SharedFieldCache} in \srcfile{core/shared\_fields.py}; region extraction:
@@ -461,7 +466,9 @@ per process; and the per-process outputs are merged in shard order afterwards. A
 with a single release, sharded and merged, is data-identical to the unsharded run, stochastic features
 included: the splitting tool writes each shard's position in the full release into the shard file, and
 the engine keys every random draw by the particle's index in the full release (\cref{sec:diff-rng}).
-All shards therefore use the same seeds.
+All shards therefore use the same seeds. A pulsed release cannot be sharded this way, because its pulses
+replicate the whole seed set and a shard is then not a block of the full release: the run refuses a shard
+header or particle offset next to more than one pulse, the first shard included.
 
 \section{Measuring the cost}\label{sec:perf-measure}
 
