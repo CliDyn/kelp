@@ -1318,6 +1318,28 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         if "cohort" in by:
             item_coords.update({k: v.copy() for k, v in cohort_table.items()})
 
+        # ---- regions -------------------------------------------------------
+        if typ == "regions":
+            _oracle_regions(
+                it, steps=steps, clock=clock, labels=labels, age_bins=age_bins,
+                win_list=win_list, window_index=window_index, age_index=age_index,
+                cohort=cohort, n_cohorts=n_cohorts, r_all=r_all, wq=wq,
+                particle_offset=particle_offset, samples=samples,
+                dense=dense, coords=coords, rows=rows, tables=tables,
+                item_coords=item_coords,
+            )
+            continue
+
+        # ---- age_moments ---------------------------------------------------
+        if typ == "age_moments":
+            _oracle_age_moments(
+                it, section=section, steps=steps, clock=clock, grids=grids,
+                depth_bins=depth_bins, age_bins=age_bins, cohort=cohort,
+                n_cohorts=n_cohorts, r_all=r_all, wq=wq, samples=samples,
+                dense=dense, coords=coords, item_coords=item_coords,
+            )
+            continue
+
         # ---- snapshots at ages ---------------------------------------------
         if typ == "snapshots":
             grid = grids[it["grid"]] if "cell" in by else None
@@ -2262,3 +2284,929 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             rows[name] = {c: np.array([row[i] for row in logged], dtype=dt)
                           for i, (c, dt) in enumerate(row_cols)}
     return {"dense": dense, "coords": coords, "rows": rows, "tables": tables}
+
+
+# ---------------------------------------------------------------------------
+# Self-contained oracle branches: regions and age_moments
+# ---------------------------------------------------------------------------
+
+#: Metres per degree of latitude and radians per degree.
+_M_PER_DEG = 111120.0
+_DEG2RAD = float(np.pi / 180.0)
+#: Reserved values for int32 release velocities in ``age_moments``.
+_RELEASE_INVALID = -(2 ** 31)
+_RELEASE_BEYOND = -(2 ** 31) + 1
+#: Region exit causes and special entry sources, in axis order.
+_REGION_CAUSES = ("left", "beached", "outside")
+_REGION_SPECIAL_SOURCES = ("none", "released_inside", "resuspended")
+#: Fixed columns of a logged ``regions`` item, before any ``prop_<name>``.
+_REGION_ROW_COLUMNS = (
+    ("particle", np.int64),
+    ("layer", np.int16),
+    ("region", np.int32),
+    ("g", np.int64),
+    ("frac", np.float64),
+    ("ordinal", np.int32),
+    ("kind", np.int8),
+    ("code", np.int32),
+    ("lon", np.float64),
+    ("lat", np.float64),
+    ("z", np.float64),
+)
+#: Per-particle ``regions`` table columns (dims ``(particle, region)``).
+_REGION_TABLE_COLUMNS = (
+    ("first_entry_n", np.int64, -1),
+    ("first_source", np.int32, -1),
+    ("first_exit_n", np.int64, -1),
+    ("first_cause", np.int8, -1),
+    ("last_entry_n", np.int64, -1),
+    ("last_exit_n", np.int64, -1),
+    ("steps_inside", np.int64, 0),
+    ("entries", np.int32, 0),
+    ("inside", np.int8, 0),
+)
+
+
+def _index_sample_dump(samples: Optional[Sequence[dict]]) -> Dict[Tuple[int, str, str, int], float]:
+    """Map ``(g, where, quantity, local_particle) -> float`` from a sampler dump."""
+    out: Dict[Tuple[int, str, str, int], float] = {}
+    if not samples:
+        return out
+    for rec in samples:
+        g = int(rec["g"])
+        where = str(rec["where"])
+        qty = str(rec["quantity"])
+        for p, val in zip(np.asarray(rec["index"]).tolist(), np.asarray(rec["value"]).tolist()):
+            out[(g, where, qty, int(p))] = float(val)
+    return out
+
+
+def _dump_lookup(sample_map: Dict[Tuple[int, str, str, int], float],
+                 g: int, where: str, qty: str, p: int) -> float:
+    key = (int(g), str(where), str(qty), int(p))
+    if key not in sample_map:
+        raise KeyError(f"oracle: sample dump lacks (g={g}, where={where!r}, "
+                       f"quantity={qty!r}, particle={p})")
+    return sample_map[key]
+
+
+def _oracle_int_sample(x: float, quantum: float, i_max: int) -> Tuple[int, bool, bool]:
+    """Fixed-point quantization: ``(I, finite, beyond)`` tested in float64."""
+    if not math.isfinite(x):
+        return 0, False, False
+    r = float(np.rint(np.float64(x) / np.float64(quantum)))
+    if not (abs(r) <= i_max):
+        return 0, True, True
+    return int(r), True, False
+
+
+def _oracle_quantities(section: dict, field_names: Sequence[str],
+                       *, has_reference: bool) -> Dict[str, Tuple[float, float, int]]:
+    """Resolve ``{name: (quantum, max_val, i_max)}`` for ``age_moments``."""
+    q_cfg = section.get("quantities", {})
+    defaults = {
+        "u": (1e-3, 6.0),
+        "v": (1e-3, 6.0),
+        "dx": (100.0, 5.0e7),
+        "dy": (100.0, 5.0e7),
+    }
+    out: Dict[str, Tuple[float, float, int]] = {}
+    for qname, (dq, dm) in defaults.items():
+        ent = q_cfg.get(qname, {})
+        q = float(ent.get("quantum", dq))
+        m = float(ent.get("max", dm))
+        out[qname] = (q, m, int(np.rint(np.float64(m) / np.float64(q))))
+    if has_reference:
+        for eddy, base in (("u_eddy", "u"), ("v_eddy", "v")):
+            bq, bm, _ = out[base]
+            ent = q_cfg.get(eddy, {})
+            m = float(ent.get("max", 2.0 * bm))
+            out[eddy] = (bq, m, int(np.rint(np.float64(m) / np.float64(bq))))
+    for fname in field_names:
+        ent = q_cfg[fname]
+        q = float(ent["quantum"])
+        m = float(ent["max"])
+        out[fname] = (q, m, int(np.rint(np.float64(m) / np.float64(q))))
+    return out
+
+
+def _load_oracle_field(spec: dict, grids: Dict[str, Any]) -> Tuple[np.ndarray, np.ndarray, np.ndarray, bool]:
+    """Read a lon-lat field file into ``(data (E, nlat, nlon), lon_c, lat_c, full_turn)``."""
+    import xarray as xr
+
+    grid = grids[spec["grid"]]
+    if not isinstance(grid, _LonLatGrid):
+        raise ValueError("oracle: age_moments field must lie on a lon-lat grid")
+    with xr.open_dataset(spec["file"], mask_and_scale=True) as ds:
+        arr = np.asarray(ds[spec["var"]].values)
+    if arr.ndim == 2:
+        arr = arr[None, :, :]
+    lon_c = 0.5 * (grid.lon_edges[:-1] + grid.lon_edges[1:])
+    lat_c = 0.5 * (grid.lat_edges[:-1] + grid.lat_edges[1:])
+    span = float(grid.lon_edges[-1] - grid.lon_edges[0])
+    full_turn = abs(span - 360.0) <= 1e-6 * 360.0
+    return arr, lon_c, lat_c, full_turn
+
+
+def _oracle_bilinear_point(data2d: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray,
+                           full_turn: bool, lon: float, lat: float) -> float:
+    """Bilinear interpolation on cell centres with periodic full-turn seam."""
+    if not (math.isfinite(lon) and math.isfinite(lat)):
+        return math.nan
+    c0 = float(lon_c[0])
+    k = math.floor((lon - c0) / 360.0)
+    ls = lon - 360.0 * k
+    if ls < c0:
+        ls += 360.0
+    if lat < float(lat_c[0]) or lat > float(lat_c[-1]):
+        return math.nan
+    nlat, nlon = lat_c.size, lon_c.size
+    j = min(int(np.searchsorted(lat_c, lat, side="right")) - 1, nlat - 2)
+    ty = (lat - float(lat_c[j])) / (float(lat_c[j + 1]) - float(lat_c[j]))
+    if ls > float(lon_c[-1]):
+        if not full_turn:
+            return math.nan
+        i = nlon - 1
+        i1 = 0
+        tx = (ls - float(lon_c[-1])) / ((c0 + 360.0) - float(lon_c[-1]))
+    else:
+        i = min(int(np.searchsorted(lon_c, ls, side="right")) - 1, nlon - 2)
+        i1 = i + 1
+        tx = (ls - float(lon_c[i])) / (float(lon_c[i1]) - float(lon_c[i]))
+    f00 = float(data2d[j, i])
+    f10 = float(data2d[j, i1])
+    f01 = float(data2d[j + 1, i])
+    f11 = float(data2d[j + 1, i1])
+    if math.isnan(f00) or math.isnan(f10) or math.isnan(f01) or math.isnan(f11):
+        return math.nan
+    return (1.0 - ty) * ((1.0 - tx) * f00 + tx * f10) + ty * ((1.0 - tx) * f01 + tx * f11)
+
+
+class _OracleReference:
+    """Velocity reference loaded independently for ``age_moments``."""
+
+    def __init__(self, spec: dict, grids: Dict[str, Any], depth_bins: Dict[str, _DepthBins],
+                 q_u: Tuple[float, float, int], q_v: Tuple[float, float, int]) -> None:
+        import xarray as xr
+
+        self.grid = grids[spec["grid"]]
+        self.dbins = depth_bins[spec["depth_bins"]] if spec.get("depth_bins") else None
+        with xr.open_dataset(spec["file"], mask_and_scale=True) as ds:
+            u_raw = np.asarray(ds[spec["u"]].values, dtype=np.float64)
+            v_raw = np.asarray(ds[spec["v"]].values, dtype=np.float64)
+        if isinstance(self.grid, _HealpixGrid):
+            if self.dbins is None:
+                u_2d = u_raw[self.grid.pixel][None, :]
+                v_2d = v_raw[self.grid.pixel][None, :]
+            else:
+                u_2d = u_raw[:, self.grid.pixel]
+                v_2d = v_raw[:, self.grid.pixel]
+        else:
+            if self.dbins is None:
+                u_2d = u_raw.reshape(1, -1)
+                v_2d = v_raw.reshape(1, -1)
+            else:
+                u_2d = u_raw.reshape(u_raw.shape[0], -1)
+                v_2d = v_raw.reshape(v_raw.shape[0], -1)
+        n_lay, n_cells = u_2d.shape
+        self.iu = np.zeros((n_lay, n_cells), dtype=np.int64)
+        self.iv = np.zeros((n_lay, n_cells), dtype=np.int64)
+        self.ok = np.zeros((n_lay, n_cells), dtype=bool)
+        for lay in range(n_lay):
+            for c in range(n_cells):
+                iu, fu, bu = _oracle_int_sample(float(u_2d[lay, c]), q_u[0], q_u[2])
+                iv, fv, bv = _oracle_int_sample(float(v_2d[lay, c]), q_v[0], q_v[2])
+                if fu and fv and not bu and not bv:
+                    self.iu[lay, c] = iu
+                    self.iv[lay, c] = iv
+                    self.ok[lay, c] = True
+
+    def at(self, lon: float, lat: float, z: float) -> Tuple[int, int, bool]:
+        c = self.grid.cell_of(lon, lat)
+        lay = self.dbins.index(z) if self.dbins is not None else 0
+        if c < 0 or lay < 0 or not self.ok[lay, c]:
+            return 0, 0, False
+        return int(self.iu[lay, c]), int(self.iv[lay, c]), True
+
+
+def _oracle_regions(
+    it: dict,
+    *,
+    steps: dict,
+    clock: _Clock,
+    labels: Dict[str, _Labels],
+    age_bins: Dict[str, _AgeBins],
+    win_list: List[Tuple[int, float, float]],
+    window_index,
+    age_index,
+    cohort: Optional[np.ndarray],
+    n_cohorts: int,
+    r_all: np.ndarray,
+    wq: Optional[np.ndarray],
+    particle_offset: int,
+    samples: Optional[Sequence[dict]],
+    dense: dict,
+    coords: dict,
+    rows: dict,
+    tables: dict,
+    item_coords: Dict[str, np.ndarray],
+) -> None:
+    """Whole-track oracle for a ``regions`` item.
+
+    Reconstructs every stay of every ``(particle, layer)`` as a maximal
+    contiguous run of equal non-negative labels in the sequence
+    ``[release instant, step end 1, ..., step end N]`` (not a step-by-step
+    state machine), then derives every dense array, coordinate, table and
+    canonical event row from those runs.
+    """
+    name = it["name"]
+    by = list(it.get("by", ()))
+    weighted = bool(it.get("weighted", False))
+    first_entries_on = bool(it.get("first_entries", True))
+    fe_range = it.get("first_entry_ages_days")
+    fe_lo = float(fe_range[0]) * 86400.0 if fe_range is not None else None
+    fe_hi = float(fe_range[1]) * 86400.0 if fe_range is not None else None
+    dur_name = it.get("duration_bins")
+    dur_bins = age_bins[dur_name] if dur_name is not None else None
+    per_particle = bool(it.get("per_particle", False))
+    log = bool(it.get("log", False))
+    log_props = list(it.get("log_properties", ())) if log else []
+    sample_map = _index_sample_dump(samples) if log_props else {}
+
+    lab = labels[it["labels"]]
+    sl_cfg = it.get("source_labels")
+    if sl_cfg is None:
+        src_lab, src_layer = lab, 0
+    elif isinstance(sl_cfg, str):
+        src_lab, src_layer = labels[sl_cfg], 0
+    else:
+        src_lab = labels[sl_cfg["labels"]]
+        src_layer = 0 if sl_cfg.get("layer") is None else int(sl_cfg["layer"])
+
+    n_steps, n_part = steps["status1"].shape
+    n_layers, n_labels = lab.n_layers, lab.n_labels
+    n_regions = n_layers * n_labels
+    n_src_labels = src_lab.n_labels
+    n_sources = n_src_labels + 3
+    src_none = n_src_labels
+    src_released = n_src_labels + 1
+    src_resuspended = n_src_labels + 2
+
+    # Coordinates
+    item_coords["region_layer"] = np.array(
+        [l_idx for l_idx in range(n_layers) for _ in range(n_labels)], dtype=np.int32)
+    item_coords["region_label"] = np.array(
+        [v for _ in range(n_layers) for v in range(n_labels)], dtype=np.int32)
+    reg_names = ([lab.names[v] for _ in range(n_layers) for v in range(n_labels)]
+                 if lab.names is not None
+                 else [str(v) for _ in range(n_layers) for v in range(n_labels)])
+    item_coords["region_name"] = np.array(reg_names)
+    item_coords["source_label"] = np.array(
+        list(range(n_src_labels)) + [-1, -2, -3], dtype=np.int32)
+    src_base_names = (list(src_lab.names) if src_lab.names is not None
+                      else [str(s) for s in range(n_src_labels)])
+    item_coords["source_name"] = np.array(src_base_names + list(_REGION_SPECIAL_SOURCES))
+    item_coords["cause"] = np.array(list(_REGION_CAUSES))
+    if dur_bins is not None:
+        item_coords["duration_lo_days"] = np.arange(dur_bins.n, dtype=np.float64) * dur_bins.width_days
+        item_coords["duration_hi_days"] = (np.arange(dur_bins.n, dtype=np.float64) + 1) * dur_bins.width_days
+
+    by_sizes: List[Tuple[str, int]] = []
+    for key in by:
+        if key == "cohort":
+            by_sizes.append(("cohort", n_cohorts))
+        elif key == "window":
+            by_sizes.append(("window", len(win_list)))
+        elif key == "age":
+            by_sizes.append(("age", age_bins[it["age_bins"]].n))
+        else:
+            raise NotImplementedError(f"oracle: regions by key {key!r}")
+
+    by_dims = tuple(d for d, _ in by_sizes)
+    by_shape = tuple(n for _, n in by_sizes)
+
+    ent_dims = ("region", "source") + by_dims
+    ext_dims = ("region", "cause") + by_dims
+    entries = np.zeros((n_regions, n_sources) + by_shape, dtype=np.int64)
+    entries_out = np.zeros((n_regions,), dtype=np.int64)
+    exits = np.zeros((n_regions, 3) + by_shape, dtype=np.int64)
+    exits_out = np.zeros((n_regions,), dtype=np.int64)
+
+    entries_w = np.zeros_like(entries)
+    entries_out_w = np.zeros_like(entries_out)
+    exits_w = np.zeros_like(exits)
+    exits_out_w = np.zeros_like(exits_out)
+
+    if first_entries_on:
+        first_entries = np.zeros((n_regions, n_sources) + by_shape, dtype=np.int64)
+        first_entries_out = np.zeros((n_regions,), dtype=np.int64)
+        first_entries_w = np.zeros_like(first_entries)
+        first_entries_out_w = np.zeros_like(first_entries_out)
+    if dur_bins is not None:
+        stay_dims = ("region", "cause", "duration") + by_dims
+        stays = np.zeros((n_regions, 3, dur_bins.n) + by_shape, dtype=np.int64)
+        stays_out = np.zeros((n_regions,), dtype=np.int64)
+        stays_w = np.zeros_like(stays)
+        stays_out_w = np.zeros_like(stays_out)
+
+    open_region = np.full((n_part, n_layers), -1, dtype=np.int32)
+    open_entry_n = np.full((n_part, n_layers), -1, dtype=np.int64)
+    open_source = np.full((n_part, n_layers), -1, dtype=np.int32)
+
+    tab: Dict[str, np.ndarray] = {
+        "open_region": open_region,
+        "open_entry_n": open_entry_n,
+        "open_source": open_source,
+    }
+    if per_particle:
+        for col, dt, fill in _REGION_TABLE_COLUMNS:
+            tab[col] = np.full((n_part, n_regions), fill, dtype=dt)
+
+    def by_keys_at(g: int, frac: float, p: int) -> List[int]:
+        keys: List[int] = []
+        for key in by:
+            if key == "cohort":
+                keys.append(int(cohort[p]))
+            elif key == "window":
+                keys.append(window_index(clock.time(g, frac)))
+            elif key == "age":
+                keys.append(age_index(g, frac, p))
+        return keys
+
+    logged: List[tuple] = []
+
+    for p in range(n_part):
+        r = int(r_all[p])
+        if r >= n_steps:
+            continue
+        q = int(wq[p]) if weighted else 0
+        # Collect per-step events of particle p across all layers to assign ordinals.
+        step_events_by_g: Dict[int, List[Tuple[int, float, int, int, int, Tuple[float, float, float]]]] = {}
+
+        # Precompute the whole-track label sequence for each layer:
+        # seq[l][idx] for idx = n - r, n in r .. n_steps (length n_steps - r + 1).
+        seq_len = n_steps - r + 1
+        seq: List[List[int]] = [[-1] * seq_len for _ in range(n_layers)]
+        if int(steps["status0"][r, p]) == ALIVE:
+            labs0 = lab.at(float(steps["lon0"][r, p]), float(steps["lat0"][r, p]))
+            for l_idx in range(n_layers):
+                seq[l_idx][0] = labs0[l_idx]
+        for g in range(r, n_steps):
+            if int(steps["status1"][g, p]) == ALIVE:
+                labs1 = lab.at(float(steps["lon1"][g, p]), float(steps["lat1"][g, p]))
+                for l_idx in range(n_layers):
+                    seq[l_idx][g + 1 - r] = labs1[l_idx]
+
+        for l_idx in range(n_layers):
+            s = seq[l_idx]
+            # Partition non-negative values in s into maximal contiguous runs [n_start, n_end].
+            runs_by_label: Dict[int, List[dict]] = {}
+            idx = 0
+            while idx < seq_len:
+                v = s[idx]
+                if v < 0:
+                    idx += 1
+                    continue
+                start_idx = idx
+                while idx + 1 < seq_len and s[idx + 1] == v:
+                    idx += 1
+                end_idx = idx
+                idx += 1
+
+                n_start = r + start_idx
+                n_end = r + end_idx
+                reg = l_idx * n_labels + v
+
+                # Entry of this run
+                if n_start == r:
+                    g_ent, frac_ent = r, 0.0
+                    s_ent = src_released
+                    pos_ent = (float(steps["lon0"][r, p]), float(steps["lat0"][r, p]),
+                               float(steps["z0"][r, p]))
+                else:
+                    g_ent, frac_ent = n_start - 1, 1.0
+                    if int(steps["status0"][g_ent, p]) == BEACHED:
+                        s_ent = src_resuspended
+                    else:
+                        sv = src_lab.at(float(steps["lon0"][g_ent, p]),
+                                        float(steps["lat0"][g_ent, p]))[src_layer]
+                        s_ent = sv if sv >= 0 else src_none
+                    pos_ent = (float(steps["lon1"][g_ent, p]), float(steps["lat1"][g_ent, p]),
+                               float(steps["z1"][g_ent, p]))
+
+                # Bin entry
+                ek = by_keys_at(g_ent, frac_ent, p)
+                if any(k < 0 for k in ek):
+                    entries_out[reg] += 1
+                    entries_out_w[reg] += q
+                else:
+                    entries[(reg, s_ent) + tuple(ek)] += 1
+                    entries_w[(reg, s_ent) + tuple(ek)] += q
+
+                if log:
+                    # (layer, frac, order_within_frac, kind, region, code, pos)
+                    step_events_by_g.setdefault(g_ent, []).append(
+                        (l_idx, frac_ent, 0 if frac_ent == 0.0 else 1, 0, reg, s_ent, pos_ent))
+
+                # Exit of this run (if closed before n_steps) or open stay
+                exited = n_end < n_steps
+                n_exit = -1
+                cause = -1
+                if exited:
+                    g_ext, frac_ext = n_end, 1.0
+                    n_exit = n_end + 1
+                    st1 = int(steps["status1"][g_ext, p])
+                    cause = 0 if st1 == ALIVE else (1 if st1 == BEACHED else 2)
+                    pos_ext = (float(steps["lon1"][g_ext, p]), float(steps["lat1"][g_ext, p]),
+                               float(steps["z1"][g_ext, p]))
+
+                    xk = by_keys_at(g_ext, frac_ext, p)
+                    if any(k < 0 for k in xk):
+                        exits_out[reg] += 1
+                        exits_out_w[reg] += q
+                    else:
+                        exits[(reg, cause) + tuple(xk)] += 1
+                        exits_w[(reg, cause) + tuple(xk)] += q
+
+                    if dur_bins is not None:
+                        dur_s = (n_exit - n_start) * clock.dt
+                        d_idx = dur_bins.index(dur_s)
+                        if d_idx < 0 or any(k < 0 for k in xk):
+                            stays_out[reg] += 1
+                            stays_out_w[reg] += q
+                        else:
+                            stays[(reg, cause, d_idx) + tuple(xk)] += 1
+                            stays_w[(reg, cause, d_idx) + tuple(xk)] += q
+
+                    if log:
+                        step_events_by_g.setdefault(g_ext, []).append(
+                            (l_idx, frac_ext, 0, 1, reg, cause, pos_ext))
+                else:
+                    open_region[p, l_idx] = v
+                    open_entry_n[p, l_idx] = n_start
+                    open_source[p, l_idx] = s_ent
+
+                runs_by_label.setdefault(v, []).append({
+                    "n_entry": n_start, "g_entry": g_ent, "frac_entry": frac_ent,
+                    "source": s_ent, "exited": exited, "n_exit": n_exit, "cause": cause,
+                })
+
+            # First entries and per-particle table per region of this layer
+            for v, runs in runs_by_label.items():
+                reg = l_idx * n_labels + v
+                if first_entries_on:
+                    for run_info in runs:
+                        age_s = _age_seconds(run_info["g_entry"], run_info["frac_entry"], r, clock.dt)
+                        if fe_lo is None or (fe_lo <= age_s < fe_hi):
+                            fk = by_keys_at(run_info["g_entry"], run_info["frac_entry"], p)
+                            if any(k < 0 for k in fk):
+                                first_entries_out[reg] += 1
+                                first_entries_out_w[reg] += q
+                            else:
+                                first_entries[(reg, run_info["source"]) + tuple(fk)] += 1
+                                first_entries_w[(reg, run_info["source"]) + tuple(fk)] += q
+                            break
+
+                if per_particle:
+                    tab["entries"][p, reg] = len(runs)
+                    tab["first_entry_n"][p, reg] = runs[0]["n_entry"]
+                    tab["first_source"][p, reg] = runs[0]["source"]
+                    if runs[0]["exited"]:
+                        tab["first_exit_n"][p, reg] = runs[0]["n_exit"]
+                        tab["first_cause"][p, reg] = runs[0]["cause"]
+                    tab["last_entry_n"][p, reg] = runs[-1]["n_entry"]
+                    exited_runs = [rn for rn in runs if rn["exited"]]
+                    if exited_runs:
+                        tab["last_exit_n"][p, reg] = exited_runs[-1]["n_exit"]
+                    tab["inside"][p, reg] = 0 if runs[-1]["exited"] else 1
+                    # Step ends in this region: s[1:] corresponds to g = r .. n_steps - 1.
+                    tab["steps_inside"][p, reg] = sum(1 for x in s[1:] if x == v)
+
+        if log:
+            for g, evs in step_events_by_g.items():
+                # Order within step g: layer, then release entry (frac 0), exit (frac 1, 0), entry (frac 1, 1).
+                evs.sort(key=lambda e: (e[0], e[1], e[2]))
+                for ordinal, (l_idx, frac, _ord_k, kind, reg, code, pos_xyz) in enumerate(evs):
+                    where = "start" if frac == 0.0 else "end"
+                    props = tuple(_dump_lookup(sample_map, g, where, prop, p) for prop in log_props)
+                    logged.append((
+                        particle_offset + p, l_idx, reg, g, frac, ordinal,
+                        kind, code, pos_xyz[0], pos_xyz[1], pos_xyz[2],
+                    ) + props)
+
+    out_dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]] = {
+        "entries": (entries, ent_dims),
+        "entries_outside": (entries_out, ("region",)),
+        "exits": (exits, ext_dims),
+        "exits_outside": (exits_out, ("region",)),
+    }
+    if weighted:
+        out_dense["entries_weight"] = (entries_w, ent_dims)
+        out_dense["entries_outside_weight"] = (entries_out_w, ("region",))
+        out_dense["exits_weight"] = (exits_w, ext_dims)
+        out_dense["exits_outside_weight"] = (exits_out_w, ("region",))
+    if first_entries_on:
+        out_dense["first_entries"] = (first_entries, ent_dims)
+        out_dense["first_entries_outside"] = (first_entries_out, ("region",))
+        if weighted:
+            out_dense["first_entries_weight"] = (first_entries_w, ent_dims)
+            out_dense["first_entries_outside_weight"] = (first_entries_out_w, ("region",))
+    if dur_bins is not None:
+        out_dense["stays"] = (stays, stay_dims)
+        out_dense["stays_outside"] = (stays_out, ("region",))
+        if weighted:
+            out_dense["stays_weight"] = (stays_w, stay_dims)
+            out_dense["stays_outside_weight"] = (stays_out_w, ("region",))
+
+    dense[name] = out_dense
+    coords[name] = item_coords
+    tables[name] = tab
+    if log:
+        # Canonical order: (particle, layer, region, g, ordinal) -> indices 0, 1, 2, 3, 5.
+        logged.sort(key=lambda row: (row[0], row[1], row[2], row[3], row[5]))
+        all_cols = list(_REGION_ROW_COLUMNS) + [(f"prop_{pr}", np.float64) for pr in log_props]
+        rows[name] = {c: np.array([row[i] for row in logged], dtype=dt)
+                      for i, (c, dt) in enumerate(all_cols)}
+
+
+def _oracle_age_moments(
+    it: dict,
+    *,
+    section: dict,
+    steps: dict,
+    clock: _Clock,
+    grids: Dict[str, Any],
+    depth_bins: Dict[str, _DepthBins],
+    age_bins: Dict[str, _AgeBins],
+    cohort: Optional[np.ndarray],
+    n_cohorts: int,
+    r_all: np.ndarray,
+    wq: Optional[np.ndarray],
+    samples: Optional[Sequence[dict]],
+    dense: dict,
+    coords: dict,
+    item_coords: Dict[str, np.ndarray],
+) -> None:
+    """Every-step oracle for an ``age_moments`` item."""
+    name = it["name"]
+    by = list(it.get("by", ()))
+    weighted = bool(it.get("weighted", False))
+    has_disp = bool(it.get("displacement", False))
+    across_name = it.get("across")
+    along_name = it.get("along")
+    has_field = across_name is not None
+    has_vel = bool(it.get("velocity", False))
+    ref_name = it.get("reference")
+    has_davis = bool(it.get("davis", False))
+
+    if "ages_days" in it and it["ages_days"] is not None:
+        ages_days = [float(a) for a in it["ages_days"]]
+    else:
+        ab = age_bins[it["age_bins"]]
+        ages_days = [ab.width_days * (k + 1) for k in range(ab.n)]
+    n_k = [int(round(a * 86400.0 / clock.dt)) for a in ages_days]
+    if any(abs(n * clock.dt - a * 86400.0) > 1e-6 * clock.dt for n, a in zip(n_k, ages_days)):
+        raise NotImplementedError("oracle: age_moments ages off the step grid")
+    n_ages = len(n_k)
+
+    field_names = [fn for fn in (across_name, along_name) if fn is not None]
+    quants = _oracle_quantities(section, field_names, has_reference=ref_name is not None)
+    sample_map = _index_sample_dump(samples) if has_vel else {}
+
+    n_steps, n_part = steps["status1"].shape
+    rlon = steps["release_lon"]
+    rlat = steps["release_lat"]
+
+    # Load across / along fields and compute k0, c_r, a_r by plain loops.
+    n_entries = 0
+    k0 = np.full(n_part, -1, dtype=np.int32)
+    c_r = np.full(n_part, np.nan, dtype=np.float64)
+    a_r = np.full(n_part, np.nan, dtype=np.float64)
+    if has_field:
+        ac_data, ac_lon, ac_lat, ac_full = _load_oracle_field(section["fields"][across_name], grids)
+        n_entries = int(ac_data.shape[0])
+        if along_name is not None:
+            al_data, al_lon, al_lat, al_full = _load_oracle_field(section["fields"][along_name], grids)
+        for p in range(n_part):
+            px, py = float(rlon[p]), float(rlat[p])
+            best_k = -1
+            best_abs = math.inf
+            best_val = math.nan
+            for k in range(n_entries):
+                val = _oracle_bilinear_point(ac_data[k], ac_lon, ac_lat, ac_full, px, py)
+                if math.isfinite(val):
+                    av = abs(val)
+                    if best_k < 0 or av < best_abs:
+                        best_k = k
+                        best_abs = av
+                        best_val = val
+            k0[p] = best_k
+            c_r[p] = best_val
+            if along_name is not None and best_k >= 0:
+                a_r[p] = _oracle_bilinear_point(al_data[best_k], al_lon, al_lat, al_full, px, py)
+
+    # Load velocity reference and compute release velocities u_rel, v_rel.
+    ref_obj = None
+    if ref_name is not None:
+        ref_obj = _OracleReference(
+            section["references"][ref_name], grids, depth_bins, quants["u"], quants["v"])
+
+    def vel_int(x_u: float, x_v: float, lon: float, lat: float, z: float
+                ) -> Tuple[int, bool, bool, int, bool, bool]:
+        if ref_obj is None:
+            iu, fu, bu = _oracle_int_sample(x_u, quants["u"][0], quants["u"][2])
+            iv, fv, bv = _oracle_int_sample(x_v, quants["v"][0], quants["v"][2])
+            return iu, fu, bu, iv, fv, bv
+        ru_ref, rv_ref, rok = ref_obj.at(lon, lat, z)
+        fu = math.isfinite(x_u) and rok
+        fv = math.isfinite(x_v) and rok
+        if fu:
+            du = float(np.rint(np.float64(x_u) / np.float64(quants["u"][0]))) - float(ru_ref)
+            bu = not (abs(du) <= quants["u_eddy"][2])
+            iu = 0 if bu else int(du)
+        else:
+            iu, bu = 0, False
+        if fv:
+            dv = float(np.rint(np.float64(x_v) / np.float64(quants["v"][0]))) - float(rv_ref)
+            bv = not (abs(dv) <= quants["v_eddy"][2])
+            iv = 0 if bv else int(dv)
+        else:
+            iv, bv = 0, False
+        return iu, fu, bu, iv, fv, bv
+
+    u_rel = np.full(n_part, _RELEASE_INVALID, dtype=np.int64)
+    v_rel = np.full(n_part, _RELEASE_INVALID, dtype=np.int64)
+    if has_vel:
+        for p in range(n_part):
+            r = int(r_all[p])
+            if 0 <= r < n_steps and int(steps["status0"][r, p]) == ALIVE:
+                xu = _dump_lookup(sample_map, r, "start", "u", p)
+                xv = _dump_lookup(sample_map, r, "start", "v", p)
+                iu, fu, bu, iv, fv, bv = vel_int(
+                    xu, xv, float(steps["lon0"][r, p]), float(steps["lat0"][r, p]),
+                    float(steps["z0"][r, p]))
+                u_rel[p] = _RELEASE_INVALID if not fu else (_RELEASE_BEYOND if bu else iu)
+                v_rel[p] = _RELEASE_INVALID if not fv else (_RELEASE_BEYOND if bv else iv)
+
+    # Dimensions and array allocation
+    by_cohort = "cohort" in by
+    by_fidx = "field_index" in by
+    by_sizes: List[Tuple[str, int]] = []
+    for key in by:
+        if key == "cohort":
+            by_sizes.append(("cohort", n_cohorts))
+        elif key == "field_index":
+            by_sizes.append(("field_index", n_entries))
+        else:
+            raise NotImplementedError(f"oracle: age_moments by key {key!r}")
+
+    by_dims = tuple(d for d, _ in by_sizes)
+    by_shape = tuple(n for _, n in by_sizes)
+    main_dims = ("moment_age",) + by_dims
+    main_shape = (n_ages,) + by_shape
+    ended_dims = ("moment_age", "end_state") + by_dims
+    ended_shape = (n_ages, 2) + by_shape
+
+    count_names: List[str] = []
+    sum_names: List[str] = []
+    if has_disp:
+        count_names += ["n_disp", "invalid_disp", "beyond_disp"]
+        sum_names += ["sum_dx", "sum_dy", "sum_dx__dx", "sum_dy__dy", "sum_dx__dy"]
+    if has_field:
+        count_names += ["n_field", "invalid_field", "beyond_field"]
+        sum_names += ["sum_c", "sum_c__c"]
+        if along_name is not None:
+            sum_names += ["sum_a", "sum_a__a", "sum_a__c"]
+    if has_vel:
+        count_names += ["n_vel", "invalid_vel", "beyond_vel"]
+        sum_names += [
+            "sum_ur", "sum_ut", "sum_ur__ur", "sum_ut__ut", "sum_ur__ut",
+            "sum_vr", "sum_vt", "sum_vr__vr", "sum_vt__vt", "sum_vr__vt",
+            "sum_ur__vt", "sum_vr__ut",
+        ]
+    if has_davis:
+        count_names += ["n_davis", "invalid_davis", "beyond_davis"]
+        sum_names += [
+            "sum_ut__dx", "sum_ut__dy", "sum_vt__dx", "sum_vt__dy",
+            "sum_ur__dx", "sum_ur__dy", "sum_vr__dx", "sum_vr__dy",
+            "sum_davis_ut", "sum_davis_vt", "sum_davis_ur", "sum_davis_vr",
+            "sum_davis_dx", "sum_davis_dy",
+        ]
+
+    arrs: Dict[str, np.ndarray] = {k: np.zeros(main_shape, dtype=np.int64) for k in count_names + sum_names}
+    ended = np.zeros(ended_shape, dtype=np.int64)
+    no_cohort = np.zeros((n_ages,), dtype=np.int64) if by_cohort else None
+    no_field = np.zeros((n_ages,), dtype=np.int64) if by_fidx else None
+
+    if weighted:
+        wcounts: Dict[str, np.ndarray] = {f"{k}_weight": np.zeros(main_shape, dtype=np.int64) for k in count_names}
+        wsums: Dict[str, np.ndarray] = {f"w{k}": np.zeros(main_shape, dtype=np.int64) for k in sum_names}
+        ended_w = np.zeros(ended_shape, dtype=np.int64)
+        no_cohort_w = np.zeros((n_ages,), dtype=np.int64) if by_cohort else None
+        no_field_w = np.zeros((n_ages,), dtype=np.int64) if by_fidx else None
+
+    def add_count(cname: str, idx: tuple, q: int) -> None:
+        arrs[cname][idx] += 1
+        if weighted:
+            wcounts[f"{cname}_weight"][idx] += q
+
+    def add_sum(sname: str, idx: tuple, val: int, q: int) -> None:
+        arrs[sname][idx] += val
+        if weighted:
+            wsums[f"w{sname}"][idx] += q * val
+
+    # Map step age n_k -> age index k for O(1) lookup.
+    step_to_age = {n: k for k, n in enumerate(n_k)}
+    turns = np.zeros(n_part, dtype=np.int16)
+    coslat = np.cos(np.asarray(rlat, dtype=np.float64) * _DEG2RAD)
+
+    for g in range(n_steps):
+        for p in range(n_part):
+            s0 = int(steps["status0"][g, p])
+            s1 = int(steps["status1"][g, p])
+            if has_disp and s0 == ALIVE and s1 in (ALIVE, BEACHED):
+                l0 = float(steps["lon0"][g, p])
+                l1 = float(steps["lon1"][g, p])
+                if math.isfinite(l0) and math.isfinite(l1):
+                    dlon = l1 - l0
+                    if dlon < -180.0:
+                        turns[p] += 1
+                    elif dlon > 180.0:
+                        turns[p] -= 1
+
+            age_steps = g + 1 - int(r_all[p])
+            k = step_to_age.get(age_steps)
+            if k is None:
+                continue
+
+            q = int(wq[p]) if weighted else 0
+            if by_cohort and int(cohort[p]) == -1:
+                no_cohort[k] += 1
+                if weighted:
+                    no_cohort_w[k] += q
+                continue
+            if by_fidx and int(k0[p]) == -1:
+                no_field[k] += 1
+                if weighted:
+                    no_field_w[k] += q
+                continue
+
+            by_vals = tuple(int(cohort[p]) if key == "cohort" else int(k0[p]) for key in by)
+            if s1 != ALIVE:
+                if s1 == BEACHED:
+                    es = 0
+                elif s1 == OUTSIDE:
+                    es = 1
+                else:
+                    raise AssertionError(f"oracle: unexpected status {s1} at age {k}, particle {p}")
+                ended[(k, es) + by_vals] += 1
+                if weighted:
+                    ended_w[(k, es) + by_vals] += q
+                continue
+
+            idx = (k,) + by_vals
+            lon1 = float(steps["lon1"][g, p])
+            lat1 = float(steps["lat1"][g, p])
+            z1 = float(steps["z1"][g, p])
+
+            # Displacement block
+            disp_fin = disp_bey = False
+            i_dx = i_dy = 0
+            if has_disp:
+                dx = ((lon1 + 360.0 * float(turns[p])) - float(rlon[p])) * float(coslat[p]) * _M_PER_DEG
+                dy = (lat1 - float(rlat[p])) * _M_PER_DEG
+                i_dx, f_dx, b_dx = _oracle_int_sample(dx, quants["dx"][0], quants["dx"][2])
+                i_dy, f_dy, b_dy = _oracle_int_sample(dy, quants["dy"][0], quants["dy"][2])
+                disp_fin = f_dx and f_dy
+                disp_bey = disp_fin and (b_dx or b_dy)
+                if not disp_fin:
+                    add_count("invalid_disp", idx, q)
+                elif disp_bey:
+                    add_count("beyond_disp", idx, q)
+                else:
+                    add_count("n_disp", idx, q)
+                    add_sum("sum_dx", idx, i_dx, q)
+                    add_sum("sum_dy", idx, i_dy, q)
+                    add_sum("sum_dx__dx", idx, i_dx * i_dx, q)
+                    add_sum("sum_dy__dy", idx, i_dy * i_dy, q)
+                    add_sum("sum_dx__dy", idx, i_dx * i_dy, q)
+
+            # Field block
+            if has_field:
+                kp = int(k0[p])
+                if kp < 0:
+                    c_val = math.nan
+                    a_val = math.nan
+                else:
+                    c_val = _oracle_bilinear_point(ac_data[kp], ac_lon, ac_lat, ac_full, lon1, lat1) - float(c_r[p])
+                    a_val = (
+                        _oracle_bilinear_point(al_data[kp], al_lon, al_lat, al_full, lon1, lat1) - float(a_r[p])
+                        if along_name is not None else 0.0
+                    )
+                i_c, f_c, b_c = _oracle_int_sample(c_val, quants[across_name][0], quants[across_name][2])
+                if along_name is not None:
+                    i_a, f_a, b_a = _oracle_int_sample(a_val, quants[along_name][0], quants[along_name][2])
+                    fld_fin = f_c and f_a
+                    fld_bey = fld_fin and (b_c or b_a)
+                else:
+                    i_a = 0
+                    fld_fin = f_c
+                    fld_bey = b_c
+                if not fld_fin:
+                    add_count("invalid_field", idx, q)
+                elif fld_bey:
+                    add_count("beyond_field", idx, q)
+                else:
+                    add_count("n_field", idx, q)
+                    add_sum("sum_c", idx, i_c, q)
+                    add_sum("sum_c__c", idx, i_c * i_c, q)
+                    if along_name is not None:
+                        add_sum("sum_a", idx, i_a, q)
+                        add_sum("sum_a__a", idx, i_a * i_a, q)
+                        add_sum("sum_a__c", idx, i_a * i_c, q)
+
+            # Velocity block
+            vel_fin = vel_bey = False
+            i_ur = i_vr = i_ut = i_vt = 0
+            if has_vel:
+                xu = _dump_lookup(sample_map, g, "end", "u", p)
+                xv = _dump_lookup(sample_map, g, "end", "v", p)
+                i_ut, f_ut, b_ut, i_vt, f_vt, b_vt = vel_int(xu, xv, lon1, lat1, z1)
+                ur_p, vr_p = int(u_rel[p]), int(v_rel[p])
+                f_ur = ur_p != _RELEASE_INVALID
+                f_vr = vr_p != _RELEASE_INVALID
+                b_ur = ur_p == _RELEASE_BEYOND
+                b_vr = vr_p == _RELEASE_BEYOND
+                vel_fin = f_ur and f_vr and f_ut and f_vt
+                vel_bey = vel_fin and (b_ur or b_vr or b_ut or b_vt)
+                if not vel_fin:
+                    add_count("invalid_vel", idx, q)
+                elif vel_bey:
+                    add_count("beyond_vel", idx, q)
+                else:
+                    i_ur, i_vr = ur_p, vr_p
+                    add_count("n_vel", idx, q)
+                    add_sum("sum_ur", idx, i_ur, q)
+                    add_sum("sum_ut", idx, i_ut, q)
+                    add_sum("sum_ur__ur", idx, i_ur * i_ur, q)
+                    add_sum("sum_ut__ut", idx, i_ut * i_ut, q)
+                    add_sum("sum_ur__ut", idx, i_ur * i_ut, q)
+                    add_sum("sum_vr", idx, i_vr, q)
+                    add_sum("sum_vt", idx, i_vt, q)
+                    add_sum("sum_vr__vr", idx, i_vr * i_vr, q)
+                    add_sum("sum_vt__vt", idx, i_vt * i_vt, q)
+                    add_sum("sum_vr__vt", idx, i_vr * i_vt, q)
+                    add_sum("sum_ur__vt", idx, i_ur * i_vt, q)
+                    add_sum("sum_vr__ut", idx, i_vr * i_ut, q)
+
+            # Davis block
+            if has_davis:
+                dav_fin = disp_fin and vel_fin
+                dav_bey = dav_fin and (disp_bey or vel_bey)
+                if not dav_fin:
+                    add_count("invalid_davis", idx, q)
+                elif dav_bey:
+                    add_count("beyond_davis", idx, q)
+                else:
+                    add_count("n_davis", idx, q)
+                    add_sum("sum_ut__dx", idx, i_ut * i_dx, q)
+                    add_sum("sum_ut__dy", idx, i_ut * i_dy, q)
+                    add_sum("sum_vt__dx", idx, i_vt * i_dx, q)
+                    add_sum("sum_vt__dy", idx, i_vt * i_dy, q)
+                    add_sum("sum_ur__dx", idx, i_ur * i_dx, q)
+                    add_sum("sum_ur__dy", idx, i_ur * i_dy, q)
+                    add_sum("sum_vr__dx", idx, i_vr * i_dx, q)
+                    add_sum("sum_vr__dy", idx, i_vr * i_dy, q)
+                    add_sum("sum_davis_ut", idx, i_ut, q)
+                    add_sum("sum_davis_vt", idx, i_vt, q)
+                    add_sum("sum_davis_ur", idx, i_ur, q)
+                    add_sum("sum_davis_vr", idx, i_vr, q)
+                    add_sum("sum_davis_dx", idx, i_dx, q)
+                    add_sum("sum_davis_dy", idx, i_dy, q)
+
+    item_coords["ages_days"] = np.array(ages_days, dtype=np.float64)
+    item_coords["end_state"] = np.array(["beached", "outside"])
+    if by_fidx:
+        item_coords["field_index"] = np.arange(n_entries, dtype=np.int32)
+
+    out_dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]] = {
+        k: (v, main_dims) for k, v in arrs.items()
+    }
+    out_dense["ended"] = (ended, ended_dims)
+    if by_cohort:
+        out_dense["no_cohort"] = (no_cohort, ("moment_age",))
+    if by_fidx:
+        out_dense["no_field"] = (no_field, ("moment_age",))
+    if weighted:
+        for k, v in wcounts.items():
+            out_dense[k] = (v, main_dims)
+        for k, v in wsums.items():
+            out_dense[k] = (v, main_dims)
+        out_dense["ended_weight"] = (ended_w, ended_dims)
+        if by_cohort:
+            out_dense["no_cohort_weight"] = (no_cohort_w, ("moment_age",))
+        if by_fidx:
+            out_dense["no_field_weight"] = (no_field_w, ("moment_age",))
+
+    dense[name] = out_dense
+    coords[name] = item_coords
