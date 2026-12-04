@@ -1046,7 +1046,7 @@ class StatisticsSet:
             group=None if self.groups is None else self.groups.index)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         if self._records is not None:
-            self._records.start(self.ctx, restart_arrays.get("_set", {}) if resumed else None)
+            self._records.start(self.ctx, (restart_arrays.get("_set") or {}) if resumed else None)
         for name, item in self._items.items():
             item.start(self.ctx, restart_arrays.get(name, {}) if resumed else None)
         self.generation = 0
@@ -1216,8 +1216,9 @@ class StatisticsSet:
             :class:`~kelp.statistics.base.StateArray` (copies): under
             ``_set`` with cohorts the per-particle ``cohort`` (int32, dims
             ``("particle",)``) and the cohort table columns
-            ``cohort_table__<column>`` (dims ``("cohort",)``); under each
-            item with checkpoint state its ``state_out()``.
+            ``cohort_table__<column>`` (dims ``("cohort",)``), and with
+            ``statistics.end_record`` the end-record state; under each item
+            with checkpoint state its ``state_out()``.
         """
         ctx = self.ctx
         if ctx is None:
@@ -1301,9 +1302,11 @@ class StatisticsSet:
         return {"meta": meta, "arrays": arrays}
 
     def _set_table(self) -> Dict[str, StateArray]:
-        """``tables/_set``: ``particle`` (int64 global indices) and, with
+        """``tables/_set``: ``particle`` (int64 global indices); with
         cohorts, ``cohort`` (int32 per particle) and the cohort table columns
-        (dim ``cohort``)."""
+        (dim ``cohort``); with ``statistics.end_record`` the end-record
+        columns (``end_n``, ``end_status``, ``end_reason``, ``end_lon``,
+        ``end_lat``, ``end_z``, ``resuspensions``)."""
         ctx = self.ctx
         out = {"particle": StateArray(
             self.particle_offset + np.arange(self.n_particles, dtype=np.int64), ("particle",))}
