@@ -105,8 +105,8 @@ Two setups: counting strandings ("how many wash up, and where") and the "revert 
    ```
    Where: group the coast stops by stretch (named segments, or distance along the coast) and map them.
    When the counts are wanted per cell or time window, or with resuspension (a particle can strand
-   more than once), add a `failures` item of the in-run statistics (`statistics:` section, kelp-config
-   SKILL): it counts every stranding, exit and resuspension at the step it happens; the coast versus
+   more than once), add a `failures` item of the in-run statistics (`statistics:` section,
+   [statistics.md](statistics.md)): it counts every stranding, exit and resuspension at the step it happens; the coast versus
    open-sea split above still comes from the stop positions.
 
 When the owner names another definition (contact with a rim element = `coastal_element`; a distance to the coastline;

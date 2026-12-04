@@ -119,7 +119,11 @@ only queue. The scaling lever is SHARDING (particles are independent):
    headroom scope; a shard built another way needs `statistics.headroom:
    {particles, steps}` of the merged run in every config. For stores with many event
    rows, raise `--chunk-rows` on `concat_statistics.py` when memory allows to cut
-   re-read passes (default `4_000_000`; output is unchanged). `field_events`
+   re-read passes (default `4_000_000`; output is unchanged). With `statistics.groups`,
+   each shard reads its own `(job, [particle_offset, particle_offset + n_particles))`
+   slice from the one groups file while keeping the whole file's `group` coordinate, so
+   shards merge directly with `--kind shards` even if a shard holds only a subset of
+   groups. `field_events`
    `stream: {sample, seed}` hashes the global index (`particle_offset + i`), so sharded
    streams select the same particles as the unsharded run. Thinned trajectory
    shards (`trajectories: {every_nth: N}`) merge with step 3 as they are.

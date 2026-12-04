@@ -189,16 +189,23 @@ Each step exists because skipping it cost a rerun at least once.
    partition. (The "MaxRSS double-counts mmap'd pages" caveat applies only to
    multi-process shared-cache legs.) With a `statistics:` section `kelp run` prints the
    statistics' own memory estimate at start (the dense arrays, the per-particle state —
-   e.g. 58 B per particle and line of a crossing summary, or `field_events` bands, done
-   bits and pending buffer — item scratch, sampler scratch, and resident snapshots of
-   `statistics.variables`, two per added scalar), and every run — the leg driver's
+   e.g. 58 B per particle and line of a crossing summary, `16 B * L + ceil(R / 8) + 50 B * R`
+   for `regions` with `per_particle: true`, `2 B` / `8 B` for `age_moments`, `4 B` for
+   `statistics.groups`, or `field_events` bands, done bits and pending buffer — checkpoint
+   copies of the checkpointed state, item scratch, sampler scratch, and resident snapshots
+   of `statistics.variables`, two per added scalar), and every run — the leg driver's
    `preflight` too — refuses it above `statistics.max_memory_gb` (8 GiB by default): put
    that line in the memory table, and raise the cap in the generator only when the node
-   has the room.
+   has the room. **Watch `regions` `per_particle: true` against the cap when `P * R` is
+   large:** 50 B per particle and region plus its 50 B checkpoint copy is 100 B per
+   `(particle, region)` (1 M particles × 100 regions = 10 GiB, already over the 8 GiB
+   default); disable `per_particle` or trim the region count when you only need dense
+   counts or `log: true` rows.
    **Row-volume and `pending_capacity` probe before a production run:** when any item
-   writes event rows (`log: true`, `log_properties`, or `field_events` `holds` /
-   `stream`), check the probe's store size / row count and per-generation pending-buffer
-   line (`<item>: pending passes N, high-water H of C`) before submitting a campaign.
+   writes event rows (`log: true` on crossings/horizons/`regions`, `log_properties`, or
+   `field_events` `holds` / `stream`), check the probe's store size / row count and
+   per-generation pending-buffer line (`<item>: pending passes N, high-water H of C`)
+   before submitting a campaign.
    A particle can wait on several levels and offsets at once: on the 17-level × 3-offset
    benchmark with a 1-day hold, step 7 already needed 1.17 records per particle and the
    default `pending_capacity: 1.0` stopped the run with the resume hint — that benchmark
@@ -261,11 +268,29 @@ Each step exists because skipping it cost a rerun at least once.
    them — the levers are `output_freq` and post-processing. When the questions are
    statistics the run can accumulate itself (maps, section or horizon crossings,
    strandings, positions at given ages, binned means/covariances/EKE with `sums`,
-   static-field level sets with `field_events`, properties at events with
-   `log_properties`), a third lever is a `statistics:` section with
-   `trajectories: {every_nth: N}` or `none`: the statistics see every particle at every
-   step, the file keeps 1/N of the particles or nothing (`kelp-config`, In-run
-   statistics).
+   static-field level sets with `field_events`, labelled-region stays/connectivity with
+   `regions`, dispersion and diffusivity by age with `age_moments`, properties at events
+   with `log_properties`, and fate-conditioned splits via two-pass `groups`), a third
+   lever is a `statistics:` section with `trajectories: {every_nth: N}` or `none`: the
+   statistics see every particle at every step, the file keeps 1/N of the particles or
+   nothing (`kelp-config` `references/statistics.md`).
+   - **Two-pass campaigns (`statistics.groups`, e.g. split maps/moments by fate):**
+     1. Run pass 1 with `trajectories: none` (or thinned) and the items that record each
+        particle's fate (`regions` with `per_particle: true` or `log: true`, `crossings`
+        with `per_particle: true`, `failures`); merge legs → shards → jobs.
+     2. Build a non-negative int32 group array aligned to `res.table("_set")` and write
+        the groups file with `kelp.statistics.analysis.write_groups(path, res, values,
+        var="group")` (stamps `group_values`, `trajectory_key`, `kelp_version`, and
+        per-job `n_particles`, `t_g0_hex`, `release_fingerprint`).
+     3. Run pass 2 with the SAME flow setup (mesh, velocity/eta stores, `dt`, integrator,
+        temporal settings, `on_exhausted`, diffusion + seed, beaching + dry mask,
+        rotation; `sample_vars`, `sample_interp`, and non-dry-mask `ncinput_scalars` may
+        differ), adding `statistics.groups: {file, var}` and `group` in `by` on any dense
+        item — trajectories are bit-for-bit identical to pass 1.
+     4. The groups file is **never checkpointed** and is **read on every leg** (its
+        SHA-256 is verified on resume; keep the file unchanged for the whole chain and
+        across all shards). Shards read their own `(job, particle_offset)` slice
+        automatically while keeping the whole file's `group` coordinate.
 
 ## Traps we have actually hit (so you don't)
 

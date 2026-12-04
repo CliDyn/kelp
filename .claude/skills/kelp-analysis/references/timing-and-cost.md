@@ -28,7 +28,9 @@ Read when quoting a range or a speed number, splitting a phase per event, or ans
 - **A third option when the questions are known before the run** and are statistics the
   in-run statistics make (maps, section or horizon crossings, strandings, positions at
   given ages, binned means/covariances/EKE with `sums`, static-field level sets with
-  `field_events`, properties at events with `log_properties`):
+  `field_events`, labelled-region stays/connectivity with `regions`, dispersion and
+  diffusivity by age with `age_moments`, properties at events with `log_properties`,
+  and fate-conditioned splits via two-pass `groups`):
   a `statistics:` section answers them in the first run for a `stat=` phase per step (cost
   per item in `docs/statistics.md` §11), and `statistics.trajectories: none` or
   `{every_nth: N}` removes the write term or cuts it to 1/N. A question decided after the

@@ -231,11 +231,20 @@ analysis reads it.
   resumed, and passes it as `particle_weights`. A resume whose weight column differs from
   the one the run started with (another value or another order of the rows) is refused
   before its segment exists (`weights.sha256 differs`): keep the seed file of a chain as it is.
+- With `statistics.groups` the driver needs no extra argument: `build_statistics_set`
+  reads the groups file itself on every leg (fresh and resumed; never checkpointed),
+  selecting `(cfg.statistics.job, [particle_offset, particle_offset + n_particles))`,
+  verifies `trajectory_key`, `n_particles`, `t_g0_hex` and `release_fingerprint`, and
+  compares the file's SHA-256 against provenance on resume — keep the groups file
+  unchanged across all legs and shards of the chain.
 - At the end merge the stores of the legs into one: `python utils/concat_statistics.py
   --kind legs <out>.zarr <segments>/stats_*.zarr` — legs first, then shards
   (`--kind shards`), then jobs (`--kind jobs`). The merged store equals the store of the
-  uncut run bit for bit. For stores with tens of millions of event rows (e.g.
-  `field_events` hold rows or streams), pass `--chunk-rows N` (default `4_000_000`;
+  uncut run bit for bit (`regions` open-stay and per-particle tables take the last leg
+  for `--kind legs` and concatenate with non-negative `*_n` rebasing for `--kind shards`
+  and `--kind jobs`, keeping `-1` unchanged; `age_moments` arrays add). For stores with
+  tens of millions of event rows (e.g. `field_events` hold rows or streams, or `regions`
+  rows), pass `--chunk-rows N` (default `4_000_000`;
   output does not depend on it): the bounded-memory merge reads raw one-chunk parts
   roughly `2 * rows / chunk_rows` times (and merged stores ~`1 + 2_000_000 / chunk_rows`),
   so raising `--chunk-rows` when memory allows (~3× the bytes of `chunk_rows` rows) cuts

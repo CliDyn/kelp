@@ -30,7 +30,9 @@ Read when a run continues after it finished, or a restart is reused on another m
 - **A run with a `statistics:` section** resumes with its counts only from its standalone
   statistics restart (`<store without .zarr>_restart.nc`, or a chain's numbered restart) and
   only as the same run: the resume
-  compares the compatibility record, so `time.n_steps`, the mesh, the input files and the kelp
+  compares the compatibility record, so `time.n_steps`, the mesh, the input files (including
+  the SHA-256 of any `statistics.groups` file, which is re-read on every leg and never
+  checkpointed) and the kelp
   version stay as they were (only output, checkpoint, cache settings, and `pending_capacity`
   on a `field_events` item may change). A
   continuation past the planned end or on another mesh carries no counts over: run it without

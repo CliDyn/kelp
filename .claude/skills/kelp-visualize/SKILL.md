@@ -67,8 +67,27 @@ choice: balance on #d9d9d9, 0.4 pt`).
   `cov_<a>__<b>` / `wcov_<a>__<b>`, and `kelp.statistics.analysis.eke(res, item,
   about="reference" | "lagrangian_mean")` for `sums` on `cell_lon`/`cell_lat` or
   `pixel`; every step, no trajectory read; `sums` means/EKE are `NaN` where `n == 0`
-  or `n_weight == 0` — quote or mask low-`n` cells) — all denominators are in
-  kelp-analysis `references/in-run-statistics.md`.
+  or `n_weight == 0` — quote or mask low-`n` cells; when faceted by `group` from a
+  two-pass run, share one colour scale across compared groups and state each group's
+  denominator) — all denominators are in kelp-analysis
+  `references/in-run-statistics.md`.
+- **Tables and summary curves from a statistics store** (no trajectory read; every
+  denominator and censoring rule in `kelp-analysis` `references/in-run-statistics.md`):
+  - *Region residence, connectivity and transit* (`regions`, plus `counts`/`snapshots`):
+    plot Kaplan–Meier survival curves from `first_stay_survival` (state `n` and
+    `censored_open` / `censored_beached` / `censored_outside` in the caption — never
+    plot completed stays alone as uncensored residence time); draw connectivity
+    matrices from `connectivity(res, item, kind=...)` (`first_entry`, `time`, `at_age`,
+    naming the kind and denominator); quote `n_exited` and `censored_fraction` of
+    `not_arrived` beside any `transit_times` histogram or table.
+  - *Dispersion, diffusivity and autocovariance vs age* (`age_moments`): plot vs
+    `ages_days` from `dispersion`, `diffusivity` (never clip negative values at 0; mark
+    `plateau_days` when shown), `davis_diffusivity`, and `velocity_autocovariance`
+    (quote `n_*` — or the minimum across plotted ages — and state `reached_zero` beside
+    any integral time scale).
+  - *Windowed time series from a store:* a store's `window` axis holds only covered
+    windows — reindex to the full calendar before plotting and leave uncovered windows
+    missing, never zero.
 - **Any node/element scalar as coloured mesh faces**: `plot_field(mesh, values)`.
 - **Where similar periods differ** (decades, seasons, runs that look alike as
   absolute maps): by default an ANOMALY montage — each period minus the mean over the periods,

@@ -61,4 +61,4 @@ or when particles are released over time.
   Every pulse of `n_pulses` carries the weight of its row. Without
   `statistics.weights` the column is ignored; with it, a row without the column is
   refused. `utils/sort_seeds.py` and `utils/split_seeds.py` keep the column with
-  its particle. Mechanics: `kelp-config` (In-run statistics).
+  its particle. Mechanics: `kelp-config` (`references/statistics.md`).

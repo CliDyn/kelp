@@ -13,7 +13,7 @@ forcing). Everything here is measured/verified, not guessed.
 - [references/timing-and-cost.md](references/timing-and-cost.md) — ranges, per-event costs, store or re-run.
 - [references/reversibility.md](references/reversibility.md) — forward → backward round trips.
 - [references/dt-ladder.md](references/dt-ladder.md) — convergence of an event statistic over dt.
-- [references/in-run-statistics.md](references/in-run-statistics.md) — a run's statistics store (`statistics:` section): store or trajectories, denominators (incl. particles at an age, weighted sums, `sums` means/EKE, `field_events` and the two hold rules), `rows(item, stream=)`, post-run helpers (`kelp.statistics.analysis`), net vs gross crossing counts, censoring (incl. pending passes), merged stores.
+- [references/in-run-statistics.md](references/in-run-statistics.md) — a run's statistics store (`statistics:` section): store or trajectories, denominators (incl. particles at an age, weighted sums, `sums` means/EKE, `field_events` and the two hold rules, `regions` open stays, `age_moments` eligibility, `by: group`), `rows(item, stream=)`, post-run helpers (`kelp.statistics.analysis`: survival, stays, transit times, connectivity, dispersion, diffusivity, Davis diffusivity, velocity autocovariance, `write_groups`), net vs gross crossing counts, censoring (incl. pending passes and open stays), merged stores.
 
 ## The one rule: read COLUMN-major (by time), never row-major (by particle)
 

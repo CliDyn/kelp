@@ -43,14 +43,15 @@ Read when counting crossings of a section, arrivals or other events, or relating
   `sort_values("t")` all turn round. Run the blocks unchanged on the negated axis — `-time` for
   `ds["time"]` and `-release_time` for `t_rel` (ages then come out positive, "first" is the first in
   the particle's own direction) — and convert instants back with `year(-t)` for the calendar.
-- **A section, depth horizon or static-field level fixed before a new run:** by default
+- **A section, depth horizon, labelled region or static-field level fixed before a new run:** by default
   count it in the run — `crossings` (every step, by direction, optional per-particle
   summary and rows with `log_properties`), `horizon_crossings` (with optional `log` and
-  `log_properties`), or `field_events` (static-field level sets with minimum hold times
-  and optional exploratory streams) — with no excursion missed between records
-  ([in-run-statistics.md](in-run-statistics.md); setup: `kelp-config`, In-run
-  statistics). The loop below is for an archive already written or a section chosen
-  after the run.
+  `log_properties`), `regions` (labelled-region entries, exits, stays, per-particle
+  summary and rows with `log_properties`), or `field_events` (static-field level sets
+  with minimum hold times and optional exploratory streams) — with no excursion missed
+  between records ([in-run-statistics.md](in-run-statistics.md); setup: `kelp-config`
+  `references/statistics.md`). The loop below is for an archive already written or a
+  section chosen after the run.
 - **Section crossings from stored records:** a crossing is a sign change of (position −
   section) between two consecutive records with the particle ALIVE in both; interpolate
   longitude and depth at the crossing; count direction separately and name the

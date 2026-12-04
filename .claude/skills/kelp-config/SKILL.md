@@ -15,6 +15,11 @@ of particles, a run that outlives one allocation, or a mesh needing regional
 cropping), set it up with the **kelp-experiment** skill — it owns the
 campaign order-of-operations and the setup pitfalls.
 
+**Reference files (read the one a section points to):**
+- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums`, `field_events`, `regions`, `age_moments`, `groups` and two-pass checks, `log_properties`, particle weights, `kelp info`, memory).
+- [references/beaching.md](references/beaching.md) — coastal beaching criteria, rim/seed counts, revert-and-retry.
+- [references/continuation.md](references/continuation.md) — continuing a finished run or moving a restart to another mesh.
+
 ## Core principles
 
 1. **Pin files explicitly.** The house preference for this project: a config
@@ -250,155 +255,43 @@ you want after it, or late pulses never activate (the run warns).
 
 ## In-run statistics (`statistics:`)
 
-Maps, section crossings, horizon crossings, strandings, positions at given ages,
-fixed-point binned means/covariances/EKE (`sums`), static-field level-set crossings
-with holds (`field_events`), and properties sampled at events (`log_properties`),
-counted at every step without writing every trajectory: an optional sixth section,
-`statistics:`. Unlike the other five it refuses every unknown key, a wrong type and an
-explicit `null` at load, with the dotted path of the key. Definitions are named
-(`grids`, `labels`, `depth_bins`, `age_bins`, `windows`, `cohorts`, `fields`,
-`references`) plus top-level `variables`, `quantities` and `beyond_max`; every item
-names the definitions it uses, each reference goes with its `by` key (`grid` ↔ `cell`,
-`labels` ↔ `label`, `depth_bins` ↔ `depth`, `window` ↔ `window`, `age_bins` ↔ `age`;
-`cohort` needs `cohorts`), and a key without its reference or a reference without its
-key is refused.
+An optional sixth section, `statistics:`, accumulates ensemble diagnostics at
+every step without writing every trajectory: presence maps (`counts`),
+strandings (`failures`), section and depth-horizon crossings (`crossings`,
+`horizon_crossings`), positions at fixed ages (`snapshots`), binned means,
+covariances and EKE (`sums`), static-field level-set crossings with holds
+(`field_events`), labelled-region entries, exits and stays (`regions`),
+displacement, cross-field, velocity and Davis moments by age (`age_moments`),
+plus sampled event properties (`log_properties`), particle `weights`, and
+two-pass particle `groups` (`by: group`). Unlike the other five sections it
+refuses every unknown key, wrong type and explicit `null` at load.
 
 ```yaml
 statistics:
   trajectories: {every_nth: 50}          # all (default) | none | {every_nth: N}
-  variables: [thetao]                    # scalars read for statistics only (not written to tracks)
-  quantities:
-    thetao: {quantum: 0.001, max: 45.0}  # required (both quantum and max) for any scalar in sums
   grids:
     box_grid: {lonlat: {lon: [-40.0, 0.0, 0.25], lat: [50.0, 70.0, 0.25]}}   # cell EDGES
-  fields:
-    ssh_mean: {grid: box_grid, file: ssh_mean.nc, var: zos}                  # lonlat grid only
-  windows:
-    month: {every: 1M}                   # calendar windows need a calendar time axis
   items:
     - name: presence
       type: counts
-      by: [cell, window]
-      grid: box_grid
-      window: month
-    - name: section
-      type: crossings
-      by: [line, direction]
-      log: true
-      log_properties: [thetao]           # interpolated to (g, frac); no quantities entry needed
-      lines:
-        inline:
-          - name: s1
-            coords: [[-30.0, 60.0], [-10.0, 62.0]]
-    - name: where_after                  # each particle once per age, at the step it reaches it
-      type: snapshots
       by: [cell]
       grid: box_grid
-      ages_days: [30.0, 90.0]            # whole steps of numerics.dt, strictly increasing
-    - name: mean_fields
-      type: sums
-      by: [cell, window]
-      grid: box_grid
-      window: month
-      every_steps: 4                     # cost lever: sample every N-th step
-      quantities: [u, v, thetao]
-      products: [[u, u], [v, v]]
-    - name: fronts
-      type: field_events
-      field: ssh_mean
-      levels: [-0.2, 0.0, 0.2]
-      by: [hold, level, direction, window]
-      window: month
-      pending_capacity: 4.0              # records/particle; size above simultaneous active holds
-      holds:
-        - {offset: 0.05, days: 0.0, log: false}
-        - {offset: 0.05, days: 7.0, hold: side, candidate: first, log: true}
 ```
 
-- `lonlat` `[start, stop, step]` are cell edges; a file of cell centres goes in as
-  `lonlat: {file: path}` (centres −85.000 … 1.000 at 0.025° = edges
-  `[-85.0125, 1.0125, 0.025]`).
-- `depth` in a `by`, `horizon_crossings`, a line `depth_range`, `release_depth` in
-  `cohorts.by`, `w`/`z` in `sums` or `log_properties`, and `depth_bins` on a
-  `references` entry need a 3-D run (`references.<n>.depth_bins` is required in 3-D and
-  refused in 2-D; `w` is refused on sigma meshes). `crossings`, `horizon_crossings` and
-  `field_events` items are refused with `numerics.periodic_lon/lat`.
-- `snapshots` (ages in `ages_days`): an age off the step grid, or two ages on one step,
-  is refused at start with the nearest whole-step ages; no `age_bins`, `every_steps`
-  or `min_follow_up_days` on this item. Particles that stranded or left the domain
-  by the age land in `ended`; fractions divide by the row sum per age, not by the
-  number released (`docs/statistics.md` §6.1).
-- **Sampled scalars, quantities and `sums`:**
-  - `statistics.variables` names dataset scalars read for statistics only (never written
-    to trajectories; probed at start; names must match `[A-Za-z][A-Za-z0-9_]*` without
-    `__` and cannot collide with built-in quantity names).
-  - Fixed-point quanta (`statistics.quantities`): built-in quantities have defaults
-    (`u`/`v`: `1e-3`, max `6.0` m/s; `w`: `2e-6`, max `1e-2` m/s, positive down; `z`:
-    `2.0`, max `12000.0` m; `u_eddy`/`v_eddy`: quantum locked to `u`/`v`, only `max` may
-    be set, default twice `u`/`v`; `age`: exact integer steps, takes no entry). **Every
-    scalar of `statistics.variables` used in a `sums` item MUST declare both `quantum`
-    and `max` under `statistics.quantities.<name>`** (row properties need no entry).
-    `max / quantum` must round to `>= 1` and stay below `2^53`. `statistics.beyond_max`
-    is `refuse` (default; stops the run on an out-of-bound finite sample) or `count`
-    (tallies it in `beyond`).
-  - `sums` takes `quantities` (1–16), optional `products: [[a, b], ...]` (squares as
-    `[a, a]`), `reference` (a `statistics.references` entry `{grid, [depth_bins], file,
-    u, v}`, required with `u_eddy`/`v_eddy` and refused without), optional `every_steps`
-    (main cost lever) and `min_follow_up_days`. `status` is always `alive`.
-- **Static fields and `field_events`:**
-  - `statistics.fields.<name>: {grid, file, var}` holds a static field on a `lonlat`
-    grid (2-D `(lat, lon)` or 3-D `(field, lat, lon)` for multiple entries; coordinates
-    must match the grid's cell centres; HEALPix fields are refused for `field_events`
-    because pixel steps follow pixel edges).
-  - `field_events` takes `field`, `levels` (default `[0.0]`, 1–1024 strictly
-    increasing), and at least one of `holds` (1–16 entries `{offset: D >= 0, days: T >= 0,
-    hold: side | offset, candidate: first | any, log: true | false}`; `hold: offset`
-    needs `offset > 0`; `candidate: any` needs `hold: offset`) and `stream` (`false` |
-    `true` | `{offsets: [...], sample: p, seed: s}`; `sample < 1` needs `seed`,
-    `sample == 1` refuses `seed`). With `holds` and `label` in `by`,
-    `label_per_entry: true` reads entry `k`'s label from layer `k` (requires layers equal
-    to entries) and drops the `layer` dim. Keep `log: false` on `days: 0` sensitivity
-    holds (they confirm far more events than multi-day holds) and use
-    `stream: {sample: p, seed: s}` when exploring thresholds.
-  - **Sizing `pending_capacity`** (default `1.0` records per particle; allocated only
-    when at least one hold has `days > 0`): a particle can wait on several levels and
-    offsets at once. On the 17-level × 3-offset benchmark with a 1-day hold, step 7
-    already needed 1.17 records per particle and the default `1.0` stopped the run with
-    the resume hint — that benchmark uses `4.0`. Size above the expected simultaneous
-    active holds per particle (check the high-water line printed per generation in a
-    probe); if a run stops on capacity, resume from the last restart with a larger
-    `pending_capacity` — it is excluded from the compatibility record.
-- **Row properties and `horizon_crossings` rows:** `horizon_crossings` also accepts
-  `log: true`; `crossings` (`log: true`), `horizon_crossings` (`log: true`), and
-  `field_events` (`log: true` or `stream`) accept `log_properties: [<names>]` from
-  `u`, `v`, `w` and `statistics.variables`, written as float64 `prop_<name>` interpolated
-  to the event's `(g, frac)` instant in physical flow sign (no `quantities` entry needed).
-- Particle weights: `statistics.weights: {quantum: 0.001, units: Sv}` plus
-  `weighted: true` on the items that should sum them; the weight is the FIFTH seed
-  column (`lon lat depth release_sec weight`, depth and release_sec written, 0
-  allowed). Each weight is rounded to whole quanta: a weight ≥ 2⁵³ quanta, or a
-  non-zero weight that rounds to 0, is refused — pick the quantum from the smallest
-  and largest weight. `weighted` without `weights`, and `weights` without a
-  weighted item, are refused at load.
-- `trajectories: {every_nth: N}` keeps global indices divisible by N: on a seed file
-  written as a grid row by row, pick N with no common factor with the row length
-  (or sort the seeds with `utils/sort_seeds.py`), or the kept tracks form stripes.
-- The store goes to `<trajectory stem>_stats.zarr` (set `statistics.output_path`,
-  ending in `.zarr`, when the run writes no trajectories); with `checkpoint_freq > 0`
-  the restart `<store without .zarr>_restart.nc` (e.g. `tracks_stats_restart.nc`)
-  lies beside it. Any of `variables`, `quantities`, `beyond_max`, `fields`, `references`,
-  `sums`, `field_events`, `log_properties` or `horizon_crossings` `log` writes store
-  format 2; a section without them keeps format 1 byte for byte.
-- Check with `kelp info config.yaml`: it validates field and reference shapes and
-  coordinates, prints each input's shape and bytes, the items' bins, quanta (`sums`),
-  levels/holds/distinct values/state/rows/`pending_capacity` (`field_events`), row
-  properties, `snapshots` ages against a configured `numerics.dt`, the `weights:` line
-  from the seed file, and `statistics.variables` (with HEALPix store assignments). The
-  run prints the peak memory — including item scratch, sampler scratch, and resident
-  snapshots (two per added `statistics.variables` scalar) — and refuses above
+- **Store and restart:** output goes to `<trajectory stem>_stats.zarr` (set
+  `statistics.output_path`, ending in `.zarr`, with `trajectories: none`); with
+  `checkpoint_freq > 0` the standalone restart `<store without .zarr>_restart.nc`
+  lies beside it. Check bins, quanta, inputs and ages with `kelp info config.yaml`
+  before launching; the run refuses peak statistics memory above
   `statistics.max_memory_gb` (8 GiB by default).
-- Every key: `docs/configuration.md` §7; what is counted and how to read it:
-  `docs/statistics.md`; template: `examples/config_statistics.yaml`.
+- **Read [references/statistics.md](references/statistics.md)** whenever you
+  write or review a `statistics:` section — it holds the key rules, refusals,
+  fixed-point quanta (`sums` scalars and `age_moments` `across`/`along` fields),
+  `field_events` holds and `pending_capacity`, `regions`, `age_moments`,
+  `groups` and two-pass verification, `log_properties`, particle weights, and
+  `kelp info` / memory sizing (authoritative schema: `docs/configuration.md`
+  §7; reading guide: `docs/statistics.md`; template:
+  `examples/config_statistics.yaml`).
 
 ## Beaching on a coastal mesh
 
