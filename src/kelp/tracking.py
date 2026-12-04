@@ -3661,6 +3661,7 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
             f"{stats.max_memory_gb:g} GiB ({int(cap)} B); valid: a larger "
             "statistics.max_memory_gb, or smaller inputs")
     inputs = _stats_collection.resolve_inputs(stats)
+    particle_groups = None
     direction = 1 if config.mode.time_dir >= 0 else -1
     sets = []
     for ire in range(num_runs):
@@ -3670,7 +3671,10 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 particle_offset=particle_offset, planned_steps=n_steps,
                 output_path=dests[ire].store, trajectory_path=dests[ire].trajectory,
                 realization_id=ire, num_runs=num_runs, temporal_interp=temporal_interp,
-                inputs=inputs, particle_weights=weights, variable_bytes=variable_bytes)
+                inputs=inputs, particle_weights=weights, particle_groups=particle_groups,
+                variable_bytes=variable_bytes)
+            if particle_groups is None and s.groups is not None:
+                particle_groups = s.groups
             s.preflight(
                 state=init_state, mesh=mesh, mode=config.mode, numerics=config.numerics,
                 ds=ds, sim_time_start=starts[ire][1], start_time_idx=starts[ire][0],

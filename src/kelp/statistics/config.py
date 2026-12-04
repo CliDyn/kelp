@@ -2436,9 +2436,13 @@ def info_lines(config, ds) -> List[str]:
                                        depth_bins=stats.references[name].depth_bins,
                                        n_layers=n)
                  for name, n in meta.references.items()}
+    groups_stub: Dict[str, Any] = {}
+    if stats.groups is not None:
+        from .groups import groups_meta
+        groups_stub = groups_meta(stats.groups)
     stub = SimpleNamespace(grids=grids, labels=labels, depth_bins=depth_bins,
                            age_bins=age_bins, line_sets=lines_stub, window_specs=stats.windows,
-                           fields=fields_stub, references=refs_stub)
+                           fields=fields_stub, references=refs_stub, groups=groups_stub)
 
     for i, it in enumerate(stats.items):
         head = f"    item {it.name} ({it.type}, by [{', '.join(it.by)}]): "
@@ -2486,6 +2490,8 @@ def info_lines(config, ds) -> List[str]:
             unknown = "bins: known at run start (needs time.n_steps and numerics.dt)"
         if unknown is None and "cohort" in it.by and cohorts is None:
             unknown = "bins: known at run start (needs the release cohorts)"
+        if unknown is None and "group" in it.by and groups_stub.get("values") is None:
+            unknown = "bins: known at run start (no group_values attribute)"
         if unknown is not None and it.type != "field_events":
             out.append(head + unknown + tail)
             continue

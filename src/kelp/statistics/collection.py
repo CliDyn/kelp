@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 import os
+import warnings
 from types import MappingProxyType
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
@@ -126,6 +127,12 @@ def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
             references[n] = load_reference(s, grids[s.grid], bins, q["u"], q["v"])
             provenance[f"references.{n}"] = {"sha256": input_sha256(s.file), "grid": s.grid,
                                              "path": s.file}
+    groups_info: Dict[str, Any] = {}
+    if stats.groups is not None:
+        from . import groups as _groups
+        groups_info = _groups.read_group_values(stats.groups)
+        provenance["groups"] = {"sha256": input_sha256(stats.groups.file), "grid": None,
+                                "path": stats.groups.file}
     nbytes = (sum(_array_bytes(g) for g in grids.values())
               + sum(lab._ext.nbytes for lab in labels.values())
               + sum(d.edges.nbytes for d in depth_bins.values())
@@ -135,7 +142,7 @@ def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
     return ResolvedInputs(grids=grids, labels=labels, depth_bins=depth_bins, age_bins=age_bins,
                           window_specs=dict(stats.windows), line_sets=line_sets,
                           provenance=provenance, nbytes=nbytes, fields=fields,
-                          references=references)
+                          references=references, groups=groups_info)
 
 
 # ---------------------------------------------------------------------------
@@ -348,6 +355,7 @@ class StatisticsSet:
                  restart: Optional[dict], compat: Optional[dict] = None,
                  expected_particles: Optional[Tuple[int, int]] = None,
                  weights: Optional[ParticleWeights] = None,
+                 particle_groups: Optional[Any] = None,
                  variable_units: Optional[Mapping[str, str]] = None,
                  read_vars: Optional[List[str]] = None,
                  variable_bytes: Optional[Mapping[str, int]] = None,
@@ -381,6 +389,7 @@ class StatisticsSet:
         self.memory: Optional[List[Tuple[str, int]]] = None
         self._memory_kw: Optional[Dict[str, Any]] = None
         self.weights = weights
+        self.groups = particle_groups
         self.variable_units: Mapping[str, str] = MappingProxyType(
             {str(k): str(v) for k, v in (variable_units or {}).items()})
         self._read_vars: Tuple[str, ...] = tuple(str(n) for n in (read_vars or ()))
@@ -656,6 +665,35 @@ class StatisticsSet:
         # the item refusals that need the resolved clock (snapshots: whole-step ages)
         for i, item in enumerate(self._items.values()):
             item.check_plan(clock, f"statistics.items[{i}]")
+        # groups file: check clock origin (t_g0_hex) and release fingerprint against this job
+        rfp: Optional[str] = None
+        if store_format(cfg) == 2:
+            full_job = (self.particle_offset == 0 and (
+                self.expected_particles is None
+                or self.expected_particles == (0, self.n_particles)))
+            if full_job:
+                from . import groups as _groups
+                rlon, rlat, rz = _release_positions(state, mesh, numerics)
+                rtime = clock.time(_release_steps(state), 0.0)
+                rfp = _groups.release_fingerprint(rlon, rlat, rz, rtime)
+        if cfg.groups is not None and inputs.groups.get("trajectory_key") is not None:
+            jobs_map = inputs.groups.get("jobs") or {}
+            job_id = int(cfg.job)
+            entry = jobs_map.get(job_id)
+            if entry is not None:
+                want_hex = str(entry["t_g0_hex"])
+                got_hex = float.hex(clock.t_g0)
+                if got_hex != want_hex:
+                    raise ValueError(
+                        f"statistics.groups: the clock origin of job {job_id} differs from the "
+                        f"groups file (file: {want_hex}, this run: {got_hex}); valid: the "
+                        "groups file of a first pass with the same start time")
+                want_rfp = entry.get("release_fingerprint")
+                if want_rfp is not None and rfp is not None and str(want_rfp) != rfp:
+                    raise ValueError(
+                        f"statistics.groups: the release fingerprint of job {job_id} differs "
+                        f"from the groups file (file: {want_rfp}, this run: {rfp}); valid: the "
+                        "groups file of a first pass with the same release positions and times")
         # 4. the cohort table (a resumed call: the restart's)
         if self.restart is not None:
             _cohort, table = self._restart_cohorts()
@@ -715,7 +753,8 @@ class StatisticsSet:
                        cohort_table=table, shapes=shapes, nbytes_working=int(nbytes_working),
                        nbytes_plan=int(nbytes_plan), quantities=quantities,
                        beyond_max=cfg.beyond_max or "refuse",
-                       variable_units=self.variable_units)
+                       variable_units=self.variable_units,
+                       release_fingerprint=rfp)
 
     def preflight(self, *, state, mesh, mode, numerics, ds, sim_time_start: Optional[float],
                   start_time_idx: int, file_times, n_time_total: int, on_exhausted: str,
@@ -977,7 +1016,8 @@ class StatisticsSet:
             inputs=self.inputs, weight_q=None if self.weights is None else self.weights.q,
             quantities=plan.quantities, beyond_max=plan.beyond_max,
             variable_units=plan.variable_units, job=int(self.cfg.job),
-            release_lon=rlon, release_lat=rlat, release_z=rz)
+            release_lon=rlon, release_lat=rlat, release_z=rz,
+            group=None if self.groups is None else self.groups.index)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         for name, item in self._items.items():
             item.start(self.ctx, restart_arrays.get(name, {}) if resumed else None)
@@ -1022,6 +1062,9 @@ class StatisticsSet:
         })
         if self.expected_particles is not None:
             attrs["expected_particles"] = list(self.expected_particles)
+        if (store_format(cfg) == 2 and self.plan is not None
+                and self.plan.release_fingerprint is not None):
+            attrs["release_fingerprint"] = self.plan.release_fingerprint
         if self.compat is not None:
             attrs["compat"] = self.compat
         if self.restart is not None:
@@ -1601,6 +1644,81 @@ def _variable_units(stats: StatisticsConfig, ds) -> Dict[str, str]:
     return out
 
 
+def _particle_groups(stats: StatisticsConfig, inputs: ResolvedInputs, compat: dict,
+                     expected: Optional[Tuple[int, int]], particle_groups: Optional[Any], *,
+                     particle_offset: int, n_particles: int,
+                     realization_id: int) -> Optional[Any]:
+    """Validate and load per-particle groups for ``build_statistics_set``."""
+    spec = stats.groups
+    if spec is None:
+        if particle_groups is not None:
+            raise ValueError(
+                "build_statistics_set: particle_groups given, but the configuration has no "
+                "statistics.groups; valid: statistics.groups: {file: path, var: name}, "
+                "or no particle_groups")
+        return None
+    from .. import __version__
+    from . import groups as _groups
+
+    ginfo = inputs.groups
+    tkey = ginfo.get("trajectory_key")
+    job_id = int(stats.job)
+    if tkey is not None:
+        own_key = _groups.trajectory_key(compat)
+        if str(tkey) != own_key:
+            raise ValueError(
+                "statistics.groups: the file was written for another flow setup (the mesh, "
+                "the velocity stores, the step, the integrator, diffusion, beaching or the "
+                "rotation differ); valid: the groups file of a first pass with this flow setup")
+        jobs_map = ginfo.get("jobs")
+        if jobs_map is None or job_id not in jobs_map:
+            have = sorted(jobs_map) if jobs_map else []
+            raise ValueError(
+                f"statistics.groups: job {job_id} has no entry in {spec.file} "
+                f"(file has jobs: {have}); valid: a groups file that includes job {job_id}")
+        entry = jobs_map[job_id]
+        if expected is not None:
+            exp_n = int(expected[1] - expected[0])
+            entry_n = int(entry["n_particles"])
+            if exp_n != entry_n:
+                raise ValueError(
+                    f"statistics.groups: job {job_id} has {entry_n} particles in {spec.file}, "
+                    f"this run expects {exp_n} particles; valid: a groups file written for "
+                    "the same particle release")
+        file_ver = ginfo.get("kelp_version")
+        if file_ver is not None and str(file_ver) != str(__version__) and realization_id == 0:
+            warnings.warn(
+                f"statistics.groups: the file was written by KELP {file_ver}, "
+                f"this is KELP {__version__}; the particles are assumed to follow the same "
+                "trajectories",
+                RuntimeWarning, stacklevel=3,
+            )
+    elif realization_id == 0:
+        warnings.warn(
+            f"statistics.groups: {spec.file} has no trajectory_key: the particles are not "
+            "checked against the first pass",
+            RuntimeWarning, stacklevel=3,
+        )
+
+    vals = ginfo["values"]
+    if particle_groups is None:
+        return _groups.load_groups(spec, vals, job=job_id, particle_offset=int(particle_offset),
+                                   n_particles=int(n_particles))
+    if not isinstance(particle_groups, _groups.ParticleGroups):
+        raise ValueError(
+            "build_statistics_set: particle_groups must be a ParticleGroups instance")
+    if particle_groups.index.shape != (int(n_particles),):
+        raise ValueError(
+            f"statistics.groups: particle_groups holds {particle_groups.index.shape[0]} "
+            f"particles, the set is built for {int(n_particles)} particles; valid: one group "
+            "index per particle of the run")
+    if not np.array_equal(particle_groups.values, vals):
+        raise ValueError(
+            "statistics.groups: particle_groups values do not match the resolved groups file; "
+            "valid: groups loaded from statistics.groups of this configuration")
+    return particle_groups
+
+
 def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset: int,
                          planned_steps: int, start_step_i: int = 0,
                          output_path: Optional[str] = None,
@@ -1609,6 +1727,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          restart: Optional[dict] = None,
                          inputs: Optional[ResolvedInputs] = None,
                          particle_weights: Union[np.ndarray, ParticleWeights, None] = None,
+                         particle_groups: Optional[Any] = None,
                          variable_bytes: Optional[Mapping[str, int]] = None,
                          sample_dump: Optional[list] = None
                          ) -> StatisticsSet:
@@ -1719,13 +1838,16 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     compat = compat_record(config, mesh, temporal_interp=tinterp, composition=composition,
                            time_averaging=_resolved_time_averaging(config), inputs=inputs,
                            weights=weights)
+    expected = _expected_particles(config, particle_offset, n_particles)
+    pg = _particle_groups(stats, inputs, compat, expected, particle_groups,
+                          particle_offset=particle_offset, n_particles=n_particles,
+                          realization_id=realization_id)
     return StatisticsSet(stats, inputs, items, store_path=store_path, n_particles=n_particles,
                          particle_offset=particle_offset, planned_steps=planned_steps,
                          start_step_i=start_step_i, realization_id=realization_id,
                          temporal_interp=temporal_interp, restart=restart, compat=compat,
-                         expected_particles=_expected_particles(config, particle_offset,
-                                                                n_particles),
-                         weights=weights, variable_units=_variable_units(stats, ds),
+                         expected_particles=expected, weights=weights, particle_groups=pg,
+                         variable_units=_variable_units(stats, ds),
                          read_vars=added_read_vars(config), variable_bytes=variable_bytes,
                          sample_dump=sample_dump)
 

@@ -47,7 +47,8 @@ from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StepView
                    register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec
-from .items import Counts, _last_counted_g, _require_weight_q, _scatter_weights, _strides
+from .items import (Counts, _last_counted_g, _require_group, _require_weight_q,
+                    _scatter_weights, _strides)
 from .quantities import EDDY_COMPONENT, Quantity, integer_samples, rounded
 
 __all__ = ["Sums"]
@@ -216,6 +217,8 @@ class Sums(Counts):
         bdims, bshape = sh["n"]
         oshape = sh["outside"][1]
         self._stride = dict(zip(bdims, _strides(bshape)))
+        if "group" in self.spec.by:
+            _require_group(self.name, ctx)
         self._n = np.zeros(bshape, dtype=np.int64)
         self._invalid = np.zeros(bshape, dtype=np.int64)
         self._beyond = np.zeros(bshape, dtype=np.int64)

@@ -45,9 +45,9 @@ from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArr
 from .clock import StatsClock, Windows
 from .config import ItemSpec
 from .grids import label_layer
-from .items import (FIRST_LAST_ORDER, _coord_dims, _log_property_attrs, _n_cohorts,
-                    _rank_within_particle, _require_weight_q, _row_columns_with_props,
-                    _strides, _weighted)
+from .items import (FIRST_LAST_ORDER, _coord_dims, _group_values, _log_property_attrs,
+                    _n_cohorts, _n_groups, _rank_within_particle, _require_group,
+                    _require_weight_q, _row_columns_with_props, _strides, _weighted)
 from .quantities import Quantity
 
 __all__ = [
@@ -126,6 +126,7 @@ _COORD_DIM: Dict[str, str] = {
     "window_end": "window",
     "age_lo_days": "age",
     "age_hi_days": "age",
+    "group": "group",
 }
 
 
@@ -369,6 +370,9 @@ class Regions(Statistic):
             elif key == "age":
                 dims.append("age")
                 shape.append(int(inp.age_bins[sp.age_bins].n))
+            elif key == "group":
+                dims.append("group")
+                shape.append(_n_groups(inp, self.name))
             else:
                 raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
                                  f"available for a {self.type} item")
@@ -503,6 +507,8 @@ class Regions(Statistic):
             self._stays_outside = None
             self._stay_stride = {}
 
+        if "group" in self.spec.by:
+            _require_group(self.name, ctx)
         if self._weighted:
             _require_weight_q(self.name, ctx)
             self._entries_weight = np.zeros(ent_shape, dtype=np.int64)
@@ -591,6 +597,8 @@ class Regions(Statistic):
                 idx = ctx.windows[sp.window].index(ctx.clock.time(g, frac))
             elif key == "cohort":
                 idx = ctx.cohort[particle]
+            elif key == "group":
+                idx = ctx.group[particle]
             else:  # age
                 idx = inp.age_bins[sp.age_bins].index(
                     _clock.age_seconds(g, frac, ctx.release_step[particle], ctx.clock.dt))
@@ -622,6 +630,8 @@ class Regions(Statistic):
                 idx = ctx.windows[sp.window].index(ctx.clock.time(g, frac))
             elif key == "cohort":
                 idx = ctx.cohort[particle]
+            elif key == "group":
+                idx = ctx.group[particle]
             else:  # age
                 idx = inp.age_bins[sp.age_bins].index(
                     _clock.age_seconds(g, frac, ctx.release_step[particle], ctx.clock.dt))
@@ -935,6 +945,8 @@ class Regions(Statistic):
             elif key == "age":
                 e = inp.age_bins[sp.age_bins].edges_days
                 out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
+            elif key == "group":
+                out["group"] = _group_values(inp, self.name)
         return out
 
     def coord_dims(self) -> Dict[str, str]:

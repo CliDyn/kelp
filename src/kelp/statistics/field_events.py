@@ -185,6 +185,7 @@ _COORD_DIM: Dict[str, str] = {
     "window_end": "window",
     "age_lo_days": "age",
     "age_hi_days": "age",
+    "group": "group",
 }
 
 _VEL_UNITS = {"u": "m s-1", "v": "m s-1", "w": "m s-1"}
@@ -221,6 +222,33 @@ def _n_cohorts(table: Optional[Dict[str, np.ndarray]], name: str) -> int:
         raise ValueError(f"statistics item {name!r}: by: cohort needs statistics.cohorts "
                          "(no cohort table)")
     return int(np.asarray(next(iter(table.values()))).shape[0])
+
+
+def _n_groups(inputs: ResolvedInputs, name: str) -> int:
+    vals = (getattr(inputs, "groups", None) or {}).get("values")
+    if vals is None:
+        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
+                         "(no group values)")
+    return int(np.asarray(vals).shape[0])
+
+
+def _group_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
+    vals = (getattr(inputs, "groups", None) or {}).get("values")
+    if vals is None:
+        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
+                         "(no group values)")
+    return np.array(vals, dtype=np.int32, copy=True)
+
+
+def _require_group(name: str, ctx: RunContext) -> np.ndarray:
+    g = ctx.group
+    if g is None or np.shape(g) != (int(ctx.n_particles),):
+        got = "none" if g is None else f"the shape {np.shape(g)}"
+        raise ValueError(f"statistics item {name!r}: by: group needs the group index of the "
+                         f"call's {int(ctx.n_particles)} particles in the run context "
+                         f"(RunContext.group), got {got}; valid: build the set with "
+                         "statistics.groups")
+    return g
 
 
 def _require_weight_q(name: str, ctx: RunContext) -> np.ndarray:
@@ -1191,6 +1219,9 @@ class FieldEvents(Statistic):
             elif key == "age":
                 dims.append("age")
                 shape.append(int(inp.age_bins[sp.age_bins].n))
+            elif key == "group":
+                dims.append("group")
+                shape.append(_n_groups(inp, self.name))
             else:
                 raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
                                  f"available for a {self.type} item")
@@ -1307,6 +1338,8 @@ class FieldEvents(Statistic):
         self._dims = {name: dims for name, (dims, _shape) in sh.items()}
         self._stride = dict(zip(sh["count"][0], _strides(sh["count"][1])))
         self._unres_stride = dict(zip(sh["unresolved"][0], _strides(sh["unresolved"][1])))
+        if "group" in self.spec.by:
+            _require_group(self.name, ctx)
         if self._weighted:
             _require_weight_q(self.name, ctx)
         self._arrays = {name: np.zeros(shape, dtype=np.int64)
@@ -1511,6 +1544,8 @@ class FieldEvents(Statistic):
                     ctx.clock.time(g_p, frac_p)).astype(np.int64, copy=False)
             elif key == "cohort":
                 idx = ctx.cohort[particle].astype(np.int64, copy=False)
+            elif key == "group":
+                idx = ctx.group[particle].astype(np.int64, copy=False)
             elif key == "age":
                 idx = inp.age_bins[sp.age_bins].index(
                     age_seconds(g_p, frac_p, ctx.release_step[particle], ctx.clock.dt)
@@ -2467,6 +2502,8 @@ class FieldEvents(Statistic):
                 elif key == "age":
                     e = inp.age_bins[sp.age_bins].edges_days
                     out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
+                elif key == "group":
+                    out["group"] = _group_values(inp, self.name)
         return out
 
     def coord_dims(self) -> Dict[str, str]:

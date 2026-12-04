@@ -85,8 +85,36 @@ _COORD_DIM = {"cell_lon": "cell", "cell_lat": "cell", "pixel": "cell",
               "depth_lo": "depth", "depth_hi": "depth",
               "window": "window", "window_start": "window", "window_end": "window",
               "age_lo_days": "age", "age_hi_days": "age",
+              "group": "group",
               "transition": "transition", "reason": "reason",
               "ages_days": "snapshot_age", "end_state": "end_state"}
+
+
+def _n_groups(inputs: ResolvedInputs, name: str) -> int:
+    vals = (getattr(inputs, "groups", None) or {}).get("values")
+    if vals is None:
+        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
+                         "(no group values)")
+    return int(np.asarray(vals).shape[0])
+
+
+def _group_values(inputs: ResolvedInputs, name: str) -> np.ndarray:
+    vals = (getattr(inputs, "groups", None) or {}).get("values")
+    if vals is None:
+        raise ValueError(f"statistics item {name!r}: by: group needs statistics.groups "
+                         "(no group values)")
+    return np.array(vals, dtype=np.int32, copy=True)
+
+
+def _require_group(name: str, ctx: RunContext) -> np.ndarray:
+    g = ctx.group
+    if g is None or np.shape(g) != (int(ctx.n_particles),):
+        got = "none" if g is None else f"the shape {np.shape(g)}"
+        raise ValueError(f"statistics item {name!r}: by: group needs the group index of the "
+                         f"call's {int(ctx.n_particles)} particles in the run context "
+                         f"(RunContext.group), got {got}; valid: build the set with "
+                         "statistics.groups")
+    return g
 
 
 def _n_cohorts(table: Optional[Dict[str, np.ndarray]], name: str) -> int:
@@ -232,6 +260,9 @@ class _Binned(Statistic):
             elif key == "age":
                 dims.append("age")
                 shape.append(int(inp.age_bins[sp.age_bins].n))
+            elif key == "group":
+                dims.append("group")
+                shape.append(_n_groups(inp, self.name))
             else:
                 raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
                                  f"available for a {self.type} item")
@@ -262,6 +293,8 @@ class _Binned(Statistic):
         self._count = np.zeros(cshape, dtype=np.int64)
         self._outside = np.zeros(sh["outside"][1], dtype=np.int64)
         self._stride = dict(zip(cdims, _strides(cshape)))
+        if "group" in self.spec.by:
+            _require_group(self.name, ctx)
         if self._weighted:
             _require_weight_q(self.name, ctx)
             self._weight = np.zeros(cshape, dtype=np.int64)
@@ -325,6 +358,8 @@ class _Binned(Statistic):
                 idx = view.depth_bin(sp.depth_bins)[sel]
             elif key == "cohort":
                 idx = ctx.cohort[sel]
+            elif key == "group":
+                idx = ctx.group[sel]
             else:                                   # age
                 idx = view.age_bin_end(sp.age_bins)[sel]
             flat += idx.astype(np.int64) * st[key]
@@ -382,6 +417,8 @@ class _Binned(Statistic):
             elif key == "age":
                 e = inp.age_bins[sp.age_bins].edges_days
                 out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
+            elif key == "group":
+                out["group"] = _group_values(inp, self.name)
         out.update(self._extra_coords())
         return out
 
@@ -566,6 +603,7 @@ class Snapshots(_Binned):
         self._status = str(opts.get("status", "alive"))
         self._ages = tuple(float(a) for a in opts["ages_days"])
         self._by_cohort = "cohort" in spec.by
+        self._by_group = "group" in spec.by
         self._steps: Optional[np.ndarray] = None
         self._ended: Optional[np.ndarray] = None
         self._no_cohort: Optional[np.ndarray] = None
@@ -597,6 +635,9 @@ class Snapshots(_Binned):
         if self._by_cohort:
             lead_d += ("cohort",)
             lead_s += (_n_cohorts(cohort_table, self.name),)
+        if self._by_group:
+            lead_d += ("group",)
+            lead_s += (_n_groups(self.inputs, self.name),)
         odims, oshape = lead_d, lead_s
         if self._labelled:
             odims, oshape = odims + ("layer",), oshape + (self._n_layers,)
@@ -661,6 +702,7 @@ class Snapshots(_Binned):
                     q = q[keep]
                 if sel.size == 0:
                     return
+        grp = ctx.group[sel].astype(np.int64) if self._by_group else None
         s1 = view.status1[sel]
         counted = s1 == _ALIVE
         if self._status == "alive_and_beached":
@@ -672,6 +714,8 @@ class Snapshots(_Binned):
             obase = ks * os_["snapshot_age"]
             if coh is not None:
                 obase = obase + coh[counted] * os_["cohort"]
+            if grp is not None:
+                obase = obase + grp[counted] * os_["group"]
             if self._labelled:
                 layer = np.arange(bad.shape[0], dtype=np.int64)[:, None]
                 oidx = np.where(bad, obase[None, :] + layer * os_["layer"], -1)
@@ -692,6 +736,8 @@ class Snapshots(_Binned):
             eidx = k[hit] * es["snapshot_age"] + end[hit] * es["end_state"]
             if coh is not None:
                 eidx = eidx + coh[hit] * es["cohort"]
+            if grp is not None:
+                eidx = eidx + grp[hit] * es["group"]
             scatter_add(self._ended, eidx)
             if q is not None:
                 scatter_add(self._ended_weight, eidx, q[hit])
@@ -913,6 +959,8 @@ class _EventItem(Statistic):
                 n = _n_cohorts(cohort_table, self.name)
             elif key == "age":
                 n = inp.age_bins[sp.age_bins].n
+            elif key == "group":
+                n = _n_groups(inp, self.name)
             else:
                 n = self._own_key_size(key)
             dims.append(key)
@@ -938,6 +986,8 @@ class _EventItem(Statistic):
         self._count = np.zeros(cshape, dtype=np.int64)
         self._outside = np.zeros((), dtype=np.int64)
         self._stride = dict(zip(cdims, _strides(cshape)))
+        if "group" in self.spec.by:
+            _require_group(self.name, ctx)
         if self._weighted:
             _require_weight_q(self.name, ctx)
             self._weight = np.zeros(cshape, dtype=np.int64)
@@ -965,6 +1015,8 @@ class _EventItem(Statistic):
                 idx = ctx.windows[sp.window].index(ctx.clock.time(g, frac))
             elif key == "cohort":
                 idx = ctx.cohort[particle]
+            elif key == "group":
+                idx = ctx.group[particle]
             elif key == "age":
                 idx = inp.age_bins[sp.age_bins].index(
                     _clock.age_seconds(g, frac, ctx.release_step[particle], ctx.clock.dt))
@@ -1018,6 +1070,8 @@ class _EventItem(Statistic):
             elif key == "age":
                 e = inp.age_bins[sp.age_bins].edges_days
                 out["age_lo_days"], out["age_hi_days"] = e[:-1].copy(), e[1:].copy()
+            elif key == "group":
+                out["group"] = _group_values(inp, self.name)
         return out
 
     def coord_dims(self) -> Dict[str, str]:

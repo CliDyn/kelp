@@ -183,6 +183,10 @@ class ResolvedInputs:
     references : mapping
         Reference name -> its :class:`~kelp.statistics.fields.ReferenceInput`
         (empty without ``statistics.references``).
+    groups : mapping
+        Resolved metadata of ``statistics.groups`` (empty without the key):
+        ``values`` (sorted distinct int32 array), ``var``, ``path``,
+        ``n_rows``, ``trajectory_key``, ``kelp_version`` and ``jobs``.
     """
     grids: Mapping[str, object]
     labels: Mapping[str, Labels]
@@ -194,6 +198,7 @@ class ResolvedInputs:
     nbytes: int
     fields: Mapping[str, FieldInput] = field(default_factory=_empty_mapping)
     references: Mapping[str, ReferenceInput] = field(default_factory=_empty_mapping)
+    groups: Mapping[str, Any] = field(default_factory=_empty_mapping)
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -256,6 +261,7 @@ class RunPlan:
     quantities: Mapping[str, Quantity] = field(default_factory=_empty_mapping)
     beyond_max: str = "refuse"
     variable_units: Mapping[str, str] = field(default_factory=_empty_mapping)
+    release_fingerprint: Optional[str] = None
 
 
 @dataclass
@@ -281,6 +287,9 @@ class RunContext:
         float64 ``(P,)``, geographic, read-only: per-particle release
         positions, filled by ``StatisticsSet.begin`` when an item sets
         :attr:`Statistic.needs_release_positions`, else None.
+    group : numpy.ndarray or None
+        int32 ``(P,)``, read-only: per-particle index on the ``group``
+        coordinate when ``statistics.groups`` is set, else None.
     """
     clock: StatsClock
     n_particles: int
@@ -303,6 +312,7 @@ class RunContext:
     release_lon: Optional[np.ndarray] = None
     release_lat: Optional[np.ndarray] = None
     release_z: Optional[np.ndarray] = None
+    group: Optional[np.ndarray] = None
 
 
 # ---------------------------------------------------------------------------

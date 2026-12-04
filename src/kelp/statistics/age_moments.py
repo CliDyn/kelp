@@ -58,7 +58,8 @@ from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArr
                    StepView, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, snapshot_steps
-from .items import END_STATES, _coord_dims, _n_cohorts, _require_weight_q, _strides
+from .items import (END_STATES, _coord_dims, _group_values, _n_cohorts, _n_groups,
+                    _require_group, _require_weight_q, _strides)
 from .quantities import Quantity, integer_samples, rounded
 
 __all__ = ["AgeMoments", "RELEASE_INVALID", "RELEASE_BEYOND", "DISPLACEMENT_CONVENTION",
@@ -85,6 +86,7 @@ _COORD_DIM: Mapping[str, str] = {
     "ages_days": "moment_age",
     "end_state": "end_state",
     "field_index": "field_index",
+    "group": "group",
 }
 
 _DISP_SUMS: Tuple[str, ...] = ("sum_dx", "sum_dy", "sum_dx__dx", "sum_dy__dy", "sum_dx__dy")
@@ -154,6 +156,7 @@ class AgeMoments(Statistic):
         self._weighted: bool = bool(opts.get("weighted", False))
         self._by_cohort: bool = "cohort" in spec.by
         self._by_field_index: bool = "field_index" in spec.by
+        self._by_group: bool = "group" in spec.by
 
         self._across = (inputs.fields[self._across_name]
                         if self._across_name is not None else None)
@@ -246,6 +249,9 @@ class AgeMoments(Statistic):
             elif key == "field_index":
                 by_dims.append("field_index")
                 by_shape.append(int(self._across.n_entries))
+            elif key == "group":
+                by_dims.append("group")
+                by_shape.append(_n_groups(self.inputs, self.name))
             else:
                 raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
                                  f"available for a {self.type} item")
@@ -456,6 +462,8 @@ class AgeMoments(Statistic):
         self._estride = dict(zip(edims, _strides(eshape)))
         self._arrays = {name: np.zeros(shape, dtype=np.int64)
                         for name, (_dims, shape) in sh.items()}
+        if self._by_group:
+            _require_group(self.name, ctx)
         if self._weighted:
             _require_weight_q(self.name, ctx)
 
@@ -680,6 +688,8 @@ class AgeMoments(Statistic):
                 if sel.size == 0:
                     return
 
+        grp: Optional[np.ndarray] = (ctx.group[sel].astype(np.int64)
+                                     if self._by_group else None)
         s1 = view.status1[sel]
         alive = s1 == _ALIVE
         if not alive.all():
@@ -695,6 +705,8 @@ class AgeMoments(Statistic):
                     eidx = eidx + coh[hit] * es["cohort"]
                 if fi is not None:
                     eidx = eidx + fi[hit] * es["field_index"]
+                if grp is not None:
+                    eidx = eidx + grp[hit] * es["group"]
                 scatter_add(arrs["ended"], eidx)
                 if q is not None:
                     scatter_add(arrs["ended_weight"], eidx, q[hit])
@@ -704,6 +716,8 @@ class AgeMoments(Statistic):
                 coh = coh[alive]
             if fi is not None:
                 fi = fi[alive]
+            if grp is not None:
+                grp = grp[alive]
             if q is not None:
                 q = q[alive]
             if sel.size == 0:
@@ -715,6 +729,8 @@ class AgeMoments(Statistic):
             bidx = bidx + coh * bs["cohort"]
         if fi is not None:
             bidx = bidx + fi * bs["field_index"]
+        if grp is not None:
+            bidx = bidx + grp * bs["group"]
 
         Q = ctx.quantities
         lon1 = view.lon1[sel]
@@ -979,6 +995,8 @@ class AgeMoments(Statistic):
                 out[col] = np.asarray(v).copy()
         if self._by_field_index:
             out["field_index"] = np.arange(int(self._across.n_entries), dtype=np.int32)
+        if self._by_group:
+            out["group"] = _group_values(self.inputs, self.name)
         return out
 
     def coord_dims(self) -> Dict[str, str]:
