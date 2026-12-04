@@ -195,10 +195,11 @@ time:
 # --- In-run statistics (optional sixth section) ----------------------------
 # Statistics accumulated at every step for every particle (maps, section and
 # depth-horizon crossings, strandings, positions at given ages, fixed-point
-# sums and products, level-set crossings with holds), written to a Zarr store
-# beside the trajectories: <trajectory stem>_stats.zarr. Unlike the five
-# sections above it refuses unknown keys, wrong types and explicit nulls at
-# load. Every key: docs/configuration.md §7; what is counted and how to read
+# sums and products, level-set crossings with holds, labelled-region stays and
+# moments at listed ages, optionally split by particle groups), written to a
+# Zarr store beside the trajectories: <trajectory stem>_stats.zarr. Unlike the
+# five sections above it refuses unknown keys, wrong types and explicit nulls
+# at load. Every key: docs/configuration.md §7; what is counted and how to read
 # it: docs/statistics.md; a complete example: examples/config_statistics.yaml.
 # Without the section nothing of it runs.
 # statistics:
@@ -206,18 +207,31 @@ time:
 #   max_memory_gb: 8.0        # cap on the estimated memory, GiB [default: 8]
 #   variables: [temp]         # extra forcing scalars read for sums / log_properties
 #   quantities:
-#     temp: {quantum: 0.01, max: 50.0}   # required for scalars in sums
+#     temp:       {quantum: 0.01, max: 50.0}    # required for scalars in sums
+#     dx:         {quantum: 100.0, max: 5.0e+7} # age_moments displacement (m)
+#     dy:         {quantum: 100.0, max: 5.0e+7}
+#     cross_dist: {quantum: 100.0, max: 5.0e+6} # required for across/along fields
 #   beyond_max: count         # refuse [default] | count
 #   grids:
 #     map: {lonlat: {lon: [-40.0, 0.0, 0.5], lat: [50.0, 70.0, 0.5]}}  # cell EDGES
+#   labels:
+#     sectors:
+#       grid: map
+#       boxes:
+#         west: [-40.0, -20.0, 50.0, 70.0]
+#         east: [-20.0, 0.0, 50.0, 70.0]
+#   age_bins:
+#     stay_days: {every_days: 5.0, max_days: 100.0}
 #   fields:
-#     ssh_mean: {grid: map, file: mean_ssh.nc, var: zos}
+#     ssh_mean:   {grid: map, file: mean_ssh.nc, var: zos}
+#     cross_dist: {grid: map, file: cross_dist.nc, var: dist_m}
 #   references:
 #     mean_uv: {grid: map, file: mean_uv.nc, u: u_mean, v: v_mean}
+#   groups: {file: groups.nc, var: fate}        # optional two-pass per-particle groups
 #   items:
-#     - name: presence        # particle-steps per cell
+#     - name: presence        # particle-steps per cell and group
 #       type: counts
-#       by: [cell]
+#       by: [cell, group]
 #       grid: map
 #     - name: section         # crossings of a section line, by direction
 #       type: crossings
@@ -247,3 +261,22 @@ time:
 #       log: true
 #       log_properties: [temp]
 #       stream: {sample: 0.02, seed: 7}
+#     - name: sector_stays    # entries, exits, stays and table for labelled regions
+#       type: regions
+#       labels: sectors
+#       source_labels: sectors
+#       by: [group]
+#       duration_bins: stay_days
+#       first_entries: true
+#       first_entry_ages_days: [2.0, 60.0]
+#       per_particle: true
+#       log: true
+#     - name: dispersion      # displacement, cross-field, velocity and Davis moments
+#       type: age_moments
+#       ages_days: [1.0, 5.0, 10.0, 30.0]
+#       by: [group, field_index]
+#       displacement: true
+#       across: cross_dist
+#       velocity: true
+#       reference: mean_uv
+#       davis: true

@@ -33,6 +33,20 @@
 #                  with a 7-day hold (logged with temperature and salinity)
 #                  and a 0-day sensitivity hold (not logged), plus a 2 %
 #                  exploratory stream
+#   strip_stays  - entries, first entries, exits, weekly stay durations, open
+#                  stays, per-particle summary table and entry/exit rows for
+#                  the two strip regions
+#   dispersion   - fixed-point moments of displacement, cross-field distance,
+#                  eddy velocity and Davis velocity-displacement products at
+#                  four ages (1, 5, 10 and 30 days)
+#
+# Particle groups (not used here): for a two-pass run split by post-run fates,
+# write a groups file from a first-pass store with
+#   kelp.statistics.analysis.write_groups("fates.nc", res, values, var="fate")
+# then add
+#   groups: {file: fates.nc, var: fate}
+# to the statistics: section and group to any item's by list
+# (docs/statistics.md section 6.8).
 #
 # Particle weights (not used here): to sum a weight per particle, such as
 # a transport in Sv, add
@@ -97,6 +111,7 @@ statistics:
   quantities:
     avg_thetao: {quantum: 0.01, max: 50.0}
     avg_so:     {quantum: 0.01, max: 50.0}
+    cross_dist: {quantum: 100.0, max: 5.0e+6}
   beyond_max: count
   grids:
     hp64: {healpix: 64}                                     # global, NEST pixels
@@ -116,7 +131,8 @@ statistics:
     month: {every: 1M}        # calendar months: needs a calendar time axis
     day:   {every: 1D}        # calendar days
   fields:
-    ssh_mean: {grid: ll25, file: path/to/mean_ssh.nc, var: zos}
+    ssh_mean:   {grid: ll25, file: path/to/mean_ssh.nc, var: zos}
+    cross_dist: {grid: ll25, file: path/to/cross_dist.nc, var: dist_m}
   references:
     mean_uv:
       grid: hp64
@@ -187,3 +203,23 @@ statistics:
       log: true
       log_properties: [avg_thetao, avg_so]
       stream: {sample: 0.02, seed: 7}
+    - name: strip_stays
+      type: regions
+      labels: strips
+      source_labels: strips
+      by: [cohort]
+      duration_bins: weekly
+      first_entries: true
+      first_entry_ages_days: [2.0, 60.0]
+      per_particle: true
+      log: true
+      log_properties: [avg_thetao, avg_so]
+    - name: dispersion
+      type: age_moments
+      ages_days: [1.0, 5.0, 10.0, 30.0]
+      by: [cohort, field_index]
+      displacement: true
+      across: cross_dist
+      velocity: true
+      reference: mean_uv
+      davis: true

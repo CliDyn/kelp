@@ -292,23 +292,29 @@ Paths are below `src/kelp/`.
 
 In-run statistics (the optional `statistics:` section): counts, failures, section
 and horizon crossings, positions at given ages, fixed-point sums and products
-(`sums`), level-set crossings with holds (`field_events`) and properties on event
+(`sums`), level-set crossings with holds (`field_events`), labelled-region
+entries/exits/stays (`regions`), fixed-point moments at listed ages
+(`age_moments`), particle groups (`groups`, `by: group`) and properties on event
 rows (`log_properties`) accumulated at every step into a Zarr statistics store
 (format 1 or 2), optionally with exact sums of particle weights, bounded-memory
 merges, reader and post-run analysis helpers. `statistics/config.py` (strict
 parser, `store_format`, `added_read_vars`, destinations, memory estimates,
 `kelp info` lines; imports nothing heavy), `base.py` (item contract `Statistic`,
-`StepFields`, `Bracket`, `StreamSpec`, `StepView`, `check_headroom` with
-`step_bound`), `item_types.py` (registers every item type for runs, merges,
-readers and `kelp info`), `clock.py`, `quantities.py`, `fields.py` (static fields
-and int32 velocity references; bilinear kernel), `hashing.py` (`splitmix64`
-particle hash), `grids.py`, `lines.py`, `sampler.py` (`EndpointSampler`, loaded
-lazily only when items sample forcing quantities), `items.py`, `sums.py`,
-`field_events.py`, `weights.py`, `collection.py` (`build_statistics_set`,
+`StepFields`, `Bracket`, `StreamSpec`, `StepView` with `cell0`/`label0`/`sample`,
+`check_headroom` with `step_bound`), `item_types.py` (registers every item type
+for runs, merges, readers and `kelp info`), `clock.py`, `quantities.py`,
+`fields.py` (static fields and int32 velocity references; bilinear kernel),
+`hashing.py` (`splitmix64` particle hash), `grids.py`, `lines.py`, `sampler.py`
+(`EndpointSampler`, loaded lazily only when items sample forcing quantities),
+`items.py`, `sums.py`, `field_events.py`, `regions.py`, `age_moments.py`,
+`groups.py`, `weights.py`, `collection.py` (`build_statistics_set`,
 `StatisticsSet`), `store.py` (generations, named streams, bounded-memory row
 merge), `merge.py` (`concat_statistics`; CLI `utils/concat_statistics.py`),
 `read.py` (`open_statistics`), `analysis.py` (`field_intervals`, `dt_crossings`,
-`excursions`, `survival`, `eke`, `compare_statistics`; never imported by a run).
+`excursions`, `survival`, `first_stay_survival`, `stays`, `transit_times`,
+`connectivity`, `dispersion`, `diffusivity`, `davis_diffusivity`,
+`velocity_autocovariance`, `eke`, `write_groups`, `compare_statistics`; never
+imported by a run).
 Trap: without the section nothing of the package may run or be imported — the
 dormant baseline pins outputs bit for bit, and format-1 configurations stay
 byte-identical (`tests/test_statistics_golden.py`). Notes:

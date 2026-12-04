@@ -90,6 +90,47 @@ the tracker was developed privately from 2026-06.
     row merging in `utils/concat_statistics.py` (`--chunk-rows`), and
     `kelp.statistics.analysis` helpers (`field_intervals`, `dt_crossings`,
     `excursions`, `survival`, `eke`, `compare_statistics`).
+- In-run statistics: labelled regions (`regions`), fixed-point moments at listed
+  ages (`age_moments`), particle groups (`statistics.groups`, `by: group`) and
+  two-pass runs.
+  - `regions` item: entries by release, step-end exits and step-end entries for
+    `(layer, label)` regions decided from the step pair alone (`window_rule =
+    "event"`), with `source_labels` (on the same or another grid), `entries`,
+    `first_entries` (optional competency window `first_entry_ages_days`),
+    `exits`, `stays` (`duration_bins`, binned at exit), `*_outside` arrays and
+    weighted twins; always-recorded `(particle, layer)` open-stay state and
+    end-of-store table (plus derived `open_stays` on `open_statistics`),
+    optional `(particle, region)` per-particle summary table (`per_particle:
+    true`, 50 B per particle and region) and optional unnamed row stream
+    (`log: true`, `log_properties`, 63 B + 8 B per property), with all five
+    `*_n` step columns rebased where `>= 0` in `jobs` merges.
+  - `age_moments` item: once-per-age (`ages_days` or `age_bins`, up to 4,096
+    whole distinct steps, `step_bound = 1`) fixed-point sums and weighted twins
+    for `displacement` (with a checkpointed int16 antimeridian `turns` counter;
+    defaults `dx`, `dy` quantum 100 m, max 5e7 m), `across` / `along` lon-lat
+    fields (selecting release entry `k0`, `by: field_index`), `velocity` (plain
+    or integer-difference eddy velocity against `reference`, release velocity
+    sampled at the start of each particle's release step with int32 sentinels)
+    and `davis` velocity–displacement cross-products, with strict eligibility
+    order (`no_cohort`, `no_field`, `ended`, per-block `n`/`invalid`/`beyond`)
+    and derived single-quantity `mean_*` / `wmean_*` on `open_statistics`.
+  - Particle groups (`statistics.groups: {file, var}`, `by: group` on every
+    dense item, including `snapshots` `outside` and `ended` so row sums hold
+    per group): loaded per `(job, particle_offset .. particle_offset + P)` on
+    every leg without checkpointing, verified against the file's SHA-256
+    provenance, `trajectory_key` (trajectory-determining compatibility fields),
+    per-job `n_particles`, `t_g0_hex` and format-2 `release_fingerprint` (with
+    a warning on `kelp_version` difference or missing attributes); second-pass
+    trajectories are bit-for-bit identical to the first pass.
+  - Post-run `kelp.statistics.analysis` helpers: `first_stay_survival`
+    (Kaplan–Meier with open/beached/outside censoring), `stays` (with optional
+    `min_days`), `transit_times` (`which="last" | "first"`), `connectivity`
+    (`kind="first_entry" | "time" | "at_age"`), `dispersion`, `diffusivity`
+    (uneven ages, unclipped, optional `plateau_days`), `davis_diffusivity`,
+    `velocity_autocovariance` (with integral time scales to first zero
+    crossing) and `write_groups` (writing the two-pass groups NetCDF file from
+    any single, shard-merged or jobs-merged store); `compare_statistics`
+    ignores `statistics.groups`.
 - Particle weights in the in-run statistics: with `statistics.weights` and
   `weighted: true` on an item, the run also sums a weight per particle, such as a
   volume transport or a mass, read from a fifth column of the seed file. The

@@ -29,11 +29,6 @@ from kelp.statistics.config import (BEYOND_MAX, BY_KEYS, COHORT_KEYS, COUNT_STAT
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-#: Keys of items and top-level sections documented in a separate pass.
-_DEFERRED_TOP_KEYS = frozenset({"groups"})
-_DEFERRED_ITEM_TYPES = frozenset({"regions", "age_moments"})
-_DEFERRED_BY_KEYS = frozenset({"group", "field_index"})
-
 _spec = importlib.util.spec_from_file_location("check_doc_sync",
                                                ROOT / "docs" / "check_doc_sync.py")
 cds = importlib.util.module_from_spec(_spec)
@@ -73,7 +68,7 @@ def test_example_config_parses(tmp_path):
         "examples/config_statistics.yaml has no statistics: section"
     stats = parse_statistics(raw["statistics"], EXAMPLE.parent)
     types = {it.type for it in stats.items}
-    expected_types = set(BY_KEYS) - _DEFERRED_ITEM_TYPES
+    expected_types = set(BY_KEYS)
     assert types == expected_types, f"the example shows the item types {sorted(types)}"
     assert store_format(stats) == 2, "the example configuration must use store format 2"
     # the whole file loads as a run configuration (paths are resolved, not opened)
@@ -85,11 +80,10 @@ def test_example_config_parses(tmp_path):
 def test_configuration_doc_lists_every_key():
     section = _section7((ROOT / "docs" / "configuration.md").read_text())
     assert "statistics" in section.splitlines()[0]
-    top_keys = sorted(set(_TOP_KEYS) - _DEFERRED_TOP_KEYS)
-    doc_types = sorted(set(BY_KEYS) - _DEFERRED_ITEM_TYPES)
+    top_keys = sorted(_TOP_KEYS)
+    doc_types = sorted(BY_KEYS)
     item_options = sorted({k for t in doc_types for k in _ITEM_KEYS[t]})
-    by_keys = sorted({k for t in doc_types for k in BY_KEYS[t]}
-                     - set(_PHASE2_BY) - _DEFERRED_BY_KEYS)
+    by_keys = sorted({k for t in doc_types for k in BY_KEYS[t]} - set(_PHASE2_BY))
     wanted = (top_keys + item_options + list(SUB_KEYS) + by_keys
               + list(COHORT_KEYS) + list(COUNT_STATUSES) + list(WINDOW_EVERY)
               + list(BEYOND_MAX) + list(HOLD_RULES) + list(HOLD_CANDIDATES)

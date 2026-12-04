@@ -342,14 +342,15 @@ Unknown keys, wrong types and an explicit `null` are refused at load.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `items` | required | the items: `counts`, `failures`, `crossings`, `horizon_crossings`, `snapshots`, `sums`, `field_events`, each with `name`, `type`, `by` and the definitions it uses |
+| `items` | required | the items: `counts`, `failures`, `crossings`, `horizon_crossings`, `snapshots`, `sums`, `field_events`, `regions`, `age_moments`, each with `name`, `type`, `by` and the definitions it uses |
 | `output_path` | `<trajectory stem>_stats.zarr` | the statistics store (`.zarr`); required when the run has no trajectory output path |
 | `trajectories` | `all` | which trajectories are still written: `all` / `none` / `{every_nth: N}` |
 | `max_memory_gb` | `8` | cap on the estimated memory of the statistics (GiB) |
 | `job` | `0` | key of this run among independent jobs merged with `utils/concat_statistics.py --kind jobs` |
 | `grids`, `labels`, `depth_bins`, `age_bins`, `windows`, `cohorts` | — | named definitions the items use |
-| `variables`, `quantities`, `beyond_max` | `[]`, `{}`, `refuse` | extra forcing scalars read for statistics, fixed-point quanta/bounds for `sums`, and out-of-bound handling (`refuse` \| `count`) |
-| `fields`, `references` | `{}` | static gridded scalar fields (for `field_events`) and static mean-velocity references (for `u_eddy`/`v_eddy` in `sums`) |
+| `variables`, `quantities`, `beyond_max` | `[]`, `{}`, `refuse` | extra forcing scalars read for statistics, fixed-point quanta/bounds for `sums` and `age_moments`, and out-of-bound handling (`refuse` \| `count`) |
+| `fields`, `references` | `{}` | static gridded scalar fields (for `field_events` and `age_moments`) and static mean-velocity references (for `u_eddy`/`v_eddy` in `sums` and `age_moments`) |
+| `groups` | — | `{file, var}`: NetCDF file assigning a per-particle integer group for two-pass runs (`by: group` on every dense item) |
 | `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, summed by the items with `weighted: true` |
 | `headroom` | the run | `{particles, steps}` of the largest merged store the run becomes part of (int64 overflow check) |
 
@@ -443,7 +444,10 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   crossings (with net counts and optional interpolated event properties),
   positions at given ages (endpoint maps, connectivity at a fixed age),
   fixed-point sums and products (means, covariances and eddy kinetic energy),
-  and level-set crossings with minimum-duration holds accumulated at every step
+  level-set crossings with minimum-duration holds, labelled-region entries,
+  exits, stays and per-particle tables (`regions`), fixed-point dispersion,
+  cross-field, velocity and Davis moments at listed ages (`age_moments`), and
+  two-pass particle grouping (`groups`, `by: group`) accumulated at every step
   for every particle into a Zarr store, optionally with exact sums of particle
   weights, bounded-memory merges across shards, legs and jobs, and post-run
   analysis helpers, so trajectories can be thinned or left out
