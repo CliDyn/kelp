@@ -636,9 +636,10 @@ class Statistic(abc.ABC):
         When True, ``build_statistics_set`` and ``info_lines`` bind the run's
         :class:`~kelp.statistics.pairs.ParticlePairs` via ``bind_pairs(pairs)``
         right after constructing the item.
-    primary_array : str
+    primary_array : str or None
         Name of the dense array whose size gives the item's bin count in
-        run summaries and ``kelp info`` (default ``"count"``).
+        run summaries and ``kelp info`` (default ``"count"``; ``None`` for a
+        table-only item without dense arrays).
     """
     type: ClassVar[str] = ""
     table_rule: ClassVar[Dict[str, str]] = {"shards": "concat", "legs": "last", "jobs": "concat"}
@@ -649,7 +650,7 @@ class Statistic(abc.ABC):
     table_step_rules: ClassVar[Optional[Dict[str, str]]] = None
     needs_release_positions: ClassVar[bool] = False
     needs_pairs: ClassVar[bool] = False
-    primary_array: ClassVar[str] = "count"
+    primary_array: ClassVar[Optional[str]] = "count"
 
     @classmethod
     def table_step_rule(cls, column: str) -> Optional[str]:
@@ -773,6 +774,12 @@ class Statistic(abc.ABC):
     def state_bytes(self, n_particles: int) -> int:
         """Bytes of per-particle state the item keeps for ``n_particles``."""
         return 0
+
+    def state_bytes_for(self, n_particles: int, *, three_d: bool) -> int:
+        """Bytes of per-particle state for ``n_particles``, knowing whether
+        the run is 3-D.  Default: :meth:`state_bytes`."""
+        del three_d
+        return self.state_bytes(n_particles)
 
     def scratch_bytes(self, n_particles: int) -> int:
         """Bytes of transient per-step or lookup scratch for ``n_particles``

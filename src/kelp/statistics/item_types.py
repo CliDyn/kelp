@@ -6,6 +6,7 @@ or reads statistics imports it, so each knows every type a store can hold.
 A module that defines item types is listed here.
 """
 from . import age_moments  # noqa: F401
+from . import along_path  # noqa: F401
 from . import field_events  # noqa: F401
 from . import items  # noqa: F401
 from . import regions  # noqa: F401

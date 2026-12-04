@@ -739,7 +739,8 @@ class StatisticsSet:
                                       for dt in spec.columns.values())
         sampler_bytes = 8 * len(self.sample_needs) * p * 2
         var_bytes = sum(2 * int(v) for v in self.variable_bytes.values())
-        state_bytes = {name: int(item.state_bytes(p)) for name, item in self._items.items()}
+        state_bytes = {name: int(item.state_bytes_for(p, three_d=three_d))
+                       for name, item in self._items.items()}
         if self._records is not None:
             state_bytes["_set"] = self._records.state_bytes(p, track_reason)
         self._memory_kw = dict(
