@@ -46,6 +46,7 @@ release step and position (the first point of its release step).
 """
 from __future__ import annotations
 
+from decimal import Decimal
 import math
 from fractions import Fraction
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -70,12 +71,61 @@ ROW_COLUMNS = (("particle", np.int64), ("line", np.int32), ("segment", np.int32)
                ("piece", np.int32), ("g", np.int64), ("frac", np.float64),
                ("ordinal", np.int32), ("direction", np.int8), ("lon", np.float64),
                ("lat", np.float64), ("z", np.float64))
+#: Columns of a logged horizon_crossings item and their dtypes, in order.
+HORIZON_ROW_COLUMNS = (("particle", np.int64), ("g", np.int64), ("frac", np.float64),
+                       ("ordinal", np.int32), ("direction", np.int8), ("lon", np.float64),
+                       ("lat", np.float64), ("z", np.float64))
 #: Columns of the per-particle crossing summary, their dtypes and the value of a missing entry.
 TABLE_COLUMNS = (("count", np.int64, 0), ("net", np.int64, 0), ("first_g", np.int64, 0),
                  ("first_frac", np.float64, np.nan), ("first_direction", np.int8, 0),
                  ("first_segment", np.int32, 0), ("last_g", np.int64, 0),
                  ("last_frac", np.float64, np.nan), ("last_direction", np.int8, 0),
                  ("last_segment", np.int32, 0))
+#: Columns of the field_events row streams and pending table.
+HOLD_ROW_COLUMNS = (("particle", np.int64), ("field", np.int16), ("level", np.int16),
+                    ("hold", np.int8), ("g", np.int64), ("frac", np.float64),
+                    ("ordinal", np.int32), ("direction", np.int8), ("kind", np.int8),
+                    ("at_g", np.int64), ("at_frac", np.float64), ("lon", np.float64),
+                    ("lat", np.float64), ("z", np.float64))
+VALUE_ROW_COLUMNS = (("particle", np.int64), ("field", np.int16), ("value", np.int16),
+                     ("g", np.int64), ("frac", np.float64), ("ordinal", np.int32),
+                     ("direction", np.int8), ("lon", np.float64), ("lat", np.float64),
+                     ("z", np.float64))
+STATUS_ROW_COLUMNS = (("particle", np.int64), ("field", np.int16), ("g", np.int64),
+                      ("frac", np.float64), ("ordinal", np.int32), ("kind", np.int8),
+                      ("reason", np.int8), ("value", np.float64), ("lon", np.float64),
+                      ("lat", np.float64), ("z", np.float64))
+PENDING_COLUMNS = (("particle", np.int64), ("field", np.int16), ("level", np.int16),
+                   ("hold", np.int8), ("direction", np.int8), ("g", np.int64),
+                   ("frac", np.float64), ("ordinal", np.int32), ("lon", np.float64),
+                   ("lat", np.float64), ("z", np.float64))
+
+STATUS_RELEASE = 0
+STATUS_GAP = 1
+STATUS_AFTER_GAP = 2
+STATUS_RESUSPENDED = 3
+STATUS_BEACHED = 4
+STATUS_OUTSIDE = 5
+
+CAUSE_GAP = 0
+CAUSE_BEACHED = 1
+CAUSE_OUTSIDE = 2
+UNRESOLVED_CAUSES = ("gap", "beached", "outside")
+
+HOLD_KIND_CONFIRMED = 0
+HOLD_KIND_GAP = 1
+HOLD_KIND_BEACHED = 2
+HOLD_KIND_OUTSIDE = 3
+
+PURPOSE_STREAM = 0x6B656C705F737472
+_MASK64 = (1 << 64) - 1
+REFERENCE_INVALID = -(1 << 31)
+_DEFAULT_QUANTITIES = {
+    "u": (1e-3, 6.0),
+    "v": (1e-3, 6.0),
+    "w": (2e-6, 1e-2),
+    "z": (2.0, 12000.0),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +337,9 @@ class _LonLatGrid:
         self.nlat = int(round((la1 - la0) / las))
         self.lon_edges = float(lo0) + np.arange(self.nlon + 1) * float(los)
         self.lat_edges = float(la0) + np.arange(self.nlat + 1) * float(las)
+        self.lon_c = 0.5 * (self.lon_edges[:-1] + self.lon_edges[1:])
+        self.lat_c = 0.5 * (self.lat_edges[:-1] + self.lat_edges[1:])
+        self.full_turn = abs((float(self.lon_edges[-1]) - float(self.lon_edges[0])) - 360.0) <= 1e-9
         self.n_cells = self.nlon * self.nlat
 
     def cell_of(self, lon: float, lat: float) -> int:
@@ -744,9 +797,388 @@ def integer_weights(section: dict, particle_weights) -> Optional[np.ndarray]:
     return np.rint(w / float(spec["quantum"])).astype(np.int64)
 
 
+# ---------------------------------------------------------------------------
+# Endpoint samples, fixed-point quantities, fields, references, hashing
+# ---------------------------------------------------------------------------
+
+class _SampleIndex:
+    """Lookup of endpoint samples from a ``sample_dump`` list; ``z`` and
+    ``age`` come from the step view directly."""
+
+    def __init__(self, samples: Optional[Sequence[dict]], steps: dict,
+                 r_all: np.ndarray) -> None:
+        self.steps = steps
+        self.r_all = r_all
+        self._data: Dict[Tuple[int, str, str, int], float] = {}
+        if samples is not None:
+            for rec in samples:
+                g = int(rec["g"])
+                where = str(rec["where"])
+                q = str(rec["quantity"])
+                idx = np.asarray(rec["index"], dtype=np.int64)
+                vals = np.asarray(rec["value"], dtype=np.float64)
+                for p, v in zip(idx.tolist(), vals.tolist()):
+                    key = (g, where, q, int(p))
+                    fv = float(v)
+                    if key in self._data:
+                        prev = self._data[key]
+                        if not ((math.isnan(prev) and math.isnan(fv)) or prev == fv):
+                            raise AssertionError(f"oracle: conflicting dump values at {key}: {prev!r} vs {fv!r}")
+                    else:
+                        self._data[key] = fv
+
+    def has(self, quantity: str, where: str, g: int, p: int) -> bool:
+        if quantity in ("z", "age"):
+            return True
+        return (int(g), str(where), str(quantity), int(p)) in self._data
+
+    def get(self, quantity: str, where: str, g: int, p: int) -> float:
+        if quantity == "z":
+            return float(self.steps["z0" if where == "start" else "z1"][g, p])
+        if quantity == "age":
+            return float(int(g) - int(self.r_all[p])) if where == "start" else float(int(g) + 1 - int(self.r_all[p]))
+        key = (int(g), str(where), str(quantity), int(p))
+        if key not in self._data:
+            raise KeyError(f"oracle: missing sample {key} in sample_dump")
+        return self._data[key]
+
+
+def _event_property(x0: float, x1: float, frac: float) -> float:
+    """Linearly interpolate a property at ``frac``, returning the exact end at
+    0.0 and 1.0."""
+    if frac == 0.0:
+        return float(x0)
+    if frac == 1.0:
+        return float(x1)
+    return float(x0) + float(frac) * (float(x1) - float(x0))
+
+
+class _Quantity:
+    """Fixed-point quantization rule (half-to-even rounding and bound check)."""
+
+    def __init__(self, name: str, quantum: float, max_val: float) -> None:
+        self.name = str(name)
+        self.quantum = float(quantum)
+        self.max = float(max_val)
+        self.i_max = int(np.rint(self.max / self.quantum))
+
+    def rounded(self, x: float) -> float:
+        if not math.isfinite(x):
+            return math.nan
+        return float(np.rint(float(x) / self.quantum))
+
+    def integer_sample(self, x: float) -> Tuple[int, bool, bool]:
+        if not math.isfinite(x):
+            return 0, False, False
+        r = float(np.rint(float(x) / self.quantum))
+        beyond = not (abs(r) <= self.i_max)
+        return (0 if beyond else int(r)), True, beyond
+
+
+def _resolve_quantities(section: dict, scope_steps: int) -> Dict[str, _Quantity]:
+    """Fixed-point rules for built-in and configured quantities."""
+    cfg_q = section.get("quantities", {}) or {}
+    out: Dict[str, _Quantity] = {}
+    for name, (dq, dm) in _DEFAULT_QUANTITIES.items():
+        ov = cfg_q.get(name, {}) or {}
+        q = float(ov["quantum"]) if ov.get("quantum") is not None else dq
+        m = float(ov["max"]) if ov.get("max") is not None else dm
+        out[name] = _Quantity(name, q, m)
+    ov_age = cfg_q.get("age", {}) or {}
+    out["age"] = _Quantity(
+        "age",
+        float(ov_age["quantum"]) if ov_age.get("quantum") is not None else 1.0,
+        float(ov_age["max"]) if ov_age.get("max") is not None else float(scope_steps),
+    )
+    for eddy, comp in (("u_eddy", "u"), ("v_eddy", "v")):
+        ov = cfg_q.get(eddy, {}) or {}
+        base = out[comp]
+        m = float(ov["max"]) if ov.get("max") is not None else 2.0 * base.max
+        out[eddy] = _Quantity(eddy, base.quantum, m)
+    for name, ov in cfg_q.items():
+        if name not in out:
+            out[name] = _Quantity(name, float(ov["quantum"]), float(ov["max"]))
+    return out
+
+
+class _Field:
+    """Static lon-lat field read with xarray; scalar bilinear evaluation."""
+
+    def __init__(self, spec: dict, grid: _LonLatGrid) -> None:
+        import xarray as xr
+        self.grid = grid
+        with xr.open_dataset(spec["file"], mask_and_scale=True) as ds:
+            arr = np.asarray(ds[spec["var"]].values)
+        if arr.ndim == 2:
+            arr = arr[None, :, :]
+        self.data = arr
+        self.n_entries = int(arr.shape[0])
+
+    def at(self, entry: int, lon: float, lat: float) -> float:
+        if not (math.isfinite(lon) and math.isfinite(lat)):
+            return math.nan
+        lon_c = self.grid.lon_c
+        lat_c = self.grid.lat_c
+        nlon = lon_c.size
+        nlat = lat_c.size
+        k = math.floor((lon - lon_c[0]) / 360.0)
+        ls = lon - 360.0 * k
+        if ls < lon_c[0]:
+            ls += 360.0
+        if lat < lat_c[0] or lat > lat_c[-1]:
+            return math.nan
+        j = min(int(np.searchsorted(lat_c, lat, side="right")) - 1, nlat - 2)
+        ty = (lat - lat_c[j]) / (lat_c[j + 1] - lat_c[j])
+        if ls > lon_c[-1]:
+            if not self.grid.full_turn:
+                return math.nan
+            i = nlon - 1
+            i1 = 0
+            tx = (ls - lon_c[-1]) / ((lon_c[0] + 360.0) - lon_c[-1])
+        else:
+            i = min(int(np.searchsorted(lon_c, ls, side="right")) - 1, nlon - 2)
+            i1 = i + 1
+            tx = (ls - lon_c[i]) / (lon_c[i1] - lon_c[i])
+        d = self.data[entry]
+        f00 = float(d[j, i])
+        f10 = float(d[j, i1])
+        f01 = float(d[j + 1, i])
+        f11 = float(d[j + 1, i1])
+        if math.isnan(f00) or math.isnan(f10) or math.isnan(f01) or math.isnan(f11):
+            return math.nan
+        return (1.0 - ty) * ((1.0 - tx) * f00 + tx * f10) + ty * ((1.0 - tx) * f01 + tx * f11)
+
+
+class _Reference:
+    """Mean-velocity reference quantized to int32 with ``REFERENCE_INVALID``."""
+
+    def __init__(self, spec: dict, grid, dbins: Optional[_DepthBins],
+                 q_u: _Quantity, q_v: _Quantity) -> None:
+        import xarray as xr
+        self.grid = grid
+        self.dbins = dbins
+        with xr.open_dataset(spec["file"], mask_and_scale=True) as ds:
+            u_raw = np.asarray(ds[spec["u"]].values, dtype=np.float64)
+            v_raw = np.asarray(ds[spec["v"]].values, dtype=np.float64)
+        if dbins is None:
+            u2 = u_raw.reshape(1, -1)
+            v2 = v_raw.reshape(1, -1)
+        else:
+            u2 = u_raw.reshape(u_raw.shape[0], -1)
+            v2 = v_raw.reshape(v_raw.shape[0], -1)
+        if isinstance(grid, _HealpixGrid):
+            u2 = u2[:, grid.pixel]
+            v2 = v2[:, grid.pixel]
+        self.iu = np.where(np.isfinite(u2), np.rint(u2 / q_u.quantum), REFERENCE_INVALID).astype(np.int32)
+        self.iv = np.where(np.isfinite(v2), np.rint(v2 / q_v.quantum), REFERENCE_INVALID).astype(np.int32)
+
+    def at(self, lon: float, lat: float, z: float) -> Tuple[int, int, bool]:
+        c = self.grid.cell_of(lon, lat)
+        layer = 0 if self.dbins is None else self.dbins.index(z)
+        if c < 0 or layer < 0:
+            return 0, 0, False
+        ru = int(self.iu[layer, c])
+        rv = int(self.iv[layer, c])
+        if ru == REFERENCE_INVALID or rv == REFERENCE_INVALID:
+            return 0, 0, False
+        return ru, rv, True
+
+
+def _splitmix64(x: int) -> int:
+    z = (int(x) + 0x9E3779B97F4A7C15) & _MASK64
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return (z ^ (z >> 31)) & _MASK64
+
+
+def _hash_selected(seed: Optional[int], job: int, gid: int, p: float) -> bool:
+    if p >= 1.0:
+        return True
+    s = 0 if seed is None else int(seed)
+    h = _splitmix64(_splitmix64(s) ^ _splitmix64(int(job) + 1) ^ PURPOSE_STREAM ^ (int(gid) & _MASK64))
+    thresh = int(Fraction(float(p)) * (1 << 64))
+    return h < thresh
+
+
+def _elapsed(g_p: int, f_p: float, g: int, f: float) -> float:
+    """Elapsed steps between pass ``(g_p, f_p)`` and instant ``(g, f)``."""
+    return float(int(g) - int(g_p)) + (float(f) - float(f_p))
+
+
+def _scan_confirm_step(g_p: int, f_p: float, t_steps: float) -> int:
+    """Earliest step ``g >= g_p`` whose end ``(g + 1, 0.0)`` satisfies
+    ``_elapsed(g_p, f_p, g + 1, 0.0) >= t_steps``."""
+    g = int(g_p) + max(0, math.ceil(t_steps + float(f_p)) - 1)
+    while g > g_p and _elapsed(g_p, f_p, g, 0.0) >= t_steps:
+        g -= 1
+    while _elapsed(g_p, f_p, g + 1, 0.0) < t_steps:
+        g += 1
+    return g
+
+
+class _LevelSets:
+    """Sorted distinct level-set values and their ``(level, sign, offset)`` pairs."""
+
+    def __init__(self, levels: Sequence[float], offsets: Sequence[float],
+                 store_values: Optional[np.ndarray] = None) -> None:
+        self.levels = [float(lv) for lv in levels]
+        pos_offsets = sorted({float(d) for d in offsets if float(d) > 0.0})
+        raw_pairs: Dict[float, List[Tuple[int, int, float]]] = {}
+        for k, lv in enumerate(self.levels):
+            dl = Decimal(repr(lv))
+            raw_pairs.setdefault(float(lv), []).append((k, 0, 0.0))
+            for d in pos_offsets:
+                dd = Decimal(repr(d))
+                lo = float(dl - dd)
+                hi = float(dl + dd)
+                raw_pairs.setdefault(lo, []).append((k, -1, d))
+                raw_pairs.setdefault(hi, []).append((k, +1, d))
+        vals = np.array(sorted(raw_pairs), dtype=np.float64)
+        if store_values is not None:
+            sv = np.asarray(store_values, dtype=np.float64)
+            if not np.array_equal(vals, sv):
+                raise AssertionError(
+                    f"oracle: level-set values differ from store coordinate: {vals!r} vs {sv!r}"
+                )
+            vals = sv
+        self.values = vals
+        val_idx = {float(v): j for j, v in enumerate(vals.tolist())}
+        self.level_value = np.array([val_idx[lv] for lv in self.levels], dtype=np.int16)
+        pv, pl, ps, po = [], [], [], []
+        self.by_value: List[List[Tuple[int, int, float]]] = []
+        for j, v in enumerate(vals.tolist()):
+            pairs = sorted(raw_pairs[v], key=lambda t: t[0])
+            self.by_value.append(pairs)
+            for k, sign, off in pairs:
+                pv.append(j)
+                pl.append(k)
+                ps.append(sign)
+                po.append(off)
+        self.pair_value = np.array(pv, dtype=np.int16)
+        self.pair_level = np.array(pl, dtype=np.int16)
+        self.pair_sign = np.array(ps, dtype=np.int8)
+        self.pair_offset = np.array(po, dtype=np.float64)
+
+
+def _band_of(values: np.ndarray, f_val: float) -> int:
+    if not math.isfinite(f_val):
+        return -1
+    return int(np.searchsorted(values, f_val, side="right"))
+
+
+def _sample_phase(clock: _Clock, every_steps: int, origin: Optional[float]) -> int:
+    n = int(every_steps)
+    if n == 1:
+        return 0
+    orig = 0.0 if origin is None else float(origin)
+    k = round((clock.t_g0 - orig) / clock.dt)
+    if clock.t_g0 - orig != k * clock.dt:
+        raise ValueError(f"oracle: every_steps {n} off step grid")
+    return k % n
+
+
+def _step_sampled(g: int, every_steps: int, phase: int, direction: int) -> bool:
+    if every_steps == 1:
+        return True
+    return (phase + direction * (int(g) + 1)) % every_steps == 0
+
+
+def _decide_candidate(pass_ev: dict, stop_kind: str, stop_g: int, stop_f: float,
+                      t_steps: float, g_last: int) -> Tuple[str, Optional[int], Optional[float]]:
+    """Interval-by-interval outcome of one candidate pass against its stopping
+    event (crossing, gap, beached, outside or end of run)."""
+    g_p = pass_ev["g"]
+    f_p = pass_ev["frac"]
+    if t_steps == 0.0:
+        return "confirmed", g_p, f_p
+    g_scan = _scan_confirm_step(g_p, f_p, t_steps)
+    if stop_kind == "crossing":
+        if g_scan < stop_g:
+            return "confirmed", g_scan, 1.0
+        if _elapsed(g_p, f_p, stop_g, stop_f) >= t_steps:
+            return "confirmed", stop_g, stop_f
+        return "failed", None, None
+    if stop_kind == "gap":
+        if g_scan < stop_g:
+            return "confirmed", g_scan, 1.0
+        return "unresolved_gap", stop_g, 0.0
+    if stop_kind in ("beached", "outside"):
+        if g_scan <= stop_g:
+            return "confirmed", g_scan, 1.0
+        return f"unresolved_{stop_kind}", stop_g, 1.0
+    # stop_kind == "eof"
+    if g_scan <= g_last:
+        return "confirmed", g_scan, 1.0
+    return "pending", None, None
+
+
+def _eval_interval_for_hold(interval: dict, hold: dict, t_steps: float,
+                            g_last: int) -> Tuple[List[dict], List[dict]]:
+    """Evaluate one level interval for one hold rule.
+
+    Returns ``(from_start_events, candidate_decisions)`` where each candidate
+    decision carries the pass dict plus ``outcome``, ``at_g`` and ``at_frac``.
+    """
+    d_off = hold["offset"]
+    h_kind = hold["hold"]
+    cand_mode = hold["candidate"]
+    evs = interval["events"]
+    end_kind = interval["end_kind"]
+    end_g = interval["end_g"]
+    end_f = interval["end_f"]
+
+    if interval["from_start"]:
+        if d_off == 0.0:
+            return [], []
+        for ev in evs:
+            if ev["kind"] == "pass" and ev["offset"] == d_off:
+                return [ev], []
+        return [], []
+
+    # Interval started by a level crossing.
+    if d_off == 0.0:
+        pass_ev = interval["start_cross"]
+        outcome, at_g, at_f = _decide_candidate(pass_ev, end_kind, end_g, end_f, t_steps, g_last)
+        return [], [dict(pass_ev, outcome=outcome, at_g=at_g, at_frac=at_f)]
+
+    decisions: List[dict] = []
+    pos = 0
+    n_evs = len(evs)
+    while pos < n_evs:
+        # Find the next pass of offset d_off.
+        idx_pass = None
+        for i in range(pos, n_evs):
+            if evs[i]["kind"] == "pass" and evs[i]["offset"] == d_off:
+                idx_pass = i
+                break
+        if idx_pass is None:
+            break
+        pass_ev = evs[idx_pass]
+        # Find stopping event: first return of d_off for hold="offset", else interval end.
+        idx_ret = None
+        if h_kind == "offset":
+            for i in range(idx_pass + 1, n_evs):
+                if evs[i]["kind"] == "return" and evs[i]["offset"] == d_off:
+                    idx_ret = i
+                    break
+        if idx_ret is not None:
+            stop_kind, stop_g, stop_f = "crossing", evs[idx_ret]["g"], evs[idx_ret]["frac"]
+        else:
+            stop_kind, stop_g, stop_f = end_kind, end_g, end_f
+        outcome, at_g, at_f = _decide_candidate(pass_ev, stop_kind, stop_g, stop_f, t_steps, g_last)
+        decisions.append(dict(pass_ev, outcome=outcome, at_g=at_g, at_frac=at_f))
+        if outcome == "failed" and cand_mode == "any" and idx_ret is not None:
+            pos = idx_ret + 1
+            continue
+        break
+    return [], decisions
+
+
 def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
            particle_offset: int, three_d: bool, reason: Optional[np.ndarray],
-           particle_weights: Optional[np.ndarray] = None) -> dict:
+           particle_weights: Optional[np.ndarray] = None,
+           samples: Optional[Sequence[dict]] = None,
+           store_values: Optional[Dict[str, np.ndarray]] = None) -> dict:
     """Every item of a ``statistics:`` section from the every-step view.
 
     Parameters
@@ -769,17 +1201,20 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
     particle_weights : numpy.ndarray, optional
         The raw float weights of the run's particles (with
         ``statistics.weights``); the oracle forms ``q_p = rint(w_p /
-        quantum)`` itself (:func:`integer_weights`), and every item with
-        ``weighted`` gets the twins ``weight``, ``outside_weight``,
-        ``ended_weight``, ``no_cohort_weight`` of its count arrays.
+        quantum)`` itself (:func:`integer_weights`).
+    samples : sequence of dict, optional
+        The sampler's dump (``sample_dump``) when any item samples forcing
+        quantities (``sums``, ``log_properties``).
+    store_values : dict of str to numpy.ndarray, optional
+        Optional ``{item_name: value_coord}`` read from the store for
+        ``field_events`` items.
 
     Returns
     -------
     dict
         ``{"dense": {item: {name: (data, dims)}}, "coords": {item: {name:
-        values}}, "rows": {item: {column: array}}`` (canonical order:
-        particle, line, g, ordinal), ``"tables": {"_set" or item: {name:
-        array}}}``.
+        values}}, "rows": {stream_id: {column: array}}, "tables": {"_set" or
+        item: {name: array}}}``.
     """
     clock = _Clock(clock_attrs)
     n_steps, n_part = steps["status1"].shape
@@ -788,8 +1223,21 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
     depth_bins = {n: _DepthBins(e) for n, e in section.get("depth_bins", {}).items()}
     age_bins = {n: _AgeBins(s) for n, s in section.get("age_bins", {}).items()}
     windows = {n: _Windows(s, clock) for n, s in section.get("windows", {}).items()}
+    quantities = _resolve_quantities(section, planned_steps)
+    fields = {n: _Field(s, grids[s["grid"]]) for n, s in section.get("fields", {}).items()}
+    references = {
+        n: _Reference(
+            s, grids[s["grid"]],
+            depth_bins[s["depth_bins"]] if s.get("depth_bins") else None,
+            quantities["u"], quantities["v"],
+        )
+        for n, s in section.get("references", {}).items()
+    }
+    beyond_max = str(section.get("beyond_max", "refuse"))
+    job_id = int(section.get("job", 0))
     cohort, cohort_table = _cohorts(section.get("cohorts"), steps, clock, labels)
     r_all = np.maximum(steps["release_step"], 0)
+    sample_idx = _SampleIndex(samples, steps, r_all)
     g_last = n_steps - 1
     wq = integer_weights(section, particle_weights)
     if wq is not None and wq.shape != (n_part,):
@@ -810,7 +1258,8 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 float(steps["z" + which][g, p]))
 
     for it in section["items"]:
-        name, typ, by = it["name"], it["type"], list(it["by"])
+        name, typ = it["name"], it["type"]
+        by = list(it.get("by") or ())
         if not three_d and "depth" in by:
             raise ValueError("oracle: depth in a 2-D run")
         weighted = bool(it.get("weighted", False))
@@ -827,16 +1276,21 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         # the window axis: windows with a counted step end (step-end items) or
         # windows that meet the covered time range (event items)
         counted = list(range(n_steps))
-        if typ == "counts":
-            if int(it.get("every_steps", 1)) != 1:
-                raise NotImplementedError("oracle: every_steps > 1")
+        if typ in ("counts", "sums"):
+            ev_steps = int(it.get("every_steps", 1))
+            if ev_steps > 1:
+                ev_orig = it.get("every_steps_origin")
+                if ev_orig is not None and not isinstance(ev_orig, (int, float)):
+                    raise NotImplementedError("oracle: ISO every_steps_origin")
+                phase = _sample_phase(clock, ev_steps, ev_orig)
+                counted = [g for g in counted if _step_sampled(g, ev_steps, phase, clock.direction)]
             mfu = it.get("min_follow_up_days")
             if mfu is not None:
                 counted = [g for g in counted
                            if (planned_steps - (g + 1)) * clock.dt >= float(mfu) * 86400.0]
         win_list: List[Tuple[int, float, float]] = []
         if win is not None:
-            if typ in ("counts", "failures", "snapshots"):
+            if typ in ("counts", "failures", "snapshots", "sums"):
                 found = {win.locate(clock.step_end(g)) for g in counted}
                 win_list = sorted(found, key=lambda w: w[1])
             else:
@@ -1043,7 +1497,637 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             coords[name] = item_coords
             continue
 
+        # ---- sums ----------------------------------------------------------
+        if typ == "sums":
+            grid = grids[it["grid"]] if "cell" in by else None
+            lab = labels[it["labels"]] if "label" in by else None
+            q_list = list(it["quantities"])
+            p_list = [tuple(pair) for pair in (it.get("products") or ())]
+            ref = references[it["reference"]] if it.get("reference") else None
+            sizes = []
+            for key in by:
+                if key == "cell":
+                    sizes.append(("cell", grid.n_cells))
+                    item_coords.update(grid.coords())
+                elif key == "label":
+                    sizes += [("layer", lab.n_layers), ("label", lab.n_labels)]
+                    item_coords["label"] = np.arange(lab.n_labels)
+                    if lab.names is not None:
+                        item_coords["label_name"] = np.array(lab.names)
+                elif key == "depth":
+                    sizes.append(("depth", dbins.n))
+                elif key == "window":
+                    sizes.append(("window", len(win_list)))
+                elif key == "cohort":
+                    sizes.append(("cohort", n_cohorts))
+                elif key == "age":
+                    sizes.append(("age", ages.n))
+                else:
+                    raise NotImplementedError(f"oracle: by key {key!r} of a sums item")
+            dims = tuple(d for d, _ in sizes)
+            shape = tuple(n for _, n in sizes)
+            out_dims = ("layer",) if lab is not None else ()
+            out_shape = (lab.n_layers,) if lab is not None else ()
+
+            arrs: Dict[str, np.ndarray] = {
+                "n": np.zeros(shape, dtype=np.int64),
+                "invalid": np.zeros(shape, dtype=np.int64),
+                "beyond": np.zeros(shape, dtype=np.int64),
+                "outside": np.zeros(out_shape, dtype=np.int64),
+            }
+            for qn in q_list:
+                arrs[f"sum_{qn}"] = np.zeros(shape, dtype=np.int64)
+            for qa, qb in p_list:
+                arrs[f"sum_{qa}__{qb}"] = np.zeros(shape, dtype=np.int64)
+            if weighted:
+                arrs["n_weight"] = np.zeros(shape, dtype=np.int64)
+                arrs["invalid_weight"] = np.zeros(shape, dtype=np.int64)
+                arrs["beyond_weight"] = np.zeros(shape, dtype=np.int64)
+                arrs["outside_weight"] = np.zeros(out_shape, dtype=np.int64)
+                for qn in q_list:
+                    arrs[f"wsum_{qn}"] = np.zeros(shape, dtype=np.int64)
+                for qa, qb in p_list:
+                    arrs[f"wsum_{qa}__{qb}"] = np.zeros(shape, dtype=np.int64)
+
+            counted_set = set(counted)
+            for g in range(n_steps):
+                if g not in counted_set:
+                    continue
+                for p in range(n_part):
+                    if int(steps["status1"][g, p]) != ALIVE:
+                        continue
+                    lon1, lat1, z1 = pos("1", g, p)
+                    ivals: Dict[str, int] = {}
+                    all_finite = True
+                    any_beyond = False
+                    ref_cache: Optional[Tuple[int, int, bool]] = None
+                    for qn in q_list:
+                        if qn in ("u_eddy", "v_eddy"):
+                            comp = "u" if qn == "u_eddy" else "v"
+                            xc = sample_idx.get(comp, "end", g, p)
+                            if ref_cache is None:
+                                ref_cache = ref.at(lon1, lat1, z1)
+                            ru, rv, ok = ref_cache
+                            fin = math.isfinite(xc) and ok
+                            if fin:
+                                rc = quantities[comp].rounded(xc)
+                                re = rc - float(ru if qn == "u_eddy" else rv)
+                                bey = not (abs(re) <= quantities[qn].i_max)
+                                iv = 0 if bey else int(re)
+                            else:
+                                bey = False
+                                iv = 0
+                        else:
+                            xq = sample_idx.get(qn, "end", g, p)
+                            iv, fin, bey = quantities[qn].integer_sample(xq)
+                        if bey and beyond_max == "refuse":
+                            raise ValueError(
+                                f"oracle: item {name!r} quantity {qn!r} beyond max at step {g}, particle {p}"
+                            )
+                        ivals[qn] = iv
+                        if not fin:
+                            all_finite = False
+                        if bey:
+                            any_beyond = True
+
+                    qp = q_of(p)
+                    layers = lab.at(lon1, lat1) if lab is not None else [None]
+                    for layer, lab_value in enumerate(layers):
+                        keys = []
+                        for key in by:
+                            if key == "cell":
+                                keys.append(grid.cell_of(lon1, lat1))
+                            elif key == "label":
+                                keys += [layer, lab_value]
+                            elif key == "depth":
+                                keys.append(dbins.index(z1))
+                            elif key == "window":
+                                keys.append(window_index(clock.step_end(g)))
+                            elif key == "cohort":
+                                keys.append(int(cohort[p]))
+                            elif key == "age":
+                                keys.append(age_index(g, 1.0, p))
+                        if any(k < 0 for k in keys):
+                            at = () if lab is None else (layer,)
+                            arrs["outside"][at] += 1
+                            if weighted:
+                                arrs["outside_weight"][at] += qp
+                            continue
+                        idx = tuple(keys)
+                        if not all_finite:
+                            arrs["invalid"][idx] += 1
+                            if weighted:
+                                arrs["invalid_weight"][idx] += qp
+                        elif any_beyond:
+                            arrs["beyond"][idx] += 1
+                            if weighted:
+                                arrs["beyond_weight"][idx] += qp
+                        else:
+                            arrs["n"][idx] += 1
+                            for qn in q_list:
+                                arrs[f"sum_{qn}"][idx] += ivals[qn]
+                            for qa, qb in p_list:
+                                arrs[f"sum_{qa}__{qb}"][idx] += ivals[qa] * ivals[qb]
+                            if weighted:
+                                arrs["n_weight"][idx] += qp
+                                for qn in q_list:
+                                    arrs[f"wsum_{qn}"][idx] += qp * ivals[qn]
+                                for qa, qb in p_list:
+                                    arrs[f"wsum_{qa}__{qb}"][idx] += qp * ivals[qa] * ivals[qb]
+
+            dense[name] = {
+                k: (v, out_dims if k in ("outside", "outside_weight") else dims)
+                for k, v in arrs.items()
+            }
+            coords[name] = item_coords
+            continue
+
+        # ---- field_events --------------------------------------------------
+        if typ == "field_events":
+            fld = fields[it["field"]]
+            n_entries = fld.n_entries
+            levels = [float(lv) for lv in it.get("levels", [0.0])]
+            n_levels = len(levels)
+            holds_raw = list(it.get("holds") or ())
+            holds = [
+                {
+                    "offset": float(h["offset"]),
+                    "days": float(h["days"]),
+                    "hold": str(h.get("hold", "side")),
+                    "candidate": str(h.get("candidate", "first")),
+                    "log": bool(h.get("log", True)),
+                }
+                for h in holds_raw
+            ]
+            n_holds = len(holds)
+            log_holds_item = bool(it.get("log", False))
+            log_props = list(it.get("log_properties") or ())
+            label_per_entry = bool(it.get("label_per_entry", False))
+
+            stream_cfg = it.get("stream", False)
+            has_stream = bool(stream_cfg)
+            if isinstance(stream_cfg, dict):
+                if "offsets" in stream_cfg and stream_cfg["offsets"] is not None:
+                    stream_offsets = [float(o) for o in stream_cfg["offsets"] if float(o) > 0.0]
+                else:
+                    stream_offsets = [h["offset"] for h in holds if h["offset"] > 0.0]
+                stream_sample = float(stream_cfg.get("sample", 1.0))
+                stream_seed = stream_cfg.get("seed")
+            elif has_stream:
+                stream_offsets = [h["offset"] for h in holds if h["offset"] > 0.0]
+                stream_sample = 1.0
+                stream_seed = None
+            else:
+                stream_offsets = []
+                stream_sample = 1.0
+                stream_seed = None
+
+            all_offsets = sorted({h["offset"] for h in holds if h["offset"] > 0.0} | set(stream_offsets))
+            sv = store_values.get(name) if store_values is not None else None
+            ls = _LevelSets(levels, all_offsets, store_values=sv)
+
+            selected = [_hash_selected(stream_seed, job_id, particle_offset + p, stream_sample)
+                        for p in range(n_part)]
+
+            val_rows: List[tuple] = []
+            stat_rows: List[tuple] = []
+
+            # Collect per-(p, e, k) timeline events and stream rows in one pass.
+            # Per-step stream events are ordered across all entries for (p, g).
+            timelines: Dict[Tuple[int, int, int], List[dict]] = {}
+            if n_holds > 0:
+                for p in range(n_part):
+                    for e in range(n_entries):
+                        for k in range(n_levels):
+                            timelines[(p, e, k)] = []
+
+            for p in range(n_part):
+                r_step = int(steps["release_step"][p])
+                do_stream = has_stream and selected[p]
+                for g in range(n_steps):
+                    s0 = int(steps["status0"][g, p])
+                    s1 = int(steps["status1"][g, p])
+                    mv = bool(steps["moved"][g, p])
+                    p0, p1 = pos("0", g, p), pos("1", g, p)
+                    eligible = (s0 == ALIVE and s1 in (ALIVE, BEACHED) and mv)
+
+                    step_val_evs: List[Tuple[int, int, int, float, int, float, float, float]] = []
+                    step_stat_evs: List[Tuple[int, float, int, int, float, float, float, float]] = []
+
+                    for e in range(n_entries):
+                        f0 = fld.at(e, p0[0], p0[1])
+                        f1 = fld.at(e, p1[0], p1[1])
+                        fin0 = math.isfinite(f0)
+                        fin1 = math.isfinite(f1)
+
+                        # 1. release at (r, 0.0)
+                        if g == r_step and s0 == ALIVE:
+                            if do_stream:
+                                step_stat_evs.append((e, 0.0, STATUS_RELEASE, 0, f0,
+                                                      _lon_pm180(p0[0]), p0[1], p0[2]))
+                                if not fin0:
+                                    step_stat_evs.append((e, 0.0, STATUS_GAP, 0, f0,
+                                                          _lon_pm180(p0[0]), p0[1], p0[2]))
+                            if n_holds > 0 and fin0:
+                                for k in range(n_levels):
+                                    timelines[(p, e, k)].append({"kind": "start"})
+
+                        # 2. gap at (g, 0.0)
+                        if eligible and fin0 and not fin1:
+                            if do_stream:
+                                step_stat_evs.append((e, 0.0, STATUS_GAP, 0, f0,
+                                                      _lon_pm180(p0[0]), p0[1], p0[2]))
+                            if n_holds > 0:
+                                for k in range(n_levels):
+                                    timelines[(p, e, k)].append({
+                                        "kind": "close", "cause": "gap", "g": g, "frac": 0.0,
+                                    })
+
+                        # 3. crossings during step g
+                        if eligible and fin0 and fin1:
+                            b0 = _band_of(ls.values, f0)
+                            b1 = _band_of(ls.values, f1)
+                            if b0 != b1:
+                                rising = b1 > b0
+                                j_seq = (range(b0, b1) if rising else range(b0 - 1, b1 - 1, -1))
+                                step_dir = 0 if rising else 1
+                                phys_dir = step_dir if clock.direction > 0 else 1 - step_dir
+                                for t_idx, j in enumerate(j_seq):
+                                    c_val = float(ls.values[j])
+                                    frac = (c_val - f0) / (f1 - f0)
+                                    if frac <= 0.0:
+                                        frac = 0.0
+                                    elif frac >= 1.0:
+                                        frac = 1.0
+                                    lon_e, lat_e, z_e = _endpoint_or_interior(frac, p0, p1)
+                                    if do_stream:
+                                        step_val_evs.append((e, t_idx, j, frac, phys_dir,
+                                                             lon_e, lat_e, z_e))
+                                    if n_holds > 0:
+                                        for k, sign, off in ls.by_value[j]:
+                                            if sign == 0:
+                                                timelines[(p, e, k)].append({
+                                                    "kind": "level_cross", "g": g, "frac": frac,
+                                                    "field": e, "level": k, "travel": t_idx,
+                                                    "phys_dir": phys_dir,
+                                                    "lon": lon_e, "lat": lat_e, "z": z_e,
+                                                })
+                                            else:
+                                                away = (sign > 0 and rising) or (sign < 0 and not rising)
+                                                if away:
+                                                    timelines[(p, e, k)].append({
+                                                        "kind": "pass", "offset": off,
+                                                        "g": g, "frac": frac,
+                                                        "field": e, "level": k, "travel": t_idx,
+                                                        "phys_dir": phys_dir,
+                                                        "lon": lon_e, "lat": lat_e, "z": z_e,
+                                                    })
+                                                else:
+                                                    timelines[(p, e, k)].append({
+                                                        "kind": "return", "offset": off,
+                                                        "g": g, "frac": frac, "travel": t_idx,
+                                                    })
+
+                        # 4. after_gap at (g, 1.0)
+                        if eligible and not fin0 and fin1:
+                            if do_stream:
+                                step_stat_evs.append((e, 1.0, STATUS_AFTER_GAP, 0, f1,
+                                                      _lon_pm180(p1[0]), p1[1], p1[2]))
+                            if n_holds > 0:
+                                for k in range(n_levels):
+                                    timelines[(p, e, k)].append({"kind": "start"})
+
+                        # 5. resuspended at (g, 1.0)
+                        if s0 == BEACHED and s1 == ALIVE:
+                            if do_stream:
+                                step_stat_evs.append((e, 1.0, STATUS_RESUSPENDED, 0, f1,
+                                                      _lon_pm180(p1[0]), p1[1], p1[2]))
+                            if n_holds > 0 and fin1:
+                                for k in range(n_levels):
+                                    timelines[(p, e, k)].append({"kind": "start"})
+
+                        # 6. beached / outside at (g, 1.0)
+                        if s0 == ALIVE and s1 == BEACHED:
+                            if do_stream:
+                                step_stat_evs.append((e, 1.0, STATUS_BEACHED, 0, f1,
+                                                      _lon_pm180(p1[0]), p1[1], p1[2]))
+                            if n_holds > 0:
+                                for k in range(n_levels):
+                                    timelines[(p, e, k)].append({
+                                        "kind": "close", "cause": "beached", "g": g, "frac": 1.0,
+                                    })
+                        elif s0 == ALIVE and s1 == OUTSIDE:
+                            rc = int(reason[g, p]) if reason is not None else 0
+                            if do_stream:
+                                step_stat_evs.append((e, 1.0, STATUS_OUTSIDE, rc, f1,
+                                                      _lon_pm180(p1[0]), p1[1], p1[2]))
+                            if n_holds > 0:
+                                for k in range(n_levels):
+                                    timelines[(p, e, k)].append({
+                                        "kind": "close", "cause": "outside", "g": g, "frac": 1.0,
+                                    })
+
+                    if do_stream and step_val_evs:
+                        step_val_evs.sort(key=lambda t: (t[0], t[1]))
+                        for ord_i, (e, _tidx, j, frac, phys_dir, lon_e, lat_e, z_e) in enumerate(step_val_evs):
+                            pvals = tuple(
+                                _event_property(sample_idx.get(pq, "start", g, p),
+                                                sample_idx.get(pq, "end", g, p), frac)
+                                for pq in log_props
+                            )
+                            val_rows.append((particle_offset + p, e, j, g, frac, ord_i,
+                                             phys_dir, lon_e, lat_e, z_e) + pvals)
+                    if do_stream and step_stat_evs:
+                        step_stat_evs.sort(key=lambda t: (t[0], t[1], t[2]))
+                        for ord_i, (e, frac, kind_c, rc, fval, lon_s, lat_s, z_s) in enumerate(step_stat_evs):
+                            where = "start" if frac == 0.0 else "end"
+                            pvals = tuple(sample_idx.get(pq, where, g, p) for pq in log_props)
+                            stat_rows.append((particle_offset + p, e, g, frac, ord_i,
+                                              kind_c, rc, fval, lon_s, lat_s, z_s) + pvals)
+
+            # Base coordinates always present on field_events
+            item_coords["field"] = np.arange(n_entries, dtype=np.int16)
+            item_coords["level"] = np.array(levels, dtype=np.float64)
+            item_coords["level_value"] = ls.level_value.copy()
+            item_coords["value"] = ls.values.copy()
+            item_coords["pair_value"] = ls.pair_value.copy()
+            item_coords["pair_level"] = ls.pair_level.copy()
+            item_coords["pair_sign"] = ls.pair_sign.copy()
+            item_coords["pair_offset"] = ls.pair_offset.copy()
+
+            if has_stream:
+                val_cols = VALUE_ROW_COLUMNS + tuple((f"prop_{pq}", np.float64) for pq in log_props)
+                val_rows.sort(key=lambda row: (row[0], row[1], row[3], row[5]))
+                rows[f"{name}__values"] = {
+                    c: np.array([row[i] for row in val_rows], dtype=dt)
+                    for i, (c, dt) in enumerate(val_cols)
+                }
+                stat_cols = STATUS_ROW_COLUMNS + tuple((f"prop_{pq}", np.float64) for pq in log_props)
+                stat_rows.sort(key=lambda row: (row[0], row[1], row[2], row[4]))
+                rows[f"{name}__status"] = {
+                    c: np.array([row[i] for row in stat_rows], dtype=dt)
+                    for i, (c, dt) in enumerate(stat_cols)
+                }
+
+            if n_holds == 0:
+                dense[name] = {}
+                coords[name] = item_coords
+                continue
+
+            # Partition each (p, e, k) timeline into intervals and evaluate each hold.
+            lab = labels[it["labels"]] if "label" in by else None
+            sizes = []
+            for key in by:
+                if key == "hold":
+                    sizes.append(("hold", n_holds))
+                elif key == "field":
+                    sizes.append(("field", n_entries))
+                elif key == "level":
+                    sizes.append(("level", n_levels))
+                elif key == "direction":
+                    sizes.append(("direction", 2))
+                elif key == "depth":
+                    sizes.append(("depth", dbins.n))
+                elif key == "label":
+                    if label_per_entry:
+                        sizes.append(("label", lab.n_labels))
+                    else:
+                        sizes += [("layer", lab.n_layers), ("label", lab.n_labels)]
+                    item_coords["label"] = np.arange(lab.n_labels)
+                    if lab.names is not None:
+                        item_coords["label_name"] = np.array(lab.names)
+                elif key == "window":
+                    sizes.append(("window", len(win_list)))
+                elif key == "cohort":
+                    sizes.append(("cohort", n_cohorts))
+                elif key == "age":
+                    sizes.append(("age", ages.n))
+                else:
+                    raise NotImplementedError(f"oracle: by key {key!r} of field_events")
+
+            dims = tuple(d for d, _ in sizes)
+            shape = tuple(n for _, n in sizes)
+            unres_dims = dims + ("cause",)
+            unres_shape = shape + (3,)
+            layered_out = (lab is not None) and (not label_per_entry)
+            out_dims = ("layer",) if layered_out else ()
+            out_shape = (lab.n_layers,) if layered_out else ()
+
+            fe_arrs: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]] = {
+                "count": (np.zeros(shape, dtype=np.int64), dims),
+                "failed": (np.zeros(shape, dtype=np.int64), dims),
+                "unresolved": (np.zeros(unres_shape, dtype=np.int64), unres_dims),
+                "from_start": (np.zeros(shape, dtype=np.int64), dims),
+                "count_outside": (np.zeros(out_shape, dtype=np.int64), out_dims),
+                "failed_outside": (np.zeros(out_shape, dtype=np.int64), out_dims),
+                "unresolved_outside": (np.zeros(out_shape, dtype=np.int64), out_dims),
+                "from_start_outside": (np.zeros(out_shape, dtype=np.int64), out_dims),
+            }
+            if weighted:
+                fe_arrs.update({
+                    "weight": (np.zeros(shape, dtype=np.int64), dims),
+                    "failed_weight": (np.zeros(shape, dtype=np.int64), dims),
+                    "unresolved_weight": (np.zeros(unres_shape, dtype=np.int64), unres_dims),
+                    "from_start_weight": (np.zeros(shape, dtype=np.int64), dims),
+                    "count_outside_weight": (np.zeros(out_shape, dtype=np.int64), out_dims),
+                    "failed_outside_weight": (np.zeros(out_shape, dtype=np.int64), out_dims),
+                    "unresolved_outside_weight": (np.zeros(out_shape, dtype=np.int64), out_dims),
+                    "from_start_outside_weight": (np.zeros(out_shape, dtype=np.int64), out_dims),
+                })
+
+            def _bin_fe(outcome_arr: str, ev: dict, p_i: int, h_i: int,
+                        cause_c: Optional[int] = None) -> None:
+                e_i = ev["field"]
+                k_i = ev["level"]
+                g_p = ev["g"]
+                f_p = ev["frac"]
+                lon_p, lat_p, z_p = ev["lon"], ev["lat"], ev["z"]
+                phys_d = ev["phys_dir"]
+                qp = q_of(p_i)
+                w_arr = "weight" if outcome_arr == "count" else f"{outcome_arr}_weight"
+                o_arr = f"{outcome_arr}_outside"
+                ow_arr = f"{outcome_arr}_outside_weight"
+                if lab is not None and label_per_entry:
+                    layer_pairs = [(None, lab.at(lon_p, lat_p)[e_i])]
+                elif lab is not None:
+                    layer_pairs = list(enumerate(lab.at(lon_p, lat_p)))
+                else:
+                    layer_pairs = [(None, None)]
+                for layer_idx, lab_val in layer_pairs:
+                    keys = []
+                    for key in by:
+                        if key == "hold":
+                            keys.append(h_i)
+                        elif key == "field":
+                            keys.append(e_i)
+                        elif key == "level":
+                            keys.append(k_i)
+                        elif key == "direction":
+                            keys.append(phys_d)
+                        elif key == "depth":
+                            keys.append(dbins.index(z_p))
+                        elif key == "label":
+                            if label_per_entry:
+                                keys.append(lab_val)
+                            else:
+                                keys += [layer_idx, lab_val]
+                        elif key == "window":
+                            keys.append(window_index(clock.time(g_p, f_p)))
+                        elif key == "cohort":
+                            keys.append(int(cohort[p_i]))
+                        elif key == "age":
+                            keys.append(age_index(g_p, f_p, p_i))
+                    if any(kv < 0 for kv in keys):
+                        at = (layer_idx,) if layered_out else ()
+                        fe_arrs[o_arr][0][at] += 1
+                        if weighted:
+                            fe_arrs[ow_arr][0][at] += qp
+                    else:
+                        idx = tuple(keys) + (() if cause_c is None else (cause_c,))
+                        fe_arrs[outcome_arr][0][idx] += 1
+                        if weighted:
+                            fe_arrs[w_arr][0][idx] += qp
+
+            t_steps_all = [h["days"] * 86400.0 / clock.dt for h in holds]
+            has_hold_rows = log_holds_item and any(h["log"] for h in holds)
+            hold_props_kept = log_props if has_hold_rows else []
+            hold_rows_out: List[tuple] = []
+            pending_rows_out: List[tuple] = []
+
+            for p in range(n_part):
+                # Candidate passes grouped by step g_p so ordinals rank across
+                # (field, travel, level, hold).
+                cand_by_step: Dict[int, List[dict]] = {}
+                for e in range(n_entries):
+                    for k in range(n_levels):
+                        # Build intervals for (p, e, k).
+                        intervals: List[dict] = []
+                        cur: Optional[dict] = None
+                        for ev in timelines[(p, e, k)]:
+                            ek = ev["kind"]
+                            if ek == "start":
+                                if cur is not None:
+                                    # Should not happen unless consecutive starts; close previous cleanly.
+                                    cur = None
+                                cur = {"from_start": True, "start_cross": None, "events": [],
+                                       "end_kind": "eof", "end_g": g_last, "end_f": 1.0}
+                            elif ek == "level_cross":
+                                if cur is not None:
+                                    cur["end_kind"] = "crossing"
+                                    cur["end_g"] = ev["g"]
+                                    cur["end_f"] = ev["frac"]
+                                    intervals.append(cur)
+                                cur = {"from_start": False, "start_cross": ev, "events": [],
+                                       "end_kind": "eof", "end_g": g_last, "end_f": 1.0}
+                            elif ek in ("pass", "return"):
+                                if cur is not None:
+                                    cur["events"].append(ev)
+                            elif ek == "close":
+                                if cur is not None:
+                                    cur["end_kind"] = ev["cause"]
+                                    cur["end_g"] = ev["g"]
+                                    cur["end_f"] = ev["frac"]
+                                    intervals.append(cur)
+                                    cur = None
+                        if cur is not None:
+                            intervals.append(cur)
+
+                        for iv in intervals:
+                            for h_i, hold in enumerate(holds):
+                                fs_evs, decs = _eval_interval_for_hold(iv, hold, t_steps_all[h_i], g_last)
+                                for fs in fs_evs:
+                                    _bin_fe("from_start", fs, p, h_i)
+                                for dec in decs:
+                                    dec["hold_idx"] = h_i
+                                    cand_by_step.setdefault(dec["g"], []).append(dec)
+
+                # Assign candidate-pass ordinals per (p, g_p) and emit counts, hold rows, pending table.
+                for g_p, decs in sorted(cand_by_step.items()):
+                    decs.sort(key=lambda d: (d["field"], d["travel"], d["level"], d["hold_idx"]))
+                    for ord_i, dec in enumerate(decs):
+                        h_i = dec["hold_idx"]
+                        outc = dec["outcome"]
+                        e_i = dec["field"]
+                        k_i = dec["level"]
+                        f_p = dec["frac"]
+                        phys_d = dec["phys_dir"]
+                        lon_p, lat_p, z_p = dec["lon"], dec["lat"], dec["z"]
+                        if outc == "confirmed":
+                            _bin_fe("count", dec, p, h_i)
+                            if log_holds_item and holds[h_i]["log"]:
+                                pvals = tuple(
+                                    _event_property(sample_idx.get(pq, "start", g_p, p),
+                                                    sample_idx.get(pq, "end", g_p, p), f_p)
+                                    for pq in log_props
+                                )
+                                hold_rows_out.append((
+                                    particle_offset + p, e_i, k_i, h_i, g_p, f_p, ord_i,
+                                    phys_d, HOLD_KIND_CONFIRMED, dec["at_g"], dec["at_frac"],
+                                    lon_p, lat_p, z_p,
+                                ) + pvals)
+                        elif outc == "failed":
+                            _bin_fe("failed", dec, p, h_i)
+                        elif outc.startswith("unresolved_"):
+                            cname = outc.split("_", 1)[1]
+                            cause_c = {"gap": CAUSE_GAP, "beached": CAUSE_BEACHED,
+                                       "outside": CAUSE_OUTSIDE}[cname]
+                            hk = {"gap": HOLD_KIND_GAP, "beached": HOLD_KIND_BEACHED,
+                                  "outside": HOLD_KIND_OUTSIDE}[cname]
+                            _bin_fe("unresolved", dec, p, h_i, cause_c=cause_c)
+                            if log_holds_item and holds[h_i]["log"]:
+                                pvals = tuple(
+                                    _event_property(sample_idx.get(pq, "start", g_p, p),
+                                                    sample_idx.get(pq, "end", g_p, p), f_p)
+                                    for pq in log_props
+                                )
+                                hold_rows_out.append((
+                                    particle_offset + p, e_i, k_i, h_i, g_p, f_p, ord_i,
+                                    phys_d, hk, dec["at_g"], dec["at_frac"],
+                                    lon_p, lat_p, z_p,
+                                ) + pvals)
+                        elif outc == "pending":
+                            pvals = tuple(
+                                _event_property(sample_idx.get(pq, "start", g_p, p),
+                                                sample_idx.get(pq, "end", g_p, p), f_p)
+                                for pq in hold_props_kept
+                            )
+                            pending_rows_out.append((
+                                particle_offset + p, e_i, k_i, h_i, phys_d, g_p, f_p,
+                                ord_i, lon_p, lat_p, z_p,
+                            ) + pvals)
+
+            item_coords["hold"] = np.arange(n_holds, dtype=np.int8)
+            item_coords["hold_offset"] = np.array([h["offset"] for h in holds], dtype=np.float64)
+            item_coords["hold_days"] = np.array([h["days"] for h in holds], dtype=np.float64)
+            item_coords["hold_kind"] = np.array([h["hold"] for h in holds])
+            item_coords["hold_candidate"] = np.array([h["candidate"] for h in holds])
+            item_coords["hold_log"] = np.array([h["log"] for h in holds], dtype=bool)
+            item_coords["cause"] = np.array(UNRESOLVED_CAUSES)
+            if "direction" in by:
+                item_coords["direction"] = np.array([0, 1], dtype=np.int8)
+
+            dense[name] = fe_arrs
+            coords[name] = item_coords
+
+            if has_hold_rows:
+                h_cols = HOLD_ROW_COLUMNS + tuple((f"prop_{pq}", np.float64) for pq in log_props)
+                hold_rows_out.sort(key=lambda row: (row[0], row[1], row[2], row[3], row[4], row[6]))
+                rows[f"{name}__holds"] = {
+                    c: np.array([row[i] for row in hold_rows_out], dtype=dt)
+                    for i, (c, dt) in enumerate(h_cols)
+                }
+
+            if any(h["days"] > 0.0 for h in holds):
+                p_cols = PENDING_COLUMNS + tuple((f"prop_{pq}", np.float64) for pq in hold_props_kept)
+                pending_rows_out.sort(key=lambda row: (row[0], row[1], row[2], row[3]))
+                tables[name] = {
+                    c: np.array([row[i] for row in pending_rows_out], dtype=dt)
+                    for i, (c, dt) in enumerate(p_cols)
+                }
+            continue
+
         # ---- crossings and horizon crossings ---------------------------------
+        log_props = list(it.get("log_properties") or ())
         if typ == "crossings":
             pieces = _Pieces(it["lines"]["inline"], float(it.get("max_piece_km", 5.0)))
             per_particle = bool(it.get("per_particle", False))
@@ -1057,12 +2141,14 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                                     "window": len(win_list), "cohort": n_cohorts,
                                     "age": ages.n if ages else 0}[key]))
             item_coords["line"] = np.array(pieces.names)
-            item_coords["line_segment"] = np.arange(pieces.n_segments)
+            if "line_segment" in by:
+                item_coords["line_segment"] = np.arange(pieces.n_segments)
             item_coords["direction"] = np.array([0, 1], dtype=np.int8)
         else:
             depth = float(it["depth"])
             area = it.get("area")
-            per_particle = log = False
+            per_particle = False
+            log = bool(it.get("log", False))
             area_labels = labels[area["labels"]] if area and "labels" in area else None
             area_layer = int(area.get("layer") or 0) if area_labels is not None else 0
             sizes = []
@@ -1130,7 +2216,15 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     if area_value is not None and area_value < 0:
                         keys.append(-1)                      # the area always restricts
                     acc.add(keys, None, q_of(p))
-                    if typ != "crossings":
+                    if typ == "horizon_crossings":
+                        if log:
+                            pvals = tuple(
+                                _event_property(sample_idx.get(pq, "start", g, p),
+                                                sample_idx.get(pq, "end", g, p), e["frac"])
+                                for pq in log_props
+                            )
+                            logged.append((particle_offset + p, g, e["frac"], e["ordinal"],
+                                           phys, e["lon"], e["lat"], e["z"]) + pvals)
                         continue
                     li = pieces.line[e["piece"]]
                     seg = pieces.segment[e["piece"]]
@@ -1147,14 +2241,24 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                         tab["last_direction"][p, li] = phys
                         tab["last_segment"][p, li] = seg
                     if log:
+                        pvals = tuple(
+                            _event_property(sample_idx.get(pq, "start", g, p),
+                                            sample_idx.get(pq, "end", g, p), e["frac"])
+                            for pq in log_props
+                        )
                         logged.append((particle_offset + p, li, seg, e["piece"], g, e["frac"],
-                                       e["ordinal"], phys, e["lon"], e["lat"], e["z"]))
+                                       e["ordinal"], phys, e["lon"], e["lat"], e["z"]) + pvals)
         dense[name] = acc.arrays(())
         coords[name] = item_coords
         if tab is not None:
             tables[name] = tab
         if log:
-            logged.sort(key=lambda row: (row[0], row[1], row[4], row[6]))
+            if typ == "crossings":
+                row_cols = ROW_COLUMNS + tuple((f"prop_{pq}", np.float64) for pq in log_props)
+                logged.sort(key=lambda row: (row[0], row[1], row[4], row[6]))
+            else:
+                row_cols = HORIZON_ROW_COLUMNS + tuple((f"prop_{pq}", np.float64) for pq in log_props)
+                logged.sort(key=lambda row: (row[0], row[1], row[3]))
             rows[name] = {c: np.array([row[i] for row in logged], dtype=dt)
-                          for i, (c, dt) in enumerate(ROW_COLUMNS)}
+                          for i, (c, dt) in enumerate(row_cols)}
     return {"dense": dense, "coords": coords, "rows": rows, "tables": tables}
