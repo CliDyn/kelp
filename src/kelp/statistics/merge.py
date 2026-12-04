@@ -69,8 +69,9 @@ import numpy as np
 
 from . import item_types as _registered_item_types  # noqa: F401  (registers the item types)
 from . import store as _store
-from .base import SET_TABLE, DenseArray, StateArray, table_class, table_step_rules
+from .base import SET_TABLE, TABLE_STEP_RULES, DenseArray, StateArray, table_class
 from .clock import StatsClock
+from .records import SET_STEP_RULES
 from .weights import merged_record, record_section
 
 __all__ = ["KINDS", "JOB_TIME_KEYS", "concat_statistics"]
@@ -774,12 +775,17 @@ def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_map
             raise ValueError(f"statistics merge: table rule {rule!r} of {group!r}; valid: "
                              "concat, last")
         row_dim = str(cls.table_row_dim)
-        step_rules = table_step_rules(cls, group, context="statistics merge")
         arrays: Dict[str, StateArray] = {}
         rows_per: Optional[List[int]] = None
         for name, (_a, dims) in ref_arrays.items():
             dims = tuple(dims)
             if row_dim in dims:
+                step_rule = (SET_STEP_RULES.get(name) if group == SET_TABLE
+                             else cls.table_step_rule(name))
+                if step_rule is not None and step_rule not in TABLE_STEP_RULES:
+                    raise ValueError(
+                        f"statistics merge: the step column {name!r} of the table {group!r} has "
+                        f"the rule {step_rule!r}; valid: {', '.join(TABLE_STEP_RULES)}")
                 ax = dims.index(row_dim)
                 pieces, sizes = [], []
                 for k in srcs:
@@ -791,8 +797,8 @@ def _merge_tables(plan: _Plan, tables: Dict[int, dict], cohort_table, cohort_map
                         has = a >= 0
                         mapped[has] = cohort_maps[k][a[has]]
                         a = mapped
-                    if kind == "jobs" and name in step_rules:
-                        a = _rebased(a, step_rules[name], p.rebase, t, name, group)
+                    if kind == "jobs" and step_rule is not None:
+                        a = _rebased(a, step_rule, p.rebase, t, name, group)
                     pieces.append(a)
                     sizes.append(a.shape[ax])
                 arrays[name] = StateArray(np.concatenate(pieces, axis=ax), dims)

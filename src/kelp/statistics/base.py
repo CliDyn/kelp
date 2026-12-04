@@ -646,6 +646,24 @@ class Statistic(abc.ABC):
     needs_release_positions: ClassVar[bool] = False
     primary_array: ClassVar[str] = "count"
 
+    @classmethod
+    def table_step_rule(cls, column: str) -> Optional[str]:
+        """Step rebase rule for table column ``column``: ``"count"``,
+        ``"nonneg"``, or ``None``.
+
+        Returns ``table_step_rules[column]`` when :attr:`table_step_rules`
+        is set and holds ``column``, else ``"count"`` for a column of
+        :attr:`step_columns`, else ``None``.  Subclasses whose step column
+        names depend on configuration override this method.
+        """
+        rules = cls.table_step_rules
+        if rules is not None and column in rules:
+            rule = rules[column]
+            return None if rule is None else str(rule)
+        if column in cls.step_columns:
+            return "count"
+        return None
+
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         self.spec = spec
         self.inputs = inputs

@@ -42,6 +42,7 @@ from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, l
                     load_labels)
 from .lines import build_line_set, load_lines
 from .quantities import resolve_quantities
+from .records import END_STATUS, SetRecords
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
 from .weights import ParticleWeights, record_section, resolve_weights
 
@@ -386,6 +387,7 @@ class StatisticsSet:
         self.realization_id = int(realization_id)
         self.temporal_interp = temporal_interp
         self._items = items
+        self._records: Optional[SetRecords] = SetRecords() if cfg.end_record else None
         self._R: Optional[np.ndarray] = None
         self.store: Optional[StatisticsStore] = None
         self._streams: Dict[Tuple[str, Optional[str]], EventStream] = {}
@@ -729,9 +731,12 @@ class StatisticsSet:
                                       for dt in spec.columns.values())
         sampler_bytes = 8 * len(self.sample_needs) * p * 2
         var_bytes = sum(2 * int(v) for v in self.variable_bytes.values())
+        state_bytes = {name: int(item.state_bytes(p)) for name, item in self._items.items()}
+        if self._records is not None:
+            state_bytes["_set"] = self._records.state_bytes(p, track_reason)
         self._memory_kw = dict(
             n_particles=p, shapes=shapes, inputs_bytes=int(inputs.nbytes),
-            state_bytes={name: int(item.state_bytes(p)) for name, item in self._items.items()},
+            state_bytes=state_bytes,
             row_bytes=row_bytes, rotated=getattr(mesh, "rotation_angles", None) is not None,
             flush_rows=EVENT_FLUSH_ROWS,
             scratch_bytes={name: int(item.scratch_bytes(p)) for name, item in self._items.items()},
@@ -1040,6 +1045,8 @@ class StatisticsSet:
             release_lon=rlon, release_lat=rlat, release_z=rz,
             group=None if self.groups is None else self.groups.index)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
+        if self._records is not None:
+            self._records.start(self.ctx, restart_arrays.get("_set", {}) if resumed else None)
         for name, item in self._items.items():
             item.start(self.ctx, restart_arrays.get(name, {}) if resumed else None)
         self.generation = 0
@@ -1086,6 +1093,8 @@ class StatisticsSet:
         if (store_format(cfg) == 2 and self.plan is not None
                 and self.plan.release_fingerprint is not None):
             attrs["release_fingerprint"] = self.plan.release_fingerprint
+        if self._records is not None:
+            attrs["end_status_codes"] = list(END_STATUS)
         if self.compat is not None:
             attrs["compat"] = self.compat
         if self.restart is not None:
@@ -1127,6 +1136,8 @@ class StatisticsSet:
                             sampler=sampler)
             for item in self._items.values():
                 item.update(view)
+            if self._records is not None:
+                self._records.update(view)
         finally:
             if sampler is not None:
                 sampler.unbind()
@@ -1256,11 +1267,15 @@ class StatisticsSet:
                                          coverage=coverage, coord_dims=coord_dims)
             del dense, tables                   # one copy of the state at a time
         arrays: Dict[str, Dict[str, StateArray]] = {}
+        own: Dict[str, StateArray] = {}
         if ctx.cohort is not None:
-            own = {"cohort": StateArray(np.asarray(ctx.cohort, dtype=np.int32).copy(),
-                                        ("particle",))}
+            own["cohort"] = StateArray(np.asarray(ctx.cohort, dtype=np.int32).copy(),
+                                       ("particle",))
             for col, v in (ctx.cohort_table or {}).items():
                 own[f"{_COHORT_TABLE}{col}"] = StateArray(np.asarray(v).copy(), ("cohort",))
+        if self._records is not None:
+            own.update(self._records.arrays())
+        if own:
             arrays["_set"] = own
         for name, item in self._items.items():
             out = item.state_out()
@@ -1297,6 +1312,8 @@ class StatisticsSet:
                                        ("particle",))
             for col, v in (ctx.cohort_table or {}).items():
                 out[col] = StateArray(np.asarray(v).copy(), ("cohort",))
+        if self._records is not None:
+            out.update(self._records.arrays())
         return out
 
     def retire_previous(self) -> None:

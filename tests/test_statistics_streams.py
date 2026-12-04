@@ -1052,3 +1052,87 @@ def test_one_table_with_count_nonneg_and_unruled_step_columns(tmp_path, table_pr
     for c, (values, dims) in want.items():
         assert t[c][0].tolist() == values and tuple(t[c][1]) == dims, c
         assert t[c][0].dtype == I64, c
+
+
+def _add_set_columns(path, columns):
+    """Write extra ``particle``-dim arrays into ``gen_000001/tables/_set`` of
+    a hand-built store and update its generation record checksum."""
+    import zarr
+    gen_dir = store_mod._gen_name(1)
+    root = zarr.open_group(str(path), mode="r+")
+    grp = root[gen_dir]["tables"]["_set"]
+    for name, arr in columns.items():
+        a = np.asarray(arr, dtype=np.int64)
+        z = grp.create_array(name, shape=a.shape, dtype=a.dtype, chunks=a.shape,
+                             dimension_names=("particle",))
+        z[...] = a
+    # Recompute tables_sha256 in the generation record so read_generation(verify=True) passes
+    raw = store_mod.read_generation(str(path), 1, verify=False)
+    rec = dict(raw["record"])
+    rec["tables_sha256"] = store_mod._sha256_arrays(
+        [(item, name, a) for item, arrays in raw["tables"].items()
+         for name, (a, _dims) in arrays.items()])
+    store_mod.StatisticsStore(str(path), str(root.attrs["store_uuid"]), root)._write_record(1, rec)
+
+
+def test_set_table_step_columns_are_rebased_where_nonnegative(tmp_path):
+    # two hand-built job stores with _set columns end_n [3, -1] / [-1, 5] and
+    # release_n [0, 2] / [0, 0], rebase 8:
+    a, _ = _hand_store(tmp_path, "a.zarr", _section(job=0, item=False, beyond_max="count"),
+                       n_particles=2)
+    b, _ = _hand_store(tmp_path, "b.zarr", _section(job=1, item=False, beyond_max="count"),
+                       n_particles=2, t_g0=8 * 3600.0)
+    _add_set_columns(a, {"end_n": [3, -1], "release_n": [0, 2]})
+    _add_set_columns(b, {"end_n": [-1, 5], "release_n": [0, 0]})
+    t = _tables(_merge([b, a], tmp_path / "m.zarr", "jobs"))["_set"]
+    np.testing.assert_array_equal(t["end_n"][0], [3, -1, -1, 13])
+    np.testing.assert_array_equal(t["release_n"][0], [0, 2, 8, 8])
+    assert t["end_n"][0].dtype == I64 and t["release_n"][0].dtype == I64
+    assert t["job"][0].tolist() == [0, 0, 1, 1]
+    assert t["last_covered_step"][0].tolist() == [3, 3, 11, 11]
+
+
+class _DynamicRuleProbe(_TableProbe):
+    """A probe item with no static ``table_step_rules`` or ``step_columns``:
+    only ``table_step_rule`` declares that every ``*_n`` column uses ``nonneg``."""
+
+    table_step_rules = None
+    step_columns = ()
+
+    @classmethod
+    def table_step_rule(cls, column: str):
+        return "nonneg" if column.endswith("_n") else None
+
+
+def test_table_step_rule_classmethod_is_what_the_merge_asks(tmp_path):
+    from kelp.statistics.items import Crossings
+    from kelp.statistics.regions import Regions
+
+    # Existing classes keep their declared rules through table_step_rule
+    for col in ("open_entry_n", "first_entry_n", "first_exit_n", "last_entry_n", "last_exit_n"):
+        assert Regions.table_step_rule(col) == "nonneg"
+    assert Regions.table_step_rule("open_region") is None
+    assert Crossings.table_step_rule("first_g") == "count"
+    assert Crossings.table_step_rule("last_g") == "count"
+    assert Crossings.table_step_rule("count") is None
+
+    register_item("_dynamic_rule_probe")(_DynamicRuleProbe)
+    try:
+        def _dyn_store(name, table, *, job=0, t_g0=0.0):
+            cfg = parse_statistics(dict(HAND, job=job, beyond_max="count"), Path("."))
+            cfg = dataclasses.replace(
+                cfg, items=(ItemSpec(name="probe", type="_dynamic_rule_probe"),))
+            _DynamicRuleProbe.next_table = table
+            path, _ = _hand_store(tmp_path, name, cfg, t_g0=t_g0)
+            return path
+
+        a = _dyn_store("a.zarr", {"min_n": ([2, -1, 0], P1), "val": ([10, 20, 30], P1)}, job=0)
+        b = _dyn_store("b.zarr", {"min_n": ([-1, 4, 1], P1), "val": ([40, 50, 60], P1)},
+                       job=1, t_g0=8 * 3600.0)
+        t = _tables(_merge([b, a], tmp_path / "m.zarr", "jobs"))["probe"]
+        np.testing.assert_array_equal(t["min_n"][0], [2, -1, 0, -1, 12, 9])
+        np.testing.assert_array_equal(t["val"][0], [10, 20, 30, 40, 50, 60])
+    finally:
+        ITEM_TYPES.pop("_dynamic_rule_probe", None)
+        _DynamicRuleProbe.next_table = None
+
