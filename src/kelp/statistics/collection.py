@@ -1043,6 +1043,9 @@ class StatisticsSet:
             shared_parts.append(f"pair index {format_bytes(mem['pair index'])}")
         if "parallel partials" in mem:
             shared_parts.append(f"parallel partials {format_bytes(mem['parallel partials'])}")
+        base_mem = dict(self.memory).get("base generation")
+        if base_mem is not None:
+            shared_parts.append(f"base generation {format_bytes(base_mem)}")
         out.append("    shared: " + ", ".join(shared_parts))
         out.append(f"    write volume: {format_bytes(mem['write volume'])} "
                    f"({n_gen} generation{'s' if n_gen != 1 else ''})")

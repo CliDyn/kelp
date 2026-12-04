@@ -222,7 +222,7 @@ def test_continued_pairs_and_holds(tmp_path, monkeypatch):
         if name == "holds":
             want = _latest(whole)["item_attrs"]["fronts"]
             got = _latest(store)["item_attrs"]["fronts"]
-            for key in ("pending_now", "pending_capacity_records"):
+            for key in ("pending_now", "pending_capacity_records", "pending_high_water"):
                 assert got[key] == want[key], key
 
 
@@ -425,3 +425,196 @@ def test_preflight_takes_the_stored_origin(tmp_path):
         assert float.hex(s.plan.clock.t_g0) == float.hex(stored)
     assert float.hex(got["stored"]) == float.hex(stored)
     assert got["recomputed"] != stored
+
+
+def test_summary_lines_lists_base_generation(tmp_path):
+    """``summary_lines`` lists ``base generation`` in its ``shared:`` line
+    for a continued set (matching the part added to ``peak``) and omits it
+    for a fresh set or a non-continued resumed set.  Mutant: ``summary_lines``
+    built only from ``memory_estimate`` without reading ``base generation``
+    from ``self.memory`` (the continued set's ``shared:`` line lacks it)."""
+    from kelp.statistics.config import format_bytes
+    from kelp.writers import load_restart
+    case, init, numerics = golden._case()
+    cont, restart = tmp_path / "cont.zarr", tmp_path / "cont_r.nc"
+    fresh = _job(case, init, numerics, tmp_path, cont, restart, start=0, stop=4)
+    fresh_shared = [ln for ln in fresh.summary_lines(checkpoint_freq=FREQ) if "shared:" in ln][0]
+    assert "base generation" not in fresh_shared
+
+    r = load_restart(str(restart))
+    dt = float(numerics.dt)
+
+    def _pf(s):
+        s.preflight(state=r["state"], mesh=case.mesh, mode=case.mode, numerics=numerics,
+                    ds=case.ds, sim_time_start=4 * dt, start_time_idx=0,
+                    file_times=case.file_times, n_time_total=int(case.ds.sizes["time"]),
+                    on_exhausted="stop", temporal_interp=True, dt=dt, direction=1,
+                    start_step_i=4, n_steps=8, particle_offset=0, realization_id=0)
+
+    s_cont = _set(case, numerics, tmp_path, cont, start=4, restart=r["statistics"], cont=True)
+    _pf(s_cont)
+    base = dict(s_cont.memory)["base generation"]
+    cont_shared = [ln for ln in s_cont.summary_lines(checkpoint_freq=FREQ) if "shared:" in ln][0]
+    assert f"base generation {format_bytes(base)}" in cont_shared
+
+    s_leg = _set(case, numerics, tmp_path, tmp_path / "leg.zarr", start=4,
+                 restart=r["statistics"], cont=False)
+    _pf(s_leg)
+    leg_shared = [ln for ln in s_leg.summary_lines(checkpoint_freq=FREQ) if "shared:" in ln][0]
+    assert "base generation" not in leg_shared
+
+
+def test_retire_base_kill_and_zero_commit(tmp_path):
+    """Kills before and mid ``retire_base`` leave the base generation on disk
+    beside the new one; the next job's ``reopen`` cleans it up and finishes
+    equal to the uncut store.  Calling ``retire_base`` after a zero-commit
+    call keeps the base generation complete.  Mutants: ``retire_base`` using
+    ``>=`` instead of ``>`` refuses on the zero-commit call (last complete
+    generation); ``reopen`` keeping older generations leaves two generation
+    directories on disk after recovery."""
+    from kelp.statistics.store import complete_generations
+    from kelp.writers import load_restart
+    case, init, numerics = golden._case()
+    dt = float(numerics.dt)
+    uncut = _uncut(case, init, numerics, tmp_path)
+
+    for mode in ("before_retire_base", "mid_retire_base"):
+        cont, restart = tmp_path / f"{mode}.zarr", tmp_path / f"{mode}_r.nc"
+        _job(case, init, numerics, tmp_path, cont, restart, start=0, stop=4)
+        r = load_restart(str(restart))
+        s2 = _set(case, numerics, tmp_path, cont, start=4, restart=r["statistics"], cont=True)
+        synth.run(case, r["state"], numerics, n_steps=4, start_step_i=4, sim_time_start=4 * dt,
+                  wet_streak=r["wet_streak"], checkpoint_freq=FREQ, restart_path=str(restart),
+                  stats=s2)
+        assert _gen_dirs(cont) == ["gen_000002", "gen_000004"]
+        if mode == "mid_retire_base":
+            os.remove(cont / "gen_000002" / "record" / "zarr.json")
+        _job(case, init, numerics, tmp_path, cont, restart, start=8, stop=N_STEPS)
+        assert _gen_dirs(cont) == ["gen_000006"]
+        _assert_equal_stores(cont, uncut, mode)
+
+    cont0, restart0 = tmp_path / "zero.zarr", tmp_path / "zero_r.nc"
+    _job(case, init, numerics, tmp_path, cont0, restart0, start=0, stop=4)
+    r0 = load_restart(str(restart0))
+    s0 = _set(case, numerics, tmp_path, cont0, start=4, restart=r0["statistics"], cont=True)
+    s0.preflight(state=r0["state"], mesh=case.mesh, mode=case.mode, numerics=numerics,
+                 ds=case.ds, sim_time_start=4 * dt, start_time_idx=0,
+                 file_times=case.file_times, n_time_total=int(case.ds.sizes["time"]),
+                 on_exhausted="stop", temporal_interp=True, dt=dt, direction=1,
+                 start_step_i=4, n_steps=8, particle_offset=0, realization_id=0)
+    s0.begin(mesh=case.mesh, state=r0["state"], mode=case.mode, numerics=numerics,
+             t_g0=s0.plan.clock.t_g0, on_axis=True,
+             epoch=(s0.plan.clock.units, s0.plan.clock.calendar),
+             dt=dt, direction=1, start_step_i=4, n_steps=8, particle_offset=0,
+             realization_id=0)
+    s0.retire_base()
+    assert complete_generations(str(cont0)) == [2]
+    _job(case, init, numerics, tmp_path, cont0, restart0, start=4, stop=N_STEPS)
+    _assert_equal_stores(cont0, uncut, "after zero-commit retire_base")
+
+
+def test_mid_job_row_flush_kill_cleaned_by_reopen(tmp_path, monkeypatch):
+    """A job killed mid-step after ``EventStream.append`` flushed a row part
+    (before any commit) leaves an unlisted part on disk; the next job's
+    ``reopen`` removes it and finishes equal to the uncut store.  Mutant:
+    ``reopen`` skipping unlisted-part removal leaves the part on disk so the
+    resumed job fails when creating that part number."""
+    from kelp.statistics import store as sstore
+    from kelp.statistics.store import read_record
+    from kelp.writers import load_restart
+    case, init, numerics = golden._case()
+    uncut = _uncut(case, init, numerics, tmp_path)
+    cont, restart = tmp_path / "flush_kill.zarr", tmp_path / "flush_kill_r.nc"
+    monkeypatch.setattr(sstore, "EVENT_FLUSH_ROWS", 1)
+    _job(case, init, numerics, tmp_path, cont, restart, start=0, stop=4)
+
+    orig_write = sstore.EventStream._write_part
+
+    def write_then_die(self, cols, on_first_array=None):
+        orig_write(self, cols, on_first_array)
+        raise _Killed("mid-job row flush")
+
+    monkeypatch.setattr(sstore.EventStream, "_write_part", write_then_die)
+    with pytest.raises(_Killed):
+        _job(case, init, numerics, tmp_path, cont, restart, start=4, stop=N_STEPS)
+    monkeypatch.setattr(sstore.EventStream, "_write_part", orig_write)
+    meta = load_restart(str(restart))["statistics"]["meta"]
+    listed = {e[0] for e in read_record(str(cont), meta["generation"])["rows"]["sections"]}
+    on_disk = set(_parts_on_disk(cont).get("sections", []))
+    assert on_disk > listed
+    _job(case, init, numerics, tmp_path, cont, restart, start=meta["step"] + 1, stop=N_STEPS)
+    _assert_equal_stores(cont, uncut, "mid-job row flush kill")
+
+
+def test_continued_shards_and_legs_merge_equals_uncut(tmp_path):
+    """Shards continued with unequal cut schedules (different per-job starts
+    and final generation numbers) merge via ``concat_statistics(kind="shards")``
+    equal to the uncut unsharded store; a continued store merged with a later
+    leg store via ``kind="legs"`` also equals uncut.  Mutant: ``commit``
+    recording ``covered`` from ``g_first`` instead of ``store.first_step``
+    makes the shards advertise unequal step spans so ``kind="shards"`` refuses."""
+    from kelp.core.config import AppConfig, DataConfig, MeshConfig
+    from kelp.core.particles import ParticleState
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import parse_statistics
+    from kelp.statistics.merge import concat_statistics
+    from kelp.statistics.store import complete_generations
+    from kelp.writers import load_restart
+
+    case, init, numerics = golden._case()
+    dt = float(numerics.dt)
+    uncut = _uncut(case, init, numerics, tmp_path)
+
+    def _slice_state(st, lo, hi):
+        return ParticleState(
+            lon=st.lon[lo:hi].copy(), lat=st.lat[lo:hi].copy(), z=st.z[lo:hi].copy(),
+            nearest_node=st.nearest_node[lo:hi].copy(),
+            status=st.status[lo:hi].copy(),
+            failure_reason=None if st.failure_reason is None else st.failure_reason[lo:hi].copy(),
+            release_step=None if st.release_step is None else st.release_step[lo:hi].copy(),
+            release_lon=None if st.release_lon is None else st.release_lon[lo:hi].copy(),
+            release_lat=None if st.release_lat is None else st.release_lat[lo:hi].copy(),
+            release_z=None if st.release_z is None else st.release_z[lo:hi].copy(),
+        )
+
+    def _run_shard(lo, hi, cuts, freq, tag):
+        st0 = _slice_state(init, lo, hi)
+        store, restart = tmp_path / f"{tag}.zarr", tmp_path / f"{tag}_r.nc"
+        bounds = (0,) + cuts + (N_STEPS,)
+        for a, b in zip(bounds, bounds[1:]):
+            state, R, wet = st0, None, None
+            if a > 0:
+                r = load_restart(str(restart))
+                assert r["step_i"] == a - 1
+                state, R, wet = r["state"], r["statistics"], r["wet_streak"]
+            cfg = AppConfig(
+                mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
+                data=DataConfig(particle_offset=lo),
+                statistics=parse_statistics(copy.deepcopy(SECTION), Path(tmp_path)),
+            )
+            s = build_statistics_set(
+                cfg, case.mesh, case.ds, n_particles=hi - lo, particle_offset=lo,
+                planned_steps=N_STEPS, start_step_i=a, output_path=str(store),
+                restart=R, continue_store=a > 0,
+            )
+            synth.run(case, state, numerics, n_steps=b - a, start_step_i=a,
+                      sim_time_start=a * dt if a else None, wet_streak=wet,
+                      checkpoint_freq=freq, restart_path=str(restart), stats=s,
+                      particle_offset=lo)
+            s.retire_base()
+        return store
+
+    sh0 = _run_shard(0, 5, cuts=(4, 8), freq=2, tag="sh0")
+    sh1 = _run_shard(5, 10, cuts=(2, 5, 7, 9), freq=3, tag="sh1")
+    assert complete_generations(str(sh0)) != complete_generations(str(sh1))
+    merged_shards = concat_statistics([str(sh1), str(sh0)], str(tmp_path / "m_shards.zarr"),
+                                      kind="shards", expected_particles=10)
+    assert_content_equal(merged_shards, uncut, label="continued shards merge")
+
+    c_leg0, c_leg1, leg_r = tmp_path / "c_leg0.zarr", tmp_path / "c_leg1.zarr", tmp_path / "c_leg_r.nc"
+    for a, b in [(0, 4), (4, 8)]:
+        _job(case, init, numerics, tmp_path, c_leg0, leg_r, start=a, stop=b, cont=True)
+    _job(case, init, numerics, tmp_path, c_leg1, leg_r, start=8, stop=N_STEPS, cont=False)
+    merged_legs = concat_statistics([str(c_leg1), str(c_leg0)], str(tmp_path / "m_legs.zarr"),
+                                    kind="legs")
+    assert_content_equal(merged_legs, uncut, label="continued + leg merge")
