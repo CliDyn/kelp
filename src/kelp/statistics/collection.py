@@ -28,6 +28,7 @@ import json
 import math
 import os
 import warnings
+from collections import Counter
 from types import MappingProxyType
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
@@ -79,7 +80,84 @@ def _array_bytes(obj: Any) -> int:
     return total
 
 
-def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
+def _shared_input_key(kind: str, spec: Any, grid_spec: Any, extra: Any = None) -> str:
+    """Key of a decoded statistics input in the node-shared snapshot cache.
+
+    ``s`` + a hash of what the decoded arrays depend on: the input's kind, its
+    spec and its grid's spec (names left out: equal inputs under two names
+    share one copy), ``extra`` (e.g. the quanta of a reference) and the stat
+    identity (size, modification time) of the files it reads, so an input
+    rewritten in place gets a new key.  The cache's namespace adds the run
+    generation and the engine version.
+    """
+    from ..resume import path_fingerprint
+
+    def plain(s):
+        d = dataclasses.asdict(s)
+        d.pop("name", None)
+        return d
+
+    files = [p for p in (getattr(spec, "file", None), getattr(spec, "polygons", None),
+                         getattr(grid_spec, "file", None)) if p]
+    ident = {"kind": kind, "spec": plain(spec), "grid": plain(grid_spec), "extra": extra,
+             "files": [path_fingerprint(p) for p in files]}
+    text = json.dumps(ident, sort_keys=True, default=repr)
+    return "s" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:24]
+
+
+class _SharedInputs:
+    """Decoded statistics inputs through the node-shared snapshot cache
+    (``numerics.shared_fields_dir``, :class:`kelp.core.shared_fields.SharedFieldCache`).
+
+    The first process of a node decodes an input and publishes its arrays; the
+    others map the published files read-only, so a node holds one copy.  The
+    arrays are the decoded ones, byte for byte.  A refusal of the input itself
+    is raised as without the cache; any error of the shared layer falls back
+    to local decoding for the rest of the run, with one warning.
+    """
+
+    def __init__(self, cache: Any) -> None:
+        self.cache = cache
+
+    def get(self, kind, spec, grid_spec, build, flatten, assemble, sha256, *, extra=None):
+        if self.cache is None:
+            return build(), sha256()
+        failed = []
+
+        def builder():
+            try:
+                obj = build()
+                sha = sha256()
+            except Exception as exc:
+                failed.append(exc)
+                raise
+            arrays, meta = flatten(obj)
+            return arrays, dict(meta, sha256=sha)
+
+        try:
+            key = _shared_input_key(kind, spec, grid_spec, extra)
+            (arrays, meta), _ = self.cache.get_or_publish(key, builder)
+            return assemble(arrays, meta), meta["sha256"]
+        except Exception as exc:
+            if failed and exc is failed[0]:
+                raise
+            warnings.warn(f"shared_fields: the statistics inputs are decoded in this process: "
+                          f"{exc!r}", RuntimeWarning)
+            self.cache = None
+            return build(), sha256()
+
+
+def _labels_flat(lab: Any) -> Tuple[Dict[str, np.ndarray], dict]:
+    return {"ext": lab._ext_pm}, {"names": lab.names, "n_labels": int(lab.n_labels)}
+
+
+def _field_flat(f: Any) -> Tuple[Dict[str, np.ndarray], dict]:
+    if f._pm is not None:
+        return {"pm": f._pm}, {"point_major": True}
+    return {"data": f.data}, {"point_major": False}
+
+
+def resolve_inputs(stats: StatisticsConfig, shared: Any = None) -> ResolvedInputs:
     """Decode the inputs of a statistics section once.
 
     Grids, labels (read from their files or rasterised from boxes and
@@ -91,26 +169,41 @@ def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
     Parameters
     ----------
     stats : StatisticsConfig
+    shared : SharedFieldCache, optional
+        The node-shared snapshot cache (``numerics.shared_fields_dir``): the
+        labels, fields and references are decoded by one process of the node
+        and mapped read-only by the others (:class:`_SharedInputs`).  The
+        same arrays, byte for byte.
 
     Returns
     -------
     ResolvedInputs
         Immutable; meant to be shared by the sets of all realizations.
     """
+    from .fields import FieldInput, ReferenceInput
+    from .grids import Labels
+
+    node = _SharedInputs(shared)
     grids = {n: build_grid(s) for n, s in stats.grids.items()}
-    labels = {n: load_labels(s, grids[s.grid]) for n, s in stats.labels.items()}
-    depth_bins = {n: DepthBins(n, e) for n, e in stats.depth_bins.items()}
-    age_bins = {n: AgeBins.from_spec(s) for n, s in stats.age_bins.items()}
-    line_sets = {}
     provenance: Dict[str, dict] = {}
     for n, s in stats.grids.items():
         if s.file is not None:
             provenance[f"grids.{n}"] = {"sha256": input_sha256(s.file), "grid": n, "path": s.file}
+    labels = {}
     for n, s in stats.labels.items():
+        grid = grids[s.grid]
         path = s.file if s.file is not None else s.polygons
-        sha = (input_sha256(path) if path is not None
-               else _json_sha256([[name, list(box)] for name, box in s.boxes]))
+        labels[n], sha = node.get(
+            "labels", s, stats.grids[s.grid],
+            lambda: load_labels(s, grid), _labels_flat,
+            lambda a, m: Labels.from_point_major(
+                s.name, grid.name, a["ext"], m["names"], m["n_labels"]),
+            lambda: (input_sha256(path) if path is not None
+                     else _json_sha256([[name, list(box)] for name, box in s.boxes])))
         provenance[f"labels.{n}"] = {"sha256": sha, "grid": s.grid, "path": path}
+    depth_bins = {n: DepthBins(n, e) for n, e in stats.depth_bins.items()}
+    age_bins = {n: AgeBins.from_spec(s) for n, s in stats.age_bins.items()}
+    line_sets = {}
     for it in stats.items:
         if it.type != "crossings":
             continue
@@ -122,17 +215,29 @@ def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
         provenance[f"lines.{it.name}"] = {"sha256": sha, "grid": None, "path": path}
     fields = {}
     for n, s in stats.fields.items():
-        fields[n] = load_field(s, grids[s.grid])
-        provenance[f"fields.{n}"] = {"sha256": input_sha256(s.file), "grid": s.grid,
-                                     "path": s.file}
+        grid = grids[s.grid]
+        fields[n], sha = node.get(
+            "field", s, stats.grids[s.grid],
+            lambda: load_field(s, grid), _field_flat,
+            lambda a, m: FieldInput(
+                s.name, grid, a["pm"] if m["point_major"] else a["data"],
+                point_major=m["point_major"]),
+            lambda: input_sha256(s.file))
+        provenance[f"fields.{n}"] = {"sha256": sha, "grid": s.grid, "path": s.file}
     references = {}
     if stats.references:
         q = resolve_quantities(stats, scope_steps=1, three_d=False)
         for n, s in stats.references.items():
             bins = None if s.depth_bins is None else depth_bins[s.depth_bins]
-            references[n] = load_reference(s, grids[s.grid], bins, q["u"], q["v"])
-            provenance[f"references.{n}"] = {"sha256": input_sha256(s.file), "grid": s.grid,
-                                             "path": s.file}
+            grid = grids[s.grid]
+            references[n], sha = node.get(
+                "reference", s, stats.grids[s.grid],
+                lambda: load_reference(s, grid, bins, q["u"], q["v"]),
+                lambda r: ({"iu": r.iu, "iv": r.iv}, {}),
+                lambda a, m: ReferenceInput(s.name, grid.name, s.depth_bins, a["iu"], a["iv"]),
+                lambda: input_sha256(s.file),
+                extra=[None if bins is None else bins.edges.tolist(), repr(q["u"]), repr(q["v"])])
+            provenance[f"references.{n}"] = {"sha256": sha, "grid": s.grid, "path": s.file}
     groups_info: Dict[str, Any] = {}
     if stats.groups is not None:
         from . import groups as _groups
@@ -362,7 +467,9 @@ class StatisticsSet:
     variable_bytes : mapping
         Scalar ``statistics.variables`` adds to the run's read set -> the
         bytes of one snapshot of it (the startup probe of ``run_tracking``;
-        empty when not given); the run holds two snapshots of each.
+        empty when not given).
+    resident_records : int
+        Number of decoded snapshots per scalar included in the memory estimate.
     sample_dump : list or None
         When given, the endpoint sampler appends one record per computed
         quantity (:class:`~kelp.statistics.sampler.EndpointSampler`).
@@ -390,6 +497,7 @@ class StatisticsSet:
                  variable_units: Optional[Mapping[str, str]] = None,
                  read_vars: Optional[List[str]] = None,
                  variable_bytes: Optional[Mapping[str, int]] = None,
+                 resident_records: int = 2,
                  sample_dump: Optional[list] = None, expiry: bool = False,
                  continue_store: bool = False) -> None:
         self.cfg = cfg
@@ -411,6 +519,10 @@ class StatisticsSet:
         self.realization_id = int(realization_id)
         self.temporal_interp = temporal_interp
         self._items = items
+        picks = Counter(
+            item.options[key] for item in cfg.items if item.type == "age_moments"
+            for key in ("across", "along") if key in item.options)
+        self._shared_picks = tuple(name for name, count in picks.items() if count > 1)
         self._records: Optional[SetRecords] = (SetRecords(expiry=self.expiry)
                                                if cfg.end_record else None)
         self._R: Optional[np.ndarray] = None
@@ -435,6 +547,7 @@ class StatisticsSet:
         self._read_vars: Tuple[str, ...] = tuple(str(n) for n in (read_vars or ()))
         self.variable_bytes: Mapping[str, int] = MappingProxyType(
             {str(k): int(v) for k, v in (variable_bytes or {}).items()})
+        self._resident_records = resident_records
         self.sample_dump = sample_dump
         #: The endpoint sampler of the running call (``begin``; None when the
         #: items sample no forcing quantity).
@@ -764,8 +877,8 @@ class StatisticsSet:
             if specs:
                 row_bytes[name] = sum(np.dtype(dt).itemsize for spec in specs.values()
                                       for dt in spec.columns.values())
-        sampler_bytes = 8 * len(self.sample_needs) * p * 2
-        var_bytes = sum(2 * int(v) for v in self.variable_bytes.values())
+        sampler_bytes = 16 * (len(self.sample_needs) + len(self._shared_picks)) * p
+        var_bytes = self._resident_records * sum(self.variable_bytes.values())
         state_bytes = {name: int(item.state_bytes_for(p, three_d=three_d))
                        for name, item in self._items.items()}
         set_state_bytes = (int(self._records.state_bytes(p, track_reason))
@@ -1299,7 +1412,7 @@ class StatisticsSet:
             sampler.bind(g, prev_state, state, fields)
         try:
             view = StepView(g, self.ctx, prev_state, state, lon0, lat0, lon1, lat1,
-                            sampler=sampler)
+                            sampler=sampler, shared_picks=self._shared_picks)
             for item in self._items.values():
                 item.update(view)
             if self._records is not None:
@@ -2128,6 +2241,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          particle_pairs: Union[np.ndarray, ParticlePairs, None] = None,
                          particle_groups: Optional[Any] = None,
                          variable_bytes: Optional[Mapping[str, int]] = None,
+                         resident_records: int = 2,
                          sample_dump: Optional[list] = None,
                          continue_store: bool = False
                          ) -> StatisticsSet:
@@ -2168,6 +2282,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         Scalar ``statistics.variables`` adds to the run's read set -> the
         bytes of one snapshot of it (``run_tracking`` passes what its startup
         probe read); kept as ``StatisticsSet.variable_bytes``.
+    resident_records : int
+        Number of decoded snapshots per scalar included in the memory estimate.
     sample_dump : list, optional
         A list the endpoint sampler appends one record to per computed
         quantity (``StatisticsSet.sample_dump``; see
@@ -2277,6 +2393,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          particle_groups=pg,
                          variable_units=_variable_units(stats, ds),
                          read_vars=added_read_vars(config), variable_bytes=variable_bytes,
+                         resident_records=resident_records,
                          sample_dump=sample_dump, expiry=expiry,
                          continue_store=continue_store)
 

@@ -293,7 +293,7 @@ class NumericsConfig:
     temporal_reconstruction: str = "linear"  # time blend between snapshots: linear (default, byte-identical) / pchip (4-snapshot monotone cubic)
     velocity_float32: bool = False  # keep u/v/w in float32 (native FESOM2 dtype) to halve snapshot memory/IO; default float64 (byte-identical). TODO 5.3
     prefetch_size: int = 1          # bulk-read this many velocity snapshots per disk read (1 = per-timestep, byte-identical). Cuts I/O on big meshes. TODO 5.2
-    prefetch_background: bool = False  # read the next record (velocities and every sampled scalar, statistics.variables included) in a helper thread while the steps run; the same reads, so byte-identical; one record (prefetch window) more in memory
+    prefetch_background: Union[bool, int] = False  # read the next record (velocities and every sampled scalar, statistics.variables included) in a helper thread while the steps run; the same reads, so byte-identical; true / 1: one record (prefetch window) more in memory, 2: the next two records, read one after the other (two more in memory)
     shared_fields_generation: Optional[str] = None  # namespace generation of the shared cache (default: $KELP_SHARED_FIELDS_GENERATION, else the SLURM array/job id): shards of one run share it, separate runs never reuse each other's snapshots
     shared_fields_dir: Optional[str] = None  # node-shared snapshot cache root: ONE co-resident process reads+publishes each processed snapshot, sibling shard processes attach the same bytes read-only (mmap). Point at node tmpfs or a run dir on the shared FS. None = off (byte-identical); incompatible knobs fail open with a warning. TODO 6.9
     checkpoint_freq: int = 0       # write restart checkpoint every N steps (0 = off)
@@ -450,10 +450,12 @@ class NumericsConfig:
                 "numerics.prefetch_size must be an integer >= 1, got "
                 f"{self.prefetch_size!r}"
             )
-        if not isinstance(self.prefetch_background, bool):
+        if not (isinstance(self.prefetch_background, bool)
+                or (isinstance(self.prefetch_background, int)
+                    and self.prefetch_background in (0, 1, 2))):
             raise ValueError(
-                "numerics.prefetch_background must be true or false, got "
-                f"{self.prefetch_background!r}")
+                "numerics.prefetch_background must be true, false, 0, 1 or 2 "
+                f"(records read ahead), got {self.prefetch_background!r}")
         # Reject bool / non-int / negative (0 = disabled = keep-file-open).
         if (isinstance(self.output_flush_every, bool)
                 or not isinstance(self.output_flush_every, int)

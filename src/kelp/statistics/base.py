@@ -21,7 +21,7 @@ import abc
 import math
 from dataclasses import dataclass, field, fields
 from types import MappingProxyType
-from typing import (TYPE_CHECKING, Any, ClassVar, Dict, FrozenSet, List, Mapping, Optional,
+from typing import (TYPE_CHECKING, Any, ClassVar, Dict, FrozenSet, Iterable, List, Mapping, Optional,
                     Sequence, Tuple, Type, Union)
 
 import numpy as np
@@ -406,16 +406,18 @@ class StepView:
         The set's endpoint sampler, bound to this step
         (:mod:`kelp.statistics.sampler`); None when the step loop gave no
         forcing (then :meth:`sample` answers ``z`` and ``age`` only).
+    shared_picks : iterable of str, optional
+        Names of fields whose picked values can be reused by several consumers.
     """
 
     __slots__ = ("g", "ctx", "status0", "status1", "reason1", "lon0", "lat0", "z0",
                  "lon1", "lat1", "z1", "_prev", "_state", "_moved", "_cells", "_labels",
                  "_cells0", "_labels0", "_depth", "_windows", "_ages", "_sampler", "_samples",
-                 "_fields_end")
+                 "_fields_end", "_picks_end")
 
     def __init__(self, g: int, ctx: RunContext, prev: Any, state: Any, lon0: np.ndarray,
                  lat0: np.ndarray, lon1: np.ndarray, lat1: np.ndarray, *,
-                 sampler: Any = None) -> None:
+                 sampler: Any = None, shared_picks: Iterable[str] = ()) -> None:
         self.g = int(g)
         self.ctx = ctx
         self.status0 = _readonly_view(prev.status)
@@ -444,6 +446,9 @@ class StepView:
         # field name -> [covered (P,), values (n_entries, P)]: the values of a
         # statistics.fields input at the post-step positions taken so far
         self._fields_end: Dict[str, List[np.ndarray]] = {}
+        # A field picked by multiple consumers may retain one entry and
+        # value per particle for this step.
+        self._picks_end = dict.fromkeys(shared_picks)
 
     def field_end(self, field: Any, entry: int, mask: np.ndarray) -> np.ndarray:
         """Entry ``entry`` of a ``statistics.fields`` input at the post-step positions.
@@ -492,8 +497,9 @@ class StepView:
 
         Equal to ``field.at(entry[t], lon1, lat1)[sel[t]]`` bit for bit, NaN
         where ``entry[t] < 0``.  Takes the values :meth:`field_end` holds for
-        the step where it holds them and evaluates the others alone (one entry
-        per particle, nothing kept).
+        the step where it holds them. If multiple items pick from the same
+        field, a second pick of the same entry and particle uses the retained
+        value.
 
         Returns
         -------
@@ -503,18 +509,40 @@ class StepView:
         sel = np.asarray(sel, dtype=np.int64).reshape(-1)
         ent = np.asarray(entry, dtype=np.int64).reshape(-1)
         held = self._fields_end.get(field.name)
-        if held is None:
+        share = field.name in self._picks_end
+        if held is None and not share:
             return field.pick_at(self.lon1[sel], self.lat1[sel], ent)
-        covered, vals = held
         out = np.full(sel.size, np.nan, dtype=np.float64)
         ok = ent >= 0
-        have = ok & covered[sel]
-        if have.any():
-            out[have] = vals[ent[have], sel[have]]
-        rest = ok & ~have
-        if rest.any():
+        rest = ok
+        if held is not None:
+            covered, vals = held
+            have = ok & covered[sel]
+            if have.any():
+                out[have] = vals[ent[have], sel[have]]
+            rest = ok & ~have
+        if not rest.any():
+            return out
+        if not share:
             s = sel[rest]
             out[rest] = field.pick_at(self.lon1[s], self.lat1[s], ent[rest])
+        else:
+            n = self.status0.shape[0]
+            picks = self._picks_end[field.name]
+            if picks is None:
+                picks = (np.full(n, -1, dtype=np.int64), np.empty(n, dtype=np.float64))
+                self._picks_end[field.name] = picks
+            p_ent, p_val = picks
+            again = rest & (p_ent[sel] == ent)
+            if again.any():
+                out[again] = p_val[sel[again]]
+            new = rest & ~again
+            if new.any():
+                s = sel[new]
+                v = field.pick_at(self.lon1[s], self.lat1[s], ent[new])
+                out[new] = v
+                p_ent[s] = ent[new]
+                p_val[s] = v
         return out
 
     def sample(self, quantity: str, where: str, mask: np.ndarray) -> np.ndarray:

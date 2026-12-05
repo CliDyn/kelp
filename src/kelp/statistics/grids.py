@@ -867,16 +867,34 @@ class Labels:
         ext = np.empty((n_cells + 1, n_layers), dtype=np.int32)
         point_major_into(d, ext)
         ext[n_cells, :] = -1
+        if n_labels is None:
+            n_labels = max(int(d.max()) + 1, 1) if d.size else 1
+        self._set(name, grid, ext, names, n_labels)
+
+    def _set(self, name: str, grid: str, ext: np.ndarray, names: Optional[List[str]],
+             n_labels: int) -> None:
         self._ext_pm = _readonly(ext)
         self.name = name
         self.grid = grid
-        self.data = self._ext_pm[:n_cells].T
-        self.n_layers = int(n_layers)
+        self.data = self._ext_pm[:-1].T
+        self.n_layers = int(ext.shape[1])
         self.nbytes = int(ext.nbytes)
         self.names = None if names is None else list(names)
-        if n_labels is None:
-            n_labels = max(int(d.max()) + 1, 1) if d.size else 1
         self.n_labels = int(n_labels)
+
+    @classmethod
+    def from_point_major(cls, name: str, grid: str, ext: np.ndarray,
+                         names: Optional[List[str]], n_labels: int) -> "Labels":
+        """Labels over a point-major array ``(n_cells + 1, n_layers)`` int32 as
+        :class:`Labels` holds it (last row -1), used as given (no copy; e.g. a
+        read-only map of a node-shared file)."""
+        ext = np.asarray(ext)
+        if ext.ndim != 2 or ext.dtype != np.int32 or ext.shape[0] < 1:
+            raise ValueError(f"labels {name!r}: a point-major int32 array (n_cells + 1, "
+                             f"n_layers) is needed, got {ext.dtype} {ext.shape}")
+        obj = cls.__new__(cls)
+        obj._set(name, grid, np.ascontiguousarray(ext), names, n_labels)
+        return obj
 
     def at(self, cell) -> np.ndarray:
         """Labels of cells, int32 ``(n_layers, *cell.shape)`` (C order); ``-1`` where

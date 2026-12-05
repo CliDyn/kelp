@@ -274,6 +274,78 @@ def test_field_end_pick_without_held_values_evaluates_alone():
     assert got.tobytes() == f.pick_at(lon1[sel], lat1[sel], ent).tobytes()
 
 
+class _CountingPicks(_Counting):
+    """Counts the positions ``pick_at`` evaluates as well."""
+
+    def __init__(self, f: FieldInput):
+        super().__init__(f)
+        self.picked = 0
+
+    def pick_at(self, lon, lat, entry):
+        self.picked += int(np.asarray(entry).size)
+        return self._f.pick_at(lon, lat, entry)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_second_pick_of_the_same_entries_takes_the_kept_values(held):
+    # two age_moments items on one field and age pick the same entries of the
+    # same particles in a step: one evaluation (RED before the pick cache:
+    # "assert 2 * n == n")
+    g = _grid("g", *REGIONAL)
+    data = _entries(g, 3, seed=19)
+    f = FieldInput("f", g, data)
+    lon1, lat1 = _positions(g, 600, seed=20)
+    view = StepView(0, None, _state(lon1, lat1), _state(lon1, lat1),
+                    lon1, lat1, lon1, lat1, shared_picks=("f",))
+    cf = _CountingPicks(f)
+    if held:                                  # a field_events item took some particles
+        view.field_end(cf, 0, np.arange(600) < 150)
+    sel = np.arange(0, 600, 2)
+    ent = np.arange(sel.size) % 4 - 1
+    first = view.field_end_pick(cf, sel, ent)
+    n = cf.picked
+    second = view.field_end_pick(cf, sel, ent)
+    assert cf.picked == n
+    want = f.pick_at(lon1[sel], lat1[sel], ent)
+    assert first.tobytes() == want.tobytes() and second.tobytes() == want.tobytes()
+    # another entry for some of them: those are evaluated again, the rest kept
+    ent2 = ent.copy()
+    ent2[:10] = (ent2[:10] + 2) % 3
+    third = view.field_end_pick(cf, sel, ent2)
+    assert third.tobytes() == f.pick_at(lon1[sel], lat1[sel], ent2).tobytes()
+    assert cf.picked - n <= 10
+
+
+def test_configured_age_moments_share_the_end_positions(tmp_path, monkeypatch):
+    import xarray as xr
+    from kelp.tracking import run_tracking
+    from tests._stats_synth import case_2d_config
+
+    axis = np.arange(3.25, 7, .5)
+    _, lat = np.meshgrid(axis, axis)
+    field_path = tmp_path / "field.nc"
+    xr.Dataset({"f": (("field", "lat", "lon"), np.stack([lat - 5, lat - 5.25]))},
+               coords={"lat": axis, "lon": axis}).to_netcdf(field_path)
+    item = {"name": "a", "type": "age_moments", "across": "f", "ages_days": [1 / 24]}
+    cfg = case_2d_config(tmp_path, n_steps=1, statistics={
+        "trajectories": "none",
+        "grids": {"g": {"lonlat": {"lon": [3, 7, .5], "lat": [3, 7, .5]}}},
+        "fields": {"f": {"grid": "g", "file": str(field_path), "var": "f"}},
+        "quantities": {"f": {"quantum": .001, "max": 10}},
+        "items": [item, dict(item, name="b")],
+    })
+    original = FieldInput.pick_at
+    picks = []
+
+    def pick(field, lon, lat, entry):
+        picks.append(len(entry))
+        return original(field, lon, lat, entry)
+
+    monkeypatch.setattr(FieldInput, "pick_at", pick)
+    run_tracking(cfg)
+    assert picks == [6]
+
+
 def test_compiled_entry_kernels_equal_their_python_rule():
     """The compiled point-major kernels and the Python fallback rule agree."""
     g = _grid("g", *FULL_TURN)

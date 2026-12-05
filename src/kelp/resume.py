@@ -683,8 +683,9 @@ class WallBudget:
     ``should_stop`` is true when a stop was requested (:meth:`request_stop`,
     e.g. by SIGTERM) or when ``elapsed() + margin() > budget_s``, with
     ``margin = max(last 20 step durations) + 1.5 x max(checkpoint durations
-    of this job, else max(60 s, 0.05 x budget)) + 10 s``: if the next step
-    plus a checkpoint plus closing would not fit, the job stops now.
+    of this job, else max(60 s, 0.05 x budget)) + max(background read
+    durations of this job, else 0 s) + 10 s``. The allowance includes
+    finishing one read in flight before the checkpoint.
 
     Parameters
     ----------
@@ -708,6 +709,7 @@ class WallBudget:
         self._start = clock() if start is None else float(start)
         self._steps: deque = deque(maxlen=self._STEPS_KEPT)
         self._checkpoints: List[float] = []
+        self._longest_read = 0.0
         self._stop_requested = False
         #: The global step ``should_stop`` first returned True at (None before).
         self.stopped_at: Optional[int] = None
@@ -724,12 +726,21 @@ class WallBudget:
         """Record the duration of one checkpoint written in this job."""
         self._checkpoints.append(float(seconds))
 
+    def note_read(self, seconds: float) -> None:
+        """Record a background read duration from the serial reader."""
+        self._longest_read = max(self._longest_read, float(seconds))
+
     def margin(self) -> float:
-        """Seconds kept free for the next step, a checkpoint and closing."""
+        """Seconds for the next step, one read, a checkpoint and closing."""
         step = max(self._steps) if self._steps else 0.0
         ckpt = (max(self._checkpoints) if self._checkpoints
                 else max(60.0, 0.05 * self.budget_s))
-        return step + 1.5 * ckpt + 10.0
+        return step + 1.5 * ckpt + self._longest_read + 10.0
+
+    @property
+    def stop_requested(self) -> bool:
+        """Whether the run has been asked to stop at the step boundary."""
+        return self._stop_requested
 
     def request_stop(self) -> None:
         """Stop at the next step boundary, whatever the budget."""

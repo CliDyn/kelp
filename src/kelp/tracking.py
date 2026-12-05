@@ -13,9 +13,13 @@ Supports two velocity modes:
 """
 from __future__ import annotations
 
+import functools
 import time as _time
 import warnings
+from concurrent.futures import CancelledError
+from contextlib import ExitStack
 from dataclasses import dataclass, field
+from threading import Event, Thread
 from dataclasses import replace as _dc_replace
 from typing import Dict, List, Optional, Tuple
 
@@ -202,6 +206,17 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
             nearest=state.nearest_node, alive=alive,
             eta=vel.eta, method=sample_interp, Dmin=Dmin)
     return out or None
+
+
+def _without_scalars(vel, names):
+    """Keep the original arrays but omit scalars unused by this consumer."""
+    if isinstance(vel, LazyLerpField):
+        return LazyLerpField(_without_scalars(vel.vel_a, names),
+                             _without_scalars(vel.vel_b, names), vel.alpha)
+    if vel is None or not vel.scalars:
+        return vel
+    return _dc_replace(vel, scalars={name: arr for name, arr in vel.scalars.items()
+                                     if name not in names})
 
 
 # ---------------------------------------------------------------------------
@@ -593,32 +608,112 @@ def _uv_vertical_option(mode) -> str:
     return getattr(mode, "uv_vertical", "layer")
 
 
+class _ReadCancel(Event):
+    """Include the stop request in the reader's cancellation checks."""
+
+    def __init__(self, budget):
+        super().__init__()
+        self._budget = budget
+
+    def is_set(self) -> bool:
+        # A SIGTERM handler only assigns a flag. Cache lock waits already
+        # poll is_set(), so the handler need not acquire the Event lock.
+        return super().is_set() or self._budget.stop_requested
+
+
 class _AheadRead:
     """One record read by a helper thread (``numerics.prefetch_background``).
 
     ``job`` returns ``{record index: field}``; :meth:`result` waits for it and
-    returns that mapping, or None when the read raised (the record is then
-    read again, and refused if it must be, in the step that needs it).  A
-    daemon thread: a run that ends by an exception does not wait for it.
+    returns that mapping, including any original exceptions by record.
+    The cache joins every thread before closing. A queued job starts
+    once the preceding read ends, so reader calls never overlap.
     """
 
-    def __init__(self, index: int, job):
-        import threading
+    def __init__(self, index: int, job, after: "Optional[_AheadRead]" = None,
+                 budget=None):
         self.index = int(index)
-        self._out = None
-        self._thread = threading.Thread(target=self._run, args=(job,),
-                                        name=f"kelp-read-{index}", daemon=True)
+        self._out = {}
+        self._cancel = Event() if budget is None else _ReadCancel(budget)
+        self._thread = Thread(target=self._run, args=(job, after, budget),
+                              name=f"kelp-read-{index}")
         self._thread.start()
 
-    def _run(self, job) -> None:
+    def _run(self, job, after, budget) -> None:
+        if after is not None:
+            after.wait()
+        if self._cancel.is_set():
+            return
+        started = _time.perf_counter() if budget is not None else 0.0
         try:
-            self._out = job()
-        except BaseException:          # dropped: re-read where it is needed
-            self._out = None
+            self._out = job(cancel=self._cancel)
+        except BaseException as exc:
+            self._out = {self.index: exc}
+        finally:
+            if budget is not None:
+                budget.note_read(_time.perf_counter() - started)
+
+    def cancel(self) -> None:
+        """Drop a queued read or interrupt a wait for a publisher lock."""
+        self._cancel.set()
+
+    def wait(self) -> None:
+        """Wait until the read has ended (its result stays here)."""
+        self._thread.join()
 
     def result(self):
-        self._thread.join()
-        return self._out
+        self.wait()
+        out, self._out = self._out, {}
+        return out
+
+
+def _background_depth(numerics) -> int:
+    """Records read ahead by the helper thread: 0 (off), 1 or 2
+    (``numerics.prefetch_background``: false / true / 1 / 2)."""
+    value = getattr(numerics, "prefetch_background", False)
+    if value is True:
+        return 1
+    if value is False or value is None:
+        return 0
+    return int(value)
+
+
+def _hdf5_free(ds) -> bool:
+    """Whether no variable of ``ds`` is read through the NetCDF / HDF5
+    libraries: each one is held in memory or read lazily from a Zarr store.
+
+    Then a helper read never runs HDF5 code, and the NetCDF writes of the
+    step loop need not wait for it.  Anything not recognised (a dask graph,
+    another backend, an object that is no xarray dataset) counts as HDF5.
+    """
+    variables = getattr(ds, "variables", None)
+    if variables is None:
+        return False
+    try:
+        items = list(variables.values())
+    except Exception:
+        return False
+    for var in items:
+        obj = getattr(getattr(var, "variable", var), "_data", None)
+        for _ in range(16):
+            if obj is None:
+                return False
+            if isinstance(obj, np.ndarray):
+                break
+            name = type(obj).__name__
+            if name.startswith("Zarr") or name == "PandasIndexingAdapter":
+                break
+            if name in ("LazilyIndexedArray", "LazilyVectorizedIndexedArray",
+                        "CopyOnWriteArray", "MemoryCachedArray",
+                        "NumpyIndexingAdapter", "_ElementwiseFunctionArray",
+                        "StackedBytesArray", "CharacterArrayCoder",
+                        "NativeEndiannessArray", "BoolTypeArray"):
+                obj = getattr(obj, "array", None)
+                continue
+            return False
+        else:
+            return False
+    return True
 
 
 #: ``numerics.prefetch_background`` is possible in this process (None: not
@@ -671,21 +766,24 @@ class _VelCache:
     where I/O dominates.  ``prefetch_size == 1`` (default) reads one timestep at
     a time, byte-identical to the historical behaviour.
 
-    With ``background=True`` (``numerics.prefetch_background``) a helper
+    With ``background=1`` (``numerics.prefetch_background: true``) a helper
     thread reads the next record the run will miss (the next window under
     ``prefetch_size > 1``) while the steps run, with the same reader calls a
     miss would make, so every field is the one the synchronous read gives,
-    bit for bit, scalars of ``statistics.variables`` included.  At most one
-    read is in flight and reader calls never overlap: a miss first waits for
-    the helper.  A helper read that fails is dropped and the record is read
-    again in the step that needs it, so an error surfaces where it always
-    did.  Memory: one record (one window) more than the synchronous cache.
+    bit for bit, scalars of ``statistics.variables`` included.  With
+    ``background=2`` the helper reads the next two such records one after
+    the other (the second starts when the first ends), so a slow read can
+    borrow the time of a fast one.  Reader calls never overlap: queued reads
+    run one at a time, and a miss first waits for every read in flight.  A
+    failed helper read raises its original exception when the record is
+    needed. Memory:
+    ``background`` records (windows) more than the synchronous cache.
     """
 
     def __init__(self, velocity_float32: bool = False,
                  prefetch_size: int = 1, direction: int = 1,
                  n_time: Optional[int] = None, cycle: bool = False,
-                 shared=None, background: bool = False):
+                 shared=None, background: int = 0, budget=None):
         self._cache = {}   # file_idx -> VelocityField
         # Node-shared snapshot cache (core.shared_fields.SharedFieldCache):
         # the first co-resident process reads+publishes each snapshot, the
@@ -712,9 +810,21 @@ class _VelCache:
         self._n_time = n_time
         self._cycle = bool(cycle)
         self._n_window_loads = 0   # diagnostics / test hook
-        self._background = bool(background) and _background_reads_safe()
-        self._ahead = None         # the helper's read in flight (_AheadRead)
+        depth = int(background) if background else 0
+        if depth and not _background_reads_safe():
+            depth = 0
+        self._depth = depth        # records the helper reads ahead (0: off)
+        self._background = depth > 0
+        self._budget = budget
+        self._ahead_limit: Optional[int] = None
+        self._aheads = []          # the helper's reads, oldest first
+        self._ahead_errors = {}
         self._n_ahead_used = 0     # diagnostics / test hook: helper reads taken
+
+    @property
+    def _ahead(self):
+        """The oldest helper read not yet taken (None: none)."""
+        return self._aheads[0] if self._aheads else None
 
     def _kw(self, diffusion, sample_vars):
         # Only forward optional kwargs when set: keeps the dormant path
@@ -728,24 +838,37 @@ class _VelCache:
 
     def get(self, file_idx: int, reader, ds, mesh, mode,
             diffusion=None, sample_vars=None) -> VelocityField:
-        if file_idx not in self._cache and self._ahead is not None:
+        # take the helper's reads, oldest first, until the record is cached;
+        # a record no helper read holds then waits for all of them (a miss
+        # must not overlap a read in flight)
+        while (file_idx not in self._cache and file_idx not in self._ahead_errors
+               and self._aheads):
             self._take_ahead()
+        if file_idx in self._ahead_errors:
+            raise self._ahead_errors[file_idx]
         if file_idx not in self._cache:
-            self._load(file_idx, reader, ds, mesh, mode,
-                       self._kw(diffusion, sample_vars))
+            self._cache.update(self._read_record(
+                file_idx, reader, ds, mesh, mode, self._kw(diffusion, sample_vars)))
         vel = self._cache[file_idx]
         if self._background:
             self._start_ahead(file_idx, reader, ds, mesh, mode,
                               self._kw(diffusion, sample_vars))
         return vel
 
-    def _load(self, file_idx, reader, ds, mesh, mode, kw):
-        """A miss at ``file_idx``: the shared cache, else a local read."""
+    def _read_record(self, file_idx, reader, ds, mesh, mode, kw, *, cancel=None):
+        """The records a read supplies, including per-record helper errors."""
         # Every store site passes the field through _mark_depth_linear
         # (mode.uv_vertical): the cached object is the marked, checked one.
         if self._shared is not None:
             try:
-                vel = self._shared_get(file_idx, reader, ds, mesh, mode, kw)
+                vel = self._shared_get(file_idx, reader, ds, mesh, mode, kw,
+                                       cancel=cancel)
+            except _SnapshotReadError as exc:
+                raise exc.error from None
+            except CancelledError:
+                if cancel is not None and cancel.is_set():
+                    return {}
+                raise
             except Exception as exc:
                 warnings.warn(
                     f"shared_fields disabled for this run: {exc!r} — "
@@ -754,104 +877,126 @@ class _VelCache:
             else:
                 # outside the fail-open try: a refused record is an error of
                 # the data, not of the shared layer
-                self._cache[file_idx] = _mark_depth_linear(
+                return {file_idx: _mark_depth_linear(
                     vel, _uv_vertical_option(mode), mesh,
-                    record=f"time index {file_idx}")
-                return
-        self._cache.update(self._read_local(file_idx, reader, ds, mesh, mode,
-                                            kw))
-
-    def _read_local(self, file_idx, reader, ds, mesh, mode,
-                    kw) -> Dict[int, VelocityField]:
-        """The records a local read at ``file_idx`` gives: that one, or the
-        window from it (a look-ahead record that fails is left out)."""
+                    record=f"time index {file_idx}")}
         if self._prefetch > 1:
-            return self._load_window(file_idx, reader, ds, mesh, mode, kw)
+            return self._load_window(file_idx, reader, ds, mesh, mode, kw,
+                                     cancel=cancel)
+        if cancel is not None and cancel.is_set():
+            return {}
         return {file_idx: _mark_depth_linear(
             reader.read_velocities(ds, file_idx, mesh, mode, **kw),
             _uv_vertical_option(mode), mesh,
             record=f"time index {file_idx}")}
 
     # -- numerics.prefetch_background -------------------------------------
+    def _pending(self) -> set:
+        """The records the helper's reads hold or will hold."""
+        out = set()
+        for a in self._aheads:
+            out.add(a.index)
+            if self._prefetch > 1:
+                out.update(a.index + self._direction * k
+                           for k in range(self._prefetch))
+        return out
+
     def _next_missing(self, file_idx, ds) -> Optional[int]:
         """The first record after ``file_idx`` in the travel direction that
-        is not cached (within a window and a PCHIP stencil), or None."""
+        is neither cached nor read by the helper (within the windows and a
+        PCHIP stencil), or None."""
         n_time = self._n_time if self._n_time is not None else ds.sizes["time"]
+        pending = self._pending()
         j = file_idx
-        for _ in range(self._prefetch + 4):
+        for _ in range(self._prefetch * self._depth + 4):
             j += self._direction
             if self._cycle:
                 j %= n_time
             elif not 0 <= j < n_time:
                 return None
-            if j not in self._cache:
+            if self._past_ahead_limit(j):
+                return None
+            if j not in self._cache and j not in pending and j not in self._ahead_errors:
                 return j
         return None
 
+    def _past_ahead_limit(self, index: int) -> bool:
+        return (self._ahead_limit is not None
+                and (index - self._ahead_limit) * self._direction > 0)
+
     def _start_ahead(self, file_idx, reader, ds, mesh, mode, kw) -> None:
-        """Start the helper on the next record the run will miss (none when
-        a read is in flight or waiting to be taken)."""
-        if self._ahead is not None:
-            return
-        j = self._next_missing(file_idx, ds)
-        if j is None:
-            return
-        shared = self._shared
-
-        def job():
-            if shared is not None:
-                vel = self._shared_get(j, reader, ds, mesh, mode, kw)
-                return {j: _mark_depth_linear(vel, _uv_vertical_option(mode),
-                                              mesh, record=f"time index {j}")}
-            return self._read_local(j, reader, ds, mesh, mode, kw)
-
-        self._ahead = _AheadRead(j, job)
+        """Queue helper reads of the next records the run will miss, up to
+        ``depth`` reads in flight or waiting to be taken."""
+        while len(self._aheads) < self._depth:
+            if self._budget is not None and self._budget.stop_requested:
+                return
+            j = self._next_missing(file_idx, ds)
+            if j is None:
+                return
+            after = self._aheads[-1] if self._aheads else None
+            job = functools.partial(self._read_record, j, reader, ds, mesh, mode, kw)
+            self._aheads.append(_AheadRead(j, job, after, self._budget))
 
     def _take_ahead(self) -> None:
-        """Wait for the helper and keep what it read; a failed read is
-        dropped (the step that needs the record reads it again)."""
-        ahead, self._ahead = self._ahead, None
-        got = ahead.result()
-        if got is not None:
-            for i, vel in got.items():
+        """Take the oldest read, keeping its results by record index."""
+        got = self._aheads[0].result()
+        self._aheads.pop(0)
+        for i, vel in got.items():
+            if isinstance(vel, BaseException):
+                self._ahead_errors[i] = vel
+            else:
                 self._cache.setdefault(i, vel)
-            self._n_ahead_used += 1
+        self._n_ahead_used += bool(got)
 
     def settle(self) -> None:
-        """Wait for a helper read in flight and keep what it read.
+        """Wait until no helper read is in flight.
 
         Called before the run writes a NetCDF file (a NetCDF trajectory
-        record, a checkpoint): the NetCDF / HDF5 libraries are not
-        thread-safe, and a NetCDF input read in the helper must not overlap
-        such a write.  Nothing to do without a read in flight.
+        record, a checkpoint) when an input is read through NetCDF / HDF5:
+        those libraries are not thread-safe, and such a read in the helper
+        must not overlap the write.  The records read stay with the helper
+        until a step needs them (put in the cache now, the next eviction
+        would drop them and the step would read them again).
         """
-        if self._ahead is not None:
-            self._take_ahead()
+        for ahead in self._aheads:
+            ahead.wait()
 
     def close(self) -> None:
-        """Wait for a helper read in flight and drop it (end of the run)."""
-        ahead, self._ahead = self._ahead, None
-        if ahead is not None:
-            ahead.result()
+        """Wait for the helper read in flight and drop every read (end of
+        the run); a queued read that has not started does not start."""
+        for ahead in reversed(self._aheads):
+            ahead.cancel()
+        for ahead in self._aheads:
+            ahead.wait()
+        self._aheads.clear()
+        self._ahead_errors.clear()
 
     def _shared_get(self, file_idx, reader, ds, mesh, mode,
-                    kw) -> VelocityField:
+                    kw, *, cancel=None) -> VelocityField:
         """Attach the published snapshot, or win the election and build it."""
         key = f"t{file_idx:08d}"
-        (arrays, meta), published = self._shared.get_or_publish(
-            key, lambda: _flatten_vel(reader.read_velocities(
-                ds, file_idx, mesh, mode, **kw)))
+
+        def build():
+            try:
+                vel = reader.read_velocities(ds, file_idx, mesh, mode, **kw)
+            except Exception as exc:
+                raise _SnapshotReadError(exc) from exc
+            return _flatten_vel(vel)
+
+        opts = {"cancel": cancel} if cancel is not None else {}
+        (arrays, meta), published = self._shared.get_or_publish(key, build, **opts)
         if published:
             # only the writer collects — one gc per snapshot advance;
-            # a straggler that still needs a collected key just rebuilds
+            # a straggler that still needs a collected key just rebuilds.
+            # Only record keys ("t…"): the statistics inputs ("s…") stay.
             keep = {f"t{i:08d}"
                     for i in range(file_idx - _SHARED_GC_WINDOW,
                                    file_idx + _SHARED_GC_WINDOW + 1)
                     if i >= 0}
-            self._shared.gc(keep=keep)
+            self._shared.gc(keep=keep, prefix="t", **opts)
         return _assemble_vel(arrays, meta)
 
-    def _load_window(self, start, reader, ds, mesh, mode, kw):
+    def _load_window(self, start, reader, ds, mesh, mode, kw, *, cancel=None):
         """Bulk-load a window of prefetch_size consecutive snapshots (one read).
 
         The window runs in the travel direction from ``start``; indices outside
@@ -864,6 +1009,8 @@ class _VelCache:
         n_time = self._n_time if self._n_time is not None else ds.sizes["time"]
         idxs = [start + self._direction * k for k in range(self._prefetch)]
         idxs = [i for i in idxs if 0 <= i < n_time]
+        if cancel is not None:
+            idxs = [i for i in idxs if not self._past_ahead_limit(i)]
         if not idxs:
             # ``start`` itself out of range (caller bug — every production caller
             # passes a clamped index): read it directly so the error, if any,
@@ -873,10 +1020,19 @@ class _VelCache:
                 _uv_vertical_option(mode), mesh,
                 record=f"time index {start}")}
         lo, hi = min(idxs), max(idxs) + 1
-        window = ds.isel(time=slice(lo, hi)).load()   # one contiguous read
+        if cancel is not None and cancel.is_set():
+            return {}
+        try:
+            window = ds.isel(time=slice(lo, hi)).load()
+        except Exception as exc:
+            if cancel is None:
+                raise
+            return dict.fromkeys(idxs, exc)
         self._n_window_loads += 1
         out = {}
         for i in idxs:
+            if cancel is not None and cancel.is_set():
+                break
             if i not in self._cache:
                 try:
                     out[i] = _mark_depth_linear(
@@ -884,11 +1040,13 @@ class _VelCache:
                                                **kw),
                         _uv_vertical_option(mode), mesh,
                         record=f"time index {i}")
-                except Exception:
+                except Exception as exc:
                     # A look-ahead record the run may never use (e.g. past
                     # the end of a partly covering W file) must not fail the
                     # requested one: it is read, and refused, on demand.
-                    if i == start:
+                    if cancel is not None:
+                        out[i] = exc
+                    elif i == start:
                         raise
         return out
 
@@ -910,6 +1068,13 @@ class _VelCache:
 
 
 # --- node-shared snapshot cache glue (core.shared_fields) ------------------
+class _SnapshotReadError(Exception):
+    """Distinguish a reader error from a failure of the cache files."""
+
+    def __init__(self, error: Exception):
+        self.error = error
+
+
 #: gc window: snapshots kept around the writer's current index (±);
 #: a straggler process outside it simply rebuilds via get_or_publish
 _SHARED_GC_WINDOW = 3
@@ -1095,6 +1260,56 @@ def _shared_fields_tag(config) -> str:
 # tracking import: `kelp info` and the statistics compatibility record use it);
 # the old name stays for callers of this module.
 from .resume import path_fingerprint as _path_fingerprint  # noqa: E402
+
+
+def _open_shared_cache(config):
+    """The node-shared snapshot cache of a run (``numerics.shared_fields_dir``),
+    or None when the key is unset or the cache cannot open."""
+    shared_dir = getattr(config.numerics, "shared_fields_dir", None)
+    if not shared_dir:
+        return None
+    try:
+        from .core.shared_fields import SharedFieldCache
+        return SharedFieldCache(shared_dir, _shared_fields_tag(config))
+    except Exception as exc:
+        warnings.warn(f"shared_fields disabled: {exc!r} — local reads.",
+                      RuntimeWarning)
+        return None
+
+
+def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared):
+    """Validate the initial scalar records and return their decoded sizes."""
+    def probe():
+        sizes = {}
+        for name in names:
+            try:
+                got = reader.read_scalar_fields(ds, index, mesh, [name], mode)
+            except (ValueError, KeyError) as exc:
+                raise ValueError(
+                    f"statistics.variables: {name!r} cannot be read from the "
+                    f"run's dataset at the start record ({exc}); valid: the "
+                    "name of a scalar variable the dataset holds") from exc
+            sizes[name] = int(np.asarray(got[name]).nbytes)
+            del got
+        return sizes
+
+    def build():
+        try:
+            return {}, probe()
+        except Exception as exc:
+            raise _SnapshotReadError(exc) from exc
+
+    if shared is not None:
+        try:
+            (_, sizes), _ = shared.get_or_publish(f"probe{index:08d}", build)
+        except _SnapshotReadError as exc:
+            raise exc.error from None
+        except Exception as exc:
+            warnings.warn(f"shared_fields: reading the statistics variable sizes "
+                          f"in this process: {exc!r}", RuntimeWarning)
+        else:
+            return {name: sizes[name] for name in names}
+    return probe()
 
 
 # ---------------------------------------------------------------------------
@@ -1826,7 +2041,7 @@ def _zero_velocity_diagnostics(state, vel):
     return state.replace(u=z, v=z.copy(), w=z.copy() if _is_3d(vel) else None)
 
 
-def run_single_realization(
+def _run_single_realization(
     mesh: Mesh,
     ds,
     reader,
@@ -1860,6 +2075,7 @@ def run_single_realization(
     run_record: Optional[str] = None,
     budget=None,
     record_t_g0: Optional[float] = None,
+    _resources: ExitStack,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
 
@@ -2035,7 +2251,8 @@ def run_single_realization(
         statistics set, prints one line, and the returned record has
         ``stopped_by_budget = True``.  The step durations (without the time
         of a checkpoint in that step) go to ``budget.note_step``, the
-        checkpoint durations to ``budget.note_checkpoint``.
+        checkpoint durations to ``budget.note_checkpoint``, and completed
+        background read durations to ``budget.note_read``.
     record_t_g0 : float or None
         The exact record clock origin ``T_g0`` a resume-mode restart stores
         (``load_restart(path)["t_g0"]``): used in place of the value
@@ -2285,6 +2502,10 @@ def run_single_realization(
                   else np.zeros(init_state.n_particles, dtype=np.int32))
     if output_sample_vars is None:
         output_sample_vars = sample_vars
+    stats_only = (set(stats.read_vars()) - set(output_sample_vars or ())
+                  if stats is not None else set())
+    if beach_enabled:
+        stats_only.discard(beach_cfg.dry_mask_var)
 
     # Temporal interpolation setup — file_dt is not required, file_times suffice.
     # Requested interpolation WITHOUT a physical axis is an error: the old
@@ -2337,16 +2558,28 @@ def run_single_realization(
                 and bool(getattr(mode, "Fdrift3D", False)))
     # PCHIP temporal reconstruction (4-snapshot) — only in tinterp mode.
     recon_enabled = use_tinterp and numerics.temporal_reconstruction == "pchip"
+    requested_ahead = _background_depth(numerics)
     vel_cache = _VelCache(
         velocity_float32=getattr(numerics, "velocity_float32", False),
         prefetch_size=getattr(numerics, "prefetch_size", 1),
         direction=direction, n_time=n_time_total,
         cycle=(on_exhausted == "cycle"),
         shared=shared_cache,
-        background=bool(getattr(numerics, "prefetch_background", False)))
-    # a NetCDF trajectory file: each append waits for a helper read in flight
-    _writes_netcdf = (writer is not None
+        background=requested_ahead, budget=budget)
+    _resources.callback(vel_cache.close)
+    # a NetCDF file written by the loop (a trajectory record, a checkpoint)
+    # waits for the helper's reads only when an input is read through
+    # NetCDF / HDF5 (not thread-safe); Zarr inputs never wait
+    _settle_writes = vel_cache._background and not _hdf5_free(ds)
+    _writes_netcdf = (writer is not None and _settle_writes
                       and not str(getattr(writer, "path", "")).endswith(".zarr"))
+    if requested_ahead:
+        if vel_cache._background:
+            print(f"  prefetch_background: {vel_cache._depth} "
+                  f"{'window(s)' if vel_cache._prefetch > 1 else 'record(s)'} read ahead"
+                  + ("; NetCDF writes wait for input reads" if _settle_writes else ""))
+        else:
+            print("  prefetch_background: off (Numba threading layer)")
     if use_tinterp:
         # simulation time in seconds, relative to file_times[0]
         if sim_time_start is not None:
@@ -2604,6 +2837,20 @@ def run_single_realization(
             return vel_cache.get(i, reader, ds, mesh, mode, diffusion=diff_cfg,
                                  sample_vars=sample_vars)
 
+    if vel_cache._background and on_exhausted != "cycle":
+        # Bound speculative reads by the projected end of this call. The
+        # actual step clock still controls demand reads.
+        if use_tinterp:
+            end = sim_time + direction * dt * n_steps
+            if direction > 0:
+                edge = int(np.searchsorted(file_times, end - _snap, side="left"))
+            else:
+                edge = int(np.searchsorted(file_times, end + _snap, side="right")) - 1
+            flank = int((recon_enabled and _is_multistage) or bool(output_sample_vars))
+            vel_cache._ahead_limit = edge + direction * flank
+        else:
+            vel_cache._ahead_limit = start_time_idx + direction * n_steps
+
     # resume mode: the last step a checkpoint was written for, the budget
     # stop, and the record count rule of the restart
     resume_ckpt_step = None
@@ -2624,6 +2871,8 @@ def run_single_realization(
                         t_g0=float(t_g0))
 
     for step_i in range(n_steps):
+        if step_i == n_steps - 1:
+            vel_cache._background = False
         _t_step_start = _time.perf_counter() if verbose else 0
         _t_budget0 = _time.perf_counter() if budget is not None else 0.0
         _t_ckpt_step = 0.0
@@ -2766,6 +3015,16 @@ def run_single_realization(
         if stat_samples:
             stat_start = (_statistics_bracket(bracket, _stat_get) if use_tinterp
                           else _StatBracket(vel, vel, 0.0))
+
+        if stats_only:
+            # Statistics interpolate at particles from the cached snapshots.
+            # The step's other consumers can skip whole-field scalar blends.
+            vel = _without_scalars(vel, stats_only)
+            vel_next = _without_scalars(vel_next, stats_only)
+            if recon is not None:
+                snaps, times, query, travel = recon
+                recon = ([_without_scalars(s, stats_only) for s in snaps],
+                         times, query, travel)
 
         # uv_interp x uv_layout backstop (both tinterp & discrete paths have
         # set `vel` by now).  Two cases reach this step-0 guard instead of
@@ -3035,6 +3294,8 @@ def run_single_realization(
                         )
                     else:
                         rec_vel = vel
+                    if stats_only:
+                        rec_vel = _without_scalars(rec_vel, stats_only)
                     sampled = _sample_record_fields(
                         state, mesh, rec_vel, sample_interp,
                         Dmin=numerics.Dmin, names=output_sample_vars)
@@ -3110,7 +3371,8 @@ def run_single_realization(
         # callers can pass ``step_i + 1`` as the next ``start_step_i``.
         # Not in a thinned file (every_nth / sample): it holds only the selected
         # particles; the standalone statistics restart holds every particle.
-        if checkpoint_freq > 0 and (global_step_i + 1) % checkpoint_freq == 0:
+        if (_settle_writes and checkpoint_freq > 0
+                and (global_step_i + 1) % checkpoint_freq == 0):
             # the checkpoints below write NetCDF files: no helper read beside them
             vel_cache.settle()
         if (run_record is not None and checkpoint_freq > 0
@@ -3196,6 +3458,7 @@ def run_single_realization(
         if budget is not None:
             budget.note_step(_time.perf_counter() - _t_budget0 - _t_ckpt_step)
             if step_i < n_steps - 1 and budget.should_stop(global_step_i):
+                budget.request_stop()
                 stopped_by_budget = True
                 break
 
@@ -3264,6 +3527,13 @@ def run_single_realization(
             stats.retire_previous()
 
     return record
+
+
+@functools.wraps(_run_single_realization)
+def run_single_realization(*args, **kwargs) -> TrajectoryRecord:
+    # Join the reader before the caller can close a writer or dataset.
+    with ExitStack() as resources:
+        return _run_single_realization(*args, _resources=resources, **kwargs)
 
 
 def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_streak,
@@ -3861,8 +4131,8 @@ def _realization_output_path(output_path: Optional[str], ire: int,
 def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, init_state,
                           particle_offset, n_steps, starts, file_times, n_time_total,
                           on_exhausted, temporal_interp, dt, particle_weights=None,
-                          particle_pairs=None, variable_bytes=None,
-                          resume_from: Optional[dict] = None):
+                          particle_pairs=None, variable_bytes=None, resident_records=2,
+                          resume_from: Optional[dict] = None, shared_cache=None):
     """The statistics sets of every realization of a configured run.
 
     Before the first writer of any realization exists: the destinations of
@@ -3880,7 +4150,9 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     the largest working set, the plans of every realization — against the
     cap.  Prints the summary of the first set.  ``variable_bytes`` (the
     bytes of one snapshot of each scalar ``statistics.variables`` adds to
-    the read set, from the startup probe) goes to every set.
+    the read set, from the startup probe) goes to every set.  ``shared_cache``
+    (``numerics.shared_fields_dir``): the inputs are decoded once per node
+    and mapped read-only by every process (``collection.resolve_inputs``).
 
     The destinations are checked with a standalone restart when
     ``checkpoint_freq > 0`` or the run is in resume mode
@@ -3974,7 +4246,10 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
             f"{'; '.join(f'{k} {v} B' for k, v in stage1)}), above the cap of "
             f"{stats.max_memory_gb:g} GiB ({int(cap)} B); valid: a larger "
             "statistics.max_memory_gb, or smaller inputs")
-    inputs = _stats_collection.resolve_inputs(stats)
+    if shared_cache is None:
+        inputs = _stats_collection.resolve_inputs(stats)
+    else:
+        inputs = _stats_collection.resolve_inputs(stats, shared=shared_cache)
     particle_groups = None
     direction = 1 if config.mode.time_dir >= 0 else -1
     sets = []
@@ -3987,6 +4262,7 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 realization_id=ire, num_runs=num_runs, temporal_interp=temporal_interp,
                 inputs=inputs, particle_weights=weights, particle_pairs=pairs,
                 particle_groups=particle_groups, variable_bytes=variable_bytes,
+                resident_records=resident_records,
                 **({"start_step_i": start_step, "restart": restart_stats,
                     "continue_store": True} if resume_from is not None else {}))
             if particle_groups is None and s.groups is not None:
@@ -4212,6 +4488,13 @@ def run_tracking(
     right before the stores are created, and the run starts at step 0.
     Every refusal comes before any byte of output changes.
     """
+    with ExitStack() as resources:
+        return _run_tracking(config, verbose, output_path, checkpoint_freq,
+                             temporal_interp, budget, resources)
+
+
+def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp,
+                  budget, resources: ExitStack) -> List[TrajectoryRecord]:
     # Resolve parameters: kwargs override config values
     if output_path is None and config.data.output_path:
         output_path = config.data.output_path
@@ -4337,6 +4620,7 @@ def run_tracking(
     if verbose:
         print(f"Opening velocity dataset: {config.data.ncinput}")
     ds = _open_run_dataset(reader, mesh, config, verbose)
+    resources.callback(ds.close)
     # the reader's optional mesh-relative dataset hook, before anything
     # below reads the dataset on the mesh (the sampling and dry-mask probes)
     # and before the writer exists, so its refusals leave no output file;
@@ -4995,20 +5279,15 @@ def run_tracking(
     # trajectories (not in user_sample_vars).  The bytes of one snapshot of
     # each go to the statistics' memory estimate (the run holds two).
     stats_added = _added_read_vars(config)
+    shared_cache = _open_shared_cache(config)
+    if shared_cache is not None:
+        resources.callback(shared_cache.close)
     variable_bytes = {}
     if stats_added:
         probe_idx = max(0, min(int(start_idx), n_time_total - 1))
-        for name in stats_added:
-            try:
-                got = reader.read_scalar_fields(ds, probe_idx, mesh, [name],
-                                                config.mode)
-            except (ValueError, KeyError) as exc:
-                raise ValueError(
-                    f"statistics.variables: {name!r} cannot be read from the "
-                    f"run's dataset at the start record ({exc}); valid: the "
-                    "name of a scalar variable the dataset holds") from exc
-            variable_bytes[name] = int(np.asarray(got[name]).nbytes)
-            read_vars.append(name)
+        variable_bytes = _statistics_variable_bytes(
+            reader, ds, mesh, config.mode, probe_idx, stats_added, shared_cache)
+        read_vars.extend(stats_added)
 
     # The start of every realization, once (the shift between realizations
     # applied operation for operation); the statistics preflight and the
@@ -5030,7 +5309,6 @@ def run_tracking(
             particle_offset=particle_offset, max_age_steps=max_age_steps,
             n_steps=n_steps, starts=starts, dt=dt)
         if resume_from == "done":
-            ds.close()
             return []
 
     # -- In-run statistics (the statistics: section): the set of every
@@ -5051,13 +5329,20 @@ def run_tracking(
             from .core.release import read_seed_pairs
             seed_pairs = np.tile(read_seed_pairs(config.data.inicloud),
                                  int(config.time.n_pulses))
+        ahead = _background_depth(config.numerics)
+        resident_records = 2
+        if variable_bytes and n_steps > 1 and ahead and _background_reads_safe():
+            window = (1 if shared_cache is not None or on_exhausted == "cycle"
+                      else config.numerics.prefetch_size)
+            resident_records += ahead * window
         stat_sets, stat_dests = _build_run_statistics(
             config, mesh, ds, output_path=output_path, checkpoint_freq=checkpoint_freq,
             init_state=init_state, particle_offset=particle_offset, n_steps=n_steps,
             starts=starts, file_times=file_times, n_time_total=n_time_total,
             on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt,
             particle_weights=seed_weights, particle_pairs=seed_pairs,
-            variable_bytes=variable_bytes, resume_from=resume_from)
+            variable_bytes=variable_bytes, resume_from=resume_from,
+            shared_cache=shared_cache, resident_records=resident_records)
 
     if resume_on:
         if resume_from is None:
@@ -5256,17 +5541,6 @@ def run_tracking(
             # every check passed: partly written restarts are dropped
             _resume.remove_partial_files(resume_dests.restart)
 
-        shared_cache = None
-        shared_dir = getattr(config.numerics, "shared_fields_dir", None)
-        if shared_dir:
-            try:
-                from .core.shared_fields import SharedFieldCache
-                shared_cache = SharedFieldCache(
-                    shared_dir, _shared_fields_tag(config))
-            except Exception as exc:
-                warnings.warn(
-                    f"shared_fields disabled: {exc!r} — local reads.",
-                    RuntimeWarning)
         call_state, call_start, call_steps, call_g0 = init_state, start_idx, n_steps, 0
         call_wet = None
         if resume_from is not None:
@@ -5311,14 +5585,11 @@ def run_tracking(
         finally:
             if writer is not None:
                 writer.close()
-            if shared_cache is not None:
-                shared_cache.close()
 
         records.append(rec)
         if stat_sets is not None:
             stat_sets[ire] = None       # a finished set is released before the next one runs
 
-    ds.close()
     return records
 
 
