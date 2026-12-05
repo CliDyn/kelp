@@ -69,7 +69,7 @@ def _norm(val):
 
 
 def read_store(path, skip_attrs: Sequence[str] = ()) -> Tuple[dict, dict]:
-    """Read ``(global_attrs, {var_name: (var_attrs, raw_array)})`` from a
+    """Read ``(global_attrs, {var_name: (var_attrs, raw_array, dims)})`` from a
     NetCDF or Zarr trajectory store or restart file."""
     path_str = str(path)
     skip = set(skip_attrs)
@@ -80,8 +80,11 @@ def read_store(path, skip_attrs: Sequence[str] = ()) -> Tuple[dict, dict]:
         gattrs = {k: _norm(v) for k, v in dict(grp.attrs).items() if k not in skip}
         for name in grp.array_keys():
             arr = grp[name]
+            raw_dims = getattr(arr.metadata, "dimension_names", None)
+            dims = tuple(str(d) for d in raw_dims) if raw_dims is not None else ()
             out[name] = ({k: _norm(v) for k, v in dict(arr.attrs).items()},
-                         np.asarray(arr[...]))
+                         np.asarray(arr[...]),
+                         dims)
         return gattrs, out
     import netCDF4
     with netCDF4.Dataset(path_str, "r") as ds:
@@ -89,7 +92,8 @@ def read_store(path, skip_attrs: Sequence[str] = ()) -> Tuple[dict, dict]:
         for name, var in ds.variables.items():
             var.set_auto_maskandscale(False)
             out[name] = ({k: _norm(var.getncattr(k)) for k in var.ncattrs()},
-                         np.array(var[...]))
+                         np.array(var[...]),
+                         tuple(str(d) for d in var.dimensions))
     return gattrs, out
 
 
@@ -102,6 +106,9 @@ def assert_stores_bitwise(got, want, *, skip_attrs: Sequence[str] = (),
     assert sorted(va) == sorted(vb), f"{label}: variables differ"
     for name in vb:
         assert va[name][0] == vb[name][0], f"{label}: attrs of {name} differ"
+        assert va[name][2] == vb[name][2], (
+            f"{label}: dims of {name} differ ({va[name][2]} != {vb[name][2]})"
+        )
         assert_bitwise(va[name][1], vb[name][1], f"{label}.{name}" if label else name)
 
 
@@ -166,6 +173,25 @@ def _assert_restart_statistics_equal(got_restart: Path, want_restart: Path,
                                   f"{label}.restart_statistics")
 
 
+_VOLATILE_STATS_ROOT_ATTRS = frozenset({"store_uuid"})
+
+
+def _assert_stats_group_attrs_equal(ga: dict, gb: dict, label: str = "") -> None:
+    """Compare stable statistics root attributes and per-item dense group attributes."""
+    ra = {k: _norm(v) for k, v in ga["root_attrs"].items()
+          if k not in _VOLATILE_STATS_ROOT_ATTRS}
+    rb = {k: _norm(v) for k, v in gb["root_attrs"].items()
+          if k not in _VOLATILE_STATS_ROOT_ATTRS}
+    assert ra == rb, f"{label}: statistics root_attrs differ"
+    ia_map = ga["item_attrs"]
+    ib_map = gb["item_attrs"]
+    assert sorted(ia_map) == sorted(ib_map), f"{label}: statistics item_attrs keys differ"
+    for item in sorted(ib_map):
+        ia = {k: _norm(v) for k, v in ia_map[item].items()}
+        ib = {k: _norm(v) for k, v in ib_map[item].items()}
+        assert ia == ib, f"{label}: statistics item_attrs of {item!r} differ"
+
+
 def assert_runs_equal(a_dir: Path, b_dir: Path, *,
                       traj_name: Optional[str] = None,
                       stats_name: Optional[str] = None,
@@ -174,12 +200,13 @@ def assert_runs_equal(a_dir: Path, b_dir: Path, *,
     """Assert two run output directories match bit for bit.
 
     Checks:
-    - trajectory store: all variables bitwise, global and variable attributes
-      equal;
+    - trajectory store: all variables bitwise, dimension names, global and
+      variable attributes equal;
     - statistics store: content equal (:func:`assert_content_equal`), record
-      coverage equal, and only one complete generation left on disk;
-    - final restart: all variables bitwise, attributes equal except
-      ``restart_statistics`` (its arrays bitwise; meta equal except
+      coverage equal, stable root and item group attributes equal, and only
+      one complete generation left on disk;
+    - final restart: all variables bitwise, dimension names, attributes equal
+      except ``restart_statistics`` (its arrays bitwise; meta equal except
       ``generation`` and ``store_uuid``).
     """
     from kelp.statistics.store import complete_generations, read_generation
@@ -211,6 +238,7 @@ def assert_runs_equal(a_dir: Path, b_dir: Path, *,
         assert ga["record"]["coverage"] == gb["record"]["coverage"], (
             f"{label}: coverage differs"
         )
+        _assert_stats_group_attrs_equal(ga, gb, label=label or "stats")
 
     assert (ra is not None) == (rb is not None), f"{label}: restart presence differs"
     if ra is not None and rb is not None:

@@ -44,8 +44,8 @@ def _stats_2d(*, every_nth: Optional[int] = None, with_crossings: bool = False) 
             "name": "sec", "type": "crossings", "by": ["line", "direction"],
             "per_particle": True, "log": True,
             "lines": {"inline": [
-                {"name": "m491", "coords": [[4.91, 3.2], [4.91, 6.8]]},
-                {"name": "m515", "coords": [[5.15, 6.8], [5.15, 3.2]]},
+                {"name": "m3515", "coords": [[3.515, 3.2], [3.515, 6.8]]},
+                {"name": "m3545", "coords": [[3.545, 6.8], [3.545, 3.2]]},
             ]},
         })
     out: Dict[str, object] = {
@@ -216,13 +216,15 @@ def _build_case_yaml(tmp_path: Path, case: str) -> Path:
     ],
 )
 def test_cut_resume_equals_uncut(tmp_path, case):
-    """Four cuts ``{0, 3, 4, 10}`` of 16 steps through the CLI give rc sequence
-    ``[75, 75, 75, 75, 0]`` and match the uncut run bit for bit on trajectory
+    """Four cuts ``{0, 3, 4, 10}`` of 16 steps through the CLI (plus step 2 for
+    ``rk2-2d-zarr-interp-freq3`` so ``c // 3 != (c + 1) // 3``) give budget
+    exit codes followed by 0 and match the uncut run bit for bit on trajectory
     stores, statistics stores and final restarts.
 
     Kills mutants:
     - ``record_t_g0`` ignored (fails ``euler-2d-zarr-nonint-dt``);
-    - ``n_records = c // output_freq`` (fails ``euler-2d-nc-discrete``);
+    - ``n_records = c // output_freq`` (fails ``euler-2d-nc-discrete`` and
+      ``rk2-2d-zarr-interp-freq3``);
     - ``fold_legs`` skipped in continued statistics (fails
       ``rk2-stats-thinned`` and ``healpix-3d-stats``);
     - counter RNG or rotation/max-age state dropped across checkpoints.
@@ -232,8 +234,9 @@ def test_cut_resume_equals_uncut(tmp_path, case):
     ref_dir = tmp_path / "ref"
     rh.move_outputs(tmp_path, ref_dir)
 
-    rcs = rh.jobs(cfg, CUTS_16)
-    assert rcs == [75, 75, 75, 75, 0]
+    cuts = (0, 2, 3, 4, 10) if case == "rk2-2d-zarr-interp-freq3" else CUTS_16
+    rcs = rh.jobs(cfg, cuts)
+    assert rcs == [75] * len(cuts) + [0]
     rh.assert_runs_equal(tmp_path, ref_dir, label=case)
 
 
@@ -295,8 +298,14 @@ def test_kill_matrix(tmp_path, monkeypatch, point):
     rh.uncut(cfg)
     ref_dir = tmp_path / "ref"
     rh.move_outputs(tmp_path, ref_dir)
+    if use_stats:
+        ref_gen = sstore.complete_generations(str(ref_dir / "out_stats.zarr"))[-1]
+        ref_rec = sstore.read_record(str(ref_dir / "out_stats.zarr"), ref_gen)
+        ref_rows = sum(int(entry[1]) for entry in ref_rec["rows"].get("sec", ()))
+        assert ref_rows > 0, "precondition: crossing log must contain rows"
 
     fired = {"yes": False}
+    row_writes: List[int] = []
 
     if point in ("append-nc", "append-zarr"):
         real_append = kwriters.TrajectoryWriter.append
@@ -371,6 +380,15 @@ def test_kill_matrix(tmp_path, monkeypatch, point):
         # Generation 1 commits at step 2 (succeeds); kill during generation 2 at step 5.
         target = 1 if fault_name == "retire" else 2
 
+        if point == "stats-rows":
+            real_write_part = sstore.EventStream._write_part
+
+            def _track_write_part(self, cols, on_first_array=None):
+                row_writes.append(int(cols["particle"].size))
+                return real_write_part(self, cols, on_first_array)
+
+            monkeypatch.setattr(sstore.EventStream, "_write_part", _track_write_part)
+
         def _fault_kill(pt: str) -> None:
             if pt == fault_name:
                 seen["n"] += 1
@@ -397,6 +415,20 @@ def test_kill_matrix(tmp_path, monkeypatch, point):
     _run_until_killed(cfg)
     assert fired["yes"], f"kill hook for {point!r} did not fire"
     monkeypatch.undo()
+
+    if point == "stats-rows":
+        assert len(row_writes) == 2 and all(n > 0 for n in row_writes), (
+            f"stats-rows: expected non-empty row writes in gen 1 and gen 2, got {row_writes}"
+        )
+        gens_mid = sstore.complete_generations(str(tmp_path / "out_stats.zarr"))
+        assert gens_mid == [1]
+        committed = sstore.read_record(str(tmp_path / "out_stats.zarr"), 1)["rows"].get("sec", [])
+        assert sum(int(e[1]) for e in committed) > 0
+        part_dirs = sorted(p.name for p in (tmp_path / "out_stats.zarr" / "rows" / "sec").iterdir()
+                           if p.is_dir())
+        assert len(part_dirs) > len(committed), (
+            f"stats-rows: expected partial uncommitted part on disk, got {part_dirs}"
+        )
 
     # For append kills, verify:
     # (1) the checkpoint flushed all 3 records to disk before step 3;
@@ -896,3 +928,63 @@ def test_kill_inside_final_mark_leaves_no_partial_restart(tmp_path, monkeypatch,
     assert rh.jobs(cfg, ()) == [0]
     assert not list(tmp_path.glob("out_stats_restart.nc.tmp*"))
     rh.assert_runs_equal(tmp_path, ref_dir, label=f"mark-kill-resubmit{ext}")
+
+
+# ---------------------------------------------------------------------------
+# 9. Comparison helpers reject trajectory dimension and statistics group attrs
+# ---------------------------------------------------------------------------
+
+def test_comparison_helpers_reject_metadata_tampering(tmp_path):
+    """``assert_stores_bitwise`` and ``assert_runs_equal`` reject a changed
+    trajectory dimension name, a changed statistics item group attribute, and
+    a changed stable statistics root attribute on a copied store."""
+    import json
+    import shutil
+
+    from kelp.statistics.store import complete_generations
+
+    cfg = synth.case_2d_yaml(
+        tmp_path, ext=".zarr", n_steps=4, n_particles=6,
+        integrator="rk2", temporal_interp=True,
+        statistics=_stats_2d(every_nth=2, with_crossings=True),
+    )
+    rh.uncut(cfg)
+    ref_dir = tmp_path / "ref"
+    rh.move_outputs(tmp_path, ref_dir)
+
+    base_copy = tmp_path / "copy_ok"
+    shutil.copytree(ref_dir, base_copy)
+    rh.assert_runs_equal(base_copy, ref_dir, label="baseline")
+
+    # 1. Altered trajectory dimension name.
+    dim_copy = tmp_path / "copy_dim"
+    shutil.copytree(ref_dir, dim_copy)
+    lon_meta = dim_copy / "out.zarr" / "lon" / "zarr.json"
+    doc = json.loads(lon_meta.read_text(encoding="utf-8"))
+    doc["dimension_names"][0] = "particle"
+    lon_meta.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"dims of lon differ"):
+        rh.assert_stores_bitwise(dim_copy / "out.zarr", ref_dir / "out.zarr", label="dim")
+    with pytest.raises(AssertionError, match=r"dims of lon differ"):
+        rh.assert_runs_equal(dim_copy, ref_dir, label="dim")
+
+    # 2. Altered statistics item group attribute.
+    gen = complete_generations(str(ref_dir / "out_stats.zarr"))[-1]
+    item_copy = tmp_path / "copy_item_attr"
+    shutil.copytree(ref_dir, item_copy)
+    item_meta = item_copy / "out_stats.zarr" / f"gen_{gen:06d}" / "dense" / "presence" / "zarr.json"
+    doc = json.loads(item_meta.read_text(encoding="utf-8"))
+    doc.setdefault("attributes", {})["tampered_item_attr"] = 1
+    item_meta.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"statistics item_attrs of 'presence' differ"):
+        rh.assert_runs_equal(item_copy, ref_dir, label="item-attr")
+
+    # 3. Altered stable statistics root attribute.
+    root_copy = tmp_path / "copy_root_attr"
+    shutil.copytree(ref_dir, root_copy)
+    root_meta = root_copy / "out_stats.zarr" / "zarr.json"
+    doc = json.loads(root_meta.read_text(encoding="utf-8"))
+    doc["attributes"]["planned_steps"] = int(doc["attributes"]["planned_steps"]) + 1
+    root_meta.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"statistics root_attrs differ"):
+        rh.assert_runs_equal(root_copy, ref_dir, label="root-attr")
