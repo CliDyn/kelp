@@ -799,6 +799,39 @@ class DepthBins:
 # Labels
 # ---------------------------------------------------------------------------
 
+#: Cells per block of the point-major copy (:func:`point_major_into`).
+_PM_BLOCK = 1 << 14
+
+
+def point_major_into(src: np.ndarray, out: np.ndarray) -> None:
+    """Copy ``src`` ``(K, n)`` into the first ``n`` rows of ``out`` ``(>= n, K)``.
+
+    A plain copy of every value, block of cells by block of cells (each
+    block's transpose stays in cache), so the point-major array holds the
+    bits of the layer-major one.
+    """
+    n_k, n_c = src.shape
+    if n_k == 1:
+        out[:n_c, 0] = src[0]
+        return
+    for c0 in range(0, n_c, _PM_BLOCK):
+        c1 = min(c0 + _PM_BLOCK, n_c)
+        out[c0:c1, :] = src[:, c0:c1].T
+
+
+@njit(parallel=True, cache=True)
+def _labels_gather_kernel(ext: np.ndarray, cell: np.ndarray, out: np.ndarray) -> None:
+    """``out[k, p] = ext[cell[p], k]``; a negative cell reads the last row (-1)."""
+    n_k = ext.shape[1]
+    last = ext.shape[0] - 1
+    for p in prange(cell.shape[0]):
+        c = cell[p]
+        if c < 0:
+            c = last
+        for k in range(n_k):
+            out[k, p] = ext[c, k]
+
+
 class Labels:
     """Integer labels ``(n_layers, n_cells)`` of a grid's cells; ``-1`` = none.
 
@@ -814,6 +847,14 @@ class Labels:
         The name of each label (boxes and polygons).
     n_labels : int, optional
         Length of the label axis; default ``max(data) + 1`` (at least 1).
+
+    Notes
+    -----
+    The labels are held point-major, ``(n_cells + 1, n_layers)``: the layers
+    of one cell lie next to each other, so the lookup of all layers of a
+    position touches one or two cache lines instead of one line per layer;
+    the last row (-1 in every layer) is what a cell of -1 reads.  ``data``
+    is the ``(n_layers, n_cells)`` view of the same bytes.
     """
 
     def __init__(self, name: str, grid: str, data: Any, names: Optional[List[str]] = None,
@@ -822,23 +863,30 @@ class Labels:
         if d.ndim == 1:
             d = d[None, :]
         n_layers, n_cells = d.shape
-        # one extra column of -1: ``at`` of cell -1 picks it
-        ext = np.empty((n_layers, n_cells + 1), dtype=np.int32)
-        ext[:, :n_cells] = d
-        ext[:, n_cells] = -1
-        self._ext = _readonly(ext)
+        # one extra row of -1: ``at`` of cell -1 picks it
+        ext = np.empty((n_cells + 1, n_layers), dtype=np.int32)
+        point_major_into(d, ext)
+        ext[n_cells, :] = -1
+        self._ext_pm = _readonly(ext)
         self.name = name
         self.grid = grid
-        self.data = self._ext[:, :n_cells]
+        self.data = self._ext_pm[:n_cells].T
         self.n_layers = int(n_layers)
+        self.nbytes = int(ext.nbytes)
         self.names = None if names is None else list(names)
         if n_labels is None:
             n_labels = max(int(d.max()) + 1, 1) if d.size else 1
         self.n_labels = int(n_labels)
 
     def at(self, cell) -> np.ndarray:
-        """Labels of cells, int32 ``(n_layers, P)``; ``-1`` where ``cell == -1``."""
-        return self._ext[:, np.asarray(cell)]
+        """Labels of cells, int32 ``(n_layers, *cell.shape)`` (C order); ``-1`` where
+        ``cell == -1``."""
+        c = np.asarray(cell)
+        if c.ndim == 1 and HAS_NUMBA and c.dtype.kind in "iu":
+            out = np.empty((self.n_layers, c.shape[0]), dtype=np.int32)
+            _labels_gather_kernel(self._ext_pm, np.ascontiguousarray(c, dtype=np.int64), out)
+            return out
+        return np.ascontiguousarray(np.moveaxis(self._ext_pm[c], -1, 0))
 
 
 def label_layer(n_layers: int, layer: Optional[int], path: str) -> int:

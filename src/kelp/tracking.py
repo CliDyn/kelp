@@ -593,6 +593,75 @@ def _uv_vertical_option(mode) -> str:
     return getattr(mode, "uv_vertical", "layer")
 
 
+class _AheadRead:
+    """One record read by a helper thread (``numerics.prefetch_background``).
+
+    ``job`` returns ``{record index: field}``; :meth:`result` waits for it and
+    returns that mapping, or None when the read raised (the record is then
+    read again, and refused if it must be, in the step that needs it).  A
+    daemon thread: a run that ends by an exception does not wait for it.
+    """
+
+    def __init__(self, index: int, job):
+        import threading
+        self.index = int(index)
+        self._out = None
+        self._thread = threading.Thread(target=self._run, args=(job,),
+                                        name=f"kelp-read-{index}", daemon=True)
+        self._thread.start()
+
+    def _run(self, job) -> None:
+        try:
+            self._out = job()
+        except BaseException:          # dropped: re-read where it is needed
+            self._out = None
+
+    def result(self):
+        self._thread.join()
+        return self._out
+
+
+#: ``numerics.prefetch_background`` is possible in this process (None: not
+#: decided yet; see :func:`_background_reads_safe`).
+_BACKGROUND_SAFE: Optional[bool] = None
+
+
+def _background_reads_safe() -> bool:
+    """Whether a helper thread may read records while the steps run.
+
+    The readers run compiled parallel kernels (a column fill, a blend) in the
+    helper thread while the step runs its own: Numba's ``workqueue``
+    threading layer cannot launch kernels from two threads at once, so with
+    it the records are read in the steps (one warning); ``omp`` and ``tbb``
+    can.
+    """
+    global _BACKGROUND_SAFE
+    if _BACKGROUND_SAFE is None:
+        try:
+            import numba
+            from .core.io import HAS_NUMBA, _blend_kernel
+        except Exception:                       # pragma: no cover - no numba
+            _BACKGROUND_SAFE = True
+            return True
+        if not HAS_NUMBA or numba.config.DISABLE_JIT:
+            _BACKGROUND_SAFE = True
+            return True
+        try:
+            layer = numba.threading_layer()
+        except ValueError:                      # no parallel kernel ran yet
+            one = np.zeros(1)
+            _blend_kernel(one, one, 0.0, np.empty(1))
+            layer = numba.threading_layer()
+        _BACKGROUND_SAFE = layer != "workqueue"
+        if not _BACKGROUND_SAFE:
+            warnings.warn(
+                "numerics.prefetch_background: Numba's 'workqueue' threading "
+                "layer cannot run compiled kernels from two threads at once; "
+                "the records are read in the steps (set NUMBA_THREADING_LAYER "
+                "to omp or tbb for background reads)", RuntimeWarning)
+    return _BACKGROUND_SAFE
+
+
 class _VelCache:
     """Cache for adjacent velocity fields to avoid re-reading.
 
@@ -601,12 +670,22 @@ class _VelCache:
     ``isel(time=slice).load()`` — fewer file seeks / dask computes on big meshes
     where I/O dominates.  ``prefetch_size == 1`` (default) reads one timestep at
     a time, byte-identical to the historical behaviour.
+
+    With ``background=True`` (``numerics.prefetch_background``) a helper
+    thread reads the next record the run will miss (the next window under
+    ``prefetch_size > 1``) while the steps run, with the same reader calls a
+    miss would make, so every field is the one the synchronous read gives,
+    bit for bit, scalars of ``statistics.variables`` included.  At most one
+    read is in flight and reader calls never overlap: a miss first waits for
+    the helper.  A helper read that fails is dropped and the record is read
+    again in the step that needs it, so an error surfaces where it always
+    did.  Memory: one record (one window) more than the synchronous cache.
     """
 
     def __init__(self, velocity_float32: bool = False,
                  prefetch_size: int = 1, direction: int = 1,
                  n_time: Optional[int] = None, cycle: bool = False,
-                 shared=None):
+                 shared=None, background: bool = False):
         self._cache = {}   # file_idx -> VelocityField
         # Node-shared snapshot cache (core.shared_fields.SharedFieldCache):
         # the first co-resident process reads+publishes each snapshot, the
@@ -631,7 +710,11 @@ class _VelCache:
             self._prefetch = 1
         self._direction = 1 if direction >= 0 else -1
         self._n_time = n_time
+        self._cycle = bool(cycle)
         self._n_window_loads = 0   # diagnostics / test hook
+        self._background = bool(background) and _background_reads_safe()
+        self._ahead = None         # the helper's read in flight (_AheadRead)
+        self._n_ahead_used = 0     # diagnostics / test hook: helper reads taken
 
     def _kw(self, diffusion, sample_vars):
         # Only forward optional kwargs when set: keeps the dormant path
@@ -645,10 +728,22 @@ class _VelCache:
 
     def get(self, file_idx: int, reader, ds, mesh, mode,
             diffusion=None, sample_vars=None) -> VelocityField:
+        if file_idx not in self._cache and self._ahead is not None:
+            self._take_ahead()
+        if file_idx not in self._cache:
+            self._load(file_idx, reader, ds, mesh, mode,
+                       self._kw(diffusion, sample_vars))
+        vel = self._cache[file_idx]
+        if self._background:
+            self._start_ahead(file_idx, reader, ds, mesh, mode,
+                              self._kw(diffusion, sample_vars))
+        return vel
+
+    def _load(self, file_idx, reader, ds, mesh, mode, kw):
+        """A miss at ``file_idx``: the shared cache, else a local read."""
         # Every store site passes the field through _mark_depth_linear
         # (mode.uv_vertical): the cached object is the marked, checked one.
-        if file_idx not in self._cache and self._shared is not None:
-            kw = self._kw(diffusion, sample_vars)
+        if self._shared is not None:
             try:
                 vel = self._shared_get(file_idx, reader, ds, mesh, mode, kw)
             except Exception as exc:
@@ -662,16 +757,82 @@ class _VelCache:
                 self._cache[file_idx] = _mark_depth_linear(
                     vel, _uv_vertical_option(mode), mesh,
                     record=f"time index {file_idx}")
-        if file_idx not in self._cache:
-            kw = self._kw(diffusion, sample_vars)
-            if self._prefetch > 1:
-                self._load_window(file_idx, reader, ds, mesh, mode, kw)
-            else:
-                self._cache[file_idx] = _mark_depth_linear(
-                    reader.read_velocities(ds, file_idx, mesh, mode, **kw),
-                    _uv_vertical_option(mode), mesh,
-                    record=f"time index {file_idx}")
-        return self._cache[file_idx]
+                return
+        self._cache.update(self._read_local(file_idx, reader, ds, mesh, mode,
+                                            kw))
+
+    def _read_local(self, file_idx, reader, ds, mesh, mode,
+                    kw) -> Dict[int, VelocityField]:
+        """The records a local read at ``file_idx`` gives: that one, or the
+        window from it (a look-ahead record that fails is left out)."""
+        if self._prefetch > 1:
+            return self._load_window(file_idx, reader, ds, mesh, mode, kw)
+        return {file_idx: _mark_depth_linear(
+            reader.read_velocities(ds, file_idx, mesh, mode, **kw),
+            _uv_vertical_option(mode), mesh,
+            record=f"time index {file_idx}")}
+
+    # -- numerics.prefetch_background -------------------------------------
+    def _next_missing(self, file_idx, ds) -> Optional[int]:
+        """The first record after ``file_idx`` in the travel direction that
+        is not cached (within a window and a PCHIP stencil), or None."""
+        n_time = self._n_time if self._n_time is not None else ds.sizes["time"]
+        j = file_idx
+        for _ in range(self._prefetch + 4):
+            j += self._direction
+            if self._cycle:
+                j %= n_time
+            elif not 0 <= j < n_time:
+                return None
+            if j not in self._cache:
+                return j
+        return None
+
+    def _start_ahead(self, file_idx, reader, ds, mesh, mode, kw) -> None:
+        """Start the helper on the next record the run will miss (none when
+        a read is in flight or waiting to be taken)."""
+        if self._ahead is not None:
+            return
+        j = self._next_missing(file_idx, ds)
+        if j is None:
+            return
+        shared = self._shared
+
+        def job():
+            if shared is not None:
+                vel = self._shared_get(j, reader, ds, mesh, mode, kw)
+                return {j: _mark_depth_linear(vel, _uv_vertical_option(mode),
+                                              mesh, record=f"time index {j}")}
+            return self._read_local(j, reader, ds, mesh, mode, kw)
+
+        self._ahead = _AheadRead(j, job)
+
+    def _take_ahead(self) -> None:
+        """Wait for the helper and keep what it read; a failed read is
+        dropped (the step that needs the record reads it again)."""
+        ahead, self._ahead = self._ahead, None
+        got = ahead.result()
+        if got is not None:
+            for i, vel in got.items():
+                self._cache.setdefault(i, vel)
+            self._n_ahead_used += 1
+
+    def settle(self) -> None:
+        """Wait for a helper read in flight and keep what it read.
+
+        Called before the run writes a NetCDF file (a NetCDF trajectory
+        record, a checkpoint): the NetCDF / HDF5 libraries are not
+        thread-safe, and a NetCDF input read in the helper must not overlap
+        such a write.  Nothing to do without a read in flight.
+        """
+        if self._ahead is not None:
+            self._take_ahead()
+
+    def close(self) -> None:
+        """Wait for a helper read in flight and drop it (end of the run)."""
+        ahead, self._ahead = self._ahead, None
+        if ahead is not None:
+            ahead.result()
 
     def _shared_get(self, file_idx, reader, ds, mesh, mode,
                     kw) -> VelocityField:
@@ -698,6 +859,7 @@ class _VelCache:
         its own small window on its own miss).  Reading from the in-memory
         window gives values identical to reading the lazy ``ds`` at the global
         index, so trajectories are bit-identical to ``prefetch_size == 1``.
+        Returns the records read (those already cached are left out).
         """
         n_time = self._n_time if self._n_time is not None else ds.sizes["time"]
         idxs = [start + self._direction * k for k in range(self._prefetch)]
@@ -706,18 +868,18 @@ class _VelCache:
             # ``start`` itself out of range (caller bug — every production caller
             # passes a clamped index): read it directly so the error, if any,
             # comes from the reader, not a 0-length window slice.
-            self._cache[start] = _mark_depth_linear(
+            return {start: _mark_depth_linear(
                 reader.read_velocities(ds, start, mesh, mode, **kw),
                 _uv_vertical_option(mode), mesh,
-                record=f"time index {start}")
-            return
+                record=f"time index {start}")}
         lo, hi = min(idxs), max(idxs) + 1
         window = ds.isel(time=slice(lo, hi)).load()   # one contiguous read
         self._n_window_loads += 1
+        out = {}
         for i in idxs:
             if i not in self._cache:
                 try:
-                    self._cache[i] = _mark_depth_linear(
+                    out[i] = _mark_depth_linear(
                         reader.read_velocities(window, i - lo, mesh, mode,
                                                **kw),
                         _uv_vertical_option(mode), mesh,
@@ -728,6 +890,7 @@ class _VelCache:
                     # requested one: it is read, and refused, on demand.
                     if i == start:
                         raise
+        return out
 
     def evict_except(self, keep: set):
         """Remove cached entries not in *keep*.
@@ -2179,7 +2342,11 @@ def run_single_realization(
         prefetch_size=getattr(numerics, "prefetch_size", 1),
         direction=direction, n_time=n_time_total,
         cycle=(on_exhausted == "cycle"),
-        shared=shared_cache)
+        shared=shared_cache,
+        background=bool(getattr(numerics, "prefetch_background", False)))
+    # a NetCDF trajectory file: each append waits for a helper read in flight
+    _writes_netcdf = (writer is not None
+                      and not str(getattr(writer, "path", "")).endswith(".zarr"))
     if use_tinterp:
         # simulation time in seconds, relative to file_times[0]
         if sim_time_start is not None:
@@ -2933,6 +3100,8 @@ def run_single_realization(
                 if sampled:
                     sampled = {k: np.asarray(v)[traj_sel] for k, v in sampled.items()}
             if writer is not None:
+                if _writes_netcdf:
+                    vel_cache.settle()
                 writer.append(rec_state, float(time_val), sampled=sampled)
             else:
                 record.append(rec_state, time_val, sampled=sampled)
@@ -2941,6 +3110,9 @@ def run_single_realization(
         # callers can pass ``step_i + 1`` as the next ``start_step_i``.
         # Not in a thinned file (every_nth / sample): it holds only the selected
         # particles; the standalone statistics restart holds every particle.
+        if checkpoint_freq > 0 and (global_step_i + 1) % checkpoint_freq == 0:
+            # the checkpoints below write NetCDF files: no helper read beside them
+            vel_cache.settle()
         if (run_record is not None and checkpoint_freq > 0
                 and (global_step_i + 1) % checkpoint_freq == 0):
             # resume mode: the one standalone restart, in the order of
@@ -3026,6 +3198,9 @@ def run_single_realization(
             if step_i < n_steps - 1 and budget.should_stop(global_step_i):
                 stopped_by_budget = True
                 break
+
+    # the helper's record read still in flight (prefetch_background) ends here
+    vel_cache.close()
 
     # Time-aware downgrade summary
     if _downgrade_count > 0 and verbose and _is_multistage:

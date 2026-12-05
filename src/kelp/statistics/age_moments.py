@@ -1584,19 +1584,17 @@ class AgeMoments(Statistic):
         field_data = None
         if self._across is not None:
             k0_s = self._k0[sel]
+            ok_e = k0_s >= 0
             c = np.full(sel.size, np.nan, dtype=np.float64)
-            uniq_e = [int(e) for e in np.unique(k0_s) if e >= 0]
-            for e in uniq_e:
-                m = k0_s == e
-                c[m] = self._across.at(e, lon1[m], lat1[m]) - self._c_r[sel[m]]
+            c_pick = view.field_end_pick(self._across, sel, k0_s)
+            c[ok_e] = c_pick[ok_e] - self._c_r[sel[ok_e]]
             ic, fin_c, bey_c = integer_samples(c, Q[self._across_name])
             if ctx.beyond_max == "refuse" and bey_c.any():
                 self._refuse_beyond(self._across_name, c, bey_c, sel, view.g)
             if self._along is not None:
                 a = np.full(sel.size, np.nan, dtype=np.float64)
-                for e in uniq_e:
-                    m = k0_s == e
-                    a[m] = self._along.at(e, lon1[m], lat1[m]) - self._a_r[sel[m]]
+                a_pick = view.field_end_pick(self._along, sel, k0_s)
+                a[ok_e] = a_pick[ok_e] - self._a_r[sel[ok_e]]
                 ia, fin_a, bey_a = integer_samples(a, Q[self._along_name])
                 if ctx.beyond_max == "refuse" and bey_a.any():
                     self._refuse_beyond(self._along_name, a, bey_a, sel, view.g)
@@ -1824,22 +1822,13 @@ class AgeMoments(Statistic):
             c_q = float(Q[self._across_name].quantum)
             c_imax = float(Q[self._across_name].i_max)
             k0_s = self._k0[sel]
-            lon1_s = view.lon1[sel]
-            lat1_s = view.lat1[sel]
-            n_entries = int(self._across.n_entries)
-            if n_entries == 1 and bool(np.all(k0_s == 0)):
-                c_raw = np.ascontiguousarray(self._across.at(0, lon1_s, lat1_s), dtype=np.float64)
-                a_raw = (np.ascontiguousarray(self._along.at(0, lon1_s, lat1_s), dtype=np.float64)
-                         if has_along else self._dummy_f64)
-            else:
-                c_raw = np.full(n_sel, np.nan, dtype=np.float64)
-                a_raw = np.full(n_sel, np.nan, dtype=np.float64) if has_along else self._dummy_f64
-                for e in range(n_entries):
-                    m = k0_s == e
-                    if m.any():
-                        c_raw[m] = self._across.at(e, lon1_s[m], lat1_s[m])
-                        if has_along:
-                            a_raw[m] = self._along.at(e, lon1_s[m], lat1_s[m])
+            # entry k0 of each particle at its post-step position (the values the
+            # step's other items took for the same field where they took them)
+            c_raw = np.ascontiguousarray(view.field_end_pick(self._across, sel, k0_s),
+                                         dtype=np.float64)
+            a_raw = (np.ascontiguousarray(view.field_end_pick(self._along, sel, k0_s),
+                                          dtype=np.float64)
+                     if has_along else self._dummy_f64)
             c_r = self._c_r
             if has_along:
                 a_q = float(Q[self._along_name].quantum)

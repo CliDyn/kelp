@@ -410,7 +410,8 @@ class StepView:
 
     __slots__ = ("g", "ctx", "status0", "status1", "reason1", "lon0", "lat0", "z0",
                  "lon1", "lat1", "z1", "_prev", "_state", "_moved", "_cells", "_labels",
-                 "_cells0", "_labels0", "_depth", "_windows", "_ages", "_sampler", "_samples")
+                 "_cells0", "_labels0", "_depth", "_windows", "_ages", "_sampler", "_samples",
+                 "_fields_end")
 
     def __init__(self, g: int, ctx: RunContext, prev: Any, state: Any, lon0: np.ndarray,
                  lat0: np.ndarray, lon1: np.ndarray, lat1: np.ndarray, *,
@@ -440,6 +441,81 @@ class StepView:
         # (quantity, end) -> [covered (P,), values (P,) ...]: the samples taken so
         # far (u and v share one entry: [covered, u, v])
         self._samples: Dict[Tuple[str, str], List[np.ndarray]] = {}
+        # field name -> [covered (P,), values (n_entries, P)]: the values of a
+        # statistics.fields input at the post-step positions taken so far
+        self._fields_end: Dict[str, List[np.ndarray]] = {}
+
+    def field_end(self, field: Any, entry: int, mask: np.ndarray) -> np.ndarray:
+        """Entry ``entry`` of a ``statistics.fields`` input at the post-step positions.
+
+        The values equal ``field.at(entry, lon1, lat1, mask)`` bit for bit.
+        They are kept for the step: a call evaluates every entry of the field
+        at once, for the particles of ``mask`` not taken yet, so the items of
+        a set that name the same field (and one item's loop over the entries)
+        share one evaluation per particle and step.
+
+        Parameters
+        ----------
+        field : FieldInput
+        entry : int
+        mask : numpy.ndarray
+            bool ``(P,)``: the particles to evaluate.
+
+        Returns
+        -------
+        numpy.ndarray
+            float64 ``(P,)``, a new array; NaN outside ``mask``.
+        """
+        e = int(entry)
+        if not 0 <= e < field.n_entries:
+            raise IndexError(f"statistics.fields.{field.name}: entry {e} does not exist; "
+                             f"valid: 0 ... {field.n_entries - 1}")
+        covered, vals = self._field_end_values(field, mask)
+        return np.where(mask, vals[e], np.nan)
+
+    def _field_end_values(self, field: Any, mask: np.ndarray) -> List[np.ndarray]:
+        """``[covered, values]`` of a field with every particle of ``mask`` taken."""
+        n = self.status0.shape[0]
+        held = self._fields_end.get(field.name)
+        if held is None:
+            held = [np.zeros(n, dtype=bool), np.empty((field.n_entries, n), dtype=np.float64)]
+            self._fields_end[field.name] = held
+        covered, vals = held
+        idx = np.flatnonzero(np.asarray(mask, dtype=bool) & ~covered)
+        if idx.size:
+            field.entries_at(self.lon1, self.lat1, idx, vals)
+            covered[idx] = True
+        return held
+
+    def field_end_pick(self, field: Any, sel: np.ndarray, entry: np.ndarray) -> np.ndarray:
+        """Entry ``entry[t]`` of a field at the post-step position of particle ``sel[t]``.
+
+        Equal to ``field.at(entry[t], lon1, lat1)[sel[t]]`` bit for bit, NaN
+        where ``entry[t] < 0``.  Takes the values :meth:`field_end` holds for
+        the step where it holds them and evaluates the others alone (one entry
+        per particle, nothing kept).
+
+        Returns
+        -------
+        numpy.ndarray
+            float64 ``(len(sel),)``.
+        """
+        sel = np.asarray(sel, dtype=np.int64).reshape(-1)
+        ent = np.asarray(entry, dtype=np.int64).reshape(-1)
+        held = self._fields_end.get(field.name)
+        if held is None:
+            return field.pick_at(self.lon1[sel], self.lat1[sel], ent)
+        covered, vals = held
+        out = np.full(sel.size, np.nan, dtype=np.float64)
+        ok = ent >= 0
+        have = ok & covered[sel]
+        if have.any():
+            out[have] = vals[ent[have], sel[have]]
+        rest = ok & ~have
+        if rest.any():
+            s = sel[rest]
+            out[rest] = field.pick_at(self.lon1[s], self.lat1[s], ent[rest])
+        return out
 
     def sample(self, quantity: str, where: str, mask: np.ndarray) -> np.ndarray:
         """A quantity at the start or the end of the step, per particle of ``mask``.

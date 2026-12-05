@@ -43,7 +43,8 @@ from typing import Any, Optional, Tuple
 import numpy as np
 
 from .config import FieldSpec, ReferenceSpec
-from .grids import REL_TOL, _centres_of, _check_nest_ids, _coords_equal, _head, _readonly
+from .grids import (REL_TOL, _centres_of, _check_nest_ids, _coords_equal, _head, _readonly,
+                    point_major_into)
 from .quantities import Quantity, integer_samples
 
 try:
@@ -88,11 +89,15 @@ def _last_le(a: np.ndarray, x: float) -> int:
 
 
 @njit(cache=True)
-def _bilinear_at(data: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray, full_turn: bool,
-                 x: float, y: float) -> float:
-    """The bilinear value of ``data`` at one position (see :func:`bilinear`)."""
+def _bilinear_cell(lon_c: np.ndarray, lat_c: np.ndarray, full_turn: bool, x: float,
+                   y: float) -> Tuple[bool, int, int, int, float, float]:
+    """The corners and weights of one position: ``(ok, j, i, i1, tx, ty)``.
+
+    ``ok`` is false at a non-finite position, outside the hull of the centres
+    and past the last column of a regional grid (the value is then NaN).
+    """
     if not (math.isfinite(x) and math.isfinite(y)):
-        return np.nan
+        return False, 0, 0, 0, 0.0, 0.0
     nlon = lon_c.shape[0]
     nlat = lat_c.shape[0]
     c0 = lon_c[0]
@@ -102,12 +107,12 @@ def _bilinear_at(data: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray, full_tu
     if ls < c0:
         ls += 360.0
     if y < lat_c[0] or y > lat_c[nlat - 1]:
-        return np.nan
+        return False, 0, 0, 0, 0.0, 0.0
     j = min(_last_le(lat_c, y), nlat - 2)
     ty = (y - lat_c[j]) / (lat_c[j + 1] - lat_c[j])
     if ls > cl:
         if not full_turn:
-            return np.nan
+            return False, 0, 0, 0, 0.0, 0.0
         i = nlon - 1
         i1 = 0
         tx = (ls - cl) / ((c0 + 360.0) - cl)
@@ -115,13 +120,27 @@ def _bilinear_at(data: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray, full_tu
         i = min(_last_le(lon_c, ls), nlon - 2)
         i1 = i + 1
         tx = (ls - lon_c[i]) / (lon_c[i1] - lon_c[i])
-    f00 = float(data[j, i])
-    f10 = float(data[j, i1])
-    f01 = float(data[j + 1, i])
-    f11 = float(data[j + 1, i1])
+    return True, j, i, i1, tx, ty
+
+
+@njit(cache=True)
+def _bilinear_value(f00: float, f10: float, f01: float, f11: float, tx: float,
+                    ty: float) -> float:
+    """The bilinear blend of four corner values (NaN when any is NaN)."""
     if math.isnan(f00) or math.isnan(f10) or math.isnan(f01) or math.isnan(f11):
         return np.nan
     return (1.0 - ty) * ((1.0 - tx) * f00 + tx * f10) + ty * ((1.0 - tx) * f01 + tx * f11)
+
+
+@njit(cache=True)
+def _bilinear_at(data: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray, full_turn: bool,
+                 x: float, y: float) -> float:
+    """The bilinear value of ``data`` at one position (see :func:`bilinear`)."""
+    ok, j, i, i1, tx, ty = _bilinear_cell(lon_c, lat_c, full_turn, x, y)
+    if not ok:
+        return np.nan
+    return _bilinear_value(float(data[j, i]), float(data[j, i1]), float(data[j + 1, i]),
+                           float(data[j + 1, i1]), tx, ty)
 
 
 @njit(parallel=True, cache=True)
@@ -134,6 +153,78 @@ def _bilinear_kernel(data: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray, ful
             out[p] = _bilinear_at(data, lon_c, lat_c, full_turn, lon[p], lat[p])
         else:
             out[p] = np.nan
+
+
+@njit(parallel=True, cache=True)
+def _bilinear_entry_pm_kernel(data_pm: np.ndarray, e: int, lon_c: np.ndarray,
+                              lat_c: np.ndarray, full_turn: bool, lon: np.ndarray,
+                              lat: np.ndarray, mask: np.ndarray, out: np.ndarray) -> None:
+    """:func:`_bilinear_at` of entry ``e`` of a point-major field ``(nlat, nlon,
+    n_entries)`` for every particle of ``mask``, NaN for the others."""
+    for p in prange(lon.shape[0]):
+        out[p] = np.nan
+        if mask[p]:
+            ok, j, i, i1, tx, ty = _bilinear_cell(lon_c, lat_c, full_turn, lon[p], lat[p])
+            if ok:
+                out[p] = _bilinear_value(float(data_pm[j, i, e]), float(data_pm[j, i1, e]),
+                                         float(data_pm[j + 1, i, e]),
+                                         float(data_pm[j + 1, i1, e]), tx, ty)
+
+
+@njit(parallel=True, cache=True)
+def _bilinear_entries_pm_kernel(data_pm: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray,
+                                full_turn: bool, lon: np.ndarray, lat: np.ndarray,
+                                idx: np.ndarray, out: np.ndarray) -> None:
+    """Every entry of a point-major field at the particles ``idx``:
+    ``out[e, idx[t]]`` = :func:`_bilinear_at` of entry ``e``; one corner search
+    per particle, the corners of all entries read side by side."""
+    n_e = data_pm.shape[2]
+    for t in prange(idx.shape[0]):
+        p = idx[t]
+        ok, j, i, i1, tx, ty = _bilinear_cell(lon_c, lat_c, full_turn, lon[p], lat[p])
+        if not ok:
+            for e in range(n_e):
+                out[e, p] = np.nan
+            continue
+        for e in range(n_e):
+            out[e, p] = _bilinear_value(float(data_pm[j, i, e]), float(data_pm[j, i1, e]),
+                                        float(data_pm[j + 1, i, e]),
+                                        float(data_pm[j + 1, i1, e]), tx, ty)
+
+
+@njit(parallel=True, cache=True)
+def _bilinear_pick_pm_kernel(data_pm: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray,
+                             full_turn: bool, lon: np.ndarray, lat: np.ndarray,
+                             entry: np.ndarray, out: np.ndarray) -> None:
+    """Entry ``entry[t]`` of a point-major field at ``(lon[t], lat[t])``; NaN where
+    ``entry[t] < 0``."""
+    for t in prange(lon.shape[0]):
+        out[t] = np.nan
+        e = entry[t]
+        if e >= 0:
+            ok, j, i, i1, tx, ty = _bilinear_cell(lon_c, lat_c, full_turn, lon[t], lat[t])
+            if ok:
+                out[t] = _bilinear_value(float(data_pm[j, i, e]), float(data_pm[j, i1, e]),
+                                         float(data_pm[j + 1, i, e]),
+                                         float(data_pm[j + 1, i1, e]), tx, ty)
+
+
+def _positions(lon: Any, lat: Any,
+               mask: Optional[np.ndarray]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Contiguous float64 positions and a bool mask (all true without one), checked."""
+    lon = np.ascontiguousarray(np.asarray(lon, dtype=np.float64).reshape(-1))
+    lat = np.ascontiguousarray(np.asarray(lat, dtype=np.float64).reshape(-1))
+    if lon.shape != lat.shape:
+        raise ValueError(f"bilinear: lon has shape {lon.shape}, lat {lat.shape}; valid: "
+                         "one position per particle in each")
+    if mask is None:
+        m = np.ones(lon.shape[0], dtype=np.bool_)
+    else:
+        m = np.ascontiguousarray(np.asarray(mask, dtype=np.bool_).reshape(-1))
+        if m.shape != lon.shape:
+            raise ValueError(f"bilinear: mask has shape {m.shape}, the positions "
+                             f"{lon.shape}; valid: one flag per particle")
+    return lon, lat, m
 
 
 def bilinear(data2d: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray, full_turn: bool,
@@ -175,18 +266,7 @@ def bilinear(data2d: np.ndarray, lon_c: np.ndarray, lat_c: np.ndarray, full_turn
     One compiled kernel per particle (no fast-math), the same expressions in
     the Python fallback.
     """
-    lon = np.ascontiguousarray(np.asarray(lon, dtype=np.float64).reshape(-1))
-    lat = np.ascontiguousarray(np.asarray(lat, dtype=np.float64).reshape(-1))
-    if lon.shape != lat.shape:
-        raise ValueError(f"bilinear: lon has shape {lon.shape}, lat {lat.shape}; valid: "
-                         "one position per particle in each")
-    if mask is None:
-        m = np.ones(lon.shape[0], dtype=np.bool_)
-    else:
-        m = np.ascontiguousarray(np.asarray(mask, dtype=np.bool_).reshape(-1))
-        if m.shape != lon.shape:
-            raise ValueError(f"bilinear: mask has shape {m.shape}, the positions "
-                             f"{lon.shape}; valid: one flag per particle")
+    lon, lat, m = _positions(lon, lat, mask)
     data = np.ascontiguousarray(data2d)
     if data.dtype not in (np.float32, np.float64):
         data = data.astype(np.float64)
@@ -219,20 +299,40 @@ class FieldInput:
         float type, read-only.
     nbytes : int
         Bytes of ``data``.
+
+    Notes
+    -----
+    A lon-lat field is held point-major, ``(nlat, nlon, n_entries)``, so the
+    entries of one cell centre lie side by side and the value of every entry
+    at one position reads the four corners once (:meth:`entries_at`);
+    ``data`` is the ``(n_entries, nlat, nlon)`` view of the same bytes.
+    ``data`` may also be given point-major with ``point_major=True``.
     """
 
-    def __init__(self, name: str, grid_obj: Any, data: np.ndarray) -> None:
+    def __init__(self, name: str, grid_obj: Any, data: np.ndarray, *,
+                 point_major: bool = False) -> None:
         self.name = name
         self.grid = grid_obj.name
         self.kind = grid_obj.kind
-        self.data = _readonly(np.ascontiguousarray(data))
-        self.n_entries = int(self.data.shape[0])
-        self.nbytes = int(self.data.nbytes)
         self._grid = grid_obj
         if self.kind == "lonlat":
-            self._lon_c = _readonly(grid_obj.lon_centres())
-            self._lat_c = _readonly(grid_obj.lat_centres())
+            if point_major:
+                pm = np.ascontiguousarray(data)
+            else:
+                d = np.ascontiguousarray(data)
+                n_e = d.shape[0]
+                pm = np.empty(d.shape[1:] + (n_e,), dtype=d.dtype)
+                point_major_into(d.reshape(n_e, -1), pm.reshape(-1, n_e))
+            self._pm = _readonly(pm)
+            self.data = np.moveaxis(self._pm, 2, 0)
+            self._lon_c = _readonly(np.ascontiguousarray(grid_obj.lon_centres()))
+            self._lat_c = _readonly(np.ascontiguousarray(grid_obj.lat_centres()))
             self._full_turn = bool(grid_obj._full_turn)
+        else:
+            self._pm = None
+            self.data = _readonly(np.ascontiguousarray(data))
+        self.n_entries = int(self.data.shape[0])
+        self.nbytes = int(self.data.nbytes)
 
     def at(self, entry: int, lon: Any, lat: Any,
            mask: Optional[np.ndarray] = None) -> np.ndarray:
@@ -258,8 +358,11 @@ class FieldInput:
             raise IndexError(f"statistics.fields.{self.name}: entry {e} does not exist; "
                              f"valid: 0 ... {self.n_entries - 1}")
         if self.kind == "lonlat":
-            return bilinear(self.data[e], self._lon_c, self._lat_c, self._full_turn,
-                            lon, lat, mask)
+            lon, lat, m = _positions(lon, lat, mask)
+            out = np.empty(lon.shape[0], dtype=np.float64)
+            _bilinear_entry_pm_kernel(self._pm, e, self._lon_c, self._lat_c, self._full_turn,
+                                      lon, lat, m, out)
+            return out
         lon = np.asarray(lon, dtype=np.float64).reshape(-1)
         lat = np.asarray(lat, dtype=np.float64).reshape(-1)
         out = np.full(lon.shape[0], np.nan, dtype=np.float64)
@@ -268,6 +371,69 @@ class FieldInput:
         cell = self._grid.cell_of(lon[sel], lat[sel])
         vals = self.data[e][np.maximum(cell, 0)].astype(np.float64)
         out[sel] = np.where(cell >= 0, vals, np.nan)
+        return out
+
+    def entries_at(self, lon: np.ndarray, lat: np.ndarray, idx: np.ndarray,
+                   out: np.ndarray) -> None:
+        """Every entry's value at the positions of the particles ``idx``.
+
+        Writes ``out[e, idx]`` (``out`` float64 ``(n_entries, P)``); each value
+        is the one :meth:`at` gives for that entry and particle, bit for bit.
+
+        Parameters
+        ----------
+        lon, lat : ndarray of float64, shape (P,)
+            Positions of all particles, geographic.
+        idx : ndarray of int64
+            The particles to evaluate.
+        out : ndarray of float64, shape (n_entries, P)
+            Written at the columns ``idx`` only.
+        """
+        idx = np.ascontiguousarray(idx, dtype=np.int64)
+        if idx.size == 0:
+            return
+        lon = np.ascontiguousarray(lon, dtype=np.float64)
+        lat = np.ascontiguousarray(lat, dtype=np.float64)
+        if self.kind == "lonlat":
+            _bilinear_entries_pm_kernel(self._pm, self._lon_c, self._lat_c, self._full_turn,
+                                        lon, lat, idx, out)
+            return
+        m = np.zeros(lon.shape[0], dtype=np.bool_)
+        m[idx] = True
+        for e in range(self.n_entries):
+            out[e, idx] = self.at(e, lon, lat, m)[idx]
+
+    def pick_at(self, lon: Any, lat: Any, entry: np.ndarray) -> np.ndarray:
+        """The value of entry ``entry[t]`` at ``(lon[t], lat[t])`` (NaN where
+        ``entry[t] < 0``), as :meth:`at` gives it, bit for bit.
+
+        Parameters
+        ----------
+        lon, lat : array_like of float, shape (n,)
+        entry : ndarray of int, shape (n,)
+            ``-1`` or ``0 ... n_entries - 1``.
+
+        Returns
+        -------
+        ndarray of float64, shape (n,)
+        """
+        lon, lat, _m = _positions(lon, lat, None)
+        ent = np.ascontiguousarray(np.asarray(entry).reshape(-1), dtype=np.int64)
+        if ent.shape != lon.shape:
+            raise ValueError(f"statistics.fields.{self.name}: {ent.size} entries for "
+                             f"{lon.size} positions; valid: one entry per position")
+        if ent.size and int(ent.max()) >= self.n_entries:
+            raise IndexError(f"statistics.fields.{self.name}: entry {int(ent.max())} does "
+                             f"not exist; valid: 0 ... {self.n_entries - 1}")
+        if self.kind == "lonlat":
+            out = np.empty(lon.shape[0], dtype=np.float64)
+            _bilinear_pick_pm_kernel(self._pm, self._lon_c, self._lat_c, self._full_turn,
+                                     lon, lat, ent, out)
+            return out
+        out = np.full(lon.shape[0], np.nan, dtype=np.float64)
+        for e in np.unique(ent[ent >= 0]):
+            m = ent == e
+            out[m] = self.at(int(e), lon[m], lat[m])
         return out
 
 
@@ -450,6 +616,15 @@ def load_field(spec: FieldSpec, grid: Any) -> FieldInput:
     with _open(spec.file) as ds:
         da, n = _gridded_variable(ds, path, "var", spec.file, spec.var, grid, "field", None)
         dtype = _float_type(da.dtype)
+        if grid.kind == "lonlat":
+            # entry by entry into the point-major array: one decoded entry in
+            # memory beside it, never a second copy of the whole field
+            shape2 = (int(grid.nlat), int(grid.nlon))
+            pm = np.empty(shape2 + (n,), dtype=dtype)
+            for k in range(n):
+                e = da.isel(field=k) if "field" in da.dims else da
+                pm[:, :, k] = np.asarray(e.values).astype(dtype, copy=False).reshape(shape2)
+            return FieldInput(spec.name, grid, pm, point_major=True)
         if box:
             # entry by entry: one full-length entry in memory at a time
             vals = np.empty((n, grid.n_cells), dtype=dtype)

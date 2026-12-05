@@ -48,6 +48,7 @@ EXIT_BUDGET = 75
 RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
     "data": ("output_path", "inicloud", "particle_offset"),
     "numerics": ("output_flush_every", "checkpoint_freq", "prefetch_size",
+                 "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",
                  "max_wall_minutes"),
 }

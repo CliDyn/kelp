@@ -1968,7 +1968,7 @@ class FieldEvents(Statistic):
         for e in range(n_entries):
             f0 = (self._field.at(e, view.lon0, view.lat0, need_f0) if has_f0
                   else np.full(n_particles, np.nan, dtype=np.float64))
-            f1 = (self._field.at(e, view.lon1, view.lat1, need_f1) if has_f1
+            f1 = (view.field_end(self._field, e, need_f1) if has_f1
                   else np.full(n_particles, np.nan, dtype=np.float64))
             fin0 = np.isfinite(f0)
             fin1 = np.isfinite(f1)
@@ -2310,7 +2310,7 @@ class FieldEvents(Statistic):
 
             # 2. Evaluate F1 once for eligible / resuspended (and streamed beached/outside)
             if has_f1:
-                f1 = self._field.at(e, view.lon1, view.lat1, need_f1)
+                f1 = view.field_end(self._field, e, need_f1)
                 b1 = band_of(vals, f1)
             else:
                 f1 = np.full(n_particles, np.nan, dtype=np.float64)

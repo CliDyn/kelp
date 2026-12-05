@@ -140,7 +140,7 @@ def resolve_inputs(stats: StatisticsConfig) -> ResolvedInputs:
         provenance["groups"] = {"sha256": input_sha256(stats.groups.file), "grid": None,
                                 "path": stats.groups.file}
     nbytes = (sum(_array_bytes(g) for g in grids.values())
-              + sum(lab._ext.nbytes for lab in labels.values())
+              + sum(lab.nbytes for lab in labels.values())
               + sum(d.edges.nbytes for d in depth_bins.values())
               + sum(_array_bytes(ls) for ls in line_sets.values())
               + sum(f.nbytes for f in fields.values())
@@ -1631,6 +1631,7 @@ class StatisticsSet:
 _COMPAT_SKIP = {
     "data": ("output_path", "inicloud", "particle_offset"),
     "numerics": ("output_freq", "output_flush_every", "checkpoint_freq", "prefetch_size",
+                 "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",
                  "max_wall_minutes"),
 }
@@ -1668,8 +1669,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       configuration (``dataclasses.asdict``) without ``data.output_path``,
       ``data.inicloud``, ``data.particle_offset``, ``numerics.output_freq``,
       ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
-      ``shared_fields_dir``, ``shared_fields_generation``, ``resume`` and
-      ``max_wall_minutes``;
+      ``prefetch_background``, ``shared_fields_dir``, ``shared_fields_generation``,
+      ``resume`` and ``max_wall_minutes``;
     - ``resolved``: what the run resolved — ``dt``, ``integrator``,
       ``temporal_interp``, the diffusion composition, the time averaging,
       ``uv_interp``, ``w_interp``, ``sample_interp``,
