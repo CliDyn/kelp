@@ -2564,8 +2564,17 @@ def _prod(shape: Sequence[int]) -> int:
     return out
 
 
-#: The relative tolerance of a full turn of longitude (that of ``grids.REL_TOL``).
-_GRID_REL_TOL = 1e-9
+def _lonlat_sizes(spec: GridSpec) -> Tuple[int, int, bool]:
+    """``(nlon, nlat, full_turn)`` of a lon-lat grid as the run builds it.
+
+    The grid is built from its edges (only its coordinates are read), so the
+    full turn is the run's own classification of the generated edges,
+    :attr:`~kelp.statistics.grids.LonLatGrid.full_turn`, never one of the
+    configured ``stop``.
+    """
+    from .grids import build_grid
+    grid = build_grid(spec)
+    return int(grid.nlon), int(grid.nlat), bool(grid.full_turn)
 
 
 def item_bins(primary: Any, shapes: Mapping[str, Tuple[Sequence[str], Sequence[int]]]
@@ -2833,16 +2842,11 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
                 import xarray as xr
                 with xr.open_dataset(g.file, decode_times=False, mask_and_scale=False) as ds:
                     nlon, nlat = int(ds["lon"].size), int(ds["lat"].size)
-                    lon = ds["lon"].values.reshape(-1)
-                    first, last = float(lon[0]), float(lon[-1])
-                # the cells of regular centres span nlon steps
-                span = (last - first) * nlon / (nlon - 1) if nlon > 1 else 0.0
             else:
                 nlon = int(round((g.lon[1] - g.lon[0]) / g.lon[2]))
                 nlat = int(round((g.lat[1] - g.lat[0]) / g.lat[2]))
-                span = float(g.lon[1] - g.lon[0])
             meta.cells[name] = (nlon * nlat, True)
-            meta.lonlat[name] = (nlon, nlat, abs(span - 360.0) <= _GRID_REL_TOL * 360.0)
+            meta.lonlat[name] = _lonlat_sizes(g)
             nbytes = 8 * (nlon + nlat + 2)
         meta.parts.append((f"grids.{name}", nbytes))
     for name, s in stats.labels.items():

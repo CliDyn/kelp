@@ -115,3 +115,36 @@ def test_summary_prints_the_bins_of_kelp_info(tmp_path):
         (line,) = [ln for ln in summary if ln.lstrip().startswith(f"{name} (face_transports")]
         assert line == (f"    {name} (face_transports, by []): {_bins_text(name)}, "
                         f"{format_bytes(nbytes)}"), line
+
+
+def test_a_grid_near_the_full_turn_tolerance_is_classified_as_the_run_does(tmp_path):
+    # stop - start = 359.9999997 is within 1e-9 * 360 of a full turn, but the run's last
+    # edge, start + 360 steps = 359.9999995, is not: the run's grid is regional (361 east
+    # edges), and kelp info must say so with the same bins and bytes
+    case = synth.case_2d(n_time=4)
+    numerics = NumericsConfig(dt=float(case.file_dt), integrator="euler", temporal_interp=True)
+    section = {"grids": {"gx": {"lonlat": {"lon": [0.0, 359.9999997, 0.9999999986111111],
+                                           "lat": [4.0, 6.0, 1.0]}}},
+               "items": [{"name": "near", "type": "face_transports", "grid": "gx",
+                          "faces": ["east", "north"]}]}
+    cfg = AppConfig(mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
+                    time=TimeConfig(start_time_idx=0, n_steps=N_STEPS),
+                    data=DataConfig(output_path=str(tmp_path / "traj.nc")),
+                    statistics=parse_statistics(section, tmp_path))
+    stats = build_statistics_set(cfg, case.mesh, case.ds, n_particles=1, planned_steps=N_STEPS,
+                                 particle_offset=0)
+    assert not stats.inputs.grids["gx"].full_turn
+    nbytes = 8 * (1802 + 2)                       # east 2 x 361, north 3 x 360, outside 2
+    (line,) = [ln for ln in info_lines(cfg, case.ds) if ln.lstrip().startswith("item near ")]
+    assert line == ("    item near (face_transports, by []): grid gx 2 x 360 (regional), "
+                    "no vertical axis, faces east north, 1802 bins (east 722, north 1080), "
+                    f"{_bytes_text(nbytes)}"), line
+    init = make_state(np.array([5.0]), np.array([5.0]))
+    stats.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=numerics, ds=case.ds,
+                    sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                    n_time_total=4, on_exhausted="stop", temporal_interp=True,
+                    dt=float(case.file_dt), direction=1, start_step_i=0, n_steps=N_STEPS,
+                    particle_offset=0, realization_id=0)
+    (sline,) = [ln for ln in stats.summary_lines() if ln.lstrip().startswith("near (")]
+    assert sline == ("    near (face_transports, by []): 1802 bins (east 722, north 1080), "
+                     f"{format_bytes(nbytes)}"), sline
