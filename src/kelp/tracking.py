@@ -1352,6 +1352,16 @@ def _refuse_nemo_cgrid_unsupported(config) -> None:
             + ", ".join(bad))
 
 
+def _refuse_nemo_3d_tpoint(config) -> None:
+    """NEMO: 3-D tracking only on the exact C-grid path (``mesh.nemo_grid:
+    cgrid``); the T-point path is 2-D."""
+    if (config.mesh.type == "nemo" and config.mode.Fdrift3D
+            and getattr(config.mesh, "nemo_grid", "tpoint") != "cgrid"):
+        raise NotImplementedError(
+            "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set "
+            "mode.Fdrift3D: false for the T-point path.")
+
+
 # --- u/v interpolation x layout compatibility (spec 2026-06-06) ---
 def _validate_uv_compat(uv_layout: str, uv_interp: str,
                         uv_vertical_option: str = "layer", *,
@@ -5171,11 +5181,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                             mesh=mesh)
     if config.numerics.uv_interp == "nemo_cgrid":
         _refuse_nemo_cgrid_unsupported(config)
-    if (config.mesh.type == "nemo" and config.mode.Fdrift3D
-            and getattr(config.mesh, "nemo_grid", "tpoint") != "cgrid"):
-        raise NotImplementedError(
-            "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set "
-            "mode.Fdrift3D: false for the T-point path.")
+    _refuse_nemo_3d_tpoint(config)
     if config.numerics.uv_interp != "leastsq":
         print(f"  uv_interp:         {config.numerics.uv_interp}")
     if (getattr(mesh, "metadata", None)

@@ -19,16 +19,19 @@ centres under ``data.time_averaging: mean`` (unset: the mesh type's default,
 assumes it); the start at
 ``time.start_date``, forward or backward (``mode.time_dir``).  A release
 offset ``release_sec`` stands for the release step ``r = rint(release_sec /
-dt)`` (the rule of the seed files' fourth column) and the instant
-``t_start + r * dt * direction`` on the forcing clock.  With temporal
-interpolation the sample is the blend of the two records around that instant
-(``time.on_exhausted: cycle`` wraps it as the run does); in discrete mode it
-is the record ``start + r * direction`` (modulo the records under
-``cycle``).  With ``numerics.temporal_reconstruction: pchip`` the sample is
-still the linear blend of the two bracketing records.  The sample equals the
-run's step-start sample of the release step bit for bit when the instant is
-a record, and to the rounding of the time weight otherwise (the run advances
-its clock step by step).
+dt)`` (the rule of the seed files' fourth column).  With temporal
+interpolation its instant is the run's clock at the start of step ``r``:
+advanced by ``dt`` per step, and set onto a record whenever a multistage
+step (RK2, RK4, RK45) reaches it to within the snapshot band; the sample is
+the blend of the two records around that instant (``time.on_exhausted:
+cycle`` wraps it as the run does).  In discrete mode it is the record
+``start + r * direction`` (modulo the records under ``cycle``).  With
+``numerics.temporal_reconstruction: pchip`` the sample is still the linear
+blend of the two bracketing records.  On a sigma mesh (FESOM-C) between
+records the field is blended first and the layer taken from the surface at
+the instant, as the run's step does at its start.  The sample equals
+the run's step-start sample of the release step bit for bit (with PCHIP: on
+a record).
 
 **Rotated meshes**: the points are rotated into the mesh frame as the run
 rotates its seeds, and the velocity is turned back to geographic east and
@@ -40,16 +43,26 @@ the run folds its seeds before the first step.
 configuration without ``numerics.dt`` (a run would detect it from the
 records), without ``time.start_date`` (a run that starts at
 ``time.start_time_idx`` or, backward, at ``time.end_time_idx``), and a
-dataset whose time coordinate cannot be decoded into dates.  A configuration the run refuses for its ``dt`` (the step grid
-of RK integrators, the record spacing of discrete mode) is not checked
-again.  Multi-realization runs: the first realization's start.
+dataset whose time coordinate cannot be decoded into dates.  Refused with
+the run's own checks and messages: ``mode.uv_vertical`` the mesh or reader
+rules out, a velocity layout the interpolator cannot read (e.g. node
+velocities with ``uv_interp: leastsq``), the options the exact C-grid does
+not support, NEMO in 3-D off the C-grid path, and periodic windows the mesh
+rules out.  A record the run's
+step at the instant reads (the bracket, the next record of a discrete step,
+the four records of a PCHIP stencil) is read, so a reader's refusal of it
+comes up here as in the run.  A configuration the run refuses for its
+``dt`` (the step grid of RK integrators, the record spacing of discrete
+mode) is not checked again.  Multi-realization runs: the first
+realization's start.
 
 The module imports the tracking machinery; ``kelp.statistics`` reaches it
 lazily, and neither a run nor ``kelp info`` imports it.  It opens its own
 dataset and keeps its own snapshot cache: nothing is shared with a running
 loop and nothing is written into the configuration.  It reads, in the
-calling thread, exactly the records an instant needs (at most two, and the
-records of the previous instant are dropped): ``numerics.shared_fields_dir``,
+calling thread, the records the run's step at an instant reads (two, four
+with a PCHIP stencil; the records of the previous instant are dropped):
+``numerics.shared_fields_dir``,
 ``numerics.prefetch_size`` and ``numerics.prefetch_background`` are not used
 (they change where a run's records come from and when they are read, never
 their values), and no statistics input of the ``statistics:`` section is
@@ -69,13 +82,21 @@ from ..core.particles import make_state
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
                        default_time_averaging, exact_cycle, extract_time_info, get_reader)
-# The private names below are this module's contract with tracking.py: the seed
-# rotation and the periodic fold of a run's release, its time bracket, snapshot
-# band, discrete-cycle refusal, statistics bracket, periodic-window check and
-# snapshot cache.
-from ..tracking import (_apply_periodic_wrap, _maybe_rotate_seeds, _refuse_discrete_exact_cycle,
-                        _resolve_time_bracket, _snapshot_band, _statistics_bracket,
-                        _validate_periodic_windows, _VelCache)
+# The private names below are this module's contract with tracking.py (and the
+# integrators): the seed rotation and the periodic fold of a run's release; its
+# step clock (time bracket, snapshot band, the step that ends on a record); the
+# records a step reads (velocity payload, PCHIP stencil) and the surface of a
+# sigma step's start; the refusals of the velocity layout, the C-grid options,
+# mode.uv_vertical, the discrete cycle and the periodic windows; the statistics
+# bracket and the snapshot cache.
+from ..numerics.integrators import _sigma_stage_field
+from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_uv_vertical_option,
+                        _eta_at_time, _index_to_sim_time, _maybe_rotate_seeds,
+                        _refuse_discrete_exact_cycle, _refuse_nemo_3d_tpoint,
+                        _refuse_nemo_cgrid_unsupported,
+                        _resolve_recon_stencil, _resolve_time_bracket, _snapshot_band,
+                        _statistics_bracket, _step_end_on_record, _uv_vertical_option,
+                        _validate_periodic_windows, _validate_uv_compat, _VelCache)
 from .base import Bracket, StepFields
 from .sampler import EndpointSampler
 
@@ -116,8 +137,13 @@ class FlowSampler:
         ``numerics.dt`` missing; ``time.start_date`` missing; the time
         coordinate cannot be decoded; the refusals of the shared helpers
         (the stamp options, ``time.start_date`` off the records, discrete
-        mode on a cycle of unequal averaging windows).  The dataset is
-        closed again when any step after its opening raises.
+        mode on a cycle of unequal averaging windows, the velocity layout,
+        ``mode.uv_vertical``, the periodic windows).
+    NotImplementedError
+        The options the exact C-grid does not support, and NEMO in 3-D off
+        the C-grid path (the run's refusals).
+
+    The dataset is closed again when any step after its opening raises.
 
     Notes
     -----
@@ -165,6 +191,9 @@ class FlowSampler:
             mesh = reader.load_mesh(cfg.mesh, mode_cfg=mode)
         else:
             mesh = reader.load_mesh(cfg.mesh)
+        # mode.uv_vertical against the mesh and the reader, as a run checks it
+        _check_uv_vertical_option(_uv_vertical_option(mode), fdrift3d=bool(mode.Fdrift3D),
+                                  mesh=mesh, uv_interp=num.uv_interp, reader=reader)
         set_exact_nearest(mesh, bool(cfg.mesh.exact_nearest))
         if cfg.mesh.grid_hash_cell_size is not None:
             set_grid_hash_cell(mesh, cfg.mesh.grid_hash_cell_size)
@@ -181,6 +210,15 @@ class FlowSampler:
         ds = _open_run_dataset(reader, mesh, cfg)
         try:
             _prepare_dataset(reader, mesh, ds, mode)
+            # the velocity layout and the C-grid options, as a run checks them
+            # before its first step (the layout probe reads metadata only)
+            probe_fn = getattr(reader, "probe_uv_layout", None)
+            if probe_fn is not None:
+                _validate_uv_compat(probe_fn(ds, mode, mesh), num.uv_interp,
+                                    uv_vertical_option=_uv_vertical_option(mode), mesh=mesh)
+            if num.uv_interp == "nemo_cgrid":
+                _refuse_nemo_cgrid_unsupported(cfg)
+            _refuse_nemo_3d_tpoint(cfg)
             # 3. the record times
             file_times, _file_dt = extract_time_info(ds)
             if file_times is None:
@@ -217,8 +255,17 @@ class FlowSampler:
         self._cycle = cycle
         self._start_idx = int(start_idx)
         self._t_start = float(t_start)
-        self._snap = (_snapshot_band(dt) if num.integrator in _MULTISTAGE
-                      else 5e-10 * max(dt, 1.0))
+        # the run's snapshot band and step clock: a multistage step that reaches
+        # the record ahead to within the band ends on it, and the clock is set
+        # there; any other step advances it by dt
+        self._rk_snap = self._temporal and num.integrator in _MULTISTAGE
+        self._snap = _snapshot_band(dt) if self._rk_snap else 5e-10 * max(dt, 1.0)
+        self._clock = [float(t_start)]          # the run's clock at the start of step g
+        self._pchip = (self._temporal and num.integrator in _MULTISTAGE
+                       and getattr(num, "temporal_reconstruction", "linear") == "pchip")
+        self._sigma = (self.three_d
+                       and getattr(mesh, "vertical_coord", "zlevel") == "sigma")
+        self._layout_checked = False
         self._walk = getattr(num, "elem_search", "local") == "walk"
         self._periodic = periodic
         self._cache = _VelCache(velocity_float32=bool(getattr(num, "velocity_float32", False)),
@@ -239,9 +286,12 @@ class FlowSampler:
         Returns
         -------
         (int, float)
-            The release step ``r = rint(release_sec / dt)`` and its instant
-            ``t_start + r * dt * direction`` on the forcing clock (seconds
-            since the first record of the dataset).
+            The release step ``r = rint(release_sec / dt)`` and its instant on
+            the forcing clock (seconds since the first record of the dataset):
+            with temporal interpolation the run's clock at the start of step
+            ``r`` (advanced by ``dt`` per step and set onto each record a
+            multistage step ends on), in discrete mode the time of the record
+            ``start + r * direction``.
 
         Raises
         ------
@@ -257,7 +307,39 @@ class FlowSampler:
             raise ValueError(f"release_sec: {release_sec!r}; valid: a finite offset >= 0 "
                              "in seconds")
         r = int(np.rint(sec / self.dt))
-        return r, self._t_start + r * self.dt * self.direction
+        if not self._temporal:
+            return r, _index_to_sim_time(self._start_idx + r * self.direction, self._file_times,
+                                         self._n_time, self._on_exhausted, dt=self.dt,
+                                         cycle=self._cycle)
+        return r, self._clock_at(r)
+
+    def _clock_at(self, r: int) -> float:
+        """The run's clock at the start of step ``r`` (each step from the last one
+        known, kept for later calls).
+
+        The reference is the clock of the step loop of
+        ``tracking._run_single_realization`` (``sim_time``: ``+ dt * direction``
+        per step, ``_step_end_on_record`` for a multistage step that ends on the
+        record ahead); the tests pin this one to it bit for bit."""
+        clk = self._clock
+        ft, n, onx, cyc = self._file_times, self._n_time, self._on_exhausted, self._cycle
+        while len(clk) <= r:
+            sim = clk[-1]
+            nxt = sim + self.dt * self.direction
+            br = (_resolve_time_bracket(sim, ft, n, onx, direction=self.direction, cycle=cyc,
+                                        snap=self._snap) if self._rk_snap else None)
+            if br is not None:
+                # the distance to the record ahead, as the step's velocity payload has it
+                idx_a, idx_b, ta, tb, tw = br
+                ahead = None
+                if idx_a != idx_b:
+                    ahead = tb - tw if self.direction >= 0 else tw - ta
+                    if self.direction < 0 and ahead <= 1e-6:
+                        ahead = None
+                if ahead is not None and abs(self.dt - ahead) <= self._snap:
+                    nxt = _step_end_on_record(sim, tw, ahead, self.direction, ft, n, onx, cyc)
+            clk.append(float(nxt))
+        return clk[r]
 
     def _records_text(self) -> str:
         ft = self._file_times
@@ -280,7 +362,26 @@ class FlowSampler:
                     f"release instant {t:g} s (release step {r}) is outside the records: "
                     f"{self._records_text()}; valid: an instant inside the records, or "
                     "time.on_exhausted: cycle")
-            self._cache.evict_except({int(br[0]), int(br[1])})
+            # the records the run's step reads at this instant (a reader's refusal
+            # of one of them comes up here, as in the run): the bracket, and the
+            # four records of a PCHIP stencil
+            stencil = _resolve_recon_stencil(br, self._n_time) if self._pchip else None
+            extra = set(stencil[0]) if stencil is not None else None
+            vel, _vel_next, _dt_next, _idx = _build_vel_payload(
+                br, self._cache, reader, ds, mesh, mode, direction=self.direction,
+                keep_extra=extra)
+            for i in (extra or ()):
+                get(i)
+            self._check_layout(vel)
+            if self._sigma:
+                # a sigma step at its start: the field at the instant, its layer
+                # from the surface at the instant (linear in time)
+                eta0 = _eta_at_time(t, self._file_times, self._n_time, self._on_exhausted,
+                                    self.direction, self._cache, reader, ds, mesh, mode,
+                                    None, None, pchip=False, cycle=self._cycle,
+                                    snap=self._snap)
+                field = _sigma_stage_field(vel, eta0)
+                return Bracket(field, field, 0.0)
             return _statistics_bracket(br, get)
         idx = self._start_idx + r * self.direction
         if self._on_exhausted == "cycle":
@@ -290,9 +391,29 @@ class FlowSampler:
                 f"release instant {t:g} s (release step {r}) reads record {idx}, outside "
                 f"the records: {self._records_text()}; valid: an instant inside the "
                 "records, or time.on_exhausted: cycle")
-        self._cache.evict_except({idx})
+        # the run's discrete step reads the next record too, where there is one
+        nxt = idx + self.direction
+        if self._on_exhausted == "cycle" and self._n_time > 1:
+            keep = {idx, nxt % self._n_time}
+        elif 0 <= nxt < self._n_time:
+            keep = {idx, nxt}
+        else:
+            keep = {idx}
         vel = get(idx)
+        for i in sorted(keep - {idx}):
+            get(i)
+        self._cache.evict_except(keep)
+        self._check_layout(vel)
         return Bracket(vel, vel, 0.0)
+
+    def _check_layout(self, vel: Any) -> None:
+        """The run's check of the velocity layout at its first step, for readers
+        without the metadata probe."""
+        if not self._layout_checked:
+            _validate_uv_compat(getattr(vel, "uv_layout", "element"), self._numerics.uv_interp,
+                                uv_vertical_option=_uv_vertical_option(self._mode),
+                                mesh=self._mesh)
+            self._layout_checked = True
 
     # -- the sample --------------------------------------------------------------
 
@@ -324,7 +445,8 @@ class FlowSampler:
         ValueError
             A bad ``release_sec``; ``z`` missing in 3-D or given in 2-D;
             shapes that do not broadcast to one 1-D shape; an instant outside
-            the records under ``time.on_exhausted: stop``.
+            the records under ``time.on_exhausted: stop``; a reader's refusal
+            of a record the run's step at the instant reads.
         """
         if self._ds is None:
             raise ValueError("FlowSampler: closed; valid: a sampler that is still open")

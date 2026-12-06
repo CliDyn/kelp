@@ -173,6 +173,32 @@ class _StartProbe(Statistic):
         return {"calls": DenseArray(self._n.copy(), ())}
 
 
+def _integrator_steps(cfg):
+    """Run the configuration; returns ``[(state_in, state_out)]`` of every call of
+    the run's step function (``state_out.u`` / ``v``: the velocity the step read
+    at its start, in the step's sense)."""
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+
+    from kelp import tracking
+    calls = []
+    orig = tracking.get_integrator
+
+    def get(name):
+        step_fn = orig(name)
+
+        def spy(st, *a, **k):
+            out = step_fn(st, *a, **k)
+            calls.append((st, out))
+            return out
+        return spy
+
+    with patch.object(tracking, "get_integrator", get), redirect_stdout(StringIO()):
+        tracking.run_tracking(cfg)
+    return calls
+
+
 def _run_start_samples(cfg, tmp_path, release_sec, n_steps):
     """Run the configuration with every seed of :data:`LON`, :data:`LAT` released
     at ``release_sec``; returns ``{g: (u, v)}`` of the step-start samples."""
@@ -278,15 +304,15 @@ def test_equals_the_runs_release_sample_on_a_record(tmp_path):
     np.testing.assert_array_equal(v, v_run)
 
 
-def test_between_records_equals_the_run_to_rounding(tmp_path):
+def test_between_records_equals_the_run_bit_for_bit(tmp_path):
     sample_velocity, _ = _api()
     cfg = _cfg2d(tmp_path, dt=FILE_DT / 2.0)
     rel = 2.5 * FILE_DT                                       # r = 5, half way to record 3
     run = _run_start_samples(cfg, tmp_path / "run", rel, n_steps=7)
     u_run, v_run = run[5]
     u, v = sample_velocity(cfg, LON, LAT, release_sec=rel)
-    np.testing.assert_allclose(u, u_run, rtol=1e-12, atol=0)
-    np.testing.assert_allclose(v, v_run, rtol=1e-12, atol=0)
+    np.testing.assert_array_equal(u, u_run)                  # the instant is the run's clock
+    np.testing.assert_array_equal(v, v_run)
     # between the records: not the value of either record
     assert np.all(np.abs(u - _lin("u", LON, LAT, 2 * FILE_DT)) > 1e-3)
 
@@ -332,7 +358,7 @@ def test_backward_run_with_a_start_date_samples_the_records_before_it(tmp_path, 
     discrete = _cfg2d(tmp_path / "d", time_dir=-1.0, start_date=start, temporal_interp=False)
     calls = _spy_reads(monkeypatch, discrete)
     u, v = sample_velocity(discrete, LON, LAT, release_sec=2 * FILE_DT)    # record 5 - 2
-    assert calls == [3]
+    assert calls == [3, 2]                     # and the next record along, as the run's step
     np.testing.assert_allclose(u, _lin("u", LON, LAT, 3 * FILE_DT), rtol=0, atol=1e-11)
     np.testing.assert_allclose(v, _lin("v", LON, LAT, 3 * FILE_DT), rtol=0, atol=1e-11)
 
@@ -408,12 +434,64 @@ def test_unset_time_averaging_takes_the_mesh_types_default(tmp_path):
     assert unset.data.time_averaging is None
 
 
+def test_release_instant_follows_the_runs_clock_onto_each_record(tmp_path):
+    """A dt that is not a whole number of seconds: the run's clock is set onto
+    each record its step reaches, so the release steps after the first record
+    sit on the run's clock, not on t_start + r dt, up to the last record."""
+    sample_velocity, FlowSampler = _api()
+    dt = 1800.001
+    cfg = _cfg2d(tmp_path / "cfg", dt=dt)
+    cfg = dataclasses.replace(cfg, time=dataclasses.replace(cfg.time, n_steps=15))
+    run = _run_start_samples(cfg, tmp_path / "run", 14 * dt, n_steps=15)
+    with FlowSampler(cfg) as fs:
+        assert fs.release_instant(3 * dt)[1] == 3600.0 + dt      # not 3 dt
+        assert fs.release_instant(14 * dt)[1] == 7 * FILE_DT      # the last record
+        u, v = fs.velocity(LON, LAT, release_sec=14 * dt)
+    np.testing.assert_array_equal(u, run[14][0])
+    np.testing.assert_array_equal(v, run[14][1])
+    for r in (3, 5):
+        run_r = _run_start_samples(cfg, tmp_path / f"run{r}", r * dt, n_steps=r + 1)[r]
+        u_r, v_r = sample_velocity(cfg, LON, LAT, release_sec=r * dt)
+        np.testing.assert_array_equal(u_r, run_r[0])
+        np.testing.assert_array_equal(v_r, run_r[1])
+
+
+def test_sigma_mesh_between_records_takes_the_layer_of_the_surface_at_the_instant(tmp_path):
+    """FESOM-C, 10 m column, surface 0 -> 2 m -> 0 over hourly records, two
+    layers (0.1 above, 0.7 below mid-depth): at 5.3 m half-way to the second
+    record the run's surface is 1 m, so the point is in the upper layer; each
+    record alone puts it in the other layer at one of the two records."""
+    sample_velocity, _ = _api()
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from tests.test_fesomc_w_contract import _write
+    t = np.arange(3) * 3600.0
+    eta = np.broadcast_to(np.array([0.0, 2.0, 0.0])[:, None], (3, 9)).copy()
+    u = np.broadcast_to(np.array([0.1, 0.7])[None, None, :], (3, 8, 2)).copy()
+    nc = _write(tmp_path / "sigma.nc", t, eta, np.zeros((3, 3, 9)),
+                sig=np.array([1.0, 0.5, 0.0]), u_elem=u)
+    (tmp_path / "seed.dat").write_text("4.85 0.1 5.3 1800\n")
+    cfg = AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+        mesh=MeshConfig(type="fesomc", meshpath=str(nc)),
+        numerics=NumericsConfig(dt=1800.0, integrator="rk2", temporal_interp=True),
+        data=DataConfig(ncinput=str(nc), inicloud=str(tmp_path / "seed.dat"),
+                        output_path=str(tmp_path / "out.nc")),
+        time=TimeConfig(start_date="2000-01-01", n_steps=2))
+    st, out = _integrator_steps(cfg)[1]
+    assert st.status[0] == ParticleStatus.ALIVE
+    us, vs = sample_velocity(cfg, 4.85, 0.1, 5.3, release_sec=1800.0)
+    np.testing.assert_array_equal(us, out.u[:1])
+    np.testing.assert_array_equal(vs, out.v[:1])
+    np.testing.assert_allclose(us, 0.1, rtol=0, atol=1e-12)
+
+
 def test_discrete_mode_takes_the_record_of_the_release_step(tmp_path, monkeypatch):
     sample_velocity, _ = _api()
     cfg = _cfg2d(tmp_path, temporal_interp=False)
     calls = _spy_reads(monkeypatch, cfg)
     u, v = sample_velocity(cfg, LON, LAT, release_sec=3 * FILE_DT + 100.0)
-    assert calls == [3]
+    assert calls == [3, 4]                     # and the next record, as the run's step
     np.testing.assert_allclose(u, _lin("u", LON, LAT, 3 * FILE_DT), rtol=0, atol=1e-11)
     np.testing.assert_allclose(v, _lin("v", LON, LAT, 3 * FILE_DT), rtol=0, atol=1e-11)
 
@@ -580,6 +658,98 @@ def test_dataset_is_closed_when_the_open_sequence_fails(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="start refused"):
         FlowSampler(cfg)
     assert closed == [1]
+
+
+def test_record_the_run_reads_ahead_is_refused_where_the_run_refuses_it(tmp_path):
+    """3-D HEALPix with w in its own store, w missing at the second record: a
+    temporally interpolated step that starts on the first record reads the
+    second too, so the run refuses it, and so does the sampler."""
+    from kelp import tracking
+    from tests.test_healpix_separate_stores import _split
+    from tests.test_healpix_vertical_axes import _cfg as heal_cfg
+    from tests.test_healpix_vertical_axes import _vstore
+    sample_velocity, _ = _api()
+    store = _vstore(tmp_path / "vel.nc")
+
+    def empty_w(ds):
+        w = ds["avg_wo"].values.copy()
+        w[1] = np.nan
+        ds["avg_wo"] = (ds["avg_wo"].dims, w)
+
+    parts = _split(tmp_path, store, edits={"wst": empty_w})
+    lon, lat, dep = np.array([-5.1, 0.1, 10.1]), np.array([0.02, 4.85, 5.19]), \
+        np.array([6.5, 65.0, 40.2])
+    seeds = [(a, b, c, 0.0) for a, b, c in zip(lon, lat, dep)]
+    cfg = heal_cfg(tmp_path, parts["main"], "gap", sample=(), seeds=seeds,
+                   start_date="2020-01-02", ncinput_v=parts["vst"], ncinput_w=parts["wst"],
+                   dt=3600.0, n_steps=1, temporal_interp=True, w_interp="barycentric")
+    with pytest.raises(ValueError) as run_err:
+        _integrator_steps(cfg)
+    with pytest.raises(ValueError) as smp_err:
+        sample_velocity(cfg, lon, lat, dep)
+    assert "avg_wo" in str(run_err.value)
+    assert str(smp_err.value) == str(run_err.value)
+
+
+def test_node_velocities_with_leastsq_are_refused_as_the_run_refuses_them(tmp_path):
+    from kelp import tracking
+    sample_velocity, FlowSampler = _api()
+    bad = _cfg2d(tmp_path, integrator="euler", uv_interp="leastsq")
+    with pytest.raises(ValueError, match=r"require numerics\.uv_interp: 'barycentric'") as run_err:
+        _integrator_steps(bad)
+    with pytest.raises(ValueError) as smp_err:
+        FlowSampler(bad)
+    assert str(smp_err.value) == str(run_err.value)
+
+
+def test_cgrid_options_the_run_refuses_are_refused(tmp_path):
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from tests.test_nemo_cgrid import D
+    from tests.test_nemo_cgrid3d import DZ, K, NX, NY, _write_case
+    _, FlowSampler = _api()
+    u = np.broadcast_to(np.linspace(0.1, 0.5, K)[:, None, None], (K, NY, NX)).copy()
+    gt, mm = _write_case(tmp_path, np.full((NY, NX), K), np.full((NY, NX), DZ), u,
+                         np.zeros_like(u), n_time=5)
+    (tmp_path / "seeds.dat").write_text(f"{3.5 * D} {2.5 * D} 5.0\n")
+    cfg = AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+        numerics=NumericsConfig(dt=600.0, integrator="rk2", temporal_interp=True,
+                                temporal_reconstruction="pchip"),
+        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"),
+        data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "seeds.dat"),
+                        output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
+        time=TimeConfig(start_date="2020-01-01T00:00", n_steps=1))
+    with pytest.raises(NotImplementedError, match="temporal_reconstruction") as run_err:
+        _integrator_steps(cfg)
+    with pytest.raises(NotImplementedError) as smp_err:
+        FlowSampler(cfg)
+    assert str(smp_err.value) == str(run_err.value)
+
+
+def test_nemo_3d_on_the_tpoint_path_is_refused_as_the_run_refuses_it(tmp_path):
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from tests.test_nemo_cgrid import D
+    from tests.test_nemo_cgrid3d import DZ, K, NX, NY, _write_case
+    _, FlowSampler = _api()
+    u = np.broadcast_to(np.linspace(0.1, 0.5, K)[:, None, None], (K, NY, NX)).copy()
+    gt, mm = _write_case(tmp_path, np.full((NY, NX), K), np.full((NY, NX), DZ), u,
+                         np.zeros_like(u), n_time=3)
+    (tmp_path / "seeds.dat").write_text(f"{3.5 * D} {2.5 * D} 5.0\n")
+    cfg = AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+        numerics=NumericsConfig(dt=600.0, integrator="euler", temporal_interp=True,
+                                uv_interp="barycentric"),
+        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="tpoint"),
+        data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "seeds.dat"),
+                        output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
+        time=TimeConfig(start_date="2020-01-01T00:00", n_steps=1))
+    with pytest.raises(NotImplementedError, match="nemo_grid: cgrid") as run_err:
+        _integrator_steps(cfg)
+    with pytest.raises(NotImplementedError) as smp_err:
+        FlowSampler(cfg)
+    assert str(smp_err.value) == str(run_err.value)
 
 
 def test_missing_dt_is_refused_before_the_mesh_is_loaded(tmp_path, monkeypatch):
