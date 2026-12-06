@@ -12,8 +12,8 @@ arguments (`--help`).
 | `reconstruct_w.py` | YAML (`--config`) | Reconstruct Cartesian vertical velocity W from u, v, ssh when the model output has no W. |
 | `reconstruct_w_healpix.py` | YAML (positional) | Reconstruct the vertical velocity w from layer u, v and the sea-surface height of a HEALPix store (whole sphere, NEST) into a store in the DestinE layout that the HEALPix reader takes through `data.ncinput_w`; resumable, one flag per record (docs/w_reconstruction.md §6). |
 | `check_grid_hash_cell.py` | a run config | Report nodes per grid-hash window and widened anchors for candidate cells, at the seeds and the element centres. |
-| `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. Rows are moved whole, so extra columns such as the release offset and the weight stay with their particle. A sorted seed file is no longer in lattice order: do not declare `statistics.seed_grid` for it (sort, or declare the lattice, not both). |
-| `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. Rows are copied whole, so every shard keeps the extra columns (the weight column of `statistics.weights` included). |
+| `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. Rows are moved whole, so extra columns such as the release offset and the weight stay with their particle. `--keep-pairs` sorts every cluster of the sixth column (`statistics.pairs`) as one unit by the key of its first row, which also gathers a cluster whose rows are scattered; without the flag the output is unchanged. A sorted seed file is no longer in lattice order: do not declare `statistics.seed_grid` for it (sort, or declare the lattice, not both). |
+| `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. Rows are copied whole, so every shard keeps the extra columns (the weight column of `statistics.weights` included). `--keep-pairs` (needed for the shards of a run with `statistics.pairs`) moves every cut forward to a row where no cluster of the sixth column is open, refuses a file whose clusters are not runs of consecutive rows (sort it first with `sort_seeds.py --keep-pairs`), and records `keep_pairs` in the `shards_meta.npz` manifest; every check is made before a file is written or removed. Without the flag the output is unchanged. Sort first, then split. |
 | `concat_trajectories.py` | arguments | Merge shard Zarr outputs in shard order; equals the unsharded run bit for bit. Reads output format 2 and format 1; refuses mixed formats (see below). |
 | `concat_statistics.py` | arguments | Merge in-run statistics stores: the shards of one run, the legs of one particle set (a killed store and its resumed store included) or independent jobs on a common step grid; the result equals the store of the one run it stands for (see below). |
 | `fetch_nemo_test_data.py` | arguments | Download the public ORCA05 / eORCA025 / ORCA2 sources and write the crops of the data-gated NEMO tests (`KELP_TEST_NEMO_DATA`), idempotent, `--verify`. |
@@ -233,6 +233,10 @@ trajectory output formats (`docs/io_and_time.md` §5):
   `"sample:<p>:<seed>"`) must be equal in all shards. A hash sample keeps the
   same particles in a shard as in the unsharded run, so the merge equals the
   thinned file of the unsharded run.
+- **Resumed shards** (`kelp run --resume`): the attribute `kelp_run_record`,
+  which identifies the resumable run of one shard (its particle offset and seed
+  file), differs between the shards; the merge leaves it out of the comparison
+  and does not copy it into the merged store, which is not itself a resumable run.
 
 ---
 

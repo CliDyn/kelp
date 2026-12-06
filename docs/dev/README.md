@@ -315,13 +315,14 @@ for runs, merges, readers and `kelp info`), `clock.py`, `quantities.py`,
 `hashing.py` (`splitmix64` particle hash), `grids.py`, `lines.py`, `sampler.py`
 (`EndpointSampler`, loaded lazily only when items sample forcing quantities),
 `items.py`, `sums.py`, `field_events.py`, `regions.py`, `age_moments.py`,
-`groups.py`, `weights.py`, `collection.py` (`build_statistics_set`,
+`groups.py`, `weights.py`, `pairs.py`, `pair_separation.py`, `collection.py` (`build_statistics_set`,
 `StatisticsSet`), `store.py` (generations, named streams, bounded-memory row
 merge), `merge.py` (`concat_statistics`; CLI `utils/concat_statistics.py`),
 `read.py` (`open_statistics`), `analysis.py` (`field_intervals`, `dt_crossings`,
 `excursions`, `survival`, `first_stay_survival`, `stays`, `transit_times`,
 `connectivity`, `dispersion`, `diffusivity`, `davis_diffusivity`,
-`velocity_autocovariance`, `eke`, `write_groups`, `compare_statistics`; never
+`velocity_autocovariance`, `eke`, `relative_dispersion`, `fsle`, `exit_times`,
+`write_groups`, `compare_statistics`; never
 imported by a run).
 Trap: without the section nothing of the package may run or be imported — the
 dormant baseline pins outputs bit for bit, and format-1 configurations stay

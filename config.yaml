@@ -165,11 +165,12 @@ data:
   ncinput: path/to/u.nc       # [REQUIRED] velocity file (or u-file if split)
   # ncinput_v: path/to/v.nc   # separate v file
   # ncinput_w: path/to/w.nc   # separate w file (3D)
-  inicloud: particles.dat     # [REQUIRED] seeds: "lon lat [depth] [release_sec] [weight]"
+  inicloud: particles.dat     # [REQUIRED] seeds: "lon lat [depth] [release_sec] [weight] [cluster]"
                               #   ('# comments'; release_sec = delayed-release
                               #   offset in seconds, optional — see time.n_pulses;
                               #   weight = particle weight, read only with
-                              #   statistics.weights)
+                              #   statistics.weights; cluster = cluster id,
+                              #   read only with statistics.pairs)
   # output_path: tracks.zarr  # .zarr → Zarr, otherwise NetCDF; empty = in-memory
   time_averaging: instant     # SET EXPLICITLY: mean (time-averaged output
                               #   stamped at the window END; timestamps shifted
@@ -217,7 +218,8 @@ time:
 # Statistics accumulated at every step for every particle (maps, section and
 # depth-horizon crossings, strandings, positions at given ages, fixed-point
 # sums and products, level-set crossings with holds, labelled-region stays and
-# moments at listed ages, optionally split by particle groups), written to a
+# moments at listed ages, the separation of particle pairs, optionally split
+# by particle groups), written to a
 # Zarr store beside the trajectories: <trajectory stem>_stats.zarr. Unlike the
 # five sections above it refuses unknown keys, wrong types and explicit nulls
 # at load. Every key: docs/configuration.md §7; what is counted and how to read
@@ -228,6 +230,8 @@ time:
 #   classes: {count: 8, seed: 11}   # hash classes for by: class and the class spread
 #   end_record: true          # the end record of every particle in tables/_set
 #   # seed_grid: {shape: [rows, columns]}   # only for a seed file that is a lattice in C order
+#   pairs: {max_cluster: 2}   # pairs from the sixth seed column "lon lat depth release_sec weight cluster"
+#                             #   (0 = unpaired; shards: utils/split_seeds.py --keep-pairs)
 #   max_memory_gb: 8.0        # cap on the estimated memory, GiB [default: 8]
 #   variables: [temp]         # extra forcing scalars read for sums / log_properties
 #   quantities:
@@ -318,3 +322,11 @@ time:
 #       extrema: [z, temp]
 #       exposure: {labels: sectors, decay_per_day: [0.0, 0.1]}
 #       surface_contact: {depth: 20.0}
+#     - name: pair_spread     # pair separations at ages and first crossings of scales (FSLE)
+#       type: pair_separation
+#       ages_days: [1.0, 5.0, 10.0]
+#       separation_bins_km: [0.0, 1.0, 5.0, 20.0, 100.0]
+#       moments: true         # n, sum_d, sum_d__d, sum_dx__dx, sum_dy__dy, sum_dx__dy
+#       scales_km: [1.0, 2.0, 4.0, 8.0, 16.0]
+#       tau_bins_days: [0.0, 1.0, 5.0, 30.0]
+#       log: true             # one row per scale passage

@@ -103,9 +103,10 @@ candidate and for the seed positions (the rule samples the mesh, not the seeds).
 ### In-run statistics (the `statistics:` section)
 
 The statistics phase (` stat=…ms` in the verbose step line) runs after each step;
-its NumPy binning and accumulation run on one thread; the HEALPix pixel lookup,
-the crossing search and, in a rotated frame, the conversion to geographic
-positions are parallel loops. Measured on one 128-core node, 1.55 M particles, the 3-D
+the HEALPix pixel lookup, the crossing search, the integer accumulation of the
+dense arrays, the scalar endpoint sampling and, in a rotated frame, the conversion
+to geographic positions are parallel loops (when the rows below were measured, the
+NumPy binning and the accumulation still ran on one thread). Measured on one 128-core node, 1.55 M particles, the 3-D
 single-node benchmark (`benchmarks/single_node/statistics_cost.md`, 2026-12-03, every
 file on the node's local storage); the two numbers of each cell are 128 and 16 threads:
 
@@ -135,10 +136,10 @@ particle-step). The rows of the sets of items were measured before the change.
 In a rotated frame the conversion of the positions to geographic coordinates
 before and after each step, done once per step for all items together, adds about
 5 ns per particle-step at 128 threads and 12 ns at 16 threads; before it became a
-parallel kernel it cost about 300 ns on one thread. The binning and the
-accumulation run on one thread, so the phase shrinks little with threads (by
-about a fifth from 16 to 128) and its share of the step grows with the thread
-count. A `snapshots` item costs 59–82 ns per particle-step at a step where every
+parallel kernel it cost about 300 ns on one thread. In these measurements the
+binning and the accumulation ran on one thread, so the phase shrank little with
+threads (by about a fifth from 16 to 128) and its share of the step grew with the
+thread count. A `snapshots` item costs 59–82 ns per particle-step at a step where every
 particle reaches an age and 8–29 ns at the other steps, where it only tests each
 particle's age; weights (`statistics.weights`, `weighted: true`) on all five items
 add 11–24 % to their statistics phase.
@@ -399,7 +400,14 @@ again since.
 - **Output size ∝ tracers × records.** e.g. 1.5 M particles × 730 records (`output_freq 5`, 10 yr)
   ≈ 17 GB. Choose `output_freq` for the cadence you need; `checkpoint_freq` ≈ yearly is plenty for
   restart safety on multi-hour runs.
-- **Resumable runs (`--resume` / `--max-wall`):**
+- **Resumable runs (`--resume` / `--max-wall` / `--stop-every`):**
+  - **Fixed-length legs.** `--stop-every N` stops every job at the first global step after its
+    start that is a multiple of `N`, so the shards of a run stop at the same step and their next
+    jobs read the same records: a node-shared snapshot cache (`shared_fields_dir`) stays shared,
+    where shards that each stop on their own wall budget drift apart and map separate record
+    windows into a node-local tmpfs. Choose `N` from your own measured start-up, step and
+    checkpoint times so that the slowest shard finishes `N` steps well inside `--max-wall`, which
+    then only guards against an unexpectedly slow job.
   - **Wall-budget margin.** `WallBudget` stops at a step boundary when `elapsed + margin > budget`,
     where `margin = max(last 20 step durations) + 1.5 × C + R + 10 s`, `C` is the longest checkpoint
     duration measured in this job (or `max(60 s, 0.05 × budget)` before the first checkpoint), and

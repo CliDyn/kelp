@@ -43,7 +43,7 @@ SUB_KEYS = ("every_nth", "particles", "steps", "healpix", "box", "lonlat", "lon"
             "bins_days", "edges_m", "labels", "layer", "inline", "coords", "depth_range",
             "segment_ids", "quantum", "units", "max", "u", "v", "offset", "days", "hold",
             "candidate", "offsets", "sample", "seed", "count", "shape", "decay_per_day",
-            "depth", "mld")
+            "depth", "mld", "max_cluster")
 
 #: Files whose ``statistics:`` YAML blocks must parse.
 DOCS_WITH_BLOCKS = (
@@ -55,8 +55,8 @@ DOCS_WITH_BLOCKS = (
 
 #: Keys and item types the parser knows that the documentation describes in a
 #: later commit of this branch; the docs tests skip them until then.
-_UNDOCUMENTED_TOP_KEYS = frozenset({"pairs"})
-_UNDOCUMENTED_ITEM_TYPES = frozenset({"pair_separation", "face_transports"})
+_UNDOCUMENTED_TOP_KEYS: frozenset = frozenset()
+_UNDOCUMENTED_ITEM_TYPES = frozenset({"face_transports"})
 _UNDOCUMENTED_ITEM_KEYS = frozenset({"first_of_set"})
 _UNDOCUMENTED_BY_KEYS: frozenset = frozenset()
 

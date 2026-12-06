@@ -788,7 +788,8 @@ def test_info_runs_on_the_example_config(tmp_path):
     example.write_text(yaml.safe_dump(raw, sort_keys=False))
     cfg = load_config(str(example))
     seeds = tmp_path / "seeds_3d.dat"
-    seeds.write_text("-20.0 55.0 10.0\n-5.0 60.0 300.0\n")
+    # six columns: the example's statistics.pairs reads the cluster id; one pair
+    seeds.write_text("-20.0 55.0 10.0 0 0 1\n-5.0 60.0 300.0 0 0 1\n")
     cfg = dataclasses.replace(cfg, data=dataclasses.replace(cfg.data, inicloud=str(seeds)))
     lines = info_lines(cfg, synth.case_2d(calendar="proleptic_gregorian").ds)
     names = [it.name for it in cfg.statistics.items]
@@ -799,6 +800,7 @@ def test_info_runs_on_the_example_config(tmp_path):
     (snap,) = [ln for ln in lines if ln.lstrip().startswith("item where_after ")]
     assert "(snapshots, by [cell, cohort])" in snap and "ages:" not in snap, snap
     assert "147456 bins" in snap, snap                    # 49152 pixels x 1 cohort x 3 ages
+    assert any(ln.lstrip().startswith("pairs: 1 pairs in 1 clusters") for ln in lines), lines
 
 
 # ---------------------------------------------------------------------------

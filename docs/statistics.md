@@ -1,8 +1,8 @@
 # KELP in-run statistics
 
-> **Covers:** statistics computed inside a tracking run (the `statistics:` section) — what each item counts and for which particles, endpoint sampling, fixed-point quantities and sums, static gridded fields and velocity references, level-set crossings with holds, labelled-region entries/exits/stays (`regions`), fixed-point moments at listed ages (`age_moments`), particle groups and two-pass runs (`groups`, `by: group`), the particle budget by status (`budget`), per-particle path records (`along_path`: path length, extrema, exposure with decay, surface and mixed-layer contact), positions at ages with the seed lattice and the FTLE, the end record of every particle, hash classes (`classes`, `by: class`) and the class spread, the hash sample of the trajectories, properties on event rows, particle weights, the clock, grids, labels, lines and horizons, the statistics store (formats 1 and 2) and its generations, checkpoints and chains, bounded-memory merges, reading and post-run analysis helpers, memory and cost, and the limits.
+> **Covers:** statistics computed inside a tracking run (the `statistics:` section) — what each item counts and for which particles, endpoint sampling, fixed-point quantities and sums, static gridded fields and velocity references, level-set crossings with holds, labelled-region entries/exits/stays (`regions`), fixed-point moments at listed ages (`age_moments`), particle groups and two-pass runs (`groups`, `by: group`), the particle budget by status (`budget`), per-particle path records (`along_path`: path length, extrema, exposure with decay, surface and mixed-layer contact), positions at ages with the seed lattice and the FTLE, the end record of every particle, hash classes (`classes`, `by: class`) and the class spread, particle pairs and their separation (`pairs`, `pair_separation`: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent), the hash sample of the trajectories, properties on event rows, particle weights, the clock, grids, labels, lines and horizons, the statistics store (formats 1 and 2) and its generations, checkpoints and chains, bounded-memory merges, reading and post-run analysis helpers, memory and cost, and the limits.
 > **Does not cover:** every key with its form and default (see `configuration.md` §7); reading the trajectory file itself (see `io_and_time.md` §5 and the `kelp-analysis` skill); the developer notes of the package (see [dev/statistics.md](dev/statistics.md)).
-> **Code:** `src/kelp/statistics/collection.py:StatisticsSet`, `src/kelp/statistics/base.py:Statistic`, `src/kelp/statistics/store.py:StatisticsStore`, `src/kelp/statistics/merge.py:concat_statistics`, `src/kelp/statistics/read.py:open_statistics`, `src/kelp/statistics/sampler.py:EndpointSampler`, `src/kelp/statistics/sums.py:Sums`, `src/kelp/statistics/field_events.py:FieldEvents`, `src/kelp/statistics/regions.py:Regions`, `src/kelp/statistics/age_moments.py:AgeMoments`, `src/kelp/statistics/groups.py:load_groups`, `src/kelp/statistics/budget.py:Budget`, `src/kelp/statistics/along_path.py:AlongPath`, `src/kelp/statistics/records.py:SetRecords`, `src/kelp/statistics/analysis.py:compare_statistics` (authoritative implementation).
+> **Code:** `src/kelp/statistics/collection.py:StatisticsSet`, `src/kelp/statistics/base.py:Statistic`, `src/kelp/statistics/store.py:StatisticsStore`, `src/kelp/statistics/merge.py:concat_statistics`, `src/kelp/statistics/read.py:open_statistics`, `src/kelp/statistics/sampler.py:EndpointSampler`, `src/kelp/statistics/sums.py:Sums`, `src/kelp/statistics/field_events.py:FieldEvents`, `src/kelp/statistics/regions.py:Regions`, `src/kelp/statistics/age_moments.py:AgeMoments`, `src/kelp/statistics/groups.py:load_groups`, `src/kelp/statistics/budget.py:Budget`, `src/kelp/statistics/along_path.py:AlongPath`, `src/kelp/statistics/records.py:SetRecords`, `src/kelp/statistics/pairs.py:resolve_pairs`, `src/kelp/statistics/pair_separation.py:PairSeparation`, `src/kelp/statistics/analysis.py:compare_statistics` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 A Lagrangian experiment is usually analysed after the run: the tracker writes
@@ -533,7 +533,7 @@ and `sums` and `age_moments` also get weighted fixed-point sums (§6.4, §6.7).
 With `statistics.groups` (§6.8), `group` is a valid `by` key on every dense
 item type, carrying the sorted distinct group values of the whole groups file
 on the `group` coordinate; with `statistics.classes` (§6.13), `class` splits any
-dense item into hash classes for the sampling error. The `along_path` item (§6.10)
+dense item but `pair_separation` into hash classes for the sampling error. The `along_path` item (§6.10)
 keeps no dense array, only a table with one row per particle, and the end record
 (§6.12) adds per-particle columns to the `_set` table.
 
@@ -629,6 +629,11 @@ cohort, class and group (§6.9). `measure = "particles at sampled step ends"`.
 **`along_path`** — one table row per particle: path length, extremes of sampled
 quantities, exposure in labelled regions with decay, and contact with the surface or
 the mixed layer (§6.10). `measure = "per-particle accumulators"`.
+
+**`pair_separation`** — the separation of pairs of particles formed from the sixth
+seed column (`statistics.pairs`): a histogram and fixed-point moments of the
+separation at listed ages, and the first crossings of separation scales with their
+exit times for the finite-size Lyapunov exponent (§6.14). `measure = "pairs"`.
 
 ### 6.1 Particles at given ages: the `snapshots` item
 
@@ -1536,7 +1541,7 @@ only their own `[particle_offset, particle_offset + n_particles)` slice.
 **`by: group` on every dense item.** When `statistics.groups` is set, `group`
 is accepted in `by` on every dense item type (`counts`, `failures`, `crossings`,
 `horizon_crossings`, `snapshots`, `sums`, `field_events`, `regions`,
-`age_moments`); using `by: group` without `statistics.groups` is refused at
+`age_moments`, `budget`, `pair_separation`); using `by: group` without `statistics.groups` is refused at
 load. The `group` coordinate of every item is the sorted distinct group values
 of the **whole** groups file (not only the values present in one shard), so
 shards and jobs align cleanly on merge. On `snapshots`, `group` is also carried
@@ -1901,8 +1906,8 @@ classes. The classes are recomputed at every start (1 byte per particle) and nev
 checkpointed; `classes` is part of the statistics configuration, so a resume and every
 merge compare it.
 
-With `class` in its `by` (valid on every dense item type once `statistics.classes` is
-set, refused without it), an item gains the dim `class` with the coordinate `0 … K −
+With `class` in its `by` (valid on every dense item type but `pair_separation` once
+`statistics.classes` is set, refused without it), an item gains the dim `class` with the coordinate `0 … K −
 1` (every class, also when a small run leaves one empty), and every array that
 carries the `by` dims becomes `K` times larger. On a `snapshots` item the class also
 splits `outside` and `ended` (§6.1), so a fraction at an age has its own denominator
@@ -1940,6 +1945,209 @@ variability of the flow, nor errors of the forcing, the model, the time step or 
 interpolation, which all classes share. With few classes the estimated standard error
 is itself uncertain (for normally distributed class values by a relative amount of
 about `1/√(2(K − 1))`), which is the price to set against arrays `K` times larger.
+
+### 6.14 Particle pairs and their separation (`statistics.pairs`, `pair_separation`)
+
+Relative dispersion and the finite-size Lyapunov exponent (FSLE) describe how fast
+two water parcels that start close together move apart. Both need the separation of
+the same two particles at every step, which a trajectory file holds only at its
+records. With `statistics.pairs` the run forms pairs of particles from a column of
+the seed file, and a `pair_separation` item follows the separation of every pair at
+every step.
+
+**Clusters and pairs.** The sixth column of the seed file holds a cluster id:
+`lon lat depth release_sec weight cluster`. The depth, the release offset and the
+weight must then be written on every row (0 allowed); the fifth column must be a
+number also without `statistics.weights`, which alone gives it a meaning. The id 0
+marks an unpaired particle; the particles with the same positive id form a cluster
+of 2 to `max_cluster` members, and every two members of a cluster are a pair, so a
+cluster of `s` members gives `s(s − 1)/2` pairs. `statistics.pairs: {max_cluster:
+m}` sets the largest cluster, `2 ≤ m ≤ 8`, default 2 (`pairs: {}` is 2). In a pulsed
+release the column is repeated for every pulse and the clusters are formed inside
+each pulse, so a pair never joins particles of two pulses. Without
+`statistics.pairs` a sixth column is ignored and the run is unchanged bit for bit;
+`statistics.pairs` without a `pair_separation` item is accepted (the column is read,
+checked and recorded). The `pairs:` line of the run summary and of `kelp info` gives
+the number of pairs and clusters, `pairs: 3 pairs in 2 clusters (max_cluster 3)`.
+
+Refused at start, before any output: a seed row without the sixth column (its line
+is named); an id that is not a whole number from 0 to `2⁵³ − 1` (`3.0000000` is the
+id 3); a cluster with a single member in the run (the id, the particle and its seed
+row are named, with the hint to split with `--keep-pairs`); a cluster with more than
+`max_cluster` members; two members with different release steps, cohorts or (with
+`statistics.groups`) groups; and a particle count that is not a multiple of
+`time.n_pulses`. The pair list is formed again from the column at every start and
+is never written into a checkpoint; the compatibility record holds a `pairs`
+section with `max_cluster`, the pair count and the SHA-256 of the ids, so a resume
+with another column is refused.
+
+**The separation.** The separation `d` of a pair is the great-circle distance of
+its two geographic positions, computed in float64 by one haversine expression on
+the sphere on which one degree of arc is 111 120 m (radius 6 366 707.019 m), the
+metric of the integrators and of every other distance of the run. A sphere of radius
+6371 km gives separations 0.067 % larger. The components are `dx`, east, and `dy`,
+north, of the member with the larger particle index against the other, in metres at
+the mean latitude of the two (`dx = wrap180(lon_b − lon_a)·cos((lat_a + lat_b)/2)·
+111 120`, `dy = (lat_b − lat_a)·111 120`); for close pairs `d` and `√(dx² + dy²)`
+agree. In a 3-D run pairs are compared by their horizontal separation only; the
+depths of the two members do not enter.
+
+**Active steps and closure.** A pair is active in a step when both members are
+`ALIVE` before and after it. When either member stops being `ALIVE`, the pair is
+closed at the end of that step, for good: a pair whose beached member is
+resuspended later stays closed, in this leg and in every later one. The cause of a
+closure is `outside` when either member left the domain, else `expired` when either
+reached its maximum age (`time.max_age_days`, §4), else `beached`: the precedence is
+outside > expired > beached, and it does not depend on which member is listed first.
+The `cause` coordinate holds `beached`, `outside` and, only in a run with
+`time.max_age_days`, `expired`. A pair that the run never releases adds nothing.
+
+**Separations at listed ages.** With `ages_days` (1 to 256 ages, each a whole
+number of steps of `dt`, as in §6.1) every pair is classified once at each listed
+age, at the end of the step at which the common age of its members reaches it, in
+this order:
+
+1. with `cohort` in `by`, a pair without a cohort adds 1 to `no_cohort[pair_age]`;
+2. a closed pair adds 1 to `closed[pair_age, cause, <by>]`;
+3. an open pair whose separation is not finite adds 1 to `invalid[pair_age, <by>]`;
+4. otherwise, with `separation_bins_km` (2 to 4097 edges in km, at least 0,
+   strictly increasing), the separation at the end of the step goes into
+   `hist[pair_age, separation, <by>]` (half-open bins `[lo, hi)`) or into
+   `hist_outside[pair_age, <by>]`; with `moments: true` the pair adds 1 to `n` and
+   its integer samples `I(d)`, `I(d)²`, `I(dx)²`, `I(dy)²` and `I(dx)·I(dy)` to
+   `sum_d`, `sum_d__d`, `sum_dx__dx`, `sum_dy__dy` and `sum_dx__dy` (the quantity
+   `separation` of §6.3: quantum 100 m and max 2.1e7 m by default, set by
+   `statistics.quantities.separation`). A pair with `d`, `dx` or `dy` beyond the
+   bound stops the run under `beyond_max: refuse`, naming the step and both
+   particles, or adds 1 to `beyond` under `count`.
+
+So, for every age, `hist.sum("separation") + hist_outside + invalid +
+closed.sum("cause")`, and with moments `n + beyond + invalid + closed.sum("cause")`,
+summed over the `by` dims and plus `no_cohort`, are the number of pairs that reached
+the age within the run. A pair released too late to reach an age is not counted at
+that age. The signed sums of `dx` and `dy` are not kept: they would depend on which
+member the seed file lists first, while the three products do not. The age arrays
+have the dim `pair_age` with the coordinate `ages_days`, `separation` with
+`separation_lo_km` and `separation_hi_km`, and the item attribute `pair_steps` gives
+each age in steps.
+
+**First crossing of separation scales (FSLE).** With `scales_km` (2 to 64 scales
+`δ_0 < δ_1 < …` in km, all > 0) every pair tracks the next scale it has to reach.
+The scales at or below the separation at release count as passed at start and begin
+no interval. In an active step whose end separation `d1` reaches the next scale
+`δ_k`, the passage is placed at the fraction `frac = (δ_k − d0)/(d1 − d0)` of the
+step, linear in the separation between its start and end values `d0` and `d1`;
+`reached[k]` gains 1, and when the pair reached the scale before by a passage, the
+exit time from `δ_(k−1)` to `δ_k`, `τ = ((g − g_prev) + (frac − frac_prev))·dt`,
+adds 1 to `completed[k − 1]` and its seconds, rounded to whole seconds, to
+`sum_tau[k − 1]`. With `tau_bins_days` (edges in days, needs `scales_km`) the exit
+time also goes into `hist_tau[scale, tau_bin, <by>]` or `tau_outside[scale, <by>]`.
+The next scale is then tested in the same step, so one step can pass several scales.
+The arrays have the dim `scale` with the coordinate `scale_km` (and `tau_bin` with
+`tau_lo_days`, `tau_hi_days`); `completed`, `sum_tau` and the exit-time histogram
+are zero at the last scale, where no interval exists. With `cohort` in `by` a pair
+without a cohort adds to `no_cohort_reached[scale]` only. A pair that reached `δ_k`
+and did not reach `δ_(k+1)` before its closure or the end of the store is censored
+at `k`: `reached[k] − completed[k]` pairs, reported by the helpers. With `log: true`
+(needs `scales_km`) the item writes one row per passage: `particle` and `partner`
+(the global indices of the two members, `particle < partner`), `scale`, `g`, `frac`,
+`ordinal` (the rank among the pair's passages of the step) and `tau_valid` (1 when
+the passage closes an interval), 39 bytes per row.
+
+**Estimators.** `fsle(result, item, estimator="mean_tau")` gives `λ(δ_k) =
+ln(δ_(k+1)/δ_k) / ⟨τ⟩_k` with the mean exit time `⟨τ⟩_k = sum_tau / completed`
+from the dense arrays (Aurell et al. 1997; Lacorata et al. 2001), per `scale` and
+`by` bin; `estimator="mean_inverse_tau"` gives `ln(δ_(k+1)/δ_k)·⟨1/τ⟩_k` from the
+rows (Lumpkin & Elipot 2010; needs `log: true`), with every count taken from the
+rows, so its result has the dim `scale` only; exit times of exactly 0 are left out
+of the mean and counted in `zero_tau`. Both return `reached`, `completed` and
+`censored`, and both average over completed intervals only, so the rate is biased
+towards fast separation when `censored` is not small against `completed`.
+`relative_dispersion(result, item)` decodes the moments of an item with `moments:
+true` into `mean_d`, `mean_d2`, `mean_dx2`, `mean_dy2` and `mean_dxdy` over the
+denominator `n`, with `closed` summed over the causes; the rounding term `quantum²/12`
+of each mean square is the attribute `rounding_term` and is not subtracted.
+`exit_times(result, item)` returns every completed interval of the rows (`job`,
+`particle`, `partner`, `scale` = the lower scale of the interval, `tau_s`).
+`open_statistics` also adds `mean_d` to the item's Dataset when `moments: true`.
+
+**The pair table.** At every commit the item writes its state as a table with one
+row per pair (row dim `pair`, sorted by `(a, b)`): the global indices `a < b` of the
+two members, `k` (the next scale), `last_g` and `last_frac` (the last passage, −1
+while there is none), `started` (1 from the pair's release step on), `closed_n` (the
+step end of the closure, −1 while open) and `cause` (an index into the `cause`
+coordinate, −1 while open). It is read with `res.table(item)` and, like every table,
+is censored at the store's last covered step (§9). A pair the run never released
+keeps `started = 0`, `last_g = −1`, `closed_n = −1`.
+
+**`by`, backward runs and refusals.** `by` is optional (default `[]`) and takes
+`cohort` and `group`, the common values of the two members; `class` and `weighted`
+are refused on this item (a pair has no weight). A backward run counts the
+separations in the run's order, which is backward dispersion; the attribute
+`time_order` says so. The item attributes `measure` (`"pairs"`), `distance`,
+`max_cluster`, `components`, `quantities`, `rounding_term`, `beyond_max` (with
+moments), `tau_quantum_s` and `scales_m` (with scales) describe the store. Refused
+at load: `pair_separation` without `statistics.pairs`, an item without any of
+`separation_bins_km`, `moments` and `scales_km`, `ages_days` without
+`separation_bins_km` or `moments` (and the reverse), `tau_bins_days` or `log: true`
+without `scales_km`. Refused at start: a periodic window (`numerics.periodic_lon` /
+`periodic_lat`) and ages that are not whole steps.
+
+**Diffusion and limits.** With horizontal diffusion the random walk adds separation
+at small scales, up to tens of times the length of one random step, which is not
+dispersion by the flow; random position errors of drifters affect dispersion
+estimates in the same way (Haza et al. 2014). Read the small scales of a diffusive
+run with this in mind, and choose the first scale and the first histogram edges
+above it.
+
+**Shards, merges and memory.** A shard of a run with `statistics.pairs` must be cut
+by `utils/split_seeds.py --keep-pairs`, which moves every cut to a row where no
+cluster is open and writes the key `keep_pairs` into the `shards_meta.npz` manifest;
+a shard (a seed file with a `# kelp particle_offset` header, `data.particle_offset`
+set, or a particle offset other than 0) whose manifest lacks this shard or the key is
+refused at start, because a cluster of four or more cut into parts of two would lose
+pairs without leaving a single member. `split_seeds.py --keep-pairs` refuses a file
+whose clusters are not runs of consecutive rows; `utils/sort_seeds.py --keep-pairs`
+sorts every cluster as one unit by its first row and so gathers scattered clusters:
+sort first, then split, both with `--keep-pairs`. Merges add the dense arrays,
+concatenate the pair tables of shards and jobs (in a `jobs` merge `a`, `b` stay the
+indices of their own job, `last_g` and `closed_n` are rebased where ≥ 0) and keep
+the last for legs; the rows merge as every row stream does. A `legs` merge compares
+the `pairs` record whole; a `shards` or `jobs` merge compares `max_cluster` and
+writes a merged record (the pair counts added; for shards the digest of the inputs'
+`[particle_offset, particle_count, digest]` triples, for jobs none), as for the
+weights (§8). `compare_statistics` compares `max_cluster`. The memory estimate adds
+the pair index (16 bytes per pair, formed at every start), the state (28 bytes per
+pair, and its checkpoint copy), the per-step scratch (17 bytes per pair) and the
+arrays; the integer headroom counts up to `ceil((max_cluster − 1)/2)` pairs per
+particle, and `sum_tau` takes at most `ceil(steps·dt)` seconds per pair and scale.
+Each active pair costs two separations per step. **[The measured cost of a
+`pair_separation` item (run (t) of `benchmarks/single_node/statistics_cost.py`) is
+not yet in this document; it will be added from the cost benchmark.]**
+
+```yaml
+statistics:
+  pairs: {max_cluster: 2}
+  items:
+    - name: pair_spreading
+      type: pair_separation
+      ages_days: [1.0, 2.0, 5.0, 10.0]
+      separation_bins_km: [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0]
+      moments: true
+      scales_km: [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0]
+      tau_bins_days: [0.0, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0]
+      log: true
+```
+
+```python
+from kelp.statistics import open_statistics
+from kelp.statistics.analysis import fsle, relative_dispersion
+
+res = open_statistics("tracks_stats.zarr")
+disp = relative_dispersion(res, "pair_spreading")      # mean_d2 over n, by pair_age
+lam = fsle(res, "pair_spreading")                      # fsle_per_s, censored, by scale
+lam_rows = fsle(res, "pair_spreading", estimator="mean_inverse_tau")
+```
 
 ## §7 The store, checkpoints and restarts
 
@@ -2057,7 +2265,8 @@ driver of the `kelp-experiment` skill does this). A resume without the
 - the compatibility record must be equal in each of its sections: `run` (the
   `mode`, `numerics`, `mesh`, `data` and `time` sections, without the output paths,
   `data.inicloud`, `data.particle_offset` and the output, flush, checkpoint,
-  prefetch, shared-field and resume/wall-budget settings; `time.max_age_days` and
+  prefetch (including `prefetch_background`), shared-field and resume settings
+  (`resume`, `max_wall_minutes`, `stop_every`); `time.max_age_days` and
   `time.release_dates` enter it only when set, so a run without them keeps the
   record it had before they existed, and a resume that adds, removes or changes
   either is refused), `resolved` (what the run resolved: the
@@ -2107,9 +2316,10 @@ store and generation it continues); those legs are merged with `--kind legs` (§
 `numerics.resume: auto` (CLI `--resume`, `running.md`), `kelp run` does
 not create separate leg stores: it **continues the same statistics store** in place
 (`StatisticsStore.reopen` + `build_statistics_set(..., continue_store=True)`). Setting
-`numerics.max_wall_minutes` alone writes the resumable layout and stops on the budget,
-but without `resume: auto` / `--resume` a subsequent invocation removes the old restart
-and starts fresh from step 0. On reopen, the store verifies `store_uuid` and the checkpoint's generation `G`, removes any
+`numerics.max_wall_minutes` or `numerics.stop_every` alone writes the resumable layout
+and stops on the budget or at the next multiple of `stop_every`, but without
+`resume: auto` / `--resume` a subsequent invocation removes the old restart and starts
+fresh from step 0. On reopen, the store verifies `store_uuid` and the checkpoint's generation `G`, removes any
 later or older `gen_*` directories and any row parts not listed in generation `G`'s
 record, and keeps generation `G` (the **base generation**) on disk for the whole job.
 Every commit of the resumed job folds its in-memory counts into generation `G` using the
@@ -2117,8 +2327,8 @@ exact same `legs` merge rule (`merge.fold_legs`: union of window/cohort coordina
 int64 sums added, tables from the current state, row parts = base parts + new parts,
 `covered_steps = [0, c]`), so the resulting store equals the uncut store without any
 `--kind legs` merge. `retire_previous()` never removes the base generation `G`; it is
-retired (`retire_base()`) only after the job's final restart (budget exit or normal end)
-is in place, so a kill at any point leaves either `G` or a newer restart-committed
+retired (`retire_base()`) only after the job's final restart (a stop by the wall
+budget, by `stop_every` or by `SIGTERM`, or the normal end) is in place, so a kill at any point leaves either `G` or a newer restart-committed
 generation intact. Preflight counts `2 ×` the base generation's dense-array bytes in its
 working-memory estimate against `statistics.max_memory_gb`. Sharded resume-mode runs
 merge directly with `utils/concat_statistics.py --kind shards`.
@@ -2151,9 +2361,9 @@ field.
 
 | Kind | Inputs | Compared between the inputs | Validated on their own |
 |---|---|---|---|
-| `shards` | the particle shards of one run | every section of the compatibility record (of the `weights` section only the quantum and the units), `job`, `realization`, the clock, the covered steps (equal) | particle ranges disjoint, together the expected range: the stores' own `expected_particles`, `--expected-particles N` (counted from the smallest particle offset of the inputs) or `--manifest shards_meta.npz`, every source given agreeing; a missing shard is refused |
-| `legs` | the consecutive legs of one particle set | every section of the compatibility record, the `weights` section whole, `job`, `realization`, the particle range, the clock | every leg but the last read through its complete generation that ends at the step before the next leg starts; each later leg resumed from exactly that store and generation; gaps, overlaps, an input given twice and two legs that start at the same step are refused |
-| `jobs` | independent runs of one experiment | every section of the compatibility record without the time window (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`, `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`; `time.max_age_days` must be equal) and, of the `weights` section, only the quantum and the units; `realization`, `dt`, direction, time units and calendar | distinct `statistics.job` keys; a calendar axis in every job; whole-second `t_g0` and `dt`; every job a whole, non-negative number of steps after the first job in run order; equal sampling phases (`every_steps`), equal fixed-window origins, equal follow-up cutoffs; release-time cohort bins without `origin` only when every job has the same `t_g0` |
+| `shards` | the particle shards of one run | every section of the compatibility record (of the `weights` section only the quantum and the units, of the `pairs` section only `max_cluster`), `job`, `realization`, the clock, the covered steps (equal) | particle ranges disjoint, together the expected range: the stores' own `expected_particles`, `--expected-particles N` (counted from the smallest particle offset of the inputs) or `--manifest shards_meta.npz`, every source given agreeing; a missing shard is refused |
+| `legs` | the consecutive legs of one particle set | every section of the compatibility record, the `weights` and `pairs` sections whole, `job`, `realization`, the particle range, the clock | every leg but the last read through its complete generation that ends at the step before the next leg starts; each later leg resumed from exactly that store and generation; gaps, overlaps, an input given twice and two legs that start at the same step are refused |
+| `jobs` | independent runs of one experiment | every section of the compatibility record without the time window (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`, `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`; `time.max_age_days` must be equal) and, of the `weights` section, only the quantum and the units (of the `pairs` section only `max_cluster`); `realization`, `dt`, direction, time units and calendar | distinct `statistics.job` keys; a calendar axis in every job; whole-second `t_g0` and `dt`; every job a whole, non-negative number of steps after the first job in run order; equal sampling phases (`every_steps`), equal fixed-window origins, equal follow-up cutoffs; release-time cohort bins without `origin` only when every job has the same `t_g0` |
 
 What the claims mean:
 
@@ -2187,6 +2397,14 @@ What the claims mean:
   merging four shards at once gives another digest than merging two pairs and then
   the two results, and a `legs` merge of two leg results grouped differently is
   refused on `weights.sha256`. Merge the shards of every leg the same way.
+- **pairs** (only for stores of runs with `statistics.pairs`, §6.14): the `pairs`
+  section of the compatibility record merges as the `weights` section does — a
+  `legs` merge compares it whole; a `shards` or `jobs` merge compares only
+  `max_cluster` and writes the summed pair count with, for `shards`, the SHA-256 of
+  the inputs' `[particle_offset, particle_count, digest]` triples and, for `jobs`,
+  no digest. The pair tables concatenate for shards and jobs and take the last leg on
+  a legs merge; in a `jobs` merge `a` and `b` stay the indices of their own job and
+  `last_g`, `closed_n` are rebased where ≥ 0.
 
 As the compatibility record includes the kelp version and the fingerprints of the
 input files, every kind needs inputs written by one kelp version from the same
@@ -2265,7 +2483,7 @@ generation or of a format this version does not read. The result has:
 - `rows(item, stream=None, chunk_rows=1_000_000)` — the event rows of one stream
   in canonical order, in blocks (one particle's rows are never split), each with
   a `time` column. Leave `stream=None` for an item's unnamed stream (`crossings`,
-  `horizon_crossings`, `regions`), or pass a named stream (`"holds"`, `"values"`,
+  `horizon_crossings`, `regions`, `pair_separation`), or pass a named stream (`"holds"`, `"values"`,
   `"status"` on `field_events`);
 - `table(item)` — the end-of-store tables (`"_set"`: the particles and their
   cohorts; a `crossings` item's per-particle summary with `count`, `net`, the
@@ -2273,10 +2491,11 @@ generation or of a format this version does not read. The result has:
   `pending` passes table; a `regions` item's `(particle, layer)` open-stay
   arrays and, with `per_particle: true`, `(particle, region)` summary columns;
   an `along_path` item's table, one row per particle; a `snapshots` item's
-  positions table `(particle, snapshot_age)` with `per_particle: true`; and in
+  positions table `(particle, snapshot_age)` with `per_particle: true`; a
+  `pair_separation` item's pair table, one row per pair; and in
   `"_set"` the end record and the release columns when configured),
   each carrying `last_covered_step` along its row dimension (`particle`,
-  `pending`);
+  `pending`, `pair`);
 - `calendar_day(item)` — the calendar day of every `(cohort, age)` bin, where it is
   exact (below);
 - `attrs` — the root attributes plus `kelp_statistics_generation`,
@@ -2481,6 +2700,30 @@ censoring, denominators and exact fixed-point quanta:
   from kelp.statistics.analysis import bin_table
   length_by_cohort = bin_table(res, "paths", "path_m", by="cohort")
   ```
+- `relative_dispersion(result, item)` — float64 `xarray.Dataset` over
+  `(pair_age, <by>)` from a `pair_separation` item with `moments: true`: `n`,
+  `closed` (summed over the causes), `mean_d` (m), `mean_d2`, `mean_dx2`,
+  `mean_dy2`, `mean_dxdy` (m²) over the denominator `n` (pairs still open at the
+  age with a valid sample; NaN where 0), and the attribute `rounding_term`
+  (`quantum² / 12`, not subtracted). Closed pairs, pairs released too late to reach
+  an age and invalid or beyond-bound samples are not in `n` (§6.14).
+- `fsle(result, item, estimator="mean_tau")` — the finite-size Lyapunov exponent
+  of a `pair_separation` item with `scales_km`: `ratio = scale_km[k + 1] /
+  scale_km[k]`, `reached`, `completed`, `censored = reached − completed` and
+  `fsle_per_s`. `"mean_tau"` (Aurell et al. 1997) uses the mean exit time
+  `sum_tau / completed` of the dense arrays, per `(scale, <by>)`, and returns
+  `mean_tau_s`; `"mean_inverse_tau"` (Lumpkin & Elipot 2010) uses the mean of
+  `1/τ` over the completed intervals of the rows (`log: true`), with every count
+  from the rows, over `scale` only, and the count `zero_tau` of exit times of 0.
+  The last scale has no interval: `ratio` and the rate are NaN there and
+  `censored` is 0; a mean exit time of 0 gives NaN. Both average over completed
+  intervals only, so the rate is biased towards fast separation when `censored` is
+  not small against `completed`.
+- `exit_times(result, item)` — every completed scale interval of the passage rows
+  of a `pair_separation` item (`log: true`), as NumPy arrays `job` (the row's job
+  in a jobs store, else the store's `job`), `particle`, `partner`, `scale` (the
+  lower scale of the interval) and `tau_s` (seconds); intervals that started at a
+  scale already passed at release are not returned, and censored pairs give none.
 - `write_groups(path, result, values, var="group")` — writes a NetCDF groups
   file from a first-pass store (`particle`, `job`, `var` aligned with
   `result.table("_set")`) with `group_values`, `trajectory_key`,
@@ -2489,8 +2732,9 @@ censoring, denominators and exact fixed-point quanta:
 - `compare_statistics(paths, names=None, *, items=None)` — compares stores from
   different runs (for example, forcing variants) bin for bin: verifies that the
   statistics definitions (`items`, `grids`, `labels`, `depth_bins`, `age_bins`,
-  `windows`, `cohorts`, `weights` quantum/units, `quantities`, `beyond_max`,
-  `fields`, `references`, `classes` count and seed) and the SHA-256 provenance of their input files agree,
+  `windows`, `cohorts`, `weights` quantum/units, `pairs` `max_cluster` (not the
+  cluster column), `quantities`, `beyond_max`, `fields`, `references`, `classes`
+  count and seed) and the SHA-256 provenance of their input files agree,
   while ignoring `output_path`, `max_memory_gb`, `trajectories`, `job`,
   `headroom`, `pending_capacity`, `groups` (and the groups file provenance),
   input folder paths and the forcing/run settings. Supports comparing format-1
@@ -2567,10 +2811,12 @@ length, 8 in 2-D, 32 per extremum, `8·R·D` for the exposure in `R` regions at 
 rates, 28 for the contact), the positions tables (25 bytes per particle and age, 17
 in 2-D), the end record `38·P` (`37·P` without failure reasons), with
 `statistics.weights` the integer weights `q_p` at `8·P`, with `statistics.groups`
-the per-particle group index at `4·P`, and with `statistics.classes` the class
-array at `1·P`) and one checkpoint copy of the state and the snapshot (excluding
-`q_p`, the group index, the class array, item/lookup/sampler scratch and resident
-snapshots, which are never checkpointed; the release columns of the `_set` table
+the per-particle group index at `4·P`, with `statistics.classes` the class
+array at `1·P`, with `statistics.pairs` the pair index at 16 bytes per pair, and
+the state of a `pair_separation` item at 28 bytes per pair with 17 bytes per pair
+of per-step scratch) and one checkpoint copy of the state and the snapshot
+(excluding `q_p`, the group index, the class array, the pair index,
+item/lookup/sampler scratch and resident snapshots, which are never checkpointed; the release columns of the `_set` table
 add nothing, being formed from arrays the run already holds). The integer
 accumulation runs in parallel with per-thread partial arrays where they are small;
 all threads' partial arrays together stay within 32 MiB, a fixed term
@@ -2718,7 +2964,15 @@ whole-step check known at run start", and the run checks them. With
 `statistics.weights`, `kelp info` reads the seed file's fifth column as the run
 does (tiled by `time.n_pulses`), refuses what the run would refuse, and prints
 the run's `weights:` line (§6.2); without a seed file it prints the quantum and
-the units and says that the weight column is known at run start.
+the units and says that the weight column is known at run start. With
+`statistics.pairs` it reads the sixth column of the seed file in the same way,
+makes the cluster refusals and the shard rule of §6.14, and prints `pairs: N pairs
+in C clusters (max_cluster m)`; without a seed file it prints `max_cluster` and says
+that the cluster column is known at run start. A `pair_separation` item line names
+its ages and separation bins, `moments`, its scales and exit-time bins, the bins and
+bytes, the state of 28 B per pair (with the total once the pair count is known), the
+rows of 39 B with `log: true` and the quantum of `separation`; its ages are checked
+against a configured `numerics.dt` as those of `snapshots`.
 
 ## §12 Limits
 
@@ -2792,7 +3046,14 @@ the units and says that the weight column is known at run start.
 - **Positions tables grow with particles × ages.** A positions table costs 25 bytes
   per particle and age, plus its checkpoint copy.
 - **The shards digest of the weights depends on the grouping** (§8): merge the
-  shards of every leg the same way, or a later `legs` merge is refused.
+  shards of every leg the same way, or a later `legs` merge is refused. The same
+  holds for the digest of the `pairs` record.
+- **Pairs in diffusive and 3-D runs.** With horizontal diffusion the random walk
+  adds separation at small scales, up to tens of times the length of one random
+  step, which is not dispersion by the flow (§6.14). In a 3-D run pairs are
+  compared by their horizontal separation only. The FSLE estimators average over
+  completed intervals, so they are biased towards fast separation when many pairs
+  are censored; a closed pair stays closed after a resuspension of its member.
 - **Left for later versions.** Every item type and key the parser knows is active
   (nothing is held back as "not available in this version"). Grid-face transports
   and streamfunctions (`face_transports`), the first line a particle reaches, and

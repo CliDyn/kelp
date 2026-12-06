@@ -1982,7 +1982,7 @@ The spread measures the sampling of release points and times by the particles (a
 the sampling of the random walk): the error of this run's result that more particles would reduce. It does not
 measure the variability of the flow, nor errors of the forcing, the model, the time step or the interpolation,
 which are common to all classes. Particle classes serve the same purpose in the dispersion model FLEXPART
-\citep{stohl2005technical}; here they merge exactly and do not depend on the shard layout. With few classes the
+\citep[Sect.~8.2]{stohl2005technical}; here they merge exactly and do not depend on the shard layout. With few classes the
 estimated standard error is itself uncertain --- for normally distributed class values by a relative amount of
 about $1/\sqrt{2(K_{\mathrm{c}}-1)}$ --- which is the price to set against arrays $K_{\mathrm{c}}$ times larger.
 
@@ -1990,6 +1990,130 @@ about $1/\sqrt{2(K_{\mathrm{c}}-1)}$ --- which is the price to set against array
 \fn{ClassesSpec} and \fn{\_parse\_classes} in \srcfile{statistics/config.py}; the class array is formed in
 \fn{StatisticsSet.begin} (\srcfile{statistics/collection.py}) and read as \code{RunContext.hash\_class};
 \fn{class\_spread} in \srcfile{statistics/analysis.py}.}
+
+\section{Particle pairs and their separation}\label{sec:stats-pairs}
+
+Relative dispersion and the finite-size Lyapunov exponent (FSLE) describe how fast two water parcels that start
+close together move apart. Both need the separation of the same two particles at every step, which a trajectory
+file holds only at its records. With \conf{statistics.pairs} the run forms pairs of particles from a column of the
+seed file, and a \code{pair\_separation} item follows the separation of every pair at every step. The item is a
+dense item of its own beside the items of \cref{sec:stats-items}.
+
+\paragraph{Clusters and pairs.} The sixth column of the seed file holds a cluster id,
+\code{lon lat depth release\_sec weight cluster}; the depth, the release offset and the weight must then be
+written on every row (0 allowed), and the fifth column must be a number also without \conf{statistics.weights},
+which alone gives it a meaning. The id 0 marks an unpaired particle; the particles with one positive id form a
+cluster of 2 to \conf{max\_cluster} members, and every two members of a cluster are a pair, so a cluster of $s$
+members gives $s(s-1)/2$ pairs. \conf{statistics.pairs: \{max\_cluster: m\}} sets the largest cluster,
+$2\le m\le 8$, default 2 (\conf{pairs: \{\}} is 2). In a pulsed release the column is repeated for every pulse and
+the clusters are formed inside each pulse, so a pair never joins particles of two pulses. Without
+\conf{statistics.pairs} a sixth column is ignored; \conf{statistics.pairs} without a \code{pair\_separation} item
+is accepted. Refused at start, before any output: a row without the sixth column; an id that is not a whole number
+from 0 to $2^{53}-1$; a cluster with a single member in the run (its id, the particle and its seed row are named);
+a cluster with more than \conf{max\_cluster} members; two members with different release steps, cohorts or groups;
+and a particle count that is not a multiple of \conf{time.n\_pulses}. The pair list is formed again from the column
+at every start and never checkpointed; the compatibility record holds a \code{pairs} section with
+\conf{max\_cluster}, the pair count and the SHA-256 of the ids, so a resume with another column is refused.
+
+\paragraph{The separation.} The separation $d$ of a pair is the great-circle distance of its two geographic
+positions,
+\begin{equation}\label{eq:stats-pair-d}
+  d = 2R\arcsin\sqrt{\sin^2\frac{\latx_b-\latx_a}{2} + \cos\latx_a\cos\latx_b\sin^2\frac{\lonx_b-\lonx_a}{2}},
+  \qquad R = \frac{180\,\Mlat}{\pi} = \SI{6366707.019}{m},
+\end{equation}
+in float64, on the sphere on which one degree of arc is $\Mlat = \SI{111120}{m}$, the metric of the integrators and
+of every other distance of the run; a sphere of radius \SI{6371}{km} gives separations 0.067\,\% larger. The
+components are $\Delta x = \operatorname{wrap}_{180}(\lonx_b-\lonx_a)\cos\bigl((\latx_a+\latx_b)/2\bigr)\,\Mlat$ to the
+east and $\Delta y = (\latx_b-\latx_a)\,\Mlat$ to the north of the member $b$ with the larger particle index against
+the other. In a three-dimensional run pairs are compared by their horizontal separation only.
+
+\paragraph{Active steps and closure.} A pair is active in a step when both members are \code{ALIVE} before and
+after it. When either member stops being \code{ALIVE}, the pair is closed at the end of that step for good: a pair
+whose beached member is resuspended later stays closed, in this leg and in every later one. The cause of a closure
+is \code{outside} when either member left the domain, else \code{expired} when either reached its maximum age
+(\conf{time.max\_age\_days}), else \code{beached}; the \code{cause} coordinate holds \code{beached},
+\code{outside} and, in a run with \conf{time.max\_age\_days}, \code{expired}.
+
+\paragraph{Separations at listed ages.} With \conf{ages\_days} (1 to 256 ages, each a whole number of steps, as in
+\cref{sec:stats-snapshots}) every pair is classified once at each listed age, at the end of the step at which the
+common age of its members reaches it:
+\begin{enumerate}[nosep]
+  \item with \code{cohort} in \conf{by}, a pair without a cohort adds 1 to \code{no\_cohort}$[k]$;
+  \item a closed pair adds 1 to \code{closed}$[k, \text{cause}, \langle\text{by}\rangle]$;
+  \item an open pair whose separation is not finite adds 1 to \code{invalid};
+  \item otherwise, with \conf{separation\_bins\_km}, the separation goes into \code{hist}$[k, \text{bin},
+    \langle\text{by}\rangle]$ (half-open bins) or \code{hist\_outside}, and with \conf{moments: true} the pair adds 1
+    to \code{n} and its integer samples $I(d)$, $I(d)^2$, $I(\Delta x)^2$, $I(\Delta y)^2$ and $I(\Delta x)\,I(\Delta y)$
+    to \code{sum\_d}, \code{sum\_d\_\_d}, \code{sum\_dx\_\_dx}, \code{sum\_dy\_\_dy} and \code{sum\_dx\_\_dy}, in the
+    quantity \code{separation} (\SI{100}{m} and \SI{2.1e7}{m} by default, \cref{sec:stats-quantities}); a sample
+    beyond the bound stops the run under \conf{beyond\_max: refuse} or adds 1 to \code{beyond}.
+\end{enumerate}
+At every age the histogram total plus \code{hist\_outside}, \code{invalid} and the closed pairs summed over the
+causes (and \code{no\_cohort}) is the number of pairs that reached the age; with moments the same holds for
+$\code{n} + \code{beyond} + \code{invalid} + \sum \code{closed}$. The signed sums of $\Delta x$ and $\Delta y$ are
+not kept, because they would depend on which member the seed file lists first.
+
+\paragraph{First crossings of separation scales.} With \conf{scales\_km} (2 to 64 scales $\delta_0<\delta_1<\dots$)
+every pair tracks the next scale it has to reach. The scales at or below the separation at release count as passed
+at the start and begin no interval. In an active step whose end separation $d_1$ reaches the next scale
+$\delta_k$, the passage is placed at the fraction $f=(\delta_k-d_0)/(d_1-d_0)$ of the step, linear in the separation
+between its start and end values; \code{reached}$[k]$ gains 1, and when the pair reached $\delta_{k-1}$ by an
+earlier passage at step $g'$ and fraction $f'$, the exit time
+\begin{equation}\label{eq:stats-pair-tau}
+  \tau_k = \bigl((g-g') + (f-f')\bigr)\,\dt
+\end{equation}
+adds 1 to \code{completed}$[k-1]$ and its whole seconds to \code{sum\_tau}$[k-1]$, and with
+\conf{tau\_bins\_days} it goes into \code{hist\_tau} or \code{tau\_outside}. The next scale is tested in the same
+step, so one step can pass several scales, and the last scale has no interval. A pair that reached $\delta_k$ and
+not $\delta_{k+1}$ before its closure or the end of the store is censored: $\code{reached}[k]-\code{completed}[k]$
+pairs. With \conf{log: true} the item writes one row of \SI{39}{B} per passage (\code{particle} and
+\code{partner}, the global indices of the two members, \code{scale}, \code{g}, \code{frac}, \code{ordinal},
+\code{tau\_valid}). At every commit the item also writes the state of every pair as a table with the row dimension
+\code{pair}, sorted by the global indices $(a, b)$ of the members: \code{k}, \code{last\_g}, \code{last\_frac},
+\code{started}, \code{closed\_n} and \code{cause}.
+
+\paragraph{Estimators.} \fn{fsle}\code{(result, item)} gives
+$\lambda(\delta_k) = \ln(\delta_{k+1}/\delta_k)/\langle\tau\rangle_k$ with the mean exit time
+$\langle\tau\rangle_k = \code{sum\_tau}/\code{completed}$ of the dense arrays
+\citep{aurell1997predictability,lacorata2001drifter}; \code{estimator="mean\_inverse\_tau"} gives
+$\ln(\delta_{k+1}/\delta_k)\,\langle 1/\tau\rangle_k$ from the rows \citep{lumpkin2010surface}, which needs
+\conf{log: true}. Both return \code{reached}, \code{completed} and \code{censored}, and both average over completed
+intervals only, so the rate is biased towards fast separation when \code{censored} is not small against
+\code{completed}. \fn{relative\_dispersion} decodes the moments into the mean separation and the mean squares
+$\langle d^2\rangle$, $\langle\Delta x^2\rangle$, $\langle\Delta y^2\rangle$, $\langle\Delta x\,\Delta y\rangle$ over the
+denominator \code{n}, with the rounding term $q^2/12$ as an attribute, not subtracted; \fn{exit\_times} returns every
+completed interval of the rows. A backward run counts the separations in the run's order, which is backward
+dispersion.
+
+\paragraph{Diffusion.} With horizontal diffusion the random walk adds separation at small scales, up to tens of
+times the length of one random step, which is not dispersion by the flow; random position errors of drifters
+affect dispersion estimates in the same way \citep{haza2014drifter}. The first scale and the first histogram edges
+of a diffusive run are best chosen above that range.
+
+\paragraph{Refusals, shards and merges.} \conf{by} takes \code{cohort} and \code{group}; \code{class} and
+\conf{weighted} are refused, as is the item without \conf{statistics.pairs}, without any of
+\conf{separation\_bins\_km}, \conf{moments} and \conf{scales\_km}, with \conf{ages\_days} but without bins or moments
+(and the reverse), with \conf{tau\_bins\_days} or \conf{log} but without \conf{scales\_km}, and with a periodic
+window. A shard must be cut by \code{utils/}\allowbreak\code{split\_seeds.py} \code{--keep-pairs}, which moves every cut to a row where no
+cluster is open and records \code{keep\_pairs} in \code{shards\_}\allowbreak\code{meta.npz}; a shard without that record is refused,
+because a cluster of four or more cut into parts of two would lose pairs without leaving a single member.
+\code{utils/}\allowbreak\code{sort\_seeds.py} \code{--keep-pairs} sorts every cluster as one unit: sort first, then split. Merges add the
+dense arrays and join the pair tables (\cref{sec:stats-merge}); a \code{legs} merge compares the \code{pairs}
+record whole, a \code{shards} or \code{jobs} merge compares \conf{max\_cluster} and writes a merged record, as for
+the weights. The state takes \SI{28}{B} per pair and is checkpointed, the per-step scratch \SI{17}{B} per pair and
+the pair index \SI{16}{B} per pair; \code{kelp info} prints the pair count when the seed file exists. Each active
+pair costs two separations per step.
+
+% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured cost of run (t) of
+% statistics_cost.py: a pair_separation item.
+\textbf{[The measured cost of a \code{pair\_separation} item is not yet in this manual; it will be added from the
+cost benchmark (\cref{sec:perf-stats}).]}
+
+\codeanchor{\raggedright \fn{read\_seed\_pairs} in \srcfile{core/release.py}; \fn{resolve\_pairs},
+\fn{check\_members} and \fn{ParticlePairs} in \srcfile{statistics/pairs.py}; \fn{PairSeparation} and its kernels in
+\srcfile{statistics/pair\_separation.py}; \fn{\_parse\_pairs} and \fn{\_pair\_separation\_options} in
+\srcfile{statistics/config.py}; \fn{relative\_dispersion}, \fn{fsle} and \fn{exit\_times} in
+\srcfile{statistics/analysis.py}.}
 
 \section{The statistics store}\label{sec:stats-store}
 
@@ -2797,12 +2921,16 @@ the steady step at 16 threads and took 20.8\,\% of it at 128 threads, and added 
 In a rotated frame every statistics step first converts the positions before and after the step to geographic
 coordinates, which added about 5~ns per particle-step at 128 threads and 12~ns at 16 threads; there the five items
 together cost 78--99~ns per particle-step, added 10.8\,\% at 16 threads and took 14.9\,\% of the step at 128
-threads. The phase shrinks little with the thread count, so its share of the step grows with it. A
+threads. In these measurements the phase shrank little with the thread count, so its share of the step grew
+with it. A
 \code{snapshots} item by cohort and label cost 59--82~ns per particle-step at a step where every particle reaches
 an age and 8--29~ns at the other steps, where it only tests each particle's age; weights on all five items
 (\conf{weighted: true}) added 11--24\,\% to their phase.
 
-The binning with NumPy and the serial accumulation (\fn{scatter\_add}) run on one thread; the HEALPix pixel
+The integer accumulation of the dense arrays (\fn{scatter\_add}: per-thread partial arrays for small targets,
+disjoint stripes of bins for large ones, exact in integers) and the scalar endpoint sampling are compiled
+parallel loops; the cost rows above were measured while the binning with NumPy and the accumulation still ran on
+one thread and have not been measured again. The HEALPix pixel
 lookup (\fn{ang2pix\_nest}), the bilinear field kernel (\fn{\_bilinear\_kernel}), the SplitMix64 hash kernel
 (\fn{\_splitmix64\_kernel}), the crossing search of lines and horizons (\fn{\_count\_pass}, \fn{\_fill\_pass},
 \fn{\_horizon\_hits}) and, in a rotated frame, the conversion to geographic positions and vectors

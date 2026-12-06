@@ -53,6 +53,19 @@
 #                  deepest depth and the extremes of temperature, the time
 #                  spent in each strip (plain and with a decay of 0.1 per
 #                  day), and the contact with the upper 20 m
+#   pair_spread  - the separation of particle pairs: its histogram and
+#                  fixed-point moments at four ages, and the first crossings
+#                  of seven separation scales with their exit times, for
+#                  relative dispersion and the finite-size Lyapunov exponent
+#                  (kelp.statistics.analysis.relative_dispersion, fsle)
+#
+# Particle pairs: statistics.pairs forms clusters from a sixth column of
+# the seed file, "lon lat depth release_sec weight cluster" (write depth,
+# release_sec and weight, 0 allowed; cluster 0 = unpaired, the particles
+# with the same positive cluster id form a cluster of 2 to max_cluster
+# members, released together).  Every two members of a cluster are a pair.
+# Shards of such a run are cut with utils/split_seeds.py --keep-pairs
+# (docs/statistics.md section 6.14).
 #
 # Positions at ages and the FTLE: when the seed file is a regular lattice
 # in C order (columns fastest), declare it with
@@ -116,7 +129,9 @@ mesh:
 
 data:
   ncinput: path/to/healpix_3d_store.zarr
-  inicloud: seeds_3d.dat      # "lon lat depth" per line (metres, positive down)
+  inicloud: seeds_3d.dat      # "lon lat depth release_sec weight cluster" per line
+                              # (depth in metres, positive down; the weight is ignored
+                              # without statistics.weights; cluster ids for statistics.pairs)
   output_path: tracks_statistics.zarr
   time_averaging: mean
 
@@ -130,6 +145,7 @@ statistics:
   trajectories: {sample: 0.01, seed: 3}   # about 1 % of the trajectories, chosen by hash
   classes: {count: 8, seed: 11}           # eight hash classes for the sampling error
   end_record: true                        # the end record of every particle in tables/_set
+  pairs: {max_cluster: 2}                 # pairs from the sixth seed column
   variables: [avg_thetao, avg_so]
   quantities:
     avg_thetao: {quantum: 0.01, max: 50.0}
@@ -257,3 +273,12 @@ statistics:
       extrema: [z, avg_thetao]
       exposure: {labels: strips, decay_per_day: [0.0, 0.1]}
       surface_contact: {depth: 20.0}
+    - name: pair_spread       # separation of the pairs of statistics.pairs
+      type: pair_separation
+      by: [cohort]
+      ages_days: [1.0, 5.0, 10.0, 30.0]        # whole steps of dt = 86400 s
+      separation_bins_km: [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0]
+      moments: true
+      scales_km: [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0]
+      tau_bins_days: [0.0, 1.0, 2.0, 5.0, 10.0, 30.0, 100.0]
+      log: true                                 # one row per scale passage

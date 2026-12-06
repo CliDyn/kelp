@@ -419,10 +419,27 @@ velocity diagnostics some 40\,\%), and about \SI{37}{B} on disk in the one measu
 lever, and sampled variables add their own columns. A pulsed release stores the whole pre-allocated
 array at every record, released, expired or not.
 
+\paragraph{Resumable runs.} A run continued with \code{kelp run --resume} (\cref{sec:out-restart}) pays for its
+checkpoints and, after a kill, for one repair. Each checkpoint flushes the buffered trajectory records, commits a
+statistics generation when the run has statistics, and writes, \code{fsync}s and renames the standalone restart
+file with the state of all particles and of the statistics items; a periodic \conf{checkpoint\_freq} bounds the
+work lost on a hard kill and gives the wall budget a measured checkpoint time $C$ early in the job, in place of
+the fallback $\max(\SI{60}{s}, 0.05\times\text{budget})$ in its margin, so set it sparingly enough that the
+checkpoint input and output stay a small part of the step time. After a stop by the budget or by
+\code{--stop-every} the trajectory store holds exactly the checkpoint's records and reopens without a copy. Only
+when a NetCDF run was killed after writing records past its last checkpoint does the next \code{--resume} copy the
+first records into a temporary file beside it and replace the file, at a cost proportional to the file size and
+with about twice the file size on disk for a moment, because netCDF-4 cannot shrink an unlimited dimension in
+place; Zarr truncates in place, so prefer \code{.zarr} for large trajectory stores written over many jobs. While a
+resumed job runs, the statistics generation of its checkpoint stays on disk until the job's last restart is
+written, and the memory estimate checked against \conf{statistics.max\_memory\_gb} adds twice the dense-array
+bytes of that base generation.
+
 \codeanchor{Read window and shared snapshots: \fn{\_VelCache} in \srcfile{tracking.py},
 \fn{SharedFieldCache} in \srcfile{core/shared\_fields.py}; region extraction:
 \srcfile{utils/extract\_fesom\_region.py} and \srcfile{utils/extract\_healpix\_region.py}; sharding:
-\srcfile{utils/sort\_seeds.py}, \srcfile{utils/split\_seeds.py}, \srcfile{utils/concat\_trajectories.py}.}
+\srcfile{utils/sort\_seeds.py}, \srcfile{utils/split\_seeds.py}, \srcfile{utils/concat\_trajectories.py};
+resumable runs: \fn{WallBudget} in \srcfile{resume.py}.}
 
 \section{In-run statistics}\label{sec:perf-stats}
 
@@ -478,9 +495,11 @@ single runs alternated between about 165--180 and 213--236~ms with or without st
 slowdown scatters (for a cheap item it can come out negative) and the \code{stat=} column is the measurement. In a
 rotated frame the conversion of the positions before and after each step to geographic coordinates, done once per
 step for all items together, adds about 5~ns per particle-step at 128 threads and 12~ns at 16 threads (before it
-became a parallel loop it cost about \SI{0.3}{\micro s} on one thread). The binning and the accumulation run on one
-thread, so the phase shrinks little with the thread count (by about a fifth from 16 to 128 threads, while the
-integrator phase shrinks 4.2- to 5.5-fold) and its share of the step grows with the threads. And a
+became a parallel loop it cost about \SI{0.3}{\micro s} on one thread). In these measurements the binning and the
+accumulation ran on one thread, so the phase shrank little with the thread count (by about a fifth from 16 to 128
+threads, while the integrator phase shrank 4.2- to 5.5-fold) and its share of the step grew with the threads; the
+integer accumulation and the scalar endpoint sampling have since become parallel loops (the stored bytes are
+unchanged), and the rows have not been measured again. And a
 \code{snapshots} item costs 59--82~ns per particle-step at a step where every particle reaches an age and 8--29~ns
 at the other steps, where it only tests each particle's age, while weights on the first five items add 11--24\,\%
 to their phase. Two items of this workload measure the per-step test rather than

@@ -464,8 +464,8 @@ An optional sixth section. With it the run accumulates, at every step and for
 every particle, counts, status changes, section and depth-horizon crossings,
 positions at given ages, fixed-point sums and products of sampled quantities,
 level-set crossings with holds, labelled-region entries/exits/stays,
-fixed-point moments at listed ages and a budget of the particles by status
-(optionally split by particle groups or hash classes, summing particle weights
+fixed-point moments at listed ages, a budget of the particles by status and
+the separation of particle pairs (optionally split by particle groups or hash classes, summing particle weights
 and logging interpolated properties on event rows), keeps per-particle tables
 (the end record of every particle, the path length, extremes, exposure and
 surface contact of each path, the position of each particle at given ages),
@@ -518,8 +518,9 @@ the statistics is imported, read or written.
 | `windows` | — | Named time windows: `{every: 1D}` (calendar days), `{every: 1M}` (calendar months), or `{every_days: N}` with an optional `origin: ISO date` (fixed windows of N days; default origin the start of the run's first step). Calendar windows need a calendar time axis. |
 | `cohorts` | — | How release cohorts are formed: `{by: [...]}` with the keys `release_time`, `release_depth`, `release_label`, and the definition of each listed key (§7.3). Needed by every item with `cohort` in its `by`. |
 | `weights` | — | `{quantum: q, units: text}`: particle weights from the fifth seed column, summed in units of quantum (§7.4 `weighted`; `statistics.md` §6.2). `quantum` a finite number > 0; `units` optional text. Refused when no item has `weighted: true`. |
+| `pairs` | — | `{max_cluster: m}`: particle clusters from the sixth seed column (`lon lat depth release_sec weight cluster`; 0 = unpaired, a positive integer = a cluster), every two members of a cluster being a pair, for `pair_separation` items (`statistics.md` §6.14). `max_cluster` an integer from 2 to 8, default 2 (`pairs: {}` is 2). Accepted without a `pair_separation` item (the column is then read, checked and recorded); a `pair_separation` item without it is refused. Without the key a sixth column is ignored. |
 | `variables` | `[]` | List of model scalar variable names (e.g. `[thetao, so]`) appended to the run's internal read set for `sums` and `log_properties` without adding them to trajectory output (`statistics.md` §6.3). Names match `[A-Za-z][A-Za-z0-9_]*` without `__`; built-in quantity names (including `dx`, `dy`) and duplicates are refused. |
-| `quantities` | `{}` | Named fixed-point rules `{<name>: {quantum: q, max: m}}` for `sums` and `age_moments` (`statistics.md` §6.3, §6.7). Built-in defaults exist for `u`, `v`, `w`, `z`, `age`, `u_eddy`, `v_eddy`, `dx` (`100.0`, `5.0e+7` m) and `dy` (`100.0`, `5.0e+7` m). `quantum` and `max` are **required** for any scalar of `variables` used in a `sums` item (not required for `log_properties`) and for any `fields` entry used as `across` or `along` in an `age_moments` item (in the field file's units). `u_eddy` / `v_eddy` lock their quantum to `u` / `v` (setting `quantum` on them is refused; `max` may be set). Setting an entry for `age` is refused. `I_max = int(rint(max / quantum))` must be `< 2⁵³` (and `< 2³¹ − 1` for velocity components used by a `reference` or by `age_moments` with `velocity: true`). |
+| `quantities` | `{}` | Named fixed-point rules `{<name>: {quantum: q, max: m}}` for `sums` and `age_moments` (`statistics.md` §6.3, §6.7). Built-in defaults exist for `u`, `v`, `w`, `z`, `age`, `u_eddy`, `v_eddy`, `dx` (`100.0`, `5.0e+7` m), `dy` (`100.0`, `5.0e+7` m) and `separation` (`100.0`, `2.1e+7` m; the pair separation `d` and its components `dx`, `dy` in a `pair_separation` item with `moments: true`). `quantum` and `max` are **required** for any scalar of `variables` used in a `sums` item (not required for `log_properties`) and for any `fields` entry used as `across` or `along` in an `age_moments` item (in the field file's units). `u_eddy` / `v_eddy` lock their quantum to `u` / `v` (setting `quantum` on them is refused; `max` may be set). Setting an entry for `age` is refused. `I_max = int(rint(max / quantum))` must be `< 2⁵³` (and `< 2³¹ − 1` for velocity components used by a `reference` or by `age_moments` with `velocity: true`). |
 | `beyond_max` | `refuse` | What happens when a finite sample in a `sums` or `age_moments` item exceeds its quantity's `max`: `refuse` (stop the run at that step, binned or not) or `count` (exclude the sample from every sum of that item or block and increment its `beyond` counter per bin; `statistics.md` §6.3–§6.4, §6.7). |
 | `fields` | `{}` | Named static gridded scalar fields `{<name>: {grid, file, var}}` (§7.2; `statistics.md` §5.6). |
 | `references` | `{}` | Named static mean-velocity fields `{<name>: {grid, depth_bins, file, u, v}}` for `u_eddy` / `v_eddy` in `sums` and `age_moments` (§7.2; `statistics.md` §5.6). `depth_bins` is required in 3-D runs and refused in 2-D runs. |
@@ -590,7 +591,8 @@ changes.
 ### 7.4 Items
 
 Every item has `name` (unique), `type` and `by` (the dimensions of its counts, in
-the listed order; optional with default `[]` for `regions` and `age_moments`),
+the listed order; optional with default `[]` for `regions`, `age_moments` and
+`pair_separation`),
 and the options of its type:
 
 | `type` | `by` keys | Options (default) |
@@ -606,6 +608,7 @@ and the options of its type:
 | `age_moments` | `cohort`, `class`, `group`, `field_index` | `ages_days` or `age_bins` (exactly one required, 1–4096 ages), `displacement` (`false`), `across` (none), `along` (none), `velocity` (`false`), `reference` (none), `davis` (`false`), `weighted` (`false`); at least one of `displacement`, `across`, `velocity` required |
 | `budget` | `window` (required), `cohort`, `class`, `group` | `window` (required), `every_steps` (`1`), `every_steps_origin` (none), `weighted` (`false`) |
 | `along_path` | none (`by` is refused) | `path_length` (`false`), `extrema` (none, 1–16 names), `exposure` (none), `surface_contact` (none); at least one of them required; `weighted` is refused |
+| `pair_separation` | `cohort`, `group` (optional, default `[]`) | `ages_days` (none, 1–256 ages; required with `separation_bins_km` or `moments`), `separation_bins_km` (none), `moments` (`false`), `scales_km` (none), `tau_bins_days` (none), `log` (`false`); at least one of `separation_bins_km`, `moments`, `scales_km` required; needs `statistics.pairs`; `weighted` and `class` are refused |
 
 The references go with their `by` key: `cell` ↔ `grid`, `label` ↔ `labels`
 (except on `regions`, where `labels` is always required and `label` is not a
@@ -775,7 +778,24 @@ and `label` cannot split one item. A stream-only `field_events` item (no
   `velocity: true`; forms exact integer-difference eddy velocities). `davis:
   true` requires both `displacement: true` and `velocity: true`
   (`statistics.md` §6.7).
-- `weighted` (every type but `along_path`): also sum the particle weights. Each count array gets an
+- `ages_days`, `separation_bins_km`, `moments`, `scales_km`, `tau_bins_days`,
+  `log` (`pair_separation`): `ages_days` lists 1 to 256 ages in days after the
+  common release of a pair, strictly increasing, each a whole number of steps of
+  `dt` (as on `snapshots`); it is required with `separation_bins_km` or `moments`
+  and refused without both. `separation_bins_km`: 2 to 4097 edges in km, ≥ 0,
+  strictly increasing, of the histogram `hist` of the separation at each age
+  (half-open bins; a separation outside them goes to `hist_outside`). `moments:
+  true`: the fixed-point count `n` and the sums `sum_d`, `sum_d__d`, `sum_dx__dx`,
+  `sum_dy__dy`, `sum_dx__dy` at each age, in the quantity `separation`, with
+  `beyond` under `beyond_max: count`. `scales_km`: 2 to 64 separation scales in km,
+  > 0, strictly increasing, for the first crossings (`reached`, `completed`,
+  `sum_tau`) of the finite-size Lyapunov exponent. `tau_bins_days`: 2 to 4097 edges
+  in days, ≥ 0, strictly increasing, of the exit-time histogram `hist_tau` (needs
+  `scales_km`). `log: true`: one row per scale passage, 39 B per row (needs
+  `scales_km`). At each age the closed pairs are counted in `closed` by `cause`
+  (`beached`, `outside`, and `expired` in a run with `time.max_age_days`)
+  (`statistics.md` §6.14).
+- `weighted` (every type but `along_path` and `pair_separation`): also sum the particle weights. Each count array gets an
   int64 twin with the same dims (`weight` beside `count`, `outside_weight`,
   `ended_weight`, `no_cohort_weight`, `no_field_weight`, `n_weight`,
   `invalid_weight`, `beyond_weight`, `failed_weight`, `unresolved_weight`,
@@ -810,9 +830,10 @@ the dataset's time axis decide alone: the 2-D keys of the first bullet except a 
 the seed file, a calendar window on a time axis without
 calendar epoch, `regions` `source_labels.layer` out of range, `age_moments`
 `along`/`across` entry-count mismatch and velocity `I_max >= 2³¹ − 1`, the
-`snapshots` and `age_moments` ages when `numerics.dt` is set in the configuration
-(a configured `dt` that is not a finite number > 0 too), and the refusals of the
-weight column when the seed file exists.
+`snapshots`, `age_moments` and `pair_separation` ages when `numerics.dt` is set in
+the configuration (a configured `dt` that is not a finite number > 0 too), and the
+refusals of the weight column and of the cluster column (including the shard rule
+below) when the seed file exists.
 
 - `depth` in a `by`, a `horizon_crossings` item, a line with `depth_range`,
   `release_depth` in `cohorts.by`, `w` or `z` in `sums` or `log_properties`,
@@ -821,8 +842,8 @@ weight column when the seed file exists.
   likewise a `references` entry without `depth_bins` in a 3-D run;
 - `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`,
   where vertical velocity is a dia-sigma flux);
-- a `crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments` or
-  `along_path` item together with `numerics.periodic_lon` or `numerics.periodic_lat`
+- a `crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments`,
+  `along_path` or `pair_separation` item together with `numerics.periodic_lon` or `numerics.periodic_lat`
   (the periodic fold moves a particle without a path between its two positions);
 - an `along_path` `extrema` field with several entries, and an `exposure` without
   `layer` on a label definition of several layers;
@@ -863,8 +884,19 @@ weight column when the seed file exists.
   quantum (their number and the smallest weight are named), and a weighted item
   whose sums could reach 2⁶³ over the `headroom` scope (largest term `max(1,
   max|q_p|)`; a coarser quantum is the way out);
+- with `statistics.pairs`: a seed row without the sixth (cluster) column (the first
+  such line is named), a cluster id that is not a whole number from 0 to 2⁵³ − 1, a
+  cluster with one member in the run (the id, the particle and its seed row are
+  named), a cluster with more than `max_cluster` members, two members of a cluster
+  with different release steps, cohorts or groups, a particle count that is not a
+  multiple of `time.n_pulses`, and a shard (a `# kelp particle_offset` header,
+  `data.particle_offset`, or an offset other than 0) whose `shards_meta.npz` beside
+  the seed file does not list it or was written without `utils/split_seeds.py
+  --keep-pairs`; a pair separation beyond the bound of `separation` stops the run
+  under `beyond_max: refuse`;
 - a resume whose weight column differs from the one the run started with (other
-  values or another order; `weights.sha256 differs`), a resume with a changed
+  values or another order; `weights.sha256 differs`) or whose cluster column differs
+(`pairs.sha256 differs`), a resume with a changed
   `fields`, `references` or `groups` file (SHA-256 provenance), or a resume from
   a restart missing a required state array (a crossing summary without `net`, a
   `field_events` restart missing `band`, `band_lo`, `band_hi`, `done` or

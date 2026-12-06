@@ -1006,8 +1006,9 @@ the record counter restarted at every call: a chain of 91-step chunks with
 
 ### Resume mode: standalone checkpoints, truncation and durability
 
-When `numerics.resume: auto` or `numerics.max_wall_minutes` is set (CLI `--resume` /
-`--max-wall`), the run uses **resume mode** (`running.md`):
+When `numerics.resume: auto`, `numerics.max_wall_minutes` or `numerics.stop_every` is
+set (CLI `--resume` / `--max-wall` / `--stop-every`), the run uses **resume mode**
+(`running.md`):
 
 - **Standalone checkpoint only.** Every checkpoint is written to one fixed standalone
   restart file — `<statistics store without .zarr>_restart.nc` when `statistics:` is
@@ -1041,7 +1042,8 @@ When `numerics.resume: auto` or `numerics.max_wall_minutes` is set (CLI `--resum
     fills `[n, min(M, chunk_end))` of the boundary chunk with the variable fill value
     before calling `resize(n)` so stale values in the boundary chunk never reappear on
     regrow; then appends from index `n`.
-  - **NetCDF:** reopened in append mode `"a"` when `M == n` (normal budget exit). Only
+  - **NetCDF:** reopened in append mode `"a"` when `M == n` (a normal stop by the wall
+    budget, `stop_every` or `SIGTERM`). Only
     when `M > n` (after a kill past the last checkpoint), because HDF5/netCDF-4 cannot
     shrink an unlimited dimension, the reopen writes a one-time truncated copy
     `<path>.trunc<pid>` beside it (same schema, filters, chunking and attributes, data
@@ -1088,8 +1090,12 @@ it first keeps the first checkpoint covered.)
 > with exact anchors unless the config pins `exact_nearest: false`; the output metadata attribute
 > `exact_nearest` (0/1, always written now) says which engine wrote a segment.
 
-The **resumable-chain** pattern built on this (it lives in a run driver, not in
-the library) runs a long experiment as a sequence of bounded jobs:
+For a chain of jobs of one unchanged configuration, `kelp run --resume` (resume mode
+above) is the ready path: it appends to one trajectory store and continues one
+statistics store. The **resumable-chain** pattern below is the driver-level
+alternative, written with the library calls, for a chain that wants separate
+trajectory segments, numbered restarts or an edited configuration between jobs.
+It runs a long experiment as a sequence of bounded jobs:
 
 1. **Resume or start.** Find the newest `restart_step*.nc` in the restart dir;
    if one exists, `load_restart` it, validate its frame and its

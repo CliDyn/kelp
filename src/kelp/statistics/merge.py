@@ -238,7 +238,8 @@ def _compat(inp: _Input, kind: str) -> Dict[str, Any]:
     """The compatibility record of an input as JSON values per section; a
     jobs merge leaves out the ``run.time`` keys of its time window, a shards
     or jobs merge keeps of the ``weights`` record only the quantum and the
-    units."""
+    units and of the ``pairs`` record only ``max_cluster`` (the pair count
+    and the digest differ between shards and jobs)."""
     compat = inp.attrs.get("compat")
     if not isinstance(compat, dict):
         raise _refusal(kind, f"the input {inp.path} has no compatibility record (root "

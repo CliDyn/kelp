@@ -161,12 +161,14 @@ dev_statistics:
   - src/kelp/statistics/collection.py:select_trajectories
   - src/kelp/statistics/analysis.py:compare_statistics
   - src/kelp/statistics/weights.py:resolve_weights
+  - src/kelp/statistics/pairs.py:resolve_pairs
+  - src/kelp/statistics/pair_separation.py:PairSeparation
   - src/kelp/tracking.py:_statistics_checkpoint
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: 56db315
+  verified_at: 62ce7f7
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -270,7 +272,7 @@ io_and_time:
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/resume.py:verify_checkpoint
   doc: docs/io_and_time.md
-  verified_at: 68bc23e
+  verified_at: 62ce7f7
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -305,7 +307,7 @@ performance:
   - src/kelp/writers.py:TrajectoryWriter
   - src/kelp/resume.py:WallBudget
   doc: docs/performance.md
-  verified_at: 56db315
+  verified_at: 62ce7f7
 resume:
   code:
   - src/kelp/resume.py
@@ -363,9 +365,13 @@ statistics:
   - src/kelp/statistics/records.py:SetRecords
   - src/kelp/statistics/hashing.py:hash_classes
   - src/kelp/statistics/weights.py:resolve_weights
+  - src/kelp/statistics/pairs.py:resolve_pairs
+  - src/kelp/statistics/pair_separation.py:PairSeparation
+  - src/kelp/statistics/analysis.py:fsle
+  - src/kelp/statistics/analysis.py:relative_dispersion
   - utils/concat_statistics.py
   doc: docs/statistics.md
-  verified_at: 56db315
+  verified_at: 62ce7f7
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step

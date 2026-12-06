@@ -65,6 +65,33 @@ the tracker was developed privately from 2026-06.
     `outside_weight` when `weighted: true`), `regions`, and `along_path`
     (`exposure.labels`); refused by `sums`, `field_events`,
     `horizon_crossings`, `cohorts.release_label` and chained derived labels.
+- **Particle pairs and their separation (`statistics.pairs`, `pair_separation`)**:
+  - `statistics.pairs: {max_cluster: m}` (2 to 8, default 2) forms clusters from a
+    sixth seed column, `lon lat depth release_sec weight cluster` (0 = unpaired),
+    inside each pulse of a pulsed release; every two members of a cluster are a
+    pair. Clusters with one member or more than `max_cluster` members, members with
+    different release steps, cohorts or groups, and shards not cut with
+    `utils/split_seeds.py --keep-pairs` are refused at start (and by `kelp info`
+    when the seed file exists). The pair list is formed at every start and never
+    checkpointed; the compatibility record holds its digest. Without the key a
+    sixth column is ignored.
+  - The item `pair_separation` follows the great-circle separation of every pair
+    (on the sphere of 111 120 m per degree, the tracker's metric; a 6371 km sphere
+    gives 0.067 % larger separations) at every step while both members are alive;
+    a pair closes for good when a member stops being alive, with the cause
+    `outside`, `expired` (with `time.max_age_days`) or `beached`, in that order of
+    precedence. At listed ages it keeps a separation histogram and fixed-point
+    moments (`n`, `sum_d`, `sum_d__d`, `sum_dx__dx`, `sum_dy__dy`, `sum_dx__dy`,
+    quantity `separation`); with `scales_km` the first crossings of separation
+    scales (`reached`, `completed`, `sum_tau` in whole seconds, an optional
+    exit-time histogram and one row per passage with `log: true`); and an
+    end-of-store pair table. `by` takes `cohort` and `group`.
+  - `kelp.statistics.analysis.relative_dispersion`, `fsle` (the mean exit time
+    and the mean inverse exit time estimators, with the censored counts) and
+    `exit_times`; `compare_statistics` compares `pairs`.
+  - `utils/split_seeds.py --keep-pairs` moves the cuts to cluster boundaries and
+    records `keep_pairs` in `shards_meta.npz`; `utils/sort_seeds.py --keep-pairs`
+    sorts each cluster as one unit.
 
 - In-run statistics: an optional `statistics:` section makes a run count, at
   every step and for every particle, where the particles are, which status

@@ -718,9 +718,11 @@ class StatisticsSet:
 
         In this order: the restart has statistics; every section of the
         compatibility record (``run``, ``resolved``, ``data_stat``,
-        ``statistics``, ``provenance`` and, with weights, ``weights``: the
+        ``statistics``, ``provenance``, with weights ``weights``: the
         quantum, the units, the particles, the exact sum and the digest of
-        the ``q_p`` bytes), then ``job``, ``realization``,
+        the ``q_p`` bytes, and with ``statistics.pairs`` ``pairs``:
+        ``max_cluster``, the pair count and the digest of the cluster ids),
+        then ``job``, ``realization``,
         ``particle_range`` and ``planned_steps`` equal this set's; the call
         starts at the step after the restart's; the clock's ``dt``,
         ``direction``, ``units`` and ``calendar`` equal the call's, and the
@@ -1826,8 +1828,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
                   pairs: Optional[ParticlePairs] = None) -> Dict[str, dict]:
     """The compatibility record of a statistics store.
 
-    Five sections, and a sixth with ``weights``, each kept as its canonical
-    JSON text (mapping keys sorted, every list in its order) with the
+    Five sections, a sixth with ``weights`` and a seventh with ``pairs``,
+    each kept as its canonical JSON text (mapping keys sorted, every list in its order) with the
     SHA-256 of that text:
 
     - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time`` of the
@@ -1847,7 +1849,10 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     - ``provenance``: the SHA-256 of every statistics input;
     - ``weights`` (only with ``weights``): ``record_section(weights.record())``
       — the quantum, the units, the particles, ``sum_q`` (an exact JSON
-      integer) and the SHA-256 of the ``q_p`` bytes.
+      integer) and the SHA-256 of the ``q_p`` bytes;
+    - ``pairs`` (only with ``pairs``): ``record_section(pairs.record())`` —
+      ``max_cluster``, the pair count ``pairs`` and the SHA-256 of the
+      int64 cluster ids of the run's particles (tiled by ``time.n_pulses``).
 
     Parameters
     ----------
@@ -1862,6 +1867,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     inputs : ResolvedInputs
     weights : ParticleWeights, optional
         The integer weights of the set's particles (``statistics.weights``).
+    pairs : ParticlePairs, optional
+        The resolved pairs of the set's particles (``statistics.pairs``).
 
     Returns
     -------
@@ -2330,6 +2337,19 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         :class:`~kelp.statistics.weights.ParticleWeights` of the run's
         particles with the section's quantum and units (one object can serve
         every realization: its ``q`` is read-only).
+    particle_pairs : array_like or ParticlePairs, optional
+        With ``statistics.pairs`` (required then): one cluster id per
+        particle of the run, in its order (the sixth seed column, tiled by
+        ``time.n_pulses``), resolved here once to the pair list
+        (:func:`~kelp.statistics.pairs.resolve_pairs`, with its refusals), or
+        an already resolved :class:`~kelp.statistics.pairs.ParticlePairs` of
+        the run's particles with the section's ``max_cluster``. The pair list
+        is formed at every start and never checkpointed; a shard needs
+        ``shards_meta.npz`` written by ``utils/split_seeds.py --keep-pairs``.
+    particle_groups : ParticleGroups, optional
+        With ``statistics.groups``: the groups already loaded for the run's
+        particles (default: loaded here from the groups file); refused
+        without ``statistics.groups``.
     variable_bytes : mapping, optional
         Scalar ``statistics.variables`` adds to the run's read set -> the
         bytes of one snapshot of it (``run_tracking`` passes what its startup
@@ -2350,7 +2370,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
 
     The set carries the store's compatibility record (:func:`compat_record`,
     with the resolved diffusion composition and time averaging of the run,
-    and the ``weights`` section of the resolved weights), the expected
+    the ``weights`` section of the resolved weights and the ``pairs`` section
+    of the resolved pairs), the expected
     full particle range (``shards_meta.npz`` beside a shard's seed file),
     which is also the default headroom scope, and the ``units`` attribute of
     every scalar of ``statistics.variables`` that ``ds`` holds with one
@@ -2368,13 +2389,21 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         a row property or a reference with ``depth_bins`` in a 2-D run;
         ``w`` sampled on a sigma mesh; a reference without ``depth_bins`` in
         a 3-D run; a reference when the ``i_max`` of ``u`` or ``v`` is
-        ``2**31 - 1`` or more (its int32 store); a crossings, horizon or
-        field_events item with a periodic window; a calendar window on a
+        ``2**31 - 1`` or more (its int32 store); a crossings, horizon,
+        field_events, regions, age_moments, along_path, pair_separation or
+        face_transports item with a periodic window; a calendar window on a
         dataset without calendar epoch; an unknown item type; ``statistics.weights`` without
         ``particle_weights``, ``particle_weights`` without
         ``statistics.weights``, weights of another number of particles, a
         ``ParticleWeights`` of another quantum or units, and the refusals of
-        ``resolve_weights``.
+        ``resolve_weights``; ``statistics.pairs`` without ``particle_pairs``,
+        ``particle_pairs`` without ``statistics.pairs``, a
+        ``ParticlePairs`` of another particle count or ``max_cluster``, a
+        shard whose ``shards_meta.npz`` is missing, does not list it or was
+        written without ``--keep-pairs``, and the refusals of
+        ``resolve_pairs`` and of the member check (single-member or
+        oversized clusters, members with different release steps, cohorts or
+        groups).
     """
     stats: StatisticsConfig = config.statistics
     if stats is None:
