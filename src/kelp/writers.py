@@ -62,6 +62,15 @@ Format 2 schema::
         restart_failure_reason, restart_release_step, restart_elem,
         restart_wet_streak, restart_release_lon/lat/z
 
+Record precision: ``TrajectoryWriter(..., float32=True)`` (config
+``numerics.output_float32``) writes the per-record float variables (``lon``,
+``lat``, ``z``, ``vel_u``, ``vel_v``, ``vel_w`` and every sampled field) as
+float32 — each value is ``numpy.float32`` of the float64 value the run
+computed — and adds the global attribute ``output_float32 = 1``.  ``time``,
+the ``release_*`` variables and the restart block stay float64, chunk shapes
+are the float64 ones.  Without the flag every store is float64 as listed
+above.
+
 A store is continued after a checkpoint with ``TrajectoryWriter.reopen``
 (records past the checkpoint dropped, the writer state restored) and put on
 disk mid-run with ``TrajectoryWriter.flush``.  The standalone restart of
@@ -101,6 +110,10 @@ _RESERVED_VAR_NAMES = frozenset({
     "vel_u", "vel_v", "vel_w", "failure_reason",
     "release_lon", "release_lat", "release_z", "release_time",
 })
+
+#: the per-record float variables written as float32 under
+#: ``TrajectoryWriter(..., float32=True)`` (plus every sampled field)
+_FLOAT32_RECORD_VARS = ("lon", "lat", "z", "vel_u", "vel_v", "vel_w")
 
 #: per-particle release variables (format 2), dims ``(trajectory,)``
 _RELEASE_NAMES = ("release_lon", "release_lat", "release_z", "release_time")
@@ -315,7 +328,24 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-def _check_reopen(path, info, n, run_record, last_time, n_particles):
+def _copy(a):
+    """A copy of a record array in its own dtype (the float64 path)."""
+    return a.copy()
+
+
+def _copy_f4(a):
+    """A float32 copy of a record array: NumPy's round to nearest of each
+    float64 value, NaN kept."""
+    return np.asarray(a).astype(np.float32)
+
+
+def _as_f4(a):
+    """``a`` as float32 (cast once; a float32 array is returned as is)."""
+    return np.asarray(a).astype(np.float32, copy=False)
+
+
+def _check_reopen(path, info, n, run_record, last_time, n_particles, *,
+                  rec_dtype="f8"):
     """Refusals of :meth:`TrajectoryWriter.reopen`, checked before any byte
     of the store is written.
 
@@ -323,8 +353,10 @@ def _check_reopen(path, info, n, run_record, last_time, n_particles):
     ``None``), ``run_record`` (``kelp_run_record`` or ``None``), ``n_traj``
     (the ``trajectory`` size), ``lengths`` (``[(name, records)]`` of ``time``
     and every ``(trajectory, time)`` variable), ``time_at`` (index -> the
-    stored ``time`` value) and ``chunks`` (a chunk-shape mismatch message or
-    ``None``).
+    stored ``time`` value), ``chunks`` (a chunk-shape mismatch message or
+    ``None``) and ``lon_dtype`` (the dtype of the stored ``lon``).
+    ``rec_dtype`` is the writer's record dtype (``"f8"`` / ``"f4"``): a store
+    whose ``lon`` has another dtype is refused.
     """
     where = f"cannot reopen {path}:"
     fmt = info["format"]
@@ -345,6 +377,12 @@ def _check_reopen(path, info, n, run_record, last_time, n_particles):
         raise ValueError(
             f"{where} the trajectory dimension holds {info['n_traj']} "
             f"particles, the run {n_particles}")
+    stored, want = np.dtype(info["lon_dtype"]), np.dtype(rec_dtype)
+    if stored != want:
+        raise ValueError(
+            f"{where} lon is stored as {stored.name}, this writer writes "
+            f"{want.name} (numerics.output_float32); a store is continued "
+            "only with the precision it was written with")
     if info["chunks"] is not None:
         raise ValueError(f"{where} {info['chunks']}")
     name, m = min(info["lengths"], key=lambda x: x[1])
@@ -396,10 +434,14 @@ class _NetCDF4Backend:
 
     def __init__(self, path: str, n_particles: int, metadata: Optional[dict],
                  sample_var_attrs: Optional[dict] = None,
-                 flush_every: int = 0):
+                 flush_every: int = 0, float32: bool = False):
         self._path = path
         self._np = n_particles
         self._meta = metadata
+        # dtype of the per-record float variables (_FLOAT32_RECORD_VARS and
+        # the sampled fields); time, release and restart stay "f8"
+        self._f32 = bool(float32)
+        self._rec_dtype = "f4" if self._f32 else "f8"
         self._ds = None
         self._is_open = False      # guards append/checkpoint against misuse
         self._obs_idx = 0
@@ -436,7 +478,7 @@ class _NetCDF4Backend:
             time_var.setncattr(k, val)
 
         for name in ("lon", "lat", "z"):
-            v = ds.createVariable(name, "f8", ("trajectory", "time"),
+            v = ds.createVariable(name, self._rec_dtype, ("trajectory", "time"),
                                   zlib=True, complevel=4, fill_value=np.nan)
             for k, val in _POS_ATTRS[name].items():
                 v.setncattr(k, val)
@@ -452,6 +494,8 @@ class _NetCDF4Backend:
         ds.featureType = "trajectory"
         ds.setncattr("kelp_output_format", np.int32(OUTPUT_FORMAT))
         ds.history = "Created by kelp TrajectoryWriter"
+        if self._f32:
+            ds.setncattr("output_float32", np.int32(1))
         if self._meta:
             for k, v in self._meta.items():
                 ds.setncattr(str(k), v)
@@ -495,8 +539,10 @@ class _NetCDF4Backend:
                 "lengths": [("time", m)],
                 "time_at": lambda i: tvar[i],
                 "chunks": None,
+                "lon_dtype": ds.variables["lon"].dtype,
             }
-            _check_reopen(self._path, info, n, run_record, last_time, self._np)
+            _check_reopen(self._path, info, n, run_record, last_time, self._np,
+                          rec_dtype=self._rec_dtype)
             rec = [k for k, v in ds.variables.items()
                    if v.dimensions == ("trajectory", "time")]
             tattrs = {k: tvar.getncattr(k) for k in tvar.ncattrs()}
@@ -596,7 +642,8 @@ class _NetCDF4Backend:
     def _create_vel_var(self, name):
         """One lazy velocity variable, NaN-filled: records written before it
         existed read NaN (HDF5 returns the fill for unwritten columns)."""
-        v = self._ds.createVariable(name, "f8", ("trajectory", "time"),
+        v = self._ds.createVariable(name, self._rec_dtype,
+                                    ("trajectory", "time"),
                                     zlib=True, complevel=4, fill_value=np.nan)
         for k, val in _VEL_ATTRS[name].items():
             v.setncattr(k, val)
@@ -654,7 +701,7 @@ class _NetCDF4Backend:
                     f"sampled variable name '{name}' is reserved in "
                     "trajectory output — rename the dataset variable")
             v = self._ds.createVariable(
-                name, "f8", ("trajectory", "time"),
+                name, self._rec_dtype, ("trajectory", "time"),
                 zlib=True, complevel=4, fill_value=np.nan)
             for attr, val in _sampled_attrs(
                     self._sample_attrs.get(name)).items():
@@ -669,7 +716,14 @@ class _NetCDF4Backend:
 
         Every lazy variable that exists is written at EVERY record — the
         record's value, else its fill (NaN; ``failure_reason`` 0) — so no
-        record is left to the HDF5 default fill."""
+        record is left to the HDF5 default fill.  Under ``float32`` the
+        record float arrays are cast here once (buffered records arrive
+        already cast: a no-op then)."""
+        if self._f32:
+            lon, lat, z, u, v, w = (None if a is None else _as_f4(a)
+                                    for a in (lon, lat, z, u, v, w))
+            if sampled:
+                sampled = {k: _as_f4(a) for k, a in sampled.items()}
         i = self._obs_idx
         ds = self._ds
         ds.variables["time"][i] = time_value
@@ -689,7 +743,7 @@ class _NetCDF4Backend:
 
         nan = None
         if self._has_uv or self._has_w or self._sampled_names:
-            nan = np.full(self._np, np.nan)
+            nan = np.full(self._np, np.nan, dtype=self._rec_dtype)
         if self._has_uv:
             ds.variables["vel_u"][:, i] = nan if u is None else u
             ds.variables["vel_v"][:, i] = nan if v is None else v
@@ -752,17 +806,19 @@ class _NetCDF4Backend:
         if self._flush_every > 0:
             # Buffer COPIES — the integrator reuses/rebinds state arrays each
             # step, so references would be unsafe across the flush window.
+            # Under float32 the copy is the cast (half the buffered bytes).
+            cp = _copy_f4 if self._f32 else _copy
             self._buf.append((
                 float(time_value),
-                state.lon.copy(), state.lat.copy(), state.z.copy(),
+                cp(state.lon), cp(state.lat), cp(state.z),
                 state.status.copy(),
-                None if state.u is None else state.u.copy(),
-                None if state.v is None else state.v.copy(),
-                None if state.w is None else state.w.copy(),
+                None if state.u is None else cp(state.u),
+                None if state.v is None else cp(state.v),
+                None if state.w is None else cp(state.w),
                 None if state.failure_reason is None
                 else state.failure_reason.copy(),
                 None if not sampled
-                else {k: np.asarray(v).copy() for k, v in sampled.items()},
+                else {k: cp(np.asarray(v)) for k, v in sampled.items()},
             ))
             if len(self._buf) >= self._flush_every:
                 self._flush()
@@ -1017,10 +1073,15 @@ class _ZarrBackend:
     TRAJ_CHUNK_MAX = 500_000
 
     def __init__(self, path: str, n_particles: int, metadata: Optional[dict],
-                 sample_var_attrs: Optional[dict] = None):
+                 sample_var_attrs: Optional[dict] = None,
+                 float32: bool = False):
         self._path = path
         self._np = n_particles
         self._meta = metadata
+        # dtype of the per-record float arrays (_FLOAT32_RECORD_VARS and the
+        # sampled fields); time, release and restart stay "f8"
+        self._f32 = bool(float32)
+        self._rec_dtype = "f4" if self._f32 else "f8"
         self._store = None
         self._is_open = False      # guards append/checkpoint against misuse
         self._obs_idx = 0          # total appended (flushed + buffered)
@@ -1040,6 +1101,8 @@ class _ZarrBackend:
         # near TARGET_CHUNK_BYTES (4 MB), clamped to [1, OBS_CHUNK_MAX].
         # Derived from the BLOCK size, not the full particle count — for
         # an unsplit axis the two are the same (byte-identical layout).
+        # A float32 store keeps the float64 chunk shapes (~2 MB chunks):
+        # reopen and utils/concat_trajectories.py use this same formula.
         per_col = max(1, self._traj_chunk * 8)
         self._obs_chunk = int(max(1, min(self.OBS_CHUNK_MAX,
                                          self.TARGET_CHUNK_BYTES // per_col)))
@@ -1066,7 +1129,8 @@ class _ZarrBackend:
         for name in ("lon", "lat", "z"):
             arr = store.create_array(
                 name, shape=(self._np, 0),
-                chunks=(self._traj_chunk, self._obs_chunk), dtype="f8",
+                chunks=(self._traj_chunk, self._obs_chunk),
+                dtype=self._rec_dtype,
                 dimension_names=("trajectory", "time"), fill_value=np.nan)
             arr.attrs.update(_POS_ATTRS[name])
 
@@ -1085,6 +1149,8 @@ class _ZarrBackend:
         store.attrs["featureType"] = "trajectory"
         store.attrs["kelp_output_format"] = int(OUTPUT_FORMAT)
         store.attrs["history"] = "Created by kelp TrajectoryWriter"
+        if self._f32:
+            store.attrs["output_float32"] = 1
         if self._meta:
             for k, v in self._meta.items():
                 store.attrs[str(k)] = v
@@ -1140,8 +1206,10 @@ class _ZarrBackend:
             "lengths": lengths,
             "time_at": lambda i: tarr[i],
             "chunks": chunks,
+            "lon_dtype": g["lon"].dtype,
         }
-        _check_reopen(self._path, info, n, run_record, last_time, self._np)
+        _check_reopen(self._path, info, n, run_record, last_time, self._np,
+                      rec_dtype=self._rec_dtype)
         tattrs = dict(tarr.attrs)
         # every check passed: from here on the store may change.  Fresh
         # store[name] handles carry the attributes through the resize.
@@ -1199,7 +1267,8 @@ class _ZarrBackend:
             return
         for name in ("vel_u", "vel_v"):
             if name not in self._store:
-                self._create_rec_array(name, "f8", np.nan, _VEL_ATTRS[name])
+                self._create_rec_array(name, self._rec_dtype, np.nan,
+                                       _VEL_ATTRS[name])
         self._has_uv = True
 
     def _ensure_w_var(self):
@@ -1208,7 +1277,8 @@ class _ZarrBackend:
         if self._has_w:
             return
         if "vel_w" not in self._store:
-            self._create_rec_array("vel_w", "f8", np.nan, _VEL_ATTRS["vel_w"])
+            self._create_rec_array("vel_w", self._rec_dtype, np.nan,
+                                   _VEL_ATTRS["vel_w"])
         self._has_w = True
 
     def _ensure_failure_reason_var(self):
@@ -1237,8 +1307,9 @@ class _ZarrBackend:
             # on that handle rewrites zarr.json from its metadata, dropping
             # attrs set via transient store[name] handles.  The resize to
             # _flushed back-fills the already-on-disk columns with NaN.
-            self._create_rec_array(name, "f8", np.nan, _sampled_attrs(
-                self._sample_attrs.get(name)))
+            self._create_rec_array(name, self._rec_dtype, np.nan,
+                                   _sampled_attrs(
+                                       self._sample_attrs.get(name)))
             self._sampled_names.append(name)
 
     def append(self, state: ParticleState, time_value: float,
@@ -1253,17 +1324,19 @@ class _ZarrBackend:
                 "context manager before append().")
         # Buffer COPIES — the integrator reuses/rebinds state arrays each step.
         # Records flush a whole obs-chunk at a time (see _flush_block), so each
-        # chunk is compressed exactly once.
+        # chunk is compressed exactly once.  Under float32 the copy is the
+        # cast (the one cast of a record; half the buffered bytes).
+        cp = _copy_f4 if self._f32 else _copy
         self._obs_buf.append((
             float(time_value),
-            state.lon.copy(), state.lat.copy(), state.z.copy(),
+            cp(state.lon), cp(state.lat), cp(state.z),
             state.status.copy(),
-            None if state.u is None else state.u.copy(),
-            None if state.v is None else state.v.copy(),
-            None if state.w is None else state.w.copy(),
+            None if state.u is None else cp(state.u),
+            None if state.v is None else cp(state.v),
+            None if state.w is None else cp(state.w),
             None if state.failure_reason is None else state.failure_reason.copy(),
             None if not sampled
-            else {k: np.asarray(v).copy() for k, v in sampled.items()},
+            else {k: cp(np.asarray(v)) for k, v in sampled.items()},
         ))
         self._obs_idx += 1
         if len(self._obs_buf) >= self._obs_chunk:
@@ -1309,7 +1382,7 @@ class _ZarrBackend:
         if keys:
             self._ensure_sampled_vars(keys)
 
-        nanfill = np.full(self._np, np.nan)
+        nanfill = np.full(self._np, np.nan, dtype=self._rec_dtype)
 
         def _put(name, column):
             arr = self._store[name]
@@ -1551,6 +1624,16 @@ class TrajectoryWriter:
         read-only mid-run.  Output is byte-identical to streaming mode; only
         the on-disk flush cadence differs.  Ignored by the Zarr backend
         (already lock-free).
+    float32 : bool
+        Keyword only.  ``True`` writes the per-record float variables
+        (``lon``, ``lat``, ``z``, ``vel_u``, ``vel_v``, ``vel_w`` and every
+        sampled field) as float32 — ``numpy.float32`` of each float64 value
+        — and the global attribute ``output_float32 = 1``; ``time``, the
+        ``release_*`` variables and the restart block stay float64.
+        ``False`` (default): every float variable float64, the store
+        byte-identical to a writer built without the keyword.  The value is
+        kept as the read-only attribute :attr:`float32`; :meth:`reopen`
+        refuses a store written with the other precision.
 
     Examples
     --------
@@ -1565,21 +1648,30 @@ class TrajectoryWriter:
     def __init__(self, path: str, n_particles: int,
                  metadata: Optional[Dict[str, object]] = None,
                  sample_var_attrs: Optional[Dict[str, dict]] = None,
-                 flush_every: int = 0):
+                 flush_every: int = 0, *, float32: bool = False):
         self.path = path
         self.n_particles = n_particles
         self.metadata = metadata
+        self._float32 = bool(float32)
         ext = Path(path).suffix.lower()
         if ext == ".zarr" or path.endswith(".zarr"):
             # Zarr is already lock-free and readable mid-run (chunks are
             # separate files), so ``flush_every`` is a NetCDF-only concern and
             # is intentionally ignored here.
             self._backend = _ZarrBackend(path, n_particles, metadata,
-                                         sample_var_attrs)
+                                         sample_var_attrs,
+                                         float32=self._float32)
         else:
             self._backend = _NetCDF4Backend(path, n_particles, metadata,
                                             sample_var_attrs,
-                                            flush_every=flush_every)
+                                            flush_every=flush_every,
+                                            float32=self._float32)
+
+    @property
+    def float32(self) -> bool:
+        """``True`` when the record float variables are written as float32
+        (the constructor's ``float32``)."""
+        return self._float32
 
     def open(self) -> TrajectoryWriter:
         """Create the file and define arrays/variables.
@@ -1598,11 +1690,13 @@ class TrajectoryWriter:
         path is missing, the store is not output format 2, its global
         attribute ``kelp_run_record`` is absent or differs from
         ``run_record`` ("written by another run"), its ``trajectory`` size
-        differs from ``n_particles``, ``time`` or a ``(trajectory, time)``
-        variable holds fewer than ``n_records`` records, a Zarr chunk shape
-        differs from this writer's, or (``n_records > 0``) ``time[n_records
-        - 1]`` differs from ``last_time`` bit for bit ("the record clock
-        differs").  Nothing is written before every check has passed.
+        differs from ``n_particles``, its ``lon`` dtype differs from this
+        writer's record dtype (``float32``: a store is continued only with
+        the precision it was written with), ``time`` or a ``(trajectory,
+        time)`` variable holds fewer than ``n_records`` records, a Zarr chunk
+        shape differs from this writer's, or (``n_records > 0``)
+        ``time[n_records - 1]`` differs from ``last_time`` bit for bit ("the
+        record clock differs").  Nothing is written before every check has passed.
 
         Records past ``n_records`` (written after the checkpoint by a job
         that was killed) are dropped: Zarr arrays are truncated in place;
@@ -2340,7 +2434,10 @@ def load_trajectories(path: str) -> dict:
         present in the file are returned under their own names.  Reads both
         the format-2 layout ``(trajectory, time)`` and the format-1 layout
         ``(trajectory, obs)``; NetCDF fill values of float variables come
-        back as NaN.
+        back as NaN.  Float record variables come back in their stored
+        dtype on both backends: float32 for a store written with
+        ``float32=True``, float64 otherwise; the release variables are
+        float64.
     """
     fmt = _detect_format(path)
 
@@ -2383,8 +2480,13 @@ def load_trajectories(path: str) -> dict:
         def _float(var):
             # netCDF4 returns a masked array for fill values (NaN-filled
             # variables, or unwritten cells of a format-1 file); collapse the
-            # mask to plain NaN so callers see a float array.
-            return np.ma.filled(var[:], np.nan).astype(np.float64)
+            # mask to plain NaN so callers see a float array.  A float32
+            # variable (TrajectoryWriter(float32=True)) keeps its dtype, as
+            # on the Zarr path; everything else is float64 as before.
+            a = np.ma.filled(var[:], np.nan)
+            if a.dtype == np.float32:
+                return a
+            return a.astype(np.float64)
 
         rec_dims = {("trajectory", "obs"), ("trajectory", "time")}
         with nc4.Dataset(path, "r") as ds:

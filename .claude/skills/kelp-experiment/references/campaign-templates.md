@@ -283,7 +283,7 @@ while gstep < cfg.time.n_steps and time.time() - T0 < BUDGET:   # BUDGET = wall 
         meta.update(stats.trajectory_attrs(poff, state.n_particles))   # thinned segments say so (concat_trajectories reads it)
     n_out = state.n_particles if stats is None else stats.n_trajectories(poff, state.n_particles)   # None = trajectories: none
     w = None
-    if n_out is not None: w = TrajectoryWriter(seg, n_out, metadata=meta); w.open()
+    if n_out is not None: w = TrajectoryWriter(seg, n_out, metadata=meta, float32=bool(cfg.numerics.output_float32)); w.open()   # numerics.output_float32: float32 records
     try:
         run_single_realization(mesh, ds, reader, state, cfg.mode, cfg.numerics, start_time_idx=fidx, n_steps=chunk,
                                n_time_total=n_time_total, on_exhausted=cfg.time.on_exhausted, verbose=True, writer=w,

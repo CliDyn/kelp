@@ -52,6 +52,11 @@ Safety rules (2026-08 review):
   (the selected global IDs), a shard without a selected particle is
   accepted, and the merged store carries ``n_particles_run`` = the sum over
   the shards (``statistics_trajectories`` must be equal in all shards);
+- every record variable must have the same dtype in every shard that
+  holds it: shards written with different ``numerics.output_float32``
+  (float32 and float64 records) are refused, naming the variable — never
+  converted; the merged store keeps the shards' dtype (and their
+  ``output_float32`` attribute);
 - every shard variable must have exactly ``(count, n_obs)`` /
   ``(count,)`` shape (a truncated store — e.g. a killed job — raises
   instead of being broadcast);
@@ -241,6 +246,29 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                 f"the first shard's {tattr0} — the shards count time from "
                 "different epochs")
     rec_dim = dim0[0]
+
+    # record precision (numerics.output_float32): every (trajectory, record)
+    # variable must have one dtype across the shards that hold it — a
+    # float64 shard would otherwise be rounded into a float32 merge, or
+    # float32 values presented as float64.  Checked before the attribute
+    # comparison so the message names the variable.
+    first_dtype = {}
+    for p, g in zip(shard_paths, groups):
+        keys = sorted(g.array_keys(),
+                      key=lambda k: (("lon", "lat", "z").index(k)
+                                     if k in ("lon", "lat", "z") else 3, k))
+        for name in keys:
+            if name.startswith("restart_") or g[name].ndim != 2:
+                continue
+            dt = np.dtype(g[name].dtype)
+            if name not in first_dtype:
+                first_dtype[name] = dt
+            elif dt != first_dtype[name]:
+                raise ValueError(
+                    f"shard {p}: variable {name} is {dt.name}, the first "
+                    f"shard's {first_dtype[name].name} — the shards were "
+                    "written with different numerics.output_float32; merge "
+                    "shards of one configuration")
 
     attrs0 = dict(groups[0].attrs)
     for p, g in zip(shard_paths, groups):

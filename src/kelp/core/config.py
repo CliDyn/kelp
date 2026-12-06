@@ -276,6 +276,7 @@ class NumericsConfig:
     file_dt: Optional[float] = None  # file time step in seconds (None = auto-detect from time coord)
     output_freq: int = 1                   # output interval (every output_freq steps)
     output_flush_every: int = 0    # NetCDF only: buffer N record points in RAM, then open(append)/write-batch/close so the file is unlocked & readable mid-run (0 = keep file open + sync each append, current/byte-identical behaviour; Zarr ignores this — it is already lock-free)
+    output_float32: bool = False   # write the trajectory record variables (positions, velocities, sampled fields) in float32; default float64 (byte-identical)
     Dmin: float = 0.5              # minimum water depth (m)
     z0b_min: float = 0.1           # bottom roughness length scale (m)
     Dch: float = 1.0               # search radius for nearest node (degrees)
@@ -467,6 +468,11 @@ class NumericsConfig:
                 "numerics.output_flush_every must be an integer >= 0 "
                 f"(0 = disabled), got {self.output_flush_every!r}"
             )
+        # A string or an int would read as truthy: only a YAML boolean.
+        if not isinstance(self.output_float32, bool):
+            raise ValueError(
+                "numerics.output_float32 must be true or false, got "
+                f"{self.output_float32!r}")
         if not isinstance(self.resume, str) or self.resume not in ("never", "auto"):
             raise ValueError(
                 "numerics.resume must be 'never' or 'auto', got "

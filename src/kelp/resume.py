@@ -44,13 +44,15 @@ EXIT_BUDGET = 75
 #: seed file and its place in the release (both recorded in other sections),
 #: the I/O settings that change no trajectory, and the resume keys
 #: themselves.  ``numerics.output_freq`` stays in: an appended trajectory
-#: store depends on it.
+#: store depends on it.  ``numerics.output_float32`` is recorded in the
+#: ``outputs`` section instead (``trajectory_dtype``, only when set), so a
+#: run without it keeps its record.
 RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
     "data": ("output_path", "inicloud", "particle_offset"),
     "numerics": ("output_flush_every", "checkpoint_freq", "prefetch_size",
                  "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",
-                 "max_wall_minutes", "stop_every"),
+                 "max_wall_minutes", "stop_every", "output_float32"),
 }
 #: Keys dropped from the run sections while at their ``None`` default, so a
 #: run without them keeps the record it had before they existed (the same
@@ -282,7 +284,10 @@ def outputs_section(config, *, output_path: Optional[str], particle_offset: int,
         ``None``), ``trajectories`` (``all``, ``none``, ``every_nth:<n>``,
         ``sample:<p>`` or ``sample:<p>:<seed>``), ``trajectory_format``
         (``netcdf``, ``zarr``, or ``None`` when no trajectory store is
-        written), ``data.particle_offset`` and ``temporal_interp``.
+        written), ``data.particle_offset`` and ``temporal_interp``; plus
+        ``trajectory_dtype = "float32"`` only when
+        ``numerics.output_float32`` is set and a trajectory store is
+        written (a run without the key keeps its record bit for bit).
     """
     stats = getattr(config, "statistics", None)
     tag = _trajectory_tag(stats)
@@ -293,9 +298,13 @@ def outputs_section(config, *, output_path: Optional[str], particle_offset: int,
     if stats is not None:
         stats_dict = stats.compat_dict()
         stats_dict["job"] = int(stats.job)
-    return {"statistics": stats_dict, "trajectories": tag, "trajectory_format": fmt,
-            "data.particle_offset": int(particle_offset),
-            "temporal_interp": bool(temporal_interp)}
+    out = {"statistics": stats_dict, "trajectories": tag, "trajectory_format": fmt,
+           "data.particle_offset": int(particle_offset),
+           "temporal_interp": bool(temporal_interp)}
+    numerics = getattr(config, "numerics", None)
+    if fmt is not None and bool(getattr(numerics, "output_float32", False)):
+        out["trajectory_dtype"] = "float32"
+    return out
 
 
 _KEEP = object()

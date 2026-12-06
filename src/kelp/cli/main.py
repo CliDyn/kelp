@@ -496,6 +496,9 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         for line in lines:
             print(line)
+        if getattr(config.numerics, "output_float32", False):
+            print("  Trajectory output: float32 (lon, lat, z, velocities, "
+                  "sampled fields; time, release and restart in float64)")
         if config.statistics is not None:
             # the section's items and the inputs' estimate from metadata (no
             # label value read, nothing of the tracking loop imported)

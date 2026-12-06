@@ -5629,6 +5629,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 out_file, n_traj, metadata=meta,
                 sample_var_attrs=sample_var_attrs,
                 flush_every=getattr(config.numerics, "output_flush_every", 0),
+                # record precision of the store (the writer stamps
+                # output_float32); the run itself stays float64
+                float32=bool(getattr(config.numerics, "output_float32", False)),
             )
             if resume_from is not None:
                 # continue the store at the checkpoint's record count; the
