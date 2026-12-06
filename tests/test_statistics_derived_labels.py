@@ -110,7 +110,8 @@ def test_bilinear_band_counts_and_field_cache(tmp_path, monkeypatch, combine, se
     np.testing.assert_array_equal(dense["outside"].data, np.zeros(3, dtype=np.int64))
     snapshot = stats.item("snapshot").commit()
     np.testing.assert_array_equal(snapshot["count"].data.squeeze(), want)
-    assert snapshot["outside"].data.sum() == 0
+    np.testing.assert_array_equal(snapshot["outside"].data.squeeze(),
+                                  lon.size - want.sum(axis=1))
     inside = stats.item("inside").write_open_state()["steps_inside"].data
     np.testing.assert_array_equal(inside.sum(axis=0).reshape(want.shape), want)
 
@@ -345,3 +346,46 @@ def test_weighted_derived_band_outside_and_python_fallback(tmp_path):
         np.testing.assert_array_equal(o_j, o_p)
         np.testing.assert_array_equal(w_j, w_p)
         np.testing.assert_array_equal(ow_j, ow_p)
+
+
+@pytest.mark.parametrize("weighted", [False, True])
+def test_snapshots_with_derived_band_counts_unmatched_in_outside(tmp_path, weighted):
+    """Snapshots with a derived band preserve the at-age denominator in ``outside``."""
+    from kelp.statistics.read import open_statistics
+
+    sub = tmp_path / ("w" if weighted else "u")
+    sub.mkdir()
+    section = _inputs(sub, combine="side")
+    case = synth.case_2d(n_time=6)
+    # 6 live particles: some fall inside the 0.5 km band, others are out of band (or NaN layer)
+    lon = np.array([4.3, 4.4, 4.5, 4.6, 4.7, 5.05], dtype=np.float64)
+    lat = np.array([4.3, 4.3, 4.3, 4.3, 4.3, 5.05], dtype=np.float64)
+    weights = np.array([2, 3, 5, 7, 11, 13], dtype=np.int64) if weighted else None
+    if weighted:
+        section["weights"] = {"quantum": 1.0}
+    section["items"] = [{
+        "name": "snap", "type": "snapshots", "by": ["label"],
+        "labels": "band", "ages_days": [synth.FILE_DT / 86400.0],
+        "weighted": weighted,
+    }]
+    stats, state = synth.hand_set(
+        sub, section, lon, lat, np.zeros(lon.size, dtype=np.int64), n_steps=2,
+        particle_weights=weights.astype(np.float64) if weighted else None,
+    )
+    stats.update(state, state, 0)
+    dense = {k: v.data for k, v in stats.item("snap").commit().items()}
+    # Every layer's denominator (count + outside + ended) must equal all 6 particles
+    # Dims: count (layer, label, snapshot_age), outside (snapshot_age, layer), ended (snapshot_age, end_state)
+    ended = int(dense["ended"][0].sum())
+    per_layer_count = dense["count"][:, :, 0].sum(axis=1)
+    per_layer_outside = dense["outside"][0]
+    np.testing.assert_array_equal(per_layer_count + per_layer_outside + ended,
+                                  np.full(3, lon.size, dtype=np.int64))
+    assert int(per_layer_outside.sum()) > 0
+    if weighted:
+        ended_w = int(dense["ended_weight"][0].sum())
+        per_layer_w = dense["weight"][:, :, 0].sum(axis=1)
+        per_layer_ow = dense["outside_weight"][0]
+        np.testing.assert_array_equal(per_layer_w + per_layer_ow + ended_w,
+                                      np.full(3, int(weights.sum()), dtype=np.int64))
+        assert int(per_layer_ow.sum()) > 0

@@ -1517,7 +1517,9 @@ def _unwrap_direct_zarr_v2(da, lev_dim: str, cell_dim: str):
     if not root_dir.is_dir():
         return None
     fv = za.fill_value
-    fill_val = np.nan if fv is None else float(fv)
+    if fv is None or getattr(meta, "fill_value", None) is None:
+        return None
+    fill_val = float(fv)
     return (za, root_dir, sep, t_axis, t_idx, lev_axis, cell_axis,
             cell_chunk, compressor, fill_val)
 

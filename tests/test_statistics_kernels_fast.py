@@ -394,3 +394,101 @@ def test_field_events_fast_path_and_parallel_scan_bit_identical(tmp_path: Path, 
         _assert_arrays_equal(st_fast[k].data, st_ref[k].data)
     assert attrs_fast["pending_high_water"] == attrs_ref["pending_high_water"]
     assert attrs_fast["pending_now"] == attrs_ref["pending_now"]
+
+
+def test_sample_many_preserves_one_snapshot_shortcut_for_static_scalar(tmp_path: Path) -> None:
+    """Batching a static scalar with a time-varying scalar preserves the static rounding."""
+    import dataclasses
+    from kelp.tracking import run_single_realization
+
+    case = synth.case_2d(n_time=4, node_velocity=True)
+    nn = case.mesh.n_nodes
+    nt = 4
+    # Static 1-D field (no time dim) at 3.5 (exact half-integer with quantum 1.0 -> rint(3.5)=4)
+    # Time-varying field changes with time; dt=300s gives alpha=1/12 where
+    # (1 - 1/12)*3.5 + (1/12)*3.5 == 3.4999999999999996 (rint -> 3 if wrongly blended!).
+    so_arr = np.broadcast_to(
+        (34.0 + 0.1 * np.arange(nt, dtype=np.float64))[:, None], (nt, nn)
+    ).copy()
+    ds = xr.Dataset(
+        {
+            "unod": (("time", "nod2"), np.zeros((nt, nn), dtype=np.float64)),
+            "vnod": (("time", "nod2"), np.zeros((nt, nn), dtype=np.float64)),
+            "ssh": (("time", "nod2"), np.zeros((nt, nn), dtype=np.float64)),
+            "deptho": (("nod2",), np.full(nn, 3.5, dtype=np.float64)),
+            "so": (("time", "nod2"), so_arr),
+        },
+        coords={"time": case.ds.coords["time"]},
+    )
+    case = dataclasses.replace(case, ds=ds)
+
+    lon = np.array([4.3, 4.7, 5.1, 5.3, 4.9, 5.5], dtype=np.float64)
+    lat = np.array([4.3, 4.8, 5.2, 4.95, 5.05, 5.4], dtype=np.float64)
+    st0 = make_state(lon, lat)
+    num = NumericsConfig(
+        dt=300.0, integrator="euler", temporal_interp=True,
+        uv_interp="barycentric", w_interp="barycentric", sample_interp="nearest",
+    )
+
+    def _run_with(quantities, tag: str) -> int:
+        out = tmp_path / f"{tag}_stats.zarr"
+        q_defs = {
+            "deptho": {"max": 50.0, "quantum": 1.0},
+            "so": {"max": 50.0, "quantum": 0.01},
+        }
+        sec = {
+            "output_path": str(out),
+            "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 4.0], "lat": [3.0, 7.0, 4.0]}}},
+            "variables": list(quantities),
+            "quantities": {q: q_defs[q] for q in quantities},
+            "items": [{
+                "name": "m", "type": "sums", "grid": "g", "by": ["cell"],
+                "quantities": list(quantities),
+            }],
+        }
+        stats = synth.stats_for(sec, case, tmp_path / tag,
+                                n_particles=lon.size, planned_steps=1, numerics=num)
+        stats.preflight(
+            state=st0, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+            sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+            n_time_total=nt, on_exhausted="stop", temporal_interp=True,
+            dt=300.0, direction=1, start_step_i=0,
+            n_steps=1, particle_offset=0, realization_id=0)
+        run_single_realization(
+            case.mesh, case.ds, case.reader, st0, case.mode, num,
+            start_time_idx=0, n_steps=1, n_time_total=nt,
+            on_exhausted="stop", temporal_interp=True, file_times=case.file_times,
+            file_dt=case.file_dt, sample_vars=stats.read_vars() or None,
+            particle_offset=0, stats=stats)
+        res = open_statistics(str(out)).items["m"]
+        return int(res["sum_deptho"].values.sum())
+
+    single_sum = _run_with(["deptho"], "single")
+    batched_sum = _run_with(["deptho", "so"], "batched")
+    assert single_sum == 4 * lon.size
+    assert batched_sum == single_sum
+
+
+def test_sums_bucket_passes_reject_out_of_range_bin_index() -> None:
+    """Bucket count and partition kernels must ignore/flag bin index >= n_bins."""
+    n_bins = 16
+    n_stripes = 4
+    n_threads = 4
+    out_bidx = np.array([[-1, 15, 16]], dtype=np.int64)
+    # Partition kernel must never write past n_stripes (canary column 4)
+    offsets = np.zeros((n_threads, n_stripes + 1), dtype=np.int64)
+    offsets[:, n_stripes] = 2
+    p_b = np.full(4, -1, dtype=np.int64)
+    p_k = np.full(4, -1, dtype=np.int64)
+    stats_sums._sums_partition_buckets_kernel(out_bidx, n_bins, n_stripes, offsets, p_b, p_k)
+    assert np.all(offsets[:, n_stripes] == 2)
+    assert int((p_b == 16).sum()) == 0
+    assert int((p_b == 15).sum()) == 1
+
+    # Count kernel must never write past n_stripes and must flag bin 16
+    counts = np.zeros((n_threads, n_stripes + 1), dtype=np.int64)
+    bad_flags = np.full(n_threads, -1, dtype=np.int64)
+    stats_sums._sums_count_buckets_kernel(out_bidx, n_bins, n_stripes, counts, bad_flags)
+    assert int(counts[:, n_stripes].sum()) == 0
+    assert np.any(bad_flags >= 0)
+    assert int(bad_flags[bad_flags >= 0][0]) == 16

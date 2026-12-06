@@ -280,6 +280,8 @@ class _Binned(Statistic):
     append after the ``by`` dims (:meth:`_extra_dims`).
     """
 
+    _skip_derived_outside: bool = False
+
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
         self._labelled = "label" in spec.by
@@ -439,7 +441,7 @@ class _Binned(Statistic):
             bad_l = bad[None, :] | (lab < 0)
             cidx = np.where(bad_l, -1, flat[None, :] + layer * self._stride["layer"]
                             + lab * self._stride["label"])
-            return cidx, bad_l if self._band is None else bad_l & (lab >= 0)
+            return cidx, (bad_l & (lab >= 0)) if (self._band is not None and self._skip_derived_outside) else bad_l
         return np.where(bad, -1, flat), bad
 
     def _base_index(self, view: StepView, sel: np.ndarray,
@@ -543,6 +545,8 @@ class Counts(_Binned):
     ``status: alive_and_beached``) adds 1 to the bin of its post-step
     position at the step end.
     """
+
+    _skip_derived_outside: bool = True
 
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)

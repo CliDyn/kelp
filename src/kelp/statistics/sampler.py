@@ -334,15 +334,51 @@ class EndpointSampler:
             eta_b = getattr(br.b, "eta", None)
 
         nn = self._nearest(where, st, idx)
-        need_z = any(np.ndim(a) == 2 for a in fa_list)
         num = self.numerics
-        compact = sample_scalars_bracketed_compact(
-            fa_list, fb_list, alpha_eff, self.mesh, st.lon, st.lat, idx,
-            zs=st.z if need_z else None,
-            nearest=nn, eta_a=eta_a, eta_b=eta_b,
-            method=getattr(num, "sample_interp", "leastsq"),
-            Dmin=num.Dmin, alpha_snap=ALPHA_SNAP,
-        )
+        method = getattr(num, "sample_interp", "leastsq")
+        if fb_list is not None and len(names) > 1:
+            same_eta = (self.mesh.vertical_coord != "sigma" or eta_a is eta_b)
+            static_i = [i for i, (a, b) in enumerate(zip(fa_list, fb_list))
+                        if a is b and same_eta]
+            if static_i and len(static_i) < len(names):
+                static_set = set(static_i)
+                varying_i = [i for i in range(len(names)) if i not in static_set]
+                s_fa = [fa_list[i] for i in static_i]
+                v_fa = [fa_list[i] for i in varying_i]
+                v_fb = [fb_list[i] for i in varying_i]
+                s_comp = sample_scalars_bracketed_compact(
+                    s_fa, None, 0.0, self.mesh, st.lon, st.lat, idx,
+                    zs=st.z if any(np.ndim(a) == 2 for a in s_fa) else None,
+                    nearest=nn, eta_a=eta_a, eta_b=None,
+                    method=method, Dmin=num.Dmin, alpha_snap=ALPHA_SNAP,
+                )
+                v_comp = sample_scalars_bracketed_compact(
+                    v_fa, v_fb, alpha_eff, self.mesh, st.lon, st.lat, idx,
+                    zs=st.z if any(np.ndim(a) == 2 for a in v_fa) else None,
+                    nearest=nn, eta_a=eta_a, eta_b=eta_b,
+                    method=method, Dmin=num.Dmin, alpha_snap=ALPHA_SNAP,
+                )
+                compact: List[np.ndarray] = [None] * len(names)  # type: ignore[list-item]
+                for i, c in zip(static_i, s_comp):
+                    compact[i] = c
+                for i, c in zip(varying_i, v_comp):
+                    compact[i] = c
+            else:
+                need_z = any(np.ndim(a) == 2 for a in fa_list)
+                compact = sample_scalars_bracketed_compact(
+                    fa_list, fb_list, alpha_eff, self.mesh, st.lon, st.lat, idx,
+                    zs=st.z if need_z else None,
+                    nearest=nn, eta_a=eta_a, eta_b=eta_b,
+                    method=method, Dmin=num.Dmin, alpha_snap=ALPHA_SNAP,
+                )
+        else:
+            need_z = any(np.ndim(a) == 2 for a in fa_list)
+            compact = sample_scalars_bracketed_compact(
+                fa_list, fb_list, alpha_eff, self.mesh, st.lon, st.lat, idx,
+                zs=st.z if need_z else None,
+                nearest=nn, eta_a=eta_a, eta_b=eta_b,
+                method=method, Dmin=num.Dmin, alpha_snap=ALPHA_SNAP,
+            )
         if idx.size == P:
             return compact
         out = []

@@ -193,3 +193,34 @@ def test_compact_to_nodes_chunk_sliced_matches_reference(tmp_path):
         got = _compact_to_nodes(ds["avg_zos"].isel(time=0), mesh, "avg_zos", ModeConfig())
         want = eta[idx].astype(np.float64)
         np.testing.assert_array_equal(got, want)
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_null_fill_value_unwritten_chunk_matches_xarray(tmp_path, dtype):
+    """Zarr v2 arrays with ``fill_value=None`` return 0.0 on unwritten chunks via xarray."""
+    nside = 4
+    npix = 12 * nside * nside
+    k_ifc = 4
+    store = tmp_path / f"null_fill_{dtype}.zarr"
+    g = zarr.open_group(str(store), mode="w", zarr_format=2)
+    g.create_array("time", data=np.array([0.0], dtype="float64")).attrs["_ARRAY_DIMENSIONS"] = ["time"]
+    g.create_array("level", data=np.arange(k_ifc - 1, dtype="int32")).attrs["_ARRAY_DIMENSIONS"] = ["level"]
+    g.create_array("cell", data=np.arange(npix, dtype="int64")).attrs["_ARRAY_DIMENSIONS"] = ["cell"]
+    va = g.create_array(
+        "temp", shape=(1, k_ifc - 1, npix), chunks=(1, 1, 64),
+        dtype=dtype, fill_value=None,
+    )
+    va.attrs["_ARRAY_DIMENSIONS"] = ["time", "level", "cell"]
+    # Write level 0 only; leave levels 1 and 2 completely unwritten (missing chunks)
+    va[0, 0, :] = np.full(npix, 275.0, dtype=dtype)
+
+    idx = np.array([64, 65, 130, 191], dtype=np.int64)
+    mesh = _make_mesh(nside, k_ifc - 1, idx)
+    with xr.open_dataset(str(store), engine="zarr", consolidated=False) as ds:
+        da = ds["temp"].isel(time=0)
+        got = _compact_3d(da, mesh, "temp", k_ifc - 1, family="layers",
+                          table="test", record="t=0", last="refuse", ds=ds)
+        want = np.asarray(da.values[:, idx], dtype=np.float64)
+        assert np.all(want[1:, :] == 0.0)
+        np.testing.assert_array_equal(got, want)
+        assert _unwrap_direct_zarr_v2(da, "level", "cell") is None

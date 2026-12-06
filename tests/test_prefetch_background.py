@@ -570,6 +570,17 @@ def test_zarr_scalar_reads_overlap_netcdf_output(tmp_path, monkeypatch, capsys):
     with xr.open_dataset(cfg.data.ncinput) as ds:
         ds.to_zarr(forcing, zarr_format=2)
     cfg.data = dataclasses.replace(cfg.data, ncinput=str(forcing))
+
+    # Warm JIT kernels (integrator, scalar sampling, sums) so cold compilation
+    # does not race with the 5 s overlap rendezvous below.
+    warm_dir = tmp_path / "warm"
+    warm_dir.mkdir()
+    warm_cfg = case_2d_config(warm_dir, n_steps=1, scalars=True, statistics=stats,
+                              prefetch_background=False)
+    warm_cfg.data = dataclasses.replace(warm_cfg.data, ncinput=str(forcing))
+    T.run_tracking(warm_cfg)
+    capsys.readouterr()
+
     original_read = Fesom2Reader.read_scalar_fields
     original_append = TrajectoryWriter.append
     reading, appended = threading.Event(), threading.Event()

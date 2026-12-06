@@ -340,7 +340,8 @@ if _HAVE_NUMBA:
                             partials[t, b, half + 2] += qp
 
     @njit(parallel=True, cache=True)
-    def _sums_count_buckets_kernel(out_bidx, n_bins, n_stripes, counts):  # pragma: no cover
+    def _sums_count_buckets_kernel(out_bidx, n_bins, n_stripes, counts,
+                                   bad_flags):  # pragma: no cover
         n_layers = out_bidx.shape[0]
         n_sel = out_bidx.shape[1]
         n_threads = counts.shape[0]
@@ -352,12 +353,19 @@ if _HAVE_NUMBA:
                 hi = n_sel
             for s in range(n_stripes):
                 counts[t, s] = 0
+            bad = np.int64(-1)
             for lay in range(n_layers):
                 for k in range(lo, hi):
                     b = out_bidx[lay, k]
                     if b >= 0:
+                        if b >= n_bins:
+                            bad = b
+                            break
                         s = (b * n_stripes) // n_bins
                         counts[t, s] += 1
+                if bad >= 0:
+                    break
+            bad_flags[t] = bad
 
     @njit(parallel=True, cache=True)
     def _sums_partition_buckets_kernel(out_bidx, n_bins, n_stripes, offsets,
@@ -374,7 +382,7 @@ if _HAVE_NUMBA:
             for lay in range(n_layers):
                 for k in range(lo, hi):
                     b = out_bidx[lay, k]
-                    if b >= 0:
+                    if 0 <= b < n_bins:
                         s = (b * n_stripes) // n_bins
                         pos = offsets[t, s]
                         p_b[pos] = b
@@ -1051,7 +1059,13 @@ class Sums(Counts):
             else:
                 n_stripes = min(n_threads, n_bins)
                 counts = np.empty((n_threads, n_stripes), dtype=np.int64)
-                _sums_count_buckets_kernel(out_bidx, n_bins, n_stripes, counts)
+                bad_flags = np.empty(n_threads, dtype=np.int64)
+                _sums_count_buckets_kernel(out_bidx, n_bins, n_stripes, counts, bad_flags)
+                bad_hits = bad_flags[bad_flags >= 0]
+                if bad_hits.size:
+                    raise IndexError(
+                        f"statistics item {self.name!r}: bin index {int(bad_hits[0])} "
+                        f"is out of range for {n_bins} bins")
                 bucket_totals = counts.sum(axis=0)
                 bucket_bounds = np.empty(n_stripes + 1, dtype=np.int64)
                 bucket_bounds[0] = 0
