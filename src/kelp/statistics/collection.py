@@ -1798,7 +1798,7 @@ _COMPAT_SKIP = {
     "numerics": ("output_freq", "output_flush_every", "checkpoint_freq", "prefetch_size",
                  "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",
-                 "max_wall_minutes"),
+                 "max_wall_minutes", "stop_every"),
 }
 #: Keys dropped from the compatibility record while at their ``None`` default
 #: so stores written without them stay byte-identical.
@@ -1835,7 +1835,7 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``data.inicloud``, ``data.particle_offset``, ``numerics.output_freq``,
       ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
       ``prefetch_background``, ``shared_fields_dir``, ``shared_fields_generation``,
-      ``resume`` and ``max_wall_minutes``;
+      ``resume``, ``max_wall_minutes`` and ``stop_every``;
     - ``resolved``: what the run resolved — ``dt``, ``integrator``,
       ``temporal_interp``, the diffusion composition, the time averaging,
       ``uv_interp``, ``w_interp``, ``sample_interp``,

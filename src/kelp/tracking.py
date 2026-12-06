@@ -3629,8 +3629,10 @@ def _resume_end(*, record, stats, budget, restart_path, ckpt_kw, last_global_ste
     if stopped_by_budget:
         c = int(last_global_step_i)
         k = c + 1 - int(start_step_i)
+        se_note = (f", stop every {budget.stop_every}"
+                   if budget is not None and budget.stop_every > 1 else "")
         line = (f"resume: wall budget reached after global step {c} (steps done {c + 1} "
-                f"of {int(start_step_i) + int(n_steps)}, {k} this job); checkpoint "
+                f"of {int(start_step_i) + int(n_steps)}, {k} this job{se_note}); checkpoint "
                 f"{restart_path}; run again to continue (exit 75)")
         if k < 10:
             line += (f"; warning: {k} step(s) in this job, the wall budget is too small "
@@ -4524,6 +4526,16 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         raise ValueError(
             "a wall budget needs resume mode: valid: numerics.max_wall_minutes (or "
             "kelp run --max-wall), or no budget")
+    if (config.numerics.stop_every is not None
+            and budget is None and config.numerics.max_wall_minutes is None):
+        raise ValueError(
+            "numerics.stop_every (--stop-every) requires a wall budget; "
+            "valid: set --max-wall / numerics.max_wall_minutes or omit --stop-every")
+    if (budget is not None and config.numerics.stop_every is not None
+            and budget.stop_every != config.numerics.stop_every):
+        raise ValueError(
+            f"numerics.stop_every is {config.numerics.stop_every}, but the passed "
+            f"budget has stop_every={budget.stop_every}")
     if resume_on:
         if int(config.time.num_runs) > 1:
             raise ValueError(
@@ -4535,7 +4547,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         resume_dests = _resume.run_destinations(config, output_path,
                                                 trajectories=writes_traj)
         if budget is None and config.numerics.max_wall_minutes is not None:
-            budget = _resume.WallBudget(config.numerics.max_wall_minutes)
+            budget = _resume.WallBudget(config.numerics.max_wall_minutes,
+                                        stop_every=config.numerics.stop_every)
         if config.numerics.resume == "auto":
             ref0 = _resume.find_checkpoint([resume_dests.restart])
             if ref0 is not None and ref0.run_complete:
@@ -5369,6 +5382,13 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             print(f"resume: continuing from {resume_dests.restart} at step "
                   f"{resume_from['start_step_i']} (steps done "
                   f"{resume_from['start_step_i']} of {n_steps})")
+        if budget is not None:
+            mw = budget.budget_s / 60.0
+            b_line = f"resume: wall budget {mw:g} min"
+            if budget.stop_every > 1 or config.numerics.stop_every is not None:
+                unit = "step" if budget.stop_every == 1 else "steps"
+                b_line += f", stop every {budget.stop_every} {unit}"
+            print(b_line)
 
     records = []
 

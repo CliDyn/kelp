@@ -62,11 +62,21 @@ def _cmd_run(args: argparse.Namespace) -> int:
         from dataclasses import replace
         config.numerics = replace(config.numerics,
                                   max_wall_minutes=args.max_wall)
+    if args.stop_every is not None:
+        from dataclasses import replace
+        config.numerics = replace(config.numerics,
+                                  stop_every=args.stop_every)
+    if (config.numerics.stop_every is not None
+            and config.numerics.max_wall_minutes is None):
+        raise ValueError(
+            "numerics.stop_every (--stop-every) requires a wall budget; "
+            "valid: set --max-wall / numerics.max_wall_minutes or omit --stop-every")
     extra = {}
     restore = None
     if config.numerics.max_wall_minutes is not None:
         from ..resume import WallBudget, install_sigterm
-        budget = WallBudget(config.numerics.max_wall_minutes, start=t0)
+        budget = WallBudget(config.numerics.max_wall_minutes, start=t0,
+                            stop_every=config.numerics.stop_every)
         extra["budget"] = budget
         restore = install_sigterm(budget)
     try:
@@ -94,6 +104,21 @@ def _wall_minutes(text: str) -> float:
         return parse_wall(text)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _stop_every_int(text: str) -> int:
+    """The ``--stop-every`` value as an integer >= 1 (argparse type: exit 2 on a bad value)."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"--stop-every {text!r} is not an integer; valid: an integer >= 1"
+        ) from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(
+            f"--stop-every {value} must be >= 1; valid: an integer >= 1"
+        )
+    return value
 
 
 #: Pulse rows printed in full by ``kelp info``; a longer table prints the
@@ -244,8 +269,12 @@ def _info_resume(config, ds) -> list:
 
     num = config.numerics
     mw = num.max_wall_minutes
+    se = num.stop_every
     head = f"numerics.resume {num.resume}, " + (
         f"max wall {_num(mw)} min" if mw is not None else "no max wall")
+    if se is not None:
+        unit = "step" if se == 1 else "steps"
+        head += f", stop every {se} {unit}"
     if num.resume != "auto":
         head += " (a run without --resume starts at step 0)"
     lines = [f"  {'Resume:':<19}{head}"]
@@ -263,6 +292,11 @@ def _info_resume(config, ds) -> list:
             "not resumable: resume mode (numerics.resume / "
             "numerics.max_wall_minutes) runs one realization per command, "
             f"time.num_runs is {n_runs}; valid: time.num_runs: 1")
+    if se is not None and mw is None:
+        return state(
+            "not resumable: numerics.stop_every (--stop-every) requires a wall "
+            "budget; valid: set --max-wall / numerics.max_wall_minutes or omit "
+            "--stop-every")
     stats = config.statistics
     output_path = config.data.output_path or None
     writes_traj = stats is None or stats.trajectories.kind != "none"
@@ -477,7 +511,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
             for line in lines:
                 print(line)
         from ..resume import resume_mode
-        if args.resume or resume_mode(config.numerics):
+        if (args.resume or resume_mode(config.numerics)
+                or config.numerics.stop_every is not None):
             for line in _info_resume(config, ds):
                 print(line)
     finally:
@@ -540,6 +575,12 @@ def main(argv: Sequence[str] | None = None) -> int:
              "(e.g. 55m, 1.5h); the run stops at a step boundary before it "
              "with a complete checkpoint and exit status 75 (sets "
              "numerics.max_wall_minutes)",
+    )
+    p_run.add_argument(
+        "--stop-every", type=_stop_every_int, default=None, metavar="N",
+        help="align wall-budget stops to global steps g with g %% N == 0 "
+             "(integer >= 1; requires --max-wall / numerics.max_wall_minutes; "
+             "SIGTERM still stops immediately; sets numerics.stop_every)",
     )
     p_run.set_defaults(func=_cmd_run)
 

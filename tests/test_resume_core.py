@@ -144,6 +144,7 @@ def test_compat_record_unchanged(tmp_path):
             d.pop(key, None)
         d.pop("resume", None)
         d.pop("max_wall_minutes", None)
+        d.pop("stop_every", None)
         d.pop("prefetch_background", None)     # a later operational key, skipped too
         for key in _COMPAT_DROP_IF_NONE.get(name, ()):
             if d.get(key) is None:
@@ -203,8 +204,9 @@ def test_run_record_sections(tmp_path):
     assert text == json.dumps(rec, sort_keys=True, separators=(",", ":"))
     num = rec["run"]["numerics"]
     assert "output_freq" in num
-    for key in ("checkpoint_freq", "resume", "max_wall_minutes", "output_flush_every",
-                "prefetch_size", "shared_fields_dir", "shared_fields_generation"):
+    for key in ("checkpoint_freq", "resume", "max_wall_minutes", "stop_every",
+                "output_flush_every", "prefetch_size", "shared_fields_dir",
+                "shared_fields_generation"):
         assert key not in num, key
     for key in ("output_path", "inicloud", "particle_offset"):
         assert key not in rec["run"]["data"], key

@@ -50,7 +50,7 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
     "numerics": ("output_flush_every", "checkpoint_freq", "prefetch_size",
                  "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",
-                 "max_wall_minutes"),
+                 "max_wall_minutes", "stop_every"),
 }
 #: Keys dropped from the run sections while at their ``None`` default, so a
 #: run without them keeps the record it had before they existed (the same
@@ -681,10 +681,16 @@ class WallBudget:
     """When a job with a wall budget stops, at a step boundary.
 
     ``should_stop`` is true when a stop was requested (:meth:`request_stop`,
-    e.g. by SIGTERM) or when ``elapsed() + margin() > budget_s``, with
-    ``margin = max(last 20 step durations) + 1.5 x max(checkpoint durations
-    of this job, else max(60 s, 0.05 x budget)) + max(background read
-    durations of this job, else 0 s) + 10 s``. The allowance includes
+    e.g. by SIGTERM) or — at a global step ``g`` with ``g % stop_every == 0``
+    — when ``elapsed() + margin() > budget_s``.  With ``stop_every == 1``
+    (default), ``margin = max(last 20 step durations) + 1.5 x max(checkpoint
+    durations of this job, else max(60 s, 0.05 x budget)) + max(background
+    read durations of this job, else 0 s) + 10 s``.  With ``stop_every > 1``,
+    the step allowance is the largest sum of ``stop_every`` consecutive
+    observed step durations in the last ``20 + stop_every - 1`` steps (or
+    ``stop_every`` times the mean observed duration while fewer than
+    ``stop_every`` steps have been noted), so the stop falls on the last
+    multiple of ``stop_every`` that still fits.  The allowance includes
     finishing one read in flight before the checkpoint.
 
     Parameters
@@ -695,19 +701,29 @@ class WallBudget:
         The clock value the budget counts from (default: now).
     clock : callable
         Seconds, monotonic (default ``time.monotonic``).
+    stop_every : int, optional
+        Allow wall-budget stops only at global steps ``g`` with
+        ``g % stop_every == 0`` (integer >= 1; default ``None`` = 1).
+        A stop requested via :meth:`request_stop` (SIGTERM) is always
+        immediate regardless of ``stop_every``.
     """
 
     _STEPS_KEPT = 20
 
     def __init__(self, minutes: float, *, start: Optional[float] = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 stop_every: Optional[int] = None) -> None:
         m = float(minutes)
         if not math.isfinite(m) or m <= 0.0:
             raise ValueError(f"WallBudget: minutes {minutes!r}; valid: a finite number > 0")
+        se = 1 if stop_every is None else stop_every
+        if isinstance(se, bool) or not isinstance(se, int) or se < 1:
+            raise ValueError(f"WallBudget: stop_every {stop_every!r}; valid: an integer >= 1")
         self.budget_s = m * 60.0
+        self.stop_every = se
         self._clock = clock
         self._start = clock() if start is None else float(start)
-        self._steps: deque = deque(maxlen=self._STEPS_KEPT)
+        self._steps: deque = deque(maxlen=self._STEPS_KEPT + se - 1)
         self._checkpoints: List[float] = []
         self._longest_read = 0.0
         self._stop_requested = False
@@ -730,12 +746,24 @@ class WallBudget:
         """Record a background read duration from the serial reader."""
         self._longest_read = max(self._longest_read, float(seconds))
 
+    def _steps_margin(self) -> float:
+        """Seconds for the next ``stop_every`` step(s) up to the next multiple."""
+        n = self.stop_every
+        steps = self._steps
+        if not steps:
+            return 0.0
+        if n == 1:
+            return max(steps)
+        if len(steps) < n:
+            return n * (sum(steps) / len(steps))
+        arr = list(steps)
+        return max(sum(arr[i:i + n]) for i in range(len(arr) - n + 1))
+
     def margin(self) -> float:
-        """Seconds for the next step, one read, a checkpoint and closing."""
-        step = max(self._steps) if self._steps else 0.0
+        """Seconds for the next ``stop_every`` step(s), one read, a checkpoint and closing."""
         ckpt = (max(self._checkpoints) if self._checkpoints
                 else max(60.0, 0.05 * self.budget_s))
-        return step + 1.5 * ckpt + self._longest_read + 10.0
+        return self._steps_margin() + 1.5 * ckpt + self._longest_read + 10.0
 
     @property
     def stop_requested(self) -> bool:
@@ -748,7 +776,12 @@ class WallBudget:
 
     def should_stop(self, g: int) -> bool:
         """Whether to stop after global step ``g`` (checked at a step boundary)."""
-        stop = self._stop_requested or self.elapsed() + self.margin() > self.budget_s
+        if self._stop_requested:
+            stop = True
+        elif int(g) % self.stop_every != 0:
+            stop = False
+        else:
+            stop = self.elapsed() + self.margin() > self.budget_s
         if stop and self.stopped_at is None:
             self.stopped_at = int(g)
         return stop

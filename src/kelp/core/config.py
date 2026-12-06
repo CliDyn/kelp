@@ -313,6 +313,9 @@ class NumericsConfig:
     # Wall-clock budget in minutes: stop at a step boundary before it with a
     # complete checkpoint (exit code 75). None = no budget.
     max_wall_minutes: Optional[float] = None
+    # Align wall-budget stops to global steps g with g % stop_every == 0.
+    # Integer >= 1 (requires max_wall_minutes / --max-wall); None = any step.
+    stop_every: Optional[int] = None
 
     def __post_init__(self) -> None:
         # Allow ``diffusion`` to be passed as a plain dict (from YAML) and
@@ -479,6 +482,14 @@ class NumericsConfig:
                     f"minutes > 0 (or null), got {mw!r}"
                 )
             self.max_wall_minutes = float(mw)
+        # Reject bool / non-int / < 1 (None = stop at any step boundary).
+        if self.stop_every is not None:
+            se = self.stop_every
+            if isinstance(se, bool) or not isinstance(se, int) or se < 1:
+                raise ValueError(
+                    "numerics.stop_every must be an integer >= 1 (or null), "
+                    f"got {se!r}"
+                )
 
 
 #: mesh.grid_hash_cell_rule values (== core.mesh.GRID_HASH_CELL_RULES, pinned by test)
