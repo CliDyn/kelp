@@ -85,8 +85,10 @@ print(res)                                         # covered steps, items, table
 ds = res.items["region_month"]                     # xarray Dataset: dense arrays, coordinates, attrs
 print(ds.attrs["measure"])                         # e.g. particle-steps / particle-step sums / hold events at the pass
 tbl = res.table("_set")                            # end-of-store table (also crossings, regions, field_events pending,
-                                                   #   along_path items, snapshots positions; _set holds the end record)
-for blk in res.rows("section"):                    # unnamed row stream (crossings, horizon_crossings, regions)
+                                                   #   along_path items, snapshots positions, pair_separation pairs;
+                                                   #   _set holds the end record)
+for blk in res.rows("section"):                    # unnamed row stream (crossings, horizon_crossings, regions,
+                                                   #   pair_separation with log: true)
     ...                                            # blk carries derived "time" (+ "prop_<n>" when log_properties set)
 for blk in res.rows("fronts", stream="holds"):     # named row streams on field_events: "holds", "values", "status"
     ...                                            # optional chunk_rows= controls block size (never splits a particle)
@@ -97,7 +99,9 @@ A store whose run was killed opens at its last complete generation; `res.attrs
 chain is finished (and, for a custom driver chain, its legs merged; a `kelp run --resume`
 chain continues one store, so there is nothing to merge). `res.rows(item, stream=None, chunk_rows=...)` yields
 canonical blocks of one stream at a time (`stream=None` for the unnamed stream of
-`crossings`, `horizon_crossings`, or `regions`; `stream="holds"`, `"values"`, or
+`crossings`, `horizon_crossings`, `regions`, or `pair_separation` with `log: true` — its
+passage rows `particle`, `partner`, `scale`, `g`, `frac`, `ordinal`, `tau_valid`;
+`stream="holds"`, `"values"`, or
 `"status"` for `field_events`), adding a derived `time` column (evaluated on each row's
 own job clock in a jobs-merged store) and keeping `prop_<name>` columns (float64,
 physical flow sign) when `log_properties` was set. Note that `regions` rows are ordered
@@ -109,9 +113,12 @@ item with `per_particle: true` (`(particle, snapshot_age)`: `lon`, `lat`, `z` in
 `state` 0 not reached, 1 alive, 2 beached, 3 outside, 4 expired with `time.max_age_days`;
 the attribute `position_states` lists them), and `regions` — open stays
 `(particle, layer)` plus optional per-particle summary `(particle, region)`; `pending`
-for `field_events`), carrying `last_covered_step` per row. `open_statistics` also attaches
+for `field_events`; `pair` for `pair_separation`: the global members `a`, `b` and each
+pair's state at the last covered step, `k`, `last_g`, `last_frac`, `started`, `closed_n`,
+`cause`), carrying `last_covered_step` per row. `open_statistics` also attaches
 derived variables: `mean_*`/`moment_*`/`cov_*` (and weighted twins) on `sums`,
-single-quantity `mean_*`/`wmean_*` on `age_moments`, and `open_stays` on `regions`.
+single-quantity `mean_*`/`wmean_*` on `age_moments`, `open_stays` on `regions`, and
+`mean_d` on `pair_separation` with `moments: true`.
 
 ## Denominators (state one on every number)
 

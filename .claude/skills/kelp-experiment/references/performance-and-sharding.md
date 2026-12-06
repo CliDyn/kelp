@@ -85,8 +85,10 @@ the memory-bound unfused 3-D path (2026-08: 1×128 3.87 s → 32×4 1.13 s slowe
   boundary read fell from 1,339 ms to 17 ms and the model day from 9.8 to 7.9 s, peak RSS
   10.6 → 10.7 GB (`docs/performance.md` §3). Each depth step holds one more resident
   snapshot (with `prefetch_size > 1`, one more window), counted in the statistics memory
-  estimate. With NetCDF trajectory output the periodic appends and checkpoints wait for a
-  read in flight (the start-up line says `NetCDF writes wait for input reads`); under
+  estimate. When an input is read through NetCDF / HDF5 (not a Zarr store), the periodic
+  NetCDF trajectory appends and every checkpoint (a NetCDF file, also next to Zarr
+  trajectory output) wait for a read in flight, and the start-up line says `NetCDF writes
+  wait for input reads`; with Zarr inputs nothing waits; under
   Numba's `workqueue` threading layer it falls back to synchronous reads with a warning
   (`NUMBA_THREADING_LAYER=omp` or `tbb`). It stays on under `--max-wall`: the longest
   background read of the job enters the stop margin.

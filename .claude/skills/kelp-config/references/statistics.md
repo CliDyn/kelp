@@ -24,8 +24,8 @@ or a reference without its key is refused. Item-specific exceptions:
   `duration_bins` independently of `age` in `by`.
 - `age_moments` takes `ages_days` or `age_bins` directly (never `age` in `by`),
   and `field_index` in `by` requires `across`.
-- `by` is optional (default `[]`) on `field_events`, `regions`, and
-  `age_moments`; `along_path` takes no `by` at all, and `budget` must have
+- `by` is optional (default `[]`) on `field_events`, `regions`, `age_moments` and
+  `pair_separation`; `along_path` takes no `by` at all, and `budget` must have
   `window` in its `by`. `by: group` is accepted on every item type that takes
   `by` when `statistics.groups` is set, and `by: class` on the same types
   (except `pair_separation`) when `statistics.classes` is set.
@@ -345,7 +345,8 @@ statistics:
   sampling of release points and times by the particles, not the variability
   of the flow.
 - **End record** (`statistics.end_record: true`): adds to `tables/_set` per
-  particle `end_n`, `end_status` (0 none, 1 beached, 2 outside), `end_reason`
+  particle `end_n`, `end_status` (0 none, 1 beached, 2 outside, 3 expired with
+  `time.max_age_days`), `end_reason`
   (when failure reasons are tracked), `end_lon`, `end_lat`, `end_z` and
   `resuspensions`: the outcome that stands at the store's last covered step (a
   resuspension clears it). 38 B per particle (37 B without the reason) plus its
@@ -454,7 +455,8 @@ statistics:
   id form one cluster of 2 to `max_cluster` members (`2 <= max_cluster <= 8`, default 2),
   and every unordered pair of a cluster is a pair; a pulsed release repeats the column per
   pulse, pairs stay inside their pulse. A cluster of one member, or above `max_cluster`, is
-  refused at start. The pair list is recomputed at every start from the seed file and
+  refused at start, and so is a cluster whose members differ in release step (the 4th
+  seed column), cohort or group. The pair list is recomputed at every start from the seed file and
   compared by digest: a resume or a legs merge with another column is refused.
 - **The item:** at least one of `separation_bins_km` (2–4097 edges, half-open bins),
   `moments: true` and `scales_km` (2–64 scales > 0); `ages_days` is required with the
@@ -470,8 +472,8 @@ statistics:
 - **Shards:** `utils/sort_seeds.py --keep-pairs` then `utils/split_seeds.py --keep-pairs`;
   a shard of a run with `pairs` whose `shards_meta.npz` was written without `--keep-pairs`
   is refused (kelp-experiment `references/performance-and-sharding.md`).
-- **Memory:** 28 B of checkpointed state per pair (plus its checkpoint copy) and 17 B of
-  per-step scratch per pair; passage rows 39 B each. `kelp info` reads the sixth column as
+- **Memory:** 28 B of checkpointed state per pair (plus its checkpoint copy), a 16 B pair
+  index (not checkpointed) and 17 B of per-step scratch per pair; passage rows 39 B each. `kelp info` reads the sixth column as
   the run does (the shard rule and every refusal included) and prints the `pairs:` line and
   the item's bins and bytes ("known at run start" without the seed file): check it there.
 - **Reading:** `relative_dispersion`, `fsle` and `exit_times` in
@@ -539,8 +541,13 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   destination: with an explicit `statistics.output_path` a changed `-o` alone still
   resumes the old run (and refuses the missing trajectory store) — change both for a
   separate run. A resumed job continues the SAME store in place (no `--kind legs` merge);
-  the resume compares the compatibility record and refuses a changed key by name
-  (`pending_capacity`, `max_memory_gb`, `trajectories` and the output paths may change).
+  the resume compares the run record and refuses a changed key by name: the statistics
+  compatibility record, the `trajectories` selection and the trajectory format included.
+  Free to change between jobs: `pending_capacity`, `max_memory_gb`, and the `numerics` keys
+  `resume`, `max_wall_minutes`, `stop_every`, `checkpoint_freq`, `output_flush_every`,
+  `prefetch_size`, `prefetch_background`, `shared_fields_dir`, `shared_fields_generation`.
+  Keep both output paths as well: the checkpoint is found from the statistics destination,
+  and the trajectory store must be the one the checkpoint names.
   While a resumed job runs, the checkpoint's generation stays on disk and the start-up
   estimate adds twice its dense bytes. Any of `variables`, `quantities`, `beyond_max`,
   `fields`, `references`, `groups`, `classes`, `end_record`, `seed_grid`, `pairs`, a
@@ -572,7 +579,8 @@ At start, the run prints the peak memory — dense arrays, per-particle state
 `16 B * L + ceil(R / 8) + 50 B * R` for `regions` with `per_particle: true`,
 `2 B` / `8 B` for `age_moments`, 38 B for the end record, the `along_path`
 table bytes and 25 B (17 B in 2-D) per age for `snapshots` positions),
-checkpoint copies (excluding weights, group indices and classes), item scratch, sampler
+checkpoint copies (excluding weights, group indices, classes and the 16 B per pair of the
+pair index, which is counted once on its own), item scratch, sampler
 scratch, and resident snapshots (two per added `statistics.variables` scalar, plus
 `depth × window` more with `numerics.prefetch_background`)
 — and refuses above `statistics.max_memory_gb` (8 GiB by default). The estimate is the

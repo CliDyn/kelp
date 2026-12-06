@@ -102,24 +102,28 @@ on a compute node before the chain is submitted:
 ```bash
 # resume_check_cli.sh <config> <N>  — kelp run cut every N steps vs one uncut run of 2N steps, bit for bit
 set -euo pipefail
-CFG=$1; N=$2; W=.tmp/resume_check_cli
+CFG=$1; N=$2; W=$(pwd)/.tmp/resume_check_cli
+[ "$N" -ge 2 ] || { echo "N must be >= 2 (with N = 1 the cut run never stops before its last step)"; exit 2; }
+D=$(dirname "$(readlink -f "$CFG")")           # the two copies sit beside the config: its relative paths stay valid
+C_CONT="$D/.resume_check_cli_cont.yaml"; C_RES="$D/.resume_check_cli_res.yaml"
+trap 'rm -f "$C_CONT" "$C_RES"' EXIT          # remove exactly these two copies again, nothing else
 rm -rf "$W"; mkdir -p "$W/cont" "$W/res"                     # this check's own scratch folder, nothing else
-python - "$CFG" "$W" "$N" <<'EOF'
+python - "$CFG" "$W" "$N" "$C_CONT" "$C_RES" <<'EOF'
 import os, sys, yaml
-y = yaml.safe_load(open(sys.argv[1])); W = sys.argv[2]; n = int(sys.argv[3])
+y = yaml.safe_load(open(sys.argv[1])); W = sys.argv[2]; n = int(sys.argv[3]); cfgs = {"cont": sys.argv[4], "res": sys.argv[5]}
 t = y.setdefault("time", {}); t.pop("end_time_idx", None); t.pop("duration_days", None); t["n_steps"] = 2 * n
 for k in ("max_wall_minutes", "stop_every"): (y.get("numerics") or {}).pop(k, None)   # the stops come from the command lines below
 ext = os.path.splitext(y.get("data", {}).get("output_path") or "")[1] or ".zarr"   # keep the production backend
 for arm in ("cont", "res"):                    # both arms in resume mode: the same store layout
-    y.setdefault("data", {})["output_path"] = os.path.abspath(f"{W}/{arm}/out{ext}")
+    y.setdefault("data", {})["output_path"] = f"{W}/{arm}/out{ext}"
     if y.get("statistics") is not None:
-        y["statistics"]["output_path"] = os.path.abspath(f"{W}/{arm}/stats.zarr")
-    yaml.safe_dump(y, open(f"{W}/{arm}.yaml", "w"), sort_keys=False)
+        y["statistics"]["output_path"] = f"{W}/{arm}/stats.zarr"
+    yaml.safe_dump(y, open(cfgs[arm], "w"), sort_keys=False)
 EOF
-python -u -m kelp.cli.main run "$W/cont.yaml" --resume                      # uncut: 2N steps in one job, exit 0
+python -u -m kelp.cli.main run "$C_CONT" --resume                           # uncut: 2N steps in one job, exit 0
 rc=75; jobs=0
-while [ "$rc" = 75 ] && [ "$jobs" -lt 4 ]; do                               # cut: stops at step N (75), then finishes (0)
-  set +e; python -u -m kelp.cli.main run "$W/res.yaml" --resume --stop-every "$N"; rc=$?; set -e; jobs=$((jobs + 1))
+while [ "$rc" = 75 ] && [ "$jobs" -lt 4 ]; do                               # cut: stops after global step N (75), then finishes (0)
+  set +e; python -u -m kelp.cli.main run "$C_RES" --resume --stop-every "$N"; rc=$?; set -e; jobs=$((jobs + 1))
 done
 [ "$rc" = 0 ] && [ "$jobs" -ge 2 ] || { echo "cut run: exit $rc after $jobs jobs (expected 75, then 0)"; exit 1; }
 python - "$W" <<'EOF'
@@ -129,21 +133,39 @@ W = sys.argv[1]; msg = []
 def op(p): return xr.open_dataset(p, engine="zarr", consolidated=False, decode_times=False) if p.endswith(".zarr") else xr.open_dataset(p, decode_times=False)
 def same(a, b):
     a, b = np.asarray(a), np.asarray(b)
-    return np.array_equal(a, b, equal_nan=a.dtype.kind in "fc")
+    return a.shape == b.shape and np.array_equal(a, b, equal_nan=a.dtype.kind in "fc")
+def same_ds(x, y, what):
+    assert sorted(x.data_vars) == sorted(y.data_vars), f"{what}: variables differ"
+    for v in x.data_vars:
+        assert same(x[v], y[v]), f"{what}.{v} differs after the resume"
 if glob.glob(f"{W}/cont/out.*"):               # no trajectory store with statistics.trajectories: none
     cont, res = (op(glob.glob(f"{W}/{a}/out.*")[0]) for a in ("cont", "res"))
-    assert sorted(cont.data_vars) == sorted(res.data_vars) and dict(cont.sizes) == dict(res.sizes), (dict(cont.sizes), dict(res.sizes))
-    for v in cont.data_vars:
-        assert same(cont[v], res[v]), f"{v} differs after the resume"
+    assert dict(cont.sizes) == dict(res.sizes), (dict(cont.sizes), dict(res.sizes))
+    same_ds(cont, res, "trajectories")
     msg.append(f"{cont.sizes[cont['lon'].dims[1]]} records, {cont.sizes['trajectory']} particles")
-if glob.glob(f"{W}/cont/stats.zarr"):          # with a statistics: section, every item array too
+if glob.glob(f"{W}/cont/stats.zarr"):          # with a statistics: section: item arrays, tables and event rows
     from kelp.statistics.read import open_statistics
     a, b = open_statistics(f"{W}/cont/stats.zarr"), open_statistics(f"{W}/res/stats.zarr")
-    assert sorted(a.items) == sorted(b.items)
+    assert sorted(a.items) == sorted(b.items) and a.attrs["covered_steps"] == b.attrs["covered_steps"]
     for it in a.items:
-        for v in a.items[it].data_vars:
-            assert same(a.items[it][v], b.items[it][v]), f"{it}.{v} differs"
-    msg.append(f"{len(a.items)} statistics items")
+        same_ds(a.items[it], b.items[it], it)
+    n_tab = 0
+    for name in ["_set"] + sorted(a.items):    # end-of-store tables (along_path, the end record, pair tables, ...)
+        try:
+            ta = a.table(name)
+        except KeyError:
+            continue
+        same_ds(ta, b.table(name), f"table {name}"); n_tab += 1
+    assert sorted(a.record["rows"]) == sorted(b.record["rows"]), "row streams differ"
+    for sid in sorted(a.record["rows"]):       # event rows of every stream, in canonical order
+        info = a.record["streams"][sid]
+        item, stream = info.get("item", sid), info.get("stream")
+        ra, rb = (list(r.rows(item, stream)) for r in (a, b))
+        cols = sorted(ra[0]) if ra else []
+        assert cols == (sorted(rb[0]) if rb else []), f"rows {sid}: columns or presence differ"
+        for c in cols:
+            assert same(np.concatenate([x[c] for x in ra]), np.concatenate([x[c] for x in rb])), f"rows {sid}.{c} differ"
+    msg.append(f"{len(a.items)} statistics items, {n_tab} tables, {len(a.record['rows'])} row streams")
 assert msg, "neither a trajectory store nor a statistics store was written"
 msg = ", ".join(msg)
 print(f"RESUME == CONTINUOUS (bit for bit, kelp run --resume): {msg}")

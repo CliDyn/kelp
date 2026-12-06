@@ -22,7 +22,8 @@ one-per-step. Pair them (float32 halves the prefetch window's RAM); size N so
 N≈8 ≈ 2.2 GB). When the log still shows a long `io=` on the read steps,
 `prefetch_background: 1` (or `2`) reads the next record or window on a helper thread
 while the steps run — bit-identical, one more resident snapshot (window) per depth step;
-NetCDF trajectory output waits for a read in flight at its appends (`docs/performance.md` §3).
+with NetCDF or HDF5 inputs the NetCDF trajectory appends and the checkpoints wait for a read
+in flight (Zarr inputs never wait; `docs/performance.md` §3).
 With `temporal_reconstruction: pchip` set `prefetch_size >= 4` —
 which is why pchip and the shared snapshot cache (`shared_fields_dir`, forces
 `prefetch_size: 1`) exclude each other, and pchip also leaves the fused 3-D
