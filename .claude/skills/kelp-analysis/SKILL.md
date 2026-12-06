@@ -94,9 +94,22 @@ single-block stores, which is why you read column-major there. (The
 particle-axis chunking shipped 2026-08-16 — TODO 5.4; existing outputs keep
 their old layout, do NOT re-chunk them.)
 
+## A run resumed across jobs (`kelp run --resume`) is ONE store
+
+A run chained with `kelp run --resume` appends every job to the same trajectory store and
+continues the same statistics store: nothing to concatenate or merge. Read mid-run, the
+trajectory store holds the records up to the last checkpoint and possibly a few more (a
+killed job may have written past it); the next resumed job truncates those extra records
+before it appends, so a value read from the tail between jobs can change. Live-safe: read
+only the records up to the last checkpoint — `kelp info --resume <config>` prints the
+checkpoint's global step and the trajectory record count, and `load_restart(<the run's
+_restart.nc>)["n_records"]` gives it exactly; the statistics store opens at its last complete
+generation (`res.attrs["covered_steps"]`). A finished run's standalone restart carries
+`run_complete` (`load_restart(...)["run_complete"]`); until then quote the data as PARTIAL.
+
 ## Output may be a DIRECTORY of resumable-chain segments
 
-A long run writes `part_*.zarr` segments (one per checkpoint chunk) plus a
+A long run driven by a custom leg driver writes `part_*.zarr` segments (one per checkpoint chunk) plus a
 sibling `<name>_restarts/` directory. To read the whole run, concatenate along
 the record dimension (`time`; format 1 `obs`) — every segment of ONE format and
 ONE `time` `units`, asserted (a chain with a `statistics:` section

@@ -12,7 +12,9 @@ long, or on a big mesh. It does not replace them:
 - **kelp-run** — turns one described task into **seeds + config + command**.
 - **kelp-config** — the **YAML** mechanics for one config.
 - **`docs/performance.md`** — measured cost model, big-mesh I/O knobs, SLURM ops.
-- **`docs/io_and_time.md` §6** — the resumable-chain restart mechanics.
+- **`docs/running.md`, "Resumable runs"** — `kelp run --resume`, `--max-wall`, `--stop-every`,
+  exit status 75 and the sizing of a leg; **`docs/io_and_time.md` §6** — the restart mechanics
+  (resume mode, truncation, the standalone restart files of a custom driver).
 
 Keep the methodology here **generic**: concrete paths, mesh names, and data
 locations belong in the experiment's own folder/config, never in this skill.
@@ -41,9 +43,10 @@ Each step exists because skipping it cost a rerun at least once.
    without disturbing a multi-week run. Pin the clone to a known commit; pull a
    newer one only deliberately. (A resumable chain re-imports KELP every job,
    so a mid-run pull lets *later* jobs pick up a fix — e.g. a speed-up — without
-   restarting; with a `statistics:` section a pull that changes the kelp version number,
-   or a touched input file, is refused at the next resume: its compatibility record holds
-   the version and each input's size and modification time.) The editable `pip install -e` in the environment stays pointed at
+   restarting, as long as the kelp version number stays: `kelp run --resume` (every run)
+   and any run with a `statistics:` section refuse, at the next resume, a pull that changes
+   the version number, and a touched input file — the run record holds the version number
+   and each input's size and modification time.) The editable `pip install -e` in the environment stays pointed at
    the dev repo; `PYTHONPATH` wins over it per job. Print `kelp.__file__` and
    the clone's commit at job start so the log says which copy ran; wipe the
    clone's `src/**/__pycache__` after every `git pull` (stale numba kernels).
@@ -162,15 +165,18 @@ Each step exists because skipping it cost a rerun at least once.
    *full* mesh over-estimates a *cropped* production run, so treat it as an upper
    bound, not the number. Probe on the FULL seed set — all shards, every process, 8 steps, from its OWN
    generated config (`n_steps: 8`, `output_path` under `probe_out/`, everything
-   else identical — there is no CLI flag that limits steps, so a probe pointed at
-   the production config runs the whole campaign); a 10 k-particle probe measures
+   else identical — a probe pointed at the production config runs the whole campaign, and
+   `--stop-every 8` is no probe either: it writes into the production stores and leaves a
+   checkpoint the first production leg would continue from); a 10 k-particle probe measures
    nothing about node feasibility (its RSS is the floor, not the peak) — it gives
    the wall-clock budget AND the RAM per process. **The steady step is the
    MEDIAN of `step=` over steps ≥ 2 with `io < 0.5 s`, of the worst process** —
    never "the mean of the last 5 steps" (that convention caught a snapshot-read
    step and inflated a reported number: 1.187 → 0.997 s clean). With a `statistics:`
    section the line also carries `stat=`, the statistics' time in that step, outside
-   `step=`: take the median of `step=` + `stat=` (cost per item: `docs/statistics.md` §11). When reads
+   `step=`: take the median of `step=` + `stat=` (cost per item: `docs/statistics.md` §11; the
+   per-item rows there were measured before the accumulation and the endpoint sampling became
+   parallel loops, so take the statistics' share from your own probe, never from the table). When reads
    are NOT rare (a kerchunk store at ~10 s every k-th step), the filtered median
    no longer sizes the leg: size `--time` from the cost per MODEL DAY =
    (Σ io + Σ step (+ Σ stat) over one full read cycle) / (days per cycle), and quote the
@@ -187,7 +193,12 @@ Each step exists because skipping it cost a rerun at least once.
    Record `MaxRSS` from `sacct`: a 2-D run on a regional mesh peaks below 1 GB
    whatever the input file size, so do not tune `--mem` on an exclusive
    partition. (The "MaxRSS double-counts mmap'd pages" caveat applies only to
-   multi-process shared-cache legs.) With a `statistics:` section `kelp run` prints the
+   multi-process shared-cache legs.) Two settings add memory outside the particle
+   arrays: `numerics.prefetch_background` holds one more resident snapshot (or prefetch
+   window) per depth step, and a `shared_fields_dir` cache on a node-local tmpfs lives in
+   the job's memory: tmpfs files count against the job's memory limit, the cache has no
+   size cap, so `--mem` on a shared partition covers the processes AND the cache directory
+   (`du -sh` of it at the probe's end goes into the memory table). With a `statistics:` section `kelp run` prints the
    statistics' own memory estimate at start (the dense arrays, the per-particle state —
    e.g. 58 B per particle and line of a crossing summary, `16 B * L + ceil(R / 8) + 50 B * R`
    for `regions` with `per_particle: true`, `2 B` / `8 B` for `age_moments`, `4 B` for
@@ -229,7 +240,13 @@ Each step exists because skipping it cost a rerun at least once.
    [references/huge-release.md](references/huge-release.md) — read it before sizing such a job.
 
 6. **Checkpoints are OPT-IN — enable them on EVERY leg that could touch a wall
-   limit.** `numerics.checkpoint_freq` defaults to **0 = off**, and the end-of-run
+   limit.** A leg run as `kelp run --resume --max-wall <budget>` stops itself before the
+   budget with a complete checkpoint (exit 75), and on `SIGTERM`, even with
+   `checkpoint_freq: 0`; by default still set `checkpoint_freq` there, because a hard kill
+   (a node failure, a budget sized too large) falls back to the last checkpoint and the
+   first periodic checkpoint gives the budget a measured checkpoint time instead of its
+   fallback `max(60 s, 0.05 × budget)` (`docs/performance.md` §4). Outside resume mode
+   `numerics.checkpoint_freq` defaults to **0 = off**, and the end-of-run
    checkpoint only happens if the run *finishes* — so a job that hits its
    time limit without `checkpoint_freq` set loses **everything** (the output
    store has no `restart_*` block, so `load_restart` raises `ValueError`; a format-1 store keeps
@@ -243,16 +260,26 @@ Each step exists because skipping it cost a rerun at least once.
 7. **Outlives one wall-clock? Use a dependency CHAIN, not a time prediction.** You
    cannot know when the wall will hit, and a wall-killed job cannot resubmit
    itself — so do not try. Submit N jobs with `--dependency=afterany` (the next
-   starts even when the previous was killed), each **resuming from the latest
-   restart**; write a restart **frequently** (e.g. every 1/4 model-year) to bound
-   the work lost on a kill; **concat the segments** at the end (with a `statistics:` section
-   also merge the chunks' statistics stores: `utils/concat_statistics.py --kind legs`,
-   references/campaign-templates.md). Surplus jobs
-   no-op once the run is complete. **Verify restart pickup is bit-for-bit** on the
-   *real* setup (3D + rotation + node-layout, whatever applies) **before**
-   launching the chain — resuming and running straight through must match exactly;
-   the check is `resume_check.sh` from references/campaign-templates.md, a script in the
-   run folder whose last line goes into the README.
+   starts even when the previous was killed or stopped with 75; never `afterok`), or N jobs
+   of one name with `--dependency=singleton`, each **resuming from the latest
+   restart**. By default every leg runs the same command,
+   `kelp run <config> --resume --max-wall <budget>` (several shards in one job: add
+   `--stop-every N` so they stop at the same global step): exit 75 = stopped with a
+   complete checkpoint, the next leg continues; exit 0 = done, surplus legs print one line
+   and exit 0 without work; anything else = a failure to read before the next leg runs. The
+   trajectory store is appended in place and the statistics store continued, so nothing is
+   concatenated or merged at the end (`docs/running.md`, "Resumable runs"). Use the custom
+   leg driver instead only when the chain needs its own segments and numbered kept restarts
+   (probe legs from mid-run restarts); its segments are concatenated at the end (with a
+   `statistics:` section also merge the chunks' statistics stores:
+   `utils/concat_statistics.py --kind legs`, references/campaign-templates.md). Either way
+   write a restart **frequently** enough to bound the work lost on a hard kill. **Verify
+   restart pickup is bit-for-bit** on the *real* setup (3D + rotation + node-layout,
+   whatever applies) **before** launching the chain — resuming and running straight
+   through must match exactly; the check is `resume_check_cli.sh` (or `resume_check.sh`
+   for the driver) from references/campaign-templates.md, a script in the run folder whose
+   last line goes into the README. Size `--max-wall` and `N` from the probe's start-up,
+   step and checkpoint times (references/probes-and-timing.md), never from a fixed margin.
    Per-step cost is flat in `dt`, so wall time is LINEAR in substeps: halving
    `dt` doubles the run. Request `--time` = 1.3 × YOUR OWN probe-based estimate,
    rounded up, never above the partition cap (the ceiling is `<cap − 15 min>`:
@@ -277,7 +304,8 @@ Each step exists because skipping it cost a rerun at least once.
    statistics the run can accumulate itself (maps, section or horizon crossings,
    strandings, positions at given ages, binned means/covariances/EKE with `sums`,
    static-field level sets with `field_events`, labelled-region stays/connectivity with
-   `regions`, dispersion and diffusivity by age with `age_moments`, properties at events
+   `regions`, dispersion and diffusivity by age with `age_moments`, relative dispersion,
+   FSLE and exit times of particle pairs with `pair_separation`, properties at events
    with `log_properties`, the fate, path length, extrema, exposure, surface contact and
    positions at ages of each particle in per-particle tables, status budgets, and
    fate-conditioned splits via two-pass `groups`), a third lever is a `statistics:`
@@ -294,7 +322,8 @@ Each step exists because skipping it cost a rerun at least once.
         `per_particle: true`); merge legs → shards → jobs.
      2. Build a non-negative int32 group array aligned to `res.table("_set")` (for the
         fate split straight from the end record: `res.table("_set")["end_status"].values`,
-        0 alive or never released at the end, 1 beached, 2 outside) and write
+        0 alive or never released at the end, 1 beached, 2 outside, 3 expired in a run with
+        `time.max_age_days`) and write
         the groups file with `kelp.statistics.analysis.write_groups(path, res, values,
         var="group")` (stamps `group_values`, `trajectory_key`, `kelp_version`, and
         per-job `n_particles`, `t_g0_hex`, `release_fingerprint`).
@@ -319,7 +348,11 @@ Each step exists because skipping it cost a rerun at least once.
 | rotated vs unrotated trajectories diverge | usually Lagrangian **chaos** amplifying a discretisation-level seed (verified once by dt convergence) | call it chaos only after a short-leg check passes — both frames converge as `dt` shrinks and the ensemble statistics agree; otherwise keep a frame-bug hypothesis; trust the **statistics**, not individual paths |
 | Zarr write: "chunks overlap multiple dask chunks" | dask chunks not aligned to the zarr encoding chunks | clear inherited `encoding['chunks']` and **rechunk uniformly** before `to_zarr` |
 | chain stalls after a wall-kill | tried to self-resubmit / predict the wall | `afterany` dependency chain + frequent restart instead |
-| job timed out → whole run lost: no `restart_*` block, `load_restart` raises `ValueError` (format 1: `restart_valid=0`) | `checkpoint_freq` left at its default **0 = off** (the final checkpoint needs the run to finish) | set `numerics.checkpoint_freq` in the config generator **before the first submit**; resubmit longer legs with `--dependency=afterany:<old>` so the dead job and the rerun never write the same store concurrently |
+| every leg of a chain starts again at step 0 | the legs call `kelp run` without `--resume` (a second job without it removes the old restart) | `--resume` on every leg (or `numerics.resume: auto`); `kelp info --resume <config>` shows the checkpoint before the next leg |
+| the chain stopped after leg 1 although the run was not finished | `--dependency=afterok`: a budget stop exits 75, a failed job for the scheduler | `afterany` or `singleton` |
+| co-resident shards lost the shared snapshot cache after a few legs (memory and `io=` up) | each shard stopped on its own wall budget, so the next legs started at different steps and mapped separate record windows | `--stop-every N` on every shard, `--max-wall` only as the emergency stop |
+| a shared-cache job killed for memory although the processes fit | the cache on a node-local tmpfs counts against the job's memory limit, with no size cap | size `--mem` for processes plus cache; measure the cache directory at the probe's end |
+| job timed out → whole run lost: no `restart_*` block, `load_restart` raises `ValueError` (format 1: `restart_valid=0`) | `checkpoint_freq` left at its default **0 = off** (the final checkpoint needs the run to finish) | run the leg as `kelp run --resume --max-wall <budget>` (it stops with a checkpoint before the limit), and set `numerics.checkpoint_freq` in the config generator **before the first submit**; resubmit longer legs with `--dependency=afterany:<old>` so the dead job and the rerun never write the same store concurrently |
 | validated, then it still drifted | trusted the test suite / small run | re-validate **convergence and restart bit-for-bit on the real setup** before scaling |
 | a multi-shard `srun` step lost its slow shards mid-run | srun's default kills the step 600 s after the FIRST task exits | `srun --wait=0` on every multi-process step with unequal shard runtimes (cost of forgetting: one wasted leg) |
 | later probe legs started from a later state / found the run already finished | the probe driver wrote its end restart back into the shared `restarts/` dir | probe drivers write to `<segment_dir>/restart_out/`; the canonical restart dir is READ-ONLY for probes |
@@ -360,7 +393,8 @@ Design the ladder before any data exists, by these rules, not by a threshold:
 ## Campaign skeleton (copy these — they are the slots agents skip when left as prose)
 
 The templates — `AGENTS.md`, the job-script preamble, the multi-shard `srun` block, the
-dependency chain, the resumable leg driver `leg_driver.py`, the config check, the config
+dependency chain, the resumable `kelp run --resume` legs (or the custom leg driver
+`leg_driver.py`), the CLI resume check, the config check, the config
 generator, the steady-step extractor, `LEDGER.md` and `REPORT.md` — are in
 [references/campaign-templates.md](references/campaign-templates.md); copy them verbatim.
 
@@ -370,15 +404,17 @@ verbatim: `| nodes ×2.2/×3.3/×5.2/×9.7 on 2/4/8/16 (slowest process) | intra
 and the memory table from step 5)  [ ] SUMMARY.md (every decision → the rule quoted or "own
 judgement"; last line the launch gate)  [ ] LEDGER.md (empty table)  [ ] REPORT.md — written NOW
 with the four headings of its template verbatim (a skeleton "to add later" is written 1 time in 3)
-[ ] the generator  [ ] the seeds script  [ ] `leg_driver.py`  [ ] the sbatch scripts (preamble +
-srun block + chain loop copied verbatim).
+[ ] the generator  [ ] the seeds script  [ ] `resume_check_cli.sh` (or `leg_driver.py` +
+`resume_check.sh` for a driver chain)  [ ] the sbatch scripts (preamble + srun block + chain loop
+copied verbatim).
 
 ## Worked flow (generic, no paths)
 Idea (region, 2D/3D, N particles, M years) → isolate folder + own clone → crop the
 region to Zarr (right velocity family, native names, validate vs full) → **wait
 for extraction to finish** → info probe → short smoke run → **load-probe at N**
 (RAM / per-step / output size / CPU%) → set `output_freq` for storage → resumable
-**dependency-chain** driver (restart every ~1/4 yr, resume from latest) → **smoke
-the chain** (resume bit-for-bit) → submit the chain (**gated on the user's go**) →
-concat segments → analyse in the experiment folder → **fill `REPORT.md`'s two
+**dependency chain** (`kelp run --resume --max-wall`, `--stop-every N` for shards; the
+leg driver only for its own segments) → **smoke the chain** (resume bit-for-bit) → submit
+the chain (**gated on the user's go**) → (driver chains: concat segments, merge legs) →
+analyse in the experiment folder → **fill `REPORT.md`'s two
 mandatory headings while the job ids are still on disk**.

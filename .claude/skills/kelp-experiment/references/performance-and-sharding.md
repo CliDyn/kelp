@@ -5,7 +5,9 @@ or a sharded multi-node layout.
 
 ## Contents
 - Performance note: 3D RK stage interpolation is parallel
+- Background reads and the memory of the shared cache
 - Sharding: how a memory-bandwidth-bound run uses a whole node (and many)
+- Resumable sharded runs
 
 ## Performance note: 3D RK stage interpolation is parallel
 **3D RK2/RK4 use the *unfused multi-pass* path, but each stage's u/v
@@ -72,6 +74,35 @@ NODES (2026-09-24, zoom 9, 6.0 M particles, slowest process: 1/2/4/8/16 nodes
 processes shortens the fused step by 22 % (16×8 vs 1×128; 17 % at 8×16) and was worth 3.4× on
 the memory-bound unfused 3-D path (2026-08: 1×128 3.87 s → 32×4 1.13 s slowest shard).
 
+## Background reads and the memory of the shared cache
+
+- **`numerics.prefetch_background`** (`false`/`0` off, `1` one record or prefetch window
+  read ahead, `2` two): a helper thread reads the next snapshot (velocities and every
+  sampled scalar, `statistics.variables` included) while the steps run; the outputs are
+  bit-identical. By default turn it on when the verbose log shows `io=` spikes on the
+  read steps (a day-boundary read of seconds between steps of milliseconds): measured on a
+  synthetic 3-D HEALPix run (zoom 8, 200 k particles, 11 statistics items, 32 threads) the
+  boundary read fell from 1,339 ms to 17 ms and the model day from 9.8 to 7.9 s, peak RSS
+  10.6 → 10.7 GB (`docs/performance.md` §3). Each depth step holds one more resident
+  snapshot (with `prefetch_size > 1`, one more window), counted in the statistics memory
+  estimate. With NetCDF trajectory output the periodic appends and checkpoints wait for a
+  read in flight (the start-up line says `NetCDF writes wait for input reads`); under
+  Numba's `workqueue` threading layer it falls back to synchronous reads with a warning
+  (`NUMBA_THREADING_LAYER=omp` or `tbb`). It stays on under `--max-wall`: the longest
+  background read of the job enters the stop margin.
+- **`shared_fields_dir` shares the statistics inputs too.** With a valid
+  `shared_fields_generation` one co-resident process also publishes the decoded static
+  statistics inputs (labels, fields, references) and the start-up size probe of
+  `statistics.variables`; the others map them read-only, so a large label or field file is
+  decoded once per node. A failure of that part falls back to local decoding with a warning,
+  independently of the snapshot cache.
+- **The cache on a node-local tmpfs is job memory.** Files there count against the job's
+  memory limit (and mapped pages may also show in each process's RSS), and the cache has no
+  size cap: size `--mem` for the processes plus the cache directory (`du -sh` at the end of
+  the probe). Shards of one run that stop at different steps map separate record windows
+  and lose the sharing — in a resumable run keep them in step with `--stop-every N`
+  (below).
+
 **Runs that are unfused anyway: consider `numerics.elem_search: walk`.** It
 replaces the per-step containing-element search with FESOM-style edge crossing
 (seeded once at release, checkpointed, verdict-identical — any uncertain walk
@@ -94,11 +125,17 @@ only queue. The scaling lever is SHARDING (particles are independent):
    lattice declared in `statistics.seed_grid` (for `ftle`): the sort breaks the
    lattice order and nothing refuses it; `split_seeds.py` keeps the order, and
    every shard then needs `shards_meta.npz` beside its seed file or the run
-   refuses `seed_grid`.
+   refuses `seed_grid`. With particle pairs (`statistics.pairs`, the cluster id in the
+   sixth seed column) sort with `--keep-pairs`: the members of a cluster stay together
+   and consecutive.
 1. `python utils/split_seeds.py seeds_sorted.dat --shards S --outdir
    shards/` — contiguous, order-preserving, deterministic. Only for a release of
    one pulse: a run of a pulsed configuration on these shard files is refused,
-   shard 0 included (see below).
+   shard 0 included (see below). With `statistics.pairs` split with `--keep-pairs`: no
+   cut falls inside a cluster (a cut moves forward to the next cluster boundary; a
+   scattered cluster is refused — sort with `--keep-pairs` first), and the manifest records
+   it; a shard of a run with `statistics.pairs` whose `shards_meta.npz` is missing, does not
+   list it, or was written without `--keep-pairs` is refused at start.
 2. Run each shard as its OWN process with its OWN config (same everything,
    different `inicloud`/`output_path`). Within one exclusive node, pin one
    process per NUMA domain so each gets its own memory channels:
@@ -189,3 +226,25 @@ A shard's own particle index is `pulse*n_seed_shard + seed_local`, and a merged
 sharded store is shard-major, not the pulse-major order the cohort formula
 `pulse = i // n_seed` assumes — keep each shard's seed-block offset next to it
 and rebuild cohort ids from the offsets after merging.
+
+## Resumable sharded runs
+
+Each shard is its own run (own seed file, output path, standalone restart and statistics
+store), so every shard resumes independently with the same command, `kelp run
+shard_<k>.yaml --resume --max-wall <budget>`, and the shards merge afterwards with
+`concat_trajectories.py` and `concat_statistics.py --kind shards` as above (a resumed
+store is one store; no `--kind legs` step). The run takes no lock: the scheduler must
+keep one job per shard at a time. Two layouts, by condition:
+
+- **Shards in one job** (several processes per node, and always when they share a
+  `shared_fields_dir` cache): add `--stop-every N` to every shard, so each stops at the
+  first global step that is a multiple of `N` and the next job starts them all at the same
+  step; `--max-wall` is then the emergency stop (an off-grid stop prints a warning and the
+  next leg realigns at the next multiple). `SIGTERM` stops at the next step boundary too.
+- **One chain per shard** (no shared cache, shards that fit a node each): a queue of jobs
+  per shard with one job name per shard and `--dependency=singleton`; small independent
+  jobs fill gaps in the schedule, and a slow shard delays no other. Without a shared cache
+  the shards need not stay in step, so `--stop-every` is optional there.
+
+Size `--max-wall` and `N` from the probe of the slowest shard (references/probes-and-timing.md).
+A pulsed release stays unsharded through the seed file, as above.

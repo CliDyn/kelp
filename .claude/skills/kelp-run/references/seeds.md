@@ -93,3 +93,19 @@ or when particles are released over time.
   `statistics.weights` the column is ignored; with it, a row without the column is
   refused. `utils/sort_seeds.py` and `utils/split_seeds.py` keep the column with
   its particle. Mechanics: `kelp-config` (`references/statistics.md`).
+- **Particle pairs** for `pair_separation` (relative dispersion, FSLE) with
+  `statistics.pairs` → a **6th seed column**, the cluster id: the same positive whole
+  number on the 2 to `max_cluster` rows of one cluster (2 = pairs), 0 for an unpaired
+  particle; columns 3 to 5 must then be written on every row (the weight is read only with
+  `statistics.weights`, so 0 is fine without it). By default seed each pair as two points a
+  small fixed distance apart, below the smallest `scales_km` (a scale at or below the release
+  separation counts as passed at release and gives no exit time); give every cluster its own id:
+  ```python
+  pid = np.repeat(np.arange(1, n_pairs + 1), 2)            # 1 1 2 2 3 3 ...: two rows per cluster
+  np.savetxt("seeds.dat", np.column_stack([lon, lat, depth, rel, np.zeros_like(lon), pid]),
+             fmt="%.8f %.8f %.3f %.1f %.9g %d")
+  ```
+  A pulsed release repeats the column per pulse; pairs never span pulses. Sort and shard
+  such a file only with `--keep-pairs` on `utils/sort_seeds.py` and `utils/split_seeds.py`
+  (a shard cut without it is refused). `kelp info config.yaml` reads the column and refuses
+  a cluster of one member or more than `max_cluster` as the run does.

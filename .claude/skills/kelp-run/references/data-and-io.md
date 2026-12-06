@@ -19,7 +19,11 @@ step itself is 15–20 % slower), and
 `prefetch_size: N` bulk-reads N snapshots per disk read instead of
 one-per-step. Pair them (float32 halves the prefetch window's RAM); size N so
 ~N snapshots fit in memory (global 3D u/v/w float32 ≈ 0.28 GB/snapshot →
-N≈8 ≈ 2.2 GB). With `temporal_reconstruction: pchip` set `prefetch_size >= 4` —
+N≈8 ≈ 2.2 GB). When the log still shows a long `io=` on the read steps,
+`prefetch_background: 1` (or `2`) reads the next record or window on a helper thread
+while the steps run — bit-identical, one more resident snapshot (window) per depth step;
+NetCDF trajectory output waits for a read in flight at its appends (`docs/performance.md` §3).
+With `temporal_reconstruction: pchip` set `prefetch_size >= 4` —
 which is why pchip and the shared snapshot cache (`shared_fields_dir`, forces
 `prefetch_size: 1`) exclude each other, and pchip also leaves the fused 3-D
 RK2 kernel: on a kerchunk/HEALPix multi-process campaign take the cache and

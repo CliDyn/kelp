@@ -13,12 +13,12 @@ Named definitions live at the top level (`grids`, `labels`, `depth_bins`,
 `age_bins`, `windows`, `cohorts`, `fields`, `references`) alongside
 `output_path`, `max_memory_gb`, `job`, `trajectories`, `headroom`, `weights`,
 `variables`, `quantities`, `beyond_max`, `groups`, `classes`, `end_record`,
-`seed_grid`, and `items`.
+`seed_grid`, `pairs`, and `items`.
 
 Every item names the definitions it uses. For most `by` keys, reference and
 key are paired strictly (`grid` ↔ `cell`, `labels` ↔ `label`, `depth_bins` ↔
 `depth`, `window` ↔ `window`, `age_bins` ↔ `age`; `cohort` needs `cohorts`;
-`group` needs `groups`; `class` needs `classes`), and a key without its reference
+`group` needs `groups`; `class` needs `classes`; `pair_separation` needs `pairs`), and a key without its reference
 or a reference without its key is refused. Item-specific exceptions:
 - `regions` requires `labels` directly (never `label` in `by`) and takes
   `duration_bins` independently of `age` in `by`.
@@ -385,6 +385,120 @@ statistics:
   `utils/split_seeds.py` keeps it). A shard needs `shards_meta.npz` beside its
   seed file (written by `utils/split_seeds.py`), or the key is refused.
 
+## Derived band labels (`labels` with `derived`)
+
+A band or side label evaluated per particle from a static signed field (a signed distance to
+a front or a contour, in the field's units), with no label raster in memory:
+
+```yaml
+statistics:
+  grids:
+    front_grid: {lonlat: {lon: [-60.0, 0.0, 0.05], lat: [-70.0, -40.0, 0.05]}}
+  fields:
+    dist_km: {grid: front_grid, file: signed_distance.nc, var: dist_km}   # (lat, lon) or (field, lat, lon), signed km
+  labels:
+    band_50km:
+      derived: {field: dist_km, band_km: 50.0, combine: side}   # side | label | "2*label+side"
+  items:
+    - name: band_counts
+      type: counts
+      by: [label]
+      labels: band_50km
+```
+
+- `field` names a `statistics.fields` entry (one label layer per entry), `band_km` is the
+  half-width (> 0, finite), `combine` one of `side` (0 or 1), `label` (the segment) or
+  `"2*label+side"`; `entry_labels` (optional, refused with `combine: side`) names a gridded
+  label on the same grid with one layer per field entry, else the segment is the layer index;
+  `grid` is optional (the field's grid). A particle is outside the band (`-1`) when `|v| >
+  band_km`, when `v` is NaN, or when its segment is negative; `|v| == band_km` is inside,
+  `v >= 0` is side 1.
+- **Accepted** by `counts` (an out-of-band particle is skipped, not counted in `outside`),
+  `snapshots` and `failures` (out-of-band observations go to `outside`), `regions`
+  (`labels` and `source_labels`) and `along_path` `exposure.labels`. **Refused at load** by
+  `sums`, `field_events`, `horizon_crossings` `area.labels`, `cohorts.release_label`, and as
+  the `entry_labels` of another derived label.
+- **Not bit-identical to a precomputed band raster:** the derived label classifies the
+  bilinearly interpolated field value at each particle's position, a raster classifies grid
+  cells, and `counts` skips `-1` where a raster's no-label cells would land in `outside`.
+  By default take the derived label when the raster would be large (many layers on a fine
+  grid: 17 layers on a 0.025° grid of 360° × 50° are about 2 GB of int32 label map); keep a raster when results must
+  match an earlier raster run. The field interpolation is shared with `field_events` and
+  `age_moments` items that read the same field. `kelp info` prints each derived label's
+  field, band width, combine rule and entry labels (`docs/statistics.md` §5.3).
+
+## Particle pairs (`statistics.pairs`) and `pair_separation`
+
+How fast neighbouring particles separate: relative dispersion, separation histograms,
+finite-size Lyapunov exponents (FSLE) and scale-to-scale exit times of particle pairs, at
+every step of the run.
+
+```yaml
+statistics:
+  pairs: {max_cluster: 2}                # clusters from the sixth seed column; 2 = pairs only
+  items:
+    - name: pair_spread
+      type: pair_separation
+      by: []
+      ages_days: [1.0, 5.0, 10.0, 30.0]  # whole steps of numerics.dt
+      separation_bins_km: [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0]
+      moments: true                      # relative_dispersion
+      scales_km: [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0]   # FSLE scales, strictly increasing
+      tau_bins_days: [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0]
+      log: true                          # passage rows: exit_times, fsle(estimator="mean_inverse_tau")
+```
+
+- **Seeds:** the cluster id is the SIXTH seed column (`lon lat depth release_sec weight
+  cluster`, every column written on every row; the weight is read only with
+  `statistics.weights`), a whole number ≥ 0; 0 = unpaired. Particles with the same positive
+  id form one cluster of 2 to `max_cluster` members (`2 <= max_cluster <= 8`, default 2),
+  and every unordered pair of a cluster is a pair; a pulsed release repeats the column per
+  pulse, pairs stay inside their pulse. A cluster of one member, or above `max_cluster`, is
+  refused at start. The pair list is recomputed at every start from the seed file and
+  compared by digest: a resume or a legs merge with another column is refused.
+- **The item:** at least one of `separation_bins_km` (2–4097 edges, half-open bins),
+  `moments: true` and `scales_km` (2–64 scales > 0); `ages_days` is required with the
+  first two and refused without them; `tau_bins_days` and `log: true` need `scales_km`.
+  `by` takes `cohort` and `group` only (no `class`, no `window`, no `weighted`). The
+  separation is the great-circle distance on the sphere of 111,120 m per degree (horizontal
+  only, also in 3-D), quantum 100 m, max 2.1 × 10⁷ m by default.
+- **Who is counted:** a pair is active while both members are ALIVE before and after the
+  step; it closes for good at the first step end where either is not, with cause
+  `outside`, else `expired` (with `time.max_age_days`), else `beached`. Closed pairs are
+  counted in `closed` by cause at every listed age, never in `n` or the histogram. Scales
+  at or below the release separation count as passed at the start and begin no exit time.
+- **Shards:** `utils/sort_seeds.py --keep-pairs` then `utils/split_seeds.py --keep-pairs`;
+  a shard of a run with `pairs` whose `shards_meta.npz` was written without `--keep-pairs`
+  is refused (kelp-experiment `references/performance-and-sharding.md`).
+- **Memory:** 28 B of checkpointed state per pair (plus its checkpoint copy) and 17 B of
+  per-step scratch per pair; passage rows 39 B each. `kelp info` reads the sixth column as
+  the run does (the shard rule and every refusal included) and prints the `pairs:` line and
+  the item's bins and bytes ("known at run start" without the seed file): check it there.
+- **Reading:** `relative_dispersion`, `fsle` and `exit_times` in
+  `kelp.statistics.analysis` (kelp-analysis `references/in-run-statistics.md`).
+
+## Runs with a maximum age (`time.max_age_days`)
+
+The key needs nothing in the `statistics:` section; the statistics pick it up from the run.
+A particle released at step `r` moves in steps `r … r+N−1` and is EXPIRED from step `r+N`
+on, so every item sees it ALIVE at age `N` (a `snapshots` or `age_moments` age equal to the
+maximum age counts it at its position) and treats `expired` as an end state of its own:
+
+- `failures` gains `alive_to_expired` and `beached_to_expired`; `snapshots` and
+  `age_moments` count it in `ended` under `expired` at every listed age above `N`; `budget`
+  gains the status `expired`; `regions` closes an open stay with cause `expired`;
+  `field_events` closes its pending passes as unresolved `expired`; `pair_separation`
+  closes its pairs with cause `expired`; the end record writes `end_status = 3`.
+- Ages listed beyond the maximum age find every particle in `ended`: by default keep
+  `ages_days`, `age_bins` and `first_entry_ages_days` at or below `max_age_days` unless the
+  `ended` counts are the point.
+- Every array with an end-state dim is one entry wider (`failures` two), 8 B per row of
+  such an array; the per-particle state and the restart do not grow (`kelp info` and the
+  start-up estimate count it).
+- The key is part of the compatibility record only when set: a resume or a merge that
+  adds, removes or changes `time.max_age_days` (or `dt`) is refused, and a store written
+  without the key keeps its byte-identical layout.
+
 ## Row properties, weights, trajectories and store format
 
 - **Row properties (`log_properties`):** `crossings` (`log: true`),
@@ -420,12 +534,20 @@ statistics:
   (set `statistics.output_path`, ending in `.zarr`, when the run writes no
   trajectories); with `checkpoint_freq > 0` the standalone restart
   `<store without .zarr>_restart.nc` (e.g. `tracks_stats_restart.nc`) lies
-  beside it. Any of `variables`, `quantities`, `beyond_max`, `fields`,
-  `references`, `groups`, `classes`, `end_record`, `seed_grid`, a `sample`
-  under `trajectories`, `sums`, `field_events`, `regions`, `age_moments`,
-  `budget`, `along_path`, `by: group`, `by: class`, `log_properties`,
-  `horizon_crossings` `log` or `snapshots` `per_particle` writes store format 2;
-  a section without them keeps format 1 byte for byte.
+  beside it. In resume mode (`kelp run --resume`, `--max-wall` or `--stop-every`) that
+  restart is the run's only checkpoint, and `--resume` finds it from the statistics
+  destination: with an explicit `statistics.output_path` a changed `-o` alone still
+  resumes the old run (and refuses the missing trajectory store) — change both for a
+  separate run. A resumed job continues the SAME store in place (no `--kind legs` merge);
+  the resume compares the compatibility record and refuses a changed key by name
+  (`pending_capacity`, `max_memory_gb`, `trajectories` and the output paths may change).
+  While a resumed job runs, the checkpoint's generation stays on disk and the start-up
+  estimate adds twice its dense bytes. Any of `variables`, `quantities`, `beyond_max`,
+  `fields`, `references`, `groups`, `classes`, `end_record`, `seed_grid`, `pairs`, a
+  `sample` under `trajectories`, `sums`, `field_events`, `regions`, `age_moments`,
+  `budget`, `along_path`, `pair_separation`, `by: group`, `by: class`,
+  `log_properties`, `horizon_crossings` `log` or `snapshots` `per_particle` writes
+  store format 2; a section without them keeps format 1 byte for byte.
 
 ## Checking with `kelp info` and memory sizing
 
@@ -441,8 +563,9 @@ start"), the `classes:` line (an item with `class` in `by` has `K` times the
 bins), the `end record:` bytes per particle, the `seed lattice:` line, the bytes
 per particle of a table-only item (`along_path`: `table, N B per particle`; with
 file-backed labels the exposure bytes need the label values), the positions
-table of a `snapshots` item with `per_particle`, and `statistics.variables`
-(with HEALPix store assignments).
+table of a `snapshots` item with `per_particle`, the `pairs:` line and the
+`pair_separation` bins and bytes per pair, each derived label's field, band width and
+combine rule, and `statistics.variables` (with HEALPix store assignments).
 
 At start, the run prints the peak memory — dense arrays, per-particle state
 (including `4 B` per particle for `groups`, `1 B` for `classes`,
@@ -450,5 +573,11 @@ At start, the run prints the peak memory — dense arrays, per-particle state
 `2 B` / `8 B` for `age_moments`, 38 B for the end record, the `along_path`
 table bytes and 25 B (17 B in 2-D) per age for `snapshots` positions),
 checkpoint copies (excluding weights, group indices and classes), item scratch, sampler
-scratch, and resident snapshots (two per added `statistics.variables` scalar)
-— and refuses above `statistics.max_memory_gb` (8 GiB by default).
+scratch, and resident snapshots (two per added `statistics.variables` scalar, plus
+`depth × window` more with `numerics.prefetch_background`)
+— and refuses above `statistics.max_memory_gb` (8 GiB by default). The estimate is the
+statistics' own; a `shared_fields_dir` cache on a node-local tmpfs is outside it and counts
+against the job's memory limit. With that cache open (a valid
+`shared_fields_generation`) the decoded labels, fields and references and the start-up
+probe of `statistics.variables` are decoded once per node and mapped read-only by the
+other processes.

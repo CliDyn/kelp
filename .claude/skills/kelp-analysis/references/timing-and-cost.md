@@ -32,7 +32,8 @@ Read when quoting a range or a speed number, splitting a phase per event, or ans
   diffusivity by age with `age_moments`, properties at events with `log_properties`,
   the fate of each particle with `end_record`, path length, extrema, exposure and
   surface contact with `along_path`, positions at ages per particle (connectivity for
-  regions chosen later, FTLE), status budgets with `budget`, a sampling error with
+  regions chosen later, FTLE), status budgets with `budget`, relative dispersion and FSLE
+  of seeded pairs with `pair_separation`, a sampling error with
   `classes`, and fate-conditioned splits via two-pass `groups`):
   a `statistics:` section answers them in the first run for a `stat=` phase per step (cost
   per item in `docs/statistics.md` §11), and `statistics.trajectories: none`,

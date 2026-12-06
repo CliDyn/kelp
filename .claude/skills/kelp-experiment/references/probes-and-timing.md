@@ -9,7 +9,12 @@ segments afterwards. Rules that each cost a leg once:
 
 - The probe driver writes its end restart to `<segment_dir>/restart_out/`;
   the production `restarts/` dir stays read-only (a driver that wrote back
-  made every later leg resume 30 steps further).
+  made every later leg resume 30 steps further). A campaign run as `kelp run --resume`
+  keeps ONE standalone restart (`<statistics store>_restart.nc`, else
+  `<trajectory>_restart.nc`) that every checkpoint replaces: never point a probe at the
+  production config with `--resume` (it would continue the production run itself); copy
+  the restart (never move it) into the probe's own restart folder as
+  `restart_step<step>.nc` and run the custom leg driver from there.
 - Multi-process legs: `srun --wait=0`, staggered starts, per-process logs
   named with the job id, `python -u`.
 - Compare the probe's end state **bitwise** against the stored production
@@ -24,6 +29,18 @@ segments afterwards. Rules that each cost a leg once:
 - Measure the phase split (`io= step= rec=` in `-v`, and `stat=` with a `statistics:` section) before optimising: one
   campaign's estimate "output-dominated" was wrong (measured tracking 65 %,
   output 33 %, input 2 %).
+- **The budget of a resumable leg comes from the probe.** Read from it: the start-up
+  inside the command (`T_init`: mesh, dataset open, JIT — from the job start to the first
+  step line), the steady step (`T_step`, the median rule of the skill; with statistics
+  `step=` + `stat=`), the checkpoint time (`T_ckpt`: give the probe a `checkpoint_freq`
+  so it writes one), and what runs before `kelp` starts (`T_pre`: environment, module
+  loads, a shard stagger). Then `--max-wall` = the job's `--time` minus `T_pre` and the
+  headroom you want (the run's own stop margin already covers the next step, one
+  background read, 1.5 checkpoints and 10 s: `docs/running.md`), and `--stop-every N` so
+  that `T_init + N · T_step + T_ckpt` fits inside `--max-wall` for the slowest shard, with
+  room for I/O jitter. A budget exit after fewer than 10 steps prints a warning that the
+  budget is too small. Re-size after any change of mesh, particle count, statistics items
+  or file system; no fixed margin transfers between campaigns.
 - The reported "minutes per model year" comes from such a leg
   (`steady step × steps per year`, worst shard, at a stated alive count and
   layout), not from a full re-run; quote allocated AND active

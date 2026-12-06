@@ -85,6 +85,15 @@ choice: balance on #d9d9d9, 0.4 pt`).
     `plateau_days` when shown), `davis_diffusivity`, and `velocity_autocovariance`
     (quote `n_*` — or the minimum across plotted ages — and state `reached_zero` beside
     any integral time scale).
+  - *Pair separation* (`pair_separation`): plot `mean_d2` (or `mean_dx2`, `mean_dy2`)
+    from `relative_dispersion` against `pair_age` on log–log axes, with the open-pair
+    count `n` and `closed` in the caption; a separation histogram is the item's `hist`
+    over `separation` at one `pair_age`, divided by its row sum (`hist` summed over
+    `separation` plus `hist_outside`: the open pairs at that age) and drawn as steps
+    on the bin edges (`separation_bins_km`), never as a smooth curve. An FSLE curve plots
+    `fsle_per_s` (per day: `× 86400`) against `scale_km` from `fsle`, one marker per scale,
+    the last scale left out (no next scale); the caption names the estimator (`mean_tau`
+    or `mean_inverse_tau`), the scale ratio and `completed` / `censored` per scale.
   - *Windowed time series from a store:* a store's `window` axis holds only covered
     windows — reindex to the full calendar before plotting and leave uncovered windows
     missing, never zero. A `budget` item gives stacked status curves per window

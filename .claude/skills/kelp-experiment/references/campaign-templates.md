@@ -1,15 +1,16 @@
 # Campaign templates (copy these verbatim, then fill the slots)
 
 The files and scripts every campaign folder needs: AGENTS.md, the job-script preamble, the multi-shard
-srun block, the dependency chain, the resumable leg driver, the config check, the config generator,
-the steady-step extractor, LEDGER.md and REPORT.md.
+srun block, the dependency chain, the resumable chain (`kelp run --resume`, or the custom leg driver),
+the config check, the config generator, the steady-step extractor, LEDGER.md and REPORT.md.
 
 ## Contents
 - `AGENTS.md`, the first file of every campaign folder
 - Job-script preamble
 - Multi-node, multi-shard leg (the `srun` block)
 - Chain submission (sequential legs)
-- `leg_driver.py` — the resumable chain driver (the CLI cannot resume); `resume_check.sh` — resume equals continuous, bit for bit
+- The default chain: `kelp run --resume --max-wall` (and `--stop-every N` for shards); `resume_check_cli.sh` — resume equals continuous, bit for bit
+- `leg_driver.py` — the custom chain driver, for a chain that needs its own segments and numbered restarts; `resume_check.sh` — the same check for it
 - Config check
 - Generator (`gen_configs.py`)
 - Steady-step extractor
@@ -63,9 +64,98 @@ PREV=""; for LEG in $(seq 1 $N_LEGS); do
   PREV=$(sbatch --parsable $DEP --export=ALL,LEG=$LEG chain.sbatch); echo "| $PREV | leg $LEG | … |" >> LEDGER.md
 done
 ```
+`afterany`, never `afterok`: a leg that stops on its budget exits with status 75, which the
+scheduler records as a failed job, so an `afterok` chain stops after the first leg. A queue of
+jobs with one job name and `--dependency=singleton` works the same way (`docs/running.md`).
 
-**The CLI cannot resume — a chain leg runs THIS driver, never `kelp run`** (a leg
-that calls the CLI re-runs leg 1 forever):
+**The default chain: `kelp run` in resume mode** (`docs/running.md`, "Resumable runs"). Every leg
+runs the SAME command on the SAME config; the run itself finds its last checkpoint, appends to the
+same trajectory store and continues the same statistics store, so there are no segments to
+concatenate and no `--kind legs` merge. In `chain.sbatch`, in place of the preamble's last line:
+```bash
+python -u -m kelp.cli.main run <config> --resume --max-wall <budget> -v > logs/<leg>_$SLURM_JOB_ID.log 2>&1
+rc=$?; echo "kelp exit $rc"   # 0 = run complete (later legs print one line and exit 0 without work), 75 = stopped with a complete checkpoint: the next leg continues, anything else = a failure: read the log before the next leg starts
+exit $rc
+```
+In the multi-shard `srun` block each process runs `kelp.cli.main run configs/shard_$K.yaml --resume
+--stop-every <N> --max-wall <budget> -v`: by default add `--stop-every N` whenever several
+shards run in one job, so every shard stops at the same global step and the next job starts them
+in step (shards that share a `shared_fields_dir` cache and drift apart map separate record
+windows and lose the sharing); `--max-wall` is then the emergency stop. Size both from the
+probe's own times, never from a fixed rule: `--max-wall` = the job's `--time` minus what runs
+before `kelp` starts (environment, module loads, the shard stagger `sleep` of the `srun` block)
+and the headroom you want; `N` so that start-up + `N` steps + one checkpoint fits inside
+`--max-wall` with room for the slowest shard (`docs/running.md`, "Sizing";
+references/probes-and-timing.md). Resume mode refuses `time.num_runs > 1` and a run without any
+output; a resumed job refuses any change of a run-defining key (the mesh, the input files by
+size and modification time, `dt`, `n_steps`, the kelp version, the statistics definitions) and
+names the first that differs, so a `git pull` in the campaign clone between legs that changes
+the version number stops the chain. Free to change between legs: `--max-wall`, `--stop-every`,
+`checkpoint_freq`, `output_flush_every`, `prefetch_size`, `prefetch_background` and the shared
+cache keys. One job per shard at a time: the run takes no lock, the scheduler must serialise
+the legs. `kelp info --resume <config>` prints the checkpoint, the steps done and left and the
+state (`resumable`, `run complete`, `no checkpoint`, or why it is not resumable) before the
+next leg is submitted.
+
+**Resume equals continuous with the CLI — the check is this script in the run folder**, run once
+on a compute node before the chain is submitted:
+```bash
+# resume_check_cli.sh <config> <N>  — kelp run cut every N steps vs one uncut run of 2N steps, bit for bit
+set -euo pipefail
+CFG=$1; N=$2; W=.tmp/resume_check_cli
+rm -rf "$W"; mkdir -p "$W/cont" "$W/res"                     # this check's own scratch folder, nothing else
+python - "$CFG" "$W" "$N" <<'EOF'
+import os, sys, yaml
+y = yaml.safe_load(open(sys.argv[1])); W = sys.argv[2]; n = int(sys.argv[3])
+t = y.setdefault("time", {}); t.pop("end_time_idx", None); t.pop("duration_days", None); t["n_steps"] = 2 * n
+for k in ("max_wall_minutes", "stop_every"): (y.get("numerics") or {}).pop(k, None)   # the stops come from the command lines below
+ext = os.path.splitext(y.get("data", {}).get("output_path") or "")[1] or ".zarr"   # keep the production backend
+for arm in ("cont", "res"):                    # both arms in resume mode: the same store layout
+    y.setdefault("data", {})["output_path"] = os.path.abspath(f"{W}/{arm}/out{ext}")
+    if y.get("statistics") is not None:
+        y["statistics"]["output_path"] = os.path.abspath(f"{W}/{arm}/stats.zarr")
+    yaml.safe_dump(y, open(f"{W}/{arm}.yaml", "w"), sort_keys=False)
+EOF
+python -u -m kelp.cli.main run "$W/cont.yaml" --resume                      # uncut: 2N steps in one job, exit 0
+rc=75; jobs=0
+while [ "$rc" = 75 ] && [ "$jobs" -lt 4 ]; do                               # cut: stops at step N (75), then finishes (0)
+  set +e; python -u -m kelp.cli.main run "$W/res.yaml" --resume --stop-every "$N"; rc=$?; set -e; jobs=$((jobs + 1))
+done
+[ "$rc" = 0 ] && [ "$jobs" -ge 2 ] || { echo "cut run: exit $rc after $jobs jobs (expected 75, then 0)"; exit 1; }
+python - "$W" <<'EOF'
+import glob, sys
+import numpy as np, xarray as xr
+W = sys.argv[1]; msg = []
+def op(p): return xr.open_dataset(p, engine="zarr", consolidated=False, decode_times=False) if p.endswith(".zarr") else xr.open_dataset(p, decode_times=False)
+def same(a, b):
+    a, b = np.asarray(a), np.asarray(b)
+    return np.array_equal(a, b, equal_nan=a.dtype.kind in "fc")
+if glob.glob(f"{W}/cont/out.*"):               # no trajectory store with statistics.trajectories: none
+    cont, res = (op(glob.glob(f"{W}/{a}/out.*")[0]) for a in ("cont", "res"))
+    assert sorted(cont.data_vars) == sorted(res.data_vars) and dict(cont.sizes) == dict(res.sizes), (dict(cont.sizes), dict(res.sizes))
+    for v in cont.data_vars:
+        assert same(cont[v], res[v]), f"{v} differs after the resume"
+    msg.append(f"{cont.sizes[cont['lon'].dims[1]]} records, {cont.sizes['trajectory']} particles")
+if glob.glob(f"{W}/cont/stats.zarr"):          # with a statistics: section, every item array too
+    from kelp.statistics.read import open_statistics
+    a, b = open_statistics(f"{W}/cont/stats.zarr"), open_statistics(f"{W}/res/stats.zarr")
+    assert sorted(a.items) == sorted(b.items)
+    for it in a.items:
+        for v in a.items[it].data_vars:
+            assert same(a.items[it][v], b.items[it][v]), f"{it}.{v} differs"
+    msg.append(f"{len(a.items)} statistics items")
+assert msg, "neither a trajectory store nor a statistics store was written"
+msg = ", ".join(msg)
+print(f"RESUME == CONTINUOUS (bit for bit, kelp run --resume): {msg}")
+EOF
+```
+Its last line goes into the campaign README; a failure stops the chain until it is understood.
+
+**The custom leg driver — for a chain that needs its own per-chunk segments, per-chunk statistics
+stores and numbered kept restarts** (probe legs from a mid-run restart, references/probes-and-timing.md;
+a driver that adds its own steps between chunks). It is forward-only and refuses
+`on_exhausted: cycle`; `kelp run --resume` has neither limit. A chain whose legs call `kelp run`
+WITHOUT `--resume` starts again at step 0 in every job and never advances:
 ```python
 # leg_driver.py  <config> <segment_dir> <restart_dir> <restart_every_steps> <leg_budget_s>
 import glob, inspect, os, re, sys, time, warnings
@@ -212,10 +302,11 @@ with `data.time_stamp` / `time_window` or `fesom14`) and the global step. A segm
 stamp options writes the same time attributes as `run_tracking` (`_time_metadata`); one without them
 writes `time_averaging` as before. A leg driver copied from the 1.1.0 template opens the data with
 `reader.open_dataset` itself and never applies the stamp options (1.1.0 refused them outside `fesom14`;
-now they are accepted), so it would track on the raw stamps: copy this driver before setting them. The per-leg `chain.sbatch`
+now they are accepted), so it would track on the raw stamps: copy this driver before setting them. In a driver chain the per-leg `chain.sbatch`
 calls `python -u leg_driver.py configs/shard_$K.yaml segments/p$K restarts/p$K $RESTART_EVERY $LEG_BUDGET_S`
 inside the `srun` block above, in place of `python -u -m kelp.cli.main run …`; `LEG_BUDGET_S`
-= the job's `--time` minus 20 minutes, in seconds. The resume point is computed from the GLOBAL
+= the job's `--time` minus what runs before and after the driver and the headroom you want, in
+seconds, sized from your own measured start-up and chunk times (no fixed margin fits every mesh). The resume point is computed from the GLOBAL
 step: in discrete mode the record is `start_idx + gstep` (one record per step — a `searchsorted` on
 `t_start + gstep·dt` lands one record early whenever the stamps sit a fraction of a second off the
 `dt` grid, which the discrete-dt check allows, and that leg repeats a record); with
@@ -274,8 +365,8 @@ analysis reads it.
 - The driver resumes from the newest numbered restart, as for the trajectories, and keeps
   its scope (forward runs, `on_exhausted: stop`).
 
-**Resume equals continuous — the check is this script in the run folder**, run once on a compute
-node before the chain is submitted (a PLAN line saying "compare bit for bit" is not the check):
+**Resume equals continuous for the driver — the check is this script in the run folder**, run once on a compute
+node before a driver chain is submitted (a PLAN line saying "compare bit for bit" is not the check):
 ```bash
 # resume_check.sh <config> <N>  — leg 1 + resume vs one continuous run of 2N steps, bit for bit; N = a multiple of output_freq
 set -euo pipefail

@@ -18,7 +18,8 @@ where it does not. Background: `docs/statistics.md`.
   threshold streams (`field_events`); labelled-region entries, exits, first entries,
   stays, per-particle tables and rows (`regions`); single-particle displacement,
   cross-field, velocity and Davis moments at listed ages (`age_moments`); particle
-  counts by status over time (`budget`); the same per release cohort, age, first-pass
+  counts by status over time (`budget`); relative dispersion, separation histograms,
+  FSLE and exit times of seeded particle pairs (`pair_separation`); the same per release cohort, age, first-pass
   particle group (`by: group`) or hash class (`by: class`), and with `weighted: true`
   the same summed over particle weights. Per particle, in end-of-store tables: the
   outcome (`statistics.end_record`), path length, extrema, exposure and surface contact
@@ -28,8 +29,9 @@ where it does not. Background: `docs/statistics.md`.
   its per-particle float64 columns are bit-identical on one platform, both equal
   across shards, legs and thread counts.
 - **The trajectories** for anything the run did not accumulate: a statistic decided
-  after the run, a +τ map at an age no `snapshots` item lists, pair separations, a path
-  shape, or a value
+  after the run, a +τ map at an age no `snapshots` item lists, separations of particle
+  pairs the seed file did not declare (or at ages and scales no `pair_separation` item
+  lists), a path shape, or a value
   sampled along full trajectories at records. With `statistics.trajectories:
   {every_nth: N}` only every N-th particle (global index) is in the file; with
   `{sample: p, seed: s}` each particle with probability `p`, chosen by a hash of the
@@ -92,7 +94,8 @@ for blk in res.rows("fronts", stream="holds"):     # named row streams on field_
 
 A store whose run was killed opens at its last complete generation; `res.attrs
 ["covered_steps"]` says how far it reaches — quote it as DATA THROUGH, PARTIAL until the
-chain is finished and merged. `res.rows(item, stream=None, chunk_rows=...)` yields
+chain is finished (and, for a custom driver chain, its legs merged; a `kelp run --resume`
+chain continues one store, so there is nothing to merge). `res.rows(item, stream=None, chunk_rows=...)` yields
 canonical blocks of one stream at a time (`stream=None` for the unnamed stream of
 `crossings`, `horizon_crossings`, or `regions`; `stream="holds"`, `"values"`, or
 `"status"` for `field_events`), adding a derived `time` column (evaluated on each row's
@@ -303,6 +306,52 @@ Denominators: the row sums above include `expired` (sum `ended` over all its
 `end_state` entries; never pick the first two by position). An expired particle is
 neither retained nor lost: quote it as its own row beside `beached` and `outside`.
 
+## Particle pairs (`pair_separation`)
+
+The item counts every pair of a cluster declared in the sixth seed column (`kelp-config`
+`references/statistics.md`). Arrays: over `(pair_age, <by>)` `n` (open pairs with a valid
+separation at the age), the fixed-point sums `sum_d`, `sum_d__d`, `sum_dx__dx`,
+`sum_dy__dy`, `sum_dx__dy`, `beyond` and a decoded `mean_d` (with `moments: true`), `hist`
+over `(pair_age, separation, <by>)` with `hist_outside` (separations outside the edges),
+`invalid` (no finite separation), and
+`closed` over `(pair_age, cause, <by>)`; over `(scale, <by>)` `reached`, `completed`,
+`sum_tau` and, with `tau_bins_days`, `hist_tau` and `tau_outside`; `no_cohort` /
+`no_cohort_reached` with `cohort` in `by`. `d` is the great-circle distance (111,120 m per
+degree of arc), `dx`/`dy` east and north of the member with the larger index, at the mean
+latitude, in metres; a backward run gives backward dispersion.
+
+- **`relative_dispersion(res, item)`** (`moments: true`) — `n`, `closed` (summed over
+  causes), `mean_d` (m), `mean_d2`, `mean_dx2`, `mean_dy2`, `mean_dxdy` (m²) per age;
+  `NaN` where `n == 0`; the rounding term `q² / 12` is an attribute, never subtracted.
+  Denominator: the pairs still open at that age. Pairs closed by beaching, leaving the
+  domain or expiry, and pairs released too late to reach the age, are out of `n`: quote
+  `closed` beside every mean, and the share `closed / (n + closed)`.
+- **`fsle(res, item, estimator="mean_tau")`** (`scales_km`) — `ratio` of consecutive
+  scales, `reached`, `completed`, `censored = reached − completed`, `mean_tau_s`,
+  `fsle_per_s = ln(ratio) / mean_tau_s` over `(scale, <by>)`;
+  `estimator="mean_inverse_tau"` (needs `log: true`) averages `1 / tau` over the passage
+  rows (`scale` only, `zero_tau` counted apart). Both average completed intervals only, so
+  the rate leans fast when `censored` is not small against `completed`: print both counts
+  with every FSLE value.
+- **`exit_times(res, item)`** (`scales_km` and `log: true`) — per pair and completed
+  interval `job`, `particle`, `partner`, `scale` (the lower scale), `tau_s`; intervals that
+  started at scales already exceeded at release are not returned; the same censoring bias.
+- A pair closes for good when either member stops being ALIVE (cause `outside`, else
+  `expired`, else `beached`); scales at or below the release separation count as passed at
+  release and start no interval, so seed pairs below the smallest scale.
+
+## Derived band labels (`labels` with `derived`)
+
+An item over a derived band label counts each particle by the band or side its
+interpolated field value falls in, evaluated at its position; it is not bit-identical to
+the same item over a precomputed band raster (a raster classifies grid cells). The
+denominators differ too: `counts` skips a particle outside the band (`-1`) instead of
+counting it in `outside`, so a band count over the released particles needs the
+out-of-band number from another item (a `budget` or an undivided `counts`); `snapshots` and
+`failures` put out-of-band particles in `outside`, so their row sums stay the denominator.
+The store stamps `derived_label_sha256` per item (the definition and the field's digest):
+compare it before setting two runs side by side.
+
 ## Net and gross crossing counts
 
 - A crossings item counts each crossing with its `direction` (0 or 1, in physical
@@ -490,7 +539,8 @@ Optional post-processing module (never imported by a tracking run); operates on 
 ## Merged stores
 
 - Merge legs first, then shards, then jobs (`utils/concat_statistics.py --kind legs |
-  shards | jobs`); a store of one shard alone describes only its particles. All inputs
+  shards | jobs`; a run resumed with `kelp run --resume` is already one store per shard,
+  so it starts at `--kind shards`); a store of one shard alone describes only its particles. All inputs
   of one merge must share one store format (`kelp_statistics_format`: 1 or 2), and the
   merged store keeps it (`compare_statistics` can compare format-1 and format-2 stores
   side by side).

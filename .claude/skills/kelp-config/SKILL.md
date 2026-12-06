@@ -16,9 +16,9 @@ cropping), set it up with the **kelp-experiment** skill — it owns the
 campaign order-of-operations and the setup pitfalls.
 
 **Reference files (read the one a section points to):**
-- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums`, `field_events`, `regions`, `age_moments`, `groups` and two-pass checks, hash classes, the end record, `budget`, `along_path`, positions at ages and `seed_grid`, the trajectory sample, `log_properties`, particle weights, `kelp info`, memory).
+- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums`, `field_events`, `regions`, `age_moments`, `groups` and two-pass checks, hash classes, the end record, `budget`, `along_path`, positions at ages and `seed_grid`, derived band labels, particle pairs and `pair_separation`, runs with a maximum age, the trajectory sample, `log_properties`, particle weights, the restart in resume mode, `kelp info`, memory with background reads and the shared cache).
 - [references/beaching.md](references/beaching.md) — coastal beaching criteria, rim/seed counts, revert-and-retry.
-- [references/continuation.md](references/continuation.md) — continuing a finished run or moving a restart to another mesh.
+- [references/continuation.md](references/continuation.md) — continuing a finished run or moving a restart to another mesh (resuming the SAME run across jobs is `kelp run --resume`, below).
 
 ## Core principles
 
@@ -170,12 +170,25 @@ campaign order-of-operations and the setup pitfalls.
      `data.time_stamp`/`time_window` (and for `fesom14`) give the RESOLVED
      instant, the window centre of a mean (a daily mean at 12:00 — `kelp info`
      prints the first and last one).
-   - `checkpoint_freq` does nothing without `data.output_path`. It only ever
-     keeps the **latest** checkpoint (resume from where the run stopped). A run
-     too long for one compute job's wall clock instead needs the driver-level
-     **resumable-chain** pattern (`write_restart_file` → segment outputs +
-     numbered kept restarts + resubmit + concat) — that is a small run script,
-     not a config key; see `docs/running.md` and `docs/io_and_time.md` §6.
+   - `checkpoint_freq` does nothing without a destination (`data.output_path`, or a
+     `statistics:` section). It only ever keeps the **latest** checkpoint. A run too long
+     for one compute job's wall clock runs as repeated jobs of the same command,
+     `kelp run config.yaml --resume --max-wall <budget>` (config keys `numerics.resume: auto`,
+     `max_wall_minutes`; with several shards in one job also `--stop-every N` /
+     `numerics.stop_every`): each job stops at a step boundary before its budget with a
+     complete checkpoint and exit status **75**, the next job continues the same trajectory
+     and statistics stores, and a job after the end exits 0 without work. Any one of the
+     three keys turns on resume mode: checkpoints then go only to the standalone restart
+     (`<statistics store>_restart.nc`, else `<trajectory>_restart.nc`), a stop writes one even
+     with `checkpoint_freq: 0`, and `time.num_runs > 1` or a run with no output is refused.
+     A job without `--resume` / `resume: auto` starts again at step 0. A resumed job refuses
+     any change of a run-defining key (mesh, input files by size and modification time,
+     `dt`, `n_steps`, the kelp version, the statistics definitions); free to change between
+     jobs: `resume`, `max_wall_minutes`, `stop_every`, `checkpoint_freq`, `output_flush_every`,
+     `prefetch_size`, `prefetch_background` and the shared-cache keys. `kelp info --resume
+     config.yaml` prints the checkpoint and the steps left. A custom driver with numbered
+     kept restarts and per-chunk segments (`write_restart_file`) stays for chains that need
+     them (kelp-experiment). Rules: `docs/running.md` ("Resumable runs"), `docs/io_and_time.md` §6.
 5. **Verify, don't assume — and never launch.** `load_config` and `kelp info`
    are free (the mesh loads, the data open as in a run — `ncinput_v`/`ncinput_w`
    and the HEALPix `ncinput_scalars` included, HEALPix lists the store of each
@@ -205,10 +218,14 @@ numerics:
   dt: 3600.0              # seconds; omit for auto-detect from the file
   integrator: rk2         # euler / rk2 / rk4
   prefetch_size: 8        # >= 2 keeps reads overlapped on multi-year / 3-D input; pchip needs >= 4; shared_fields_dir forces 1
+  # prefetch_background: 1  # read the next record (window) on a helper thread while steps run: for io= spikes on read steps; +1 resident snapshot per depth step; bit-identical
   output_freq: 1           # record every N steps
   # STORAGE = n_steps / output_freq × n_seeds × n_pulses × 66 B = <TBD> GB vs QUOTA <TBD> GB  ← compute it HERE; raise output_freq ONLY if the brief leaves the cadence free — a cadence the brief fixes is never coarsened silently: put both numbers in the launch gate for the owner; no key drops vel_* (strip in post-processing)
   temporal_interp: false  # false = DISCRETE: one step per file record, dt MUST equal the file step and n_steps counts RECORDS; true → dt may be smaller than the file step
   checkpoint_freq: 100    # > 0 when the run may outlive its job or is costly to repeat (needs data.output_path); a run of minutes may keep 0 = off
+  # resume: auto           # with max_wall_minutes (or CLI --resume --max-wall 55m): a run longer than one job, exit 75 = continue
+  # max_wall_minutes: 55.0 # the job's budget in minutes, sized from your own probe (docs/running.md)
+  # stop_every: 2000       # several shards in one job: stop all at the same global step (multiples of N)
   # uv_interp: leastsq       # leastsq (element-layout) / barycentric (node-layout) / edge_leastsq (element + edge neighbors, FESOM-style)
   # w_interp: leastsq        # 3D node-layout + rk2: set barycentric/nearest explicitly to engage the fused 3-D kernel
   # edge_leastsq_bc: freeslip # edge_leastsq coastal ghosts: freeslip / noslip
@@ -236,7 +253,7 @@ data:
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
   # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var and statistics.variables
-  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight]   (weight: statistics.weights only)
+  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster]   (weight: statistics.weights only; cluster: statistics.pairs only)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
 
@@ -309,10 +326,14 @@ covariances and EKE (`sums`), static-field level-set crossings with holds
 displacement, cross-field, velocity and Davis moments by age (`age_moments`),
 particle counts by status over time (`budget`), per-particle path length,
 extrema, exposure and surface contact (`along_path`), per-particle positions at
-ages (`snapshots` with `per_particle`), plus sampled event properties
-(`log_properties`), particle `weights`, two-pass particle `groups` (`by:
-group`), hash `classes` for a sampling error (`by: class`), the per-particle
-`end_record`, and a hash `sample` of the written trajectories. Unlike the other
+ages (`snapshots` with `per_particle`), relative dispersion, FSLE and exit
+times of particle pairs (`pair_separation` with `pairs`), plus sampled event
+properties (`log_properties`), particle `weights`, two-pass particle `groups`
+(`by: group`), hash `classes` for a sampling error (`by: class`), the
+per-particle `end_record`, band or side labels computed from a signed field
+without a raster (`labels` with `derived`), and a hash `sample` of the written
+trajectories. In a run with `time.max_age_days` every item counts `expired` as
+an end state of its own. Unlike the other
 five sections it refuses every unknown key, wrong type and explicit `null` at
 load.
 
@@ -330,8 +351,9 @@ statistics:
 
 - **Store and restart:** output goes to `<trajectory stem>_stats.zarr` (set
   `statistics.output_path`, ending in `.zarr`, with `trajectories: none`); with
-  `checkpoint_freq > 0` the standalone restart `<store without .zarr>_restart.nc`
-  lies beside it. Check bins, quanta, inputs and ages with `kelp info config.yaml`
+  `checkpoint_freq > 0`, and always in resume mode, the standalone restart
+  `<store without .zarr>_restart.nc` lies beside it (`kelp run --resume` finds it from the
+  statistics destination, so change that too when you start a separate run). Check bins, quanta, inputs and ages with `kelp info config.yaml`
   before launching; the run refuses peak statistics memory above
   `statistics.max_memory_gb` (8 GiB by default).
 - **Read [references/statistics.md](references/statistics.md)** whenever you

@@ -35,18 +35,30 @@ only" included).
 1. **Phase split first.** In a multi-process layout with `shared_fields_dir`, first
    `grep -l "shared_fields disabled" <all process logs>`: a process that fell back
    reads its own snapshots, so that leg's memory and `io=` numbers are mixed (3 of 16
-   processes fell back once, 16 × 8 on one node). Then `grep -E "io=|step=|rec="` on the `-v` log (or a 3–5-step
+   processes fell back once, 16 × 8 on one node). In a resumable run whose co-resident
+   shards stop on their own wall budgets, check next that every shard's log starts its leg
+   at the same global step: shards out of step map separate record windows of the cache,
+   so memory and `io=` rise after a few legs (`--stop-every N` keeps them in step). Then `grep -E "io=|step=|rec="` on the `-v` log (or a 3–5-step
    probe with `python -u`). `step=` dominant → 2. `io=` dominant → the reader
    branch (snapshot cache, prefetch, `shared_fields_dir` placement, float32
-   gather). `rec=` dominant → the writer branch (chunking, `output_freq`).
+   gather; `io=` concentrated on the read steps while the other steps are fast → the
+   start-up line `prefetch_background: …` says whether background reads are on, and
+   `off (Numba threading layer)` means the `workqueue` layer forced synchronous reads).
+   `rec=` dominant → the writer branch (chunking, `output_freq`).
    `stat=` (only with a `statistics:` section) dominant → the statistics items, not the
-   tracker: their cost per particle-step is in `docs/statistics.md` §11 (most of the phase
-   runs on one thread, so its share grows with the thread count; a rotated frame adds the
+   tracker: their cost per particle-step is in `docs/statistics.md` §11 (those rows were
+   measured while the binning and accumulation ran on one thread; the integer accumulation
+   of the dense arrays and the endpoint sampling now run as parallel loops and the rows have
+   not been measured again — so `stat=` that stays flat when threads are added, ~1 core
+   busy while it runs, is a finding for node 7, not the documented behaviour; on one
+   real-data four-shard run (12 items) the statistics kernels of this version cut the warm `stat=` from 2.1–2.3 s to
+   0.34–0.40 s per step, `docs/performance.md` §3; a rotated frame adds the
    conversion to geographic positions; `sums`, `age_moments` (`velocity: true`) and
    `log_properties` add endpoint sampling of velocities and `statistics.variables`, with
    `every_steps` as the main cost lever for `sums`; `field_events` and `age_moments`
-   (`across`/`along`) add bilinear field evaluation; `regions` looks up pre-step and
-   post-hook labels every step). Nothing printed at all → 8.
+   (`across`/`along`) add bilinear field evaluation, shared with derived band labels that
+   read the same field; `regions` looks up pre-step and post-hook labels every step;
+   `pair_separation` checks every open pair at every step). Nothing printed at all → 8.
 2. **Normalise, then classify the SYMPTOM before the number.** `step_ms /
    n_alive`. References (docs/performance.md §1–2), per particle per step: 2-D
    at 16 threads euler ≈ 1.1, rk2 ≈ 6.6, rk4 ≈ 22 wall-µs; fused 3-D RK2 at 128
