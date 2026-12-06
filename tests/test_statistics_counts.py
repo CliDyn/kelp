@@ -147,6 +147,45 @@ def test_counts_are_particle_steps(tmp_path):
     np.testing.assert_array_equal(stats.item("c").coords()["cell_lon"], grid.centres()[0])
 
 
+def test_multilayer_counts_preserve_weighted_outside(tmp_path):
+    import xarray as xr
+
+    lon = np.arange(3.25, 7.0, 0.5)
+    layers = np.array([[0, 1, -1, 1, 2, -1, 0, 2],
+                       [2, 0, 0, -1, 1, 2, -1, -1]], dtype=np.int16)
+    maps = np.broadcast_to(layers[:, None, :], (2, lon.size, lon.size))
+    xr.Dataset({"regions": (("layer", "lat", "lon"), maps)},
+               coords={"lat": lon, "lon": lon}).to_netcdf(tmp_path / "regions.nc")
+    section = {
+        "grids": {"g": {"lonlat": {"lon": [3, 7, 0.5], "lat": [3, 7, 0.5]}}},
+        "labels": {"map": {"file": "regions.nc", "var": "regions", "grid": "g"}},
+        "age_bins": {"a": {"every_days": 0.125, "max_days": 0.25}},
+        "weights": {"quantum": 1.0},
+        "items": [{"name": "c", "type": "counts", "by": ["age", "label"], "age_bins": "a",
+                   "labels": "map", "weighted": True}],
+    }
+    weights = np.array([3, -9, 0, 21, -6, 8, 11, -7], dtype=np.float64)
+    release = np.array([0, 8, 0, 0, 0, 0, 0, 0])
+    stats, state = synth.hand_set(tmp_path, section, lon, np.full(lon.size, 5.25), release,
+                                  n_steps=9, particle_weights=weights)
+    stats.update(state, state, 0)
+    stats.update(state, state, 6)
+    dense = _dense(stats, "c")
+    want = {name: np.zeros_like(values) for name, values in dense.items()}
+    for age in (0, -1):
+        for layer, row in enumerate(layers):
+            for p in np.flatnonzero(release == 0):
+                label = row[p]
+                if label < 0 or age < 0:
+                    want["outside"][layer] += 1
+                    want["outside_weight"][layer] += int(weights[p])
+                else:
+                    want["count"][age, layer, label] += 1
+                    want["weight"][age, layer, label] += int(weights[p])
+    for name in want:
+        np.testing.assert_array_equal(dense[name], want[name], err_msg=name)
+
+
 def test_window_of_the_step_end(tmp_path):
     case = synth.case_2d(n_time=32, calendar="proleptic_gregorian")
     init = _state([3.5, 4.5, 5.5, 6.0], [4.0, 5.0, 6.0, 4.5])

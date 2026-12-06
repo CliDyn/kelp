@@ -19,11 +19,9 @@ particle in one step by the item's ``by`` keys, in the listed order:
 
 ``failures`` appends the dim ``transition`` (and ``reason`` when the run
 tracks failure reasons).  A contribution with any key ``-1`` (outside every
-bin) adds 1 to ``outside`` instead, per layer for a label item, so nothing is
-dropped.  Each step builds one flat int64 bin index per contribution with
-NumPy and accumulates them with exact integer arithmetic
-(:func:`~kelp.statistics.base.scatter_add`), so the result does not depend on
-the thread count.
+bin) adds 1 to ``outside`` instead, per layer for a label item. An unavailable
+derived label skips that entry. Multi-layer counts accumulate directly into
+disjoint layers. All accumulation uses exact integers.
 
 ``snapshots`` (where the particles are at given ages) bins by the same keys
 (not ``age``) plus its own dim ``snapshot_age``: each particle is counted
@@ -53,10 +51,10 @@ import numpy as np
 from ..core.particles import FailureReason, ParticleStatus
 from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
-                   StepView, StreamSpec, register_item, scatter_add)
+                   StepView, StreamSpec, njit, prange, register_item, scatter_add)
 from .clock import StatsClock, Windows
 from .config import ItemSpec, snapshot_steps
-from .grids import boxes_label, label_layer
+from .grids import DerivedLabels, band_label, boxes_label, label_layer
 from .lines import find_crossings, find_horizon_crossings
 
 __all__ = ["Counts", "Failures", "TRANSITIONS", "TRANSITIONS_EXPIRY", "REASON_CODES",
@@ -67,6 +65,7 @@ _ALIVE = int(ParticleStatus.ALIVE)
 _BEACHED = int(ParticleStatus.BEACHED)
 _OUTSIDE = int(ParticleStatus.OUTSIDE)
 _EXPIRED = int(ParticleStatus.EXPIRED)
+_NO_SEGMENT_LABELS = np.empty((0, 0), dtype=np.int32)
 
 #: The observable transitions a ``failures`` item counts, in the order of its
 #: ``transition`` dim: ``(name, status before the step, status after it)``.
@@ -237,6 +236,43 @@ def _scatter_weights(acc: np.ndarray, idx: np.ndarray, q: np.ndarray) -> None:
         scatter_add(acc, row, q)
 
 
+@njit(parallel=True, cache=True, nogil=True)
+def _add_label_layers(count, outside, weight, outside_weight, sel, labels, flat,
+                      stride_layer, stride_label, q, values, width, combine):
+    """Each worker owns disjoint layers of the destination arrays."""
+    has_seg = labels.size > 0
+    s_lay = np.int64(stride_layer)
+    s_lab = np.int64(stride_label)
+    for layer in prange(outside.size):
+        lay = np.int64(layer)
+        offset = lay * s_lay
+        missed = np.int64(0)
+        missed_weight = np.int64(0)
+        for i in range(sel.size):
+            p = sel[i]
+            if values is None:
+                label = np.int64(labels[lay, p])
+            else:
+                segment = np.int64(labels[lay, p]) if has_seg else lay
+                label = band_label(values[lay, p], width, segment, combine)
+                if label < 0:
+                    continue
+            if label >= 0:
+                base = flat[i]
+                if base >= 0:
+                    k = base + offset + label * s_lab
+                    count[k] += 1
+                    if q is not None:
+                        weight[k] += q[i]
+                    continue
+            missed += 1
+            if q is not None:
+                missed_weight += q[i]
+        outside[lay] += missed
+        if q is not None:
+            outside_weight[lay] += missed_weight
+
+
 class _Binned(Statistic):
     """Dense int64 counts binned by the ``by`` keys at the post-step position.
 
@@ -247,7 +283,9 @@ class _Binned(Statistic):
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
         self._labelled = "label" in spec.by
-        self._n_layers = inputs.labels[spec.labels].n_layers if self._labelled else 1
+        labels = inputs.labels[spec.labels] if self._labelled else None
+        self._n_layers = labels.n_layers if labels is not None else 1
+        self._band = labels if isinstance(labels, DerivedLabels) else None
         self._weighted = _weighted(spec)
         self._ctx: Optional[RunContext] = None
         self._count: Optional[np.ndarray] = None
@@ -353,6 +391,24 @@ class _Binned(Statistic):
         """
         if int(sel.size) == 0:
             return
+        if self._n_layers > 1 or self._band is not None:
+            flat, bad = self._base_index(view, sel, extra)
+            flat[bad] = -1
+            q = self._ctx.weight_q[sel] if self._weighted else None
+            if self._band is None:
+                labels = view.label(self.spec.labels)
+                values, width, combine = None, 0.0, 0
+            else:
+                values, labels = view.band_end(self._band, sel)
+                width, combine = self._band.definition.band_km, self._band.combine
+            _add_label_layers(
+                self._count.reshape(-1), self._outside,
+                self._weight.reshape(-1) if self._weighted else None, self._outside_weight,
+                sel, _NO_SEGMENT_LABELS if labels is None else labels, flat,
+                self._stride["layer"], self._stride["label"], q,
+                values, width, combine,
+            )
+            return
         cidx, bad = self._index(view, sel, extra)
         if self._labelled:
             layer = np.arange(bad.shape[0], dtype=np.int64)[:, None]
@@ -371,10 +427,24 @@ class _Binned(Statistic):
         """``(cidx, bad)`` of the contributions of the particles ``sel``.
 
         ``cidx`` is the int64 flat index into ``count`` of each contribution,
-        -1 where ``bad`` (a key of -1: outside every bin); both have the shape
+        -1 outside every bin. The mask marks contributions to ``outside``.
+        Both have the shape
         ``(L, n)`` for a label item (one row per label layer), else ``(n,)``.
         ``extra`` as for :meth:`_add`.
         """
+        flat, bad = self._base_index(view, sel, extra)
+        if self._labelled:
+            lab = view.label(self.spec.labels)[:, sel].astype(np.int64)
+            layer = np.arange(lab.shape[0], dtype=np.int64)[:, None]
+            bad_l = bad[None, :] | (lab < 0)
+            cidx = np.where(bad_l, -1, flat[None, :] + layer * self._stride["layer"]
+                            + lab * self._stride["label"])
+            return cidx, bad_l if self._band is None else bad_l & (lab >= 0)
+        return np.where(bad, -1, flat), bad
+
+    def _base_index(self, view: StepView, sel: np.ndarray,
+                    extra: Sequence[Tuple[str, np.ndarray]]) -> Tuple[np.ndarray, np.ndarray]:
+        """Flat offsets and outside flags for the keys shared by all label layers."""
         n = int(sel.size)
         sp, st, ctx = self.spec, self._stride, self._ctx
         flat = np.zeros(n, dtype=np.int64)
@@ -406,13 +476,7 @@ class _Binned(Statistic):
         for dim, idx in extra:
             flat += idx * st[dim]
             bad |= idx < 0
-        if self._labelled:
-            lab = view.label(sp.labels)[:, sel].astype(np.int64)          # (L, n)
-            layer = np.arange(lab.shape[0], dtype=np.int64)[:, None]
-            bad_l = bad[None, :] | (lab < 0)
-            cidx = np.where(bad_l, -1, flat[None, :] + layer * st["layer"] + lab * st["label"])
-            return cidx, bad_l
-        return np.where(bad, -1, flat), bad
+        return flat, bad
 
     def commit(self) -> Dict[str, DenseArray]:
         """Copies of ``count`` and ``outside`` and, weighted, of their twins (this leg)."""

@@ -164,16 +164,26 @@ class GridSpec:
 
 
 @dataclass(frozen=True)
+class BandLabelSpec:
+    """A signed field band, optionally keyed by a gridded segment per entry."""
+    field: str
+    band_km: float
+    combine: str
+    entry_labels: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class LabelsSpec:
     """Integer labels bound to a named grid: from a ``file`` (``var``), from
     ``boxes`` (ordered ``(name, (lon0, lon1, lat0, lat1))``; the first listed box
-    wins) or from ``polygons`` (a GeoJSON path)."""
+    wins), from ``polygons`` (a GeoJSON path), or from a field band."""
     name: str
     grid: str
     file: Optional[str] = None
     var: Optional[str] = None
     boxes: Optional[Tuple[Tuple[str, Tuple[float, float, float, float]], ...]] = None
     polygons: Optional[str] = None
+    derived: Optional[BandLabelSpec] = None
 
 
 @dataclass(frozen=True)
@@ -467,9 +477,30 @@ def _grid_canonical(g: GridSpec) -> Dict[str, Any]:
 
 
 def _labels_canonical(s: LabelsSpec) -> Dict[str, Any]:
+    if s.derived is not None:
+        return {"grid": s.grid, "derived": band_label_definition(s.derived)}
     return {"grid": s.grid, "file": s.file, "var": s.var,
             "boxes": None if s.boxes is None else [[n, list(b)] for n, b in s.boxes],
             "polygons": s.polygons}
+
+
+def band_label_definition(spec: BandLabelSpec) -> Dict[str, Any]:
+    """The canonical definition stored in statistics metadata."""
+    return {"field": spec.field, "band_km": spec.band_km, "combine": spec.combine,
+            "entry_labels": spec.entry_labels}
+
+
+def derived_label_lines(stats: StatisticsConfig) -> List[str]:
+    """Descriptions of the field bands used as labels."""
+    lines = []
+    for name, spec in stats.labels.items():
+        band = spec.derived
+        if band is not None:
+            source = (f", entry labels {band.entry_labels}" if band.entry_labels is not None
+                      else "")
+            lines.append(f"labels.{name}: derived from field {band.field}, "
+                         f"band {band.band_km:g} km, combine {band.combine}{source}")
+    return lines
 
 
 def _item_canonical(it: ItemSpec) -> Dict[str, Any]:
@@ -830,11 +861,43 @@ def _parse_grid(name: str, v: Any, config_dir: Path) -> GridSpec:
                     lat=_triple(ll["lat"], f"{ll_path}.lat", "lat"))
 
 
+_BAND_COMBINES = ("side", "label", "2*label+side")
+
+
+def _parse_band_label(name: str, raw: Mapping[str, Any], fields: Mapping[str, FieldSpec],
+                      path: str) -> LabelsSpec:
+    dp = f"{path}.derived"
+    valid = "{field: name, band_km: b, combine: formula, entry_labels: name (optional)}"
+    band = _mapping(raw["derived"], dp, valid)
+    _check_keys(band, dp, ("field", "band_km", "combine", "entry_labels"))
+    for key in ("field", "band_km", "combine"):
+        if key not in band:
+            _fail(f"{dp}.{key}", "missing", valid)
+    fname = _ref(band["field"], f"{dp}.field", "field", fields, "statistics.fields")
+    grid = fields[fname].grid
+    if "grid" in raw and raw["grid"] != grid:
+        _fail(f"{path}.grid", f"field {fname!r} is on grid {grid!r}", grid)
+    width = _positive(band["band_km"], f"{dp}.band_km")
+    combine = _text(band["combine"], f"{dp}.combine", ", ".join(_BAND_COMBINES))
+    if combine not in _BAND_COMBINES:
+        _fail(f"{dp}.combine", f"got {combine!r}", ", ".join(_BAND_COMBINES))
+    entry_labels = band.get("entry_labels")
+    if entry_labels is not None:
+        entry_labels = _name(entry_labels, f"{dp}.entry_labels")
+        if combine == "side":
+            _fail(f"{dp}.entry_labels", "combine: side does not use entry labels",
+                  "omit entry_labels, or use combine: label or 2*label+side")
+    return LabelsSpec(name, grid, derived=BandLabelSpec(fname, width, combine, entry_labels))
+
+
 def _parse_labels(name: str, v: Any, grids: Mapping[str, GridSpec],
-                  config_dir: Path) -> LabelsSpec:
+                  fields: Mapping[str, FieldSpec], config_dir: Path) -> LabelsSpec:
     path = f"statistics.labels.{name}"
     forms = "{grid, file, var}, {grid, boxes: {name: [lon0, lon1, lat0, lat1]}}, {grid, polygons: path}"
     raw = _mapping(v, path, forms)
+    if "derived" in raw:
+        _check_keys(raw, path, ("derived", "grid"))
+        return _parse_band_label(name, raw, fields, path)
     _check_keys(raw, path, ("grid", "file", "var", "boxes", "polygons"))
     if "grid" not in raw:
         _fail(f"{path}.grid", "missing", ", ".join(sorted(grids)) or "(none defined under statistics.grids)")
@@ -940,6 +1003,9 @@ def _parse_cohorts(v: Any, labels: Mapping[str, LabelsSpec]) -> CohortSpec:
             _fail(f"{p}.labels", "missing", ", ".join(sorted(labels)) or
                   "(none defined under statistics.labels)")
         name = _ref(rl["labels"], f"{p}.labels", "labels", labels, "statistics.labels")
+        if labels[name].derived is not None:
+            _fail(f"{p}.labels", "release cohorts do not support derived labels",
+                  "a gridded label definition")
         layer = _int(rl["layer"], f"{p}.layer", 0) if "layer" in rl else None
         _single_layer_check(layer, labels[name], f"{p}.layer")
         release_label = ReleaseLabelSpec(name, layer)
@@ -1892,6 +1958,12 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
         refs[ref_key] = (_ref(raw[ref_key], f"{p}.{ref_key}", what, defined, section)
                          if ref_key in raw else None)
 
+    lname = refs.get("labels")
+    if (lname is not None and defs["statistics.labels"][lname].derived is not None
+            and typ in ("field_events", "sums")):
+        _fail(f"{p}.labels", f"{typ} does not support derived labels",
+              "a gridded label definition")
+
     options: Dict[str, Any]
     if typ == "counts":
         options = {
@@ -1973,6 +2045,9 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
             else:
                 lname = _ref(a["labels"], f"{ap}.labels", "labels", defs["statistics.labels"],
                              "statistics.labels")
+                if defs["statistics.labels"][lname].derived is not None:
+                    _fail(f"{ap}.labels", "horizon areas do not support derived labels",
+                          "a gridded label definition")
                 layer = _int(a["layer"], f"{ap}.layer", 0) if "layer" in a else None
                 _single_layer_check(layer, defs["statistics.labels"][lname], f"{ap}.layer")
                 area = {"labels": lname, "layer": layer}
@@ -2059,8 +2134,18 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
 
     grids = {n: _parse_grid(n, g, config_dir)
              for n, g in _named(raw, "grids", "grids").items()}
-    labels = {n: _parse_labels(n, s, grids, config_dir)
+    fields = _parse_fields(raw, grids, config_dir)
+    labels = {n: _parse_labels(n, s, grids, fields, config_dir)
               for n, s in _named(raw, "labels", "labels").items()}
+    for label in labels.values():
+        band = label.derived
+        if band is None or band.entry_labels is None:
+            continue
+        path = f"statistics.labels.{label.name}.derived.entry_labels"
+        source = labels[_ref(band.entry_labels, path, "labels", labels, "statistics.labels")]
+        if source.derived is not None or source.grid != label.grid:
+            _fail(path, f"{source.name!r} must be a gridded label on grid {label.grid!r}",
+                  "a gridded label definition on the field grid")
     depth_bins = {n: _edges(e, f"statistics.depth_bins.{n}")
                   for n, e in _named(raw, "depth_bins", "lists of edges").items()}
     age_bins = {n: _parse_age_bins(n, a)
@@ -2080,7 +2165,6 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         beyond_max = raw["beyond_max"]
         if not isinstance(beyond_max, str) or beyond_max not in BEYOND_MAX:
             _fail("statistics.beyond_max", f"got {beyond_max!r}", ", ".join(BEYOND_MAX))
-    fields = _parse_fields(raw, grids, config_dir)
     references = _parse_references(raw, grids, depth_bins, config_dir)
 
     defs: Dict[str, Mapping[str, Any]] = {
@@ -2182,6 +2266,34 @@ def check_label_per_entry(n_layers: int, n_entries: int, label_name: str, field_
               f"{e_word}",
               f"a label definition with {ne} layers (one per field entry), or "
               "label_per_entry: false")
+
+
+def band_label_size(label: LabelsSpec, n_entries: int, *,
+                    source_layers: Optional[int] = None,
+                    source_count: Optional[int] = None) -> Optional[int]:
+    """Validate a band label's layer count and size its int32 label axis.
+
+    The label axis can be unknown in metadata when it depends on file values.
+    """
+    band = label.derived
+    path = f"statistics.labels.{label.name}.derived"
+    if source_layers is not None and source_layers != n_entries:
+        word = "layer" if source_layers == 1 else "layers"
+        entries = "entry" if n_entries == 1 else "entries"
+        _fail(f"{path}.entry_labels",
+              f"labels {band.entry_labels!r} has {source_layers} {word}, "
+              f"but field {band.field!r} has {n_entries} {entries}",
+              "one label layer per field entry")
+    if band.combine == "side":
+        return 2
+    size = n_entries if band.entry_labels is None else source_count
+    if size is None:
+        return None
+    if band.combine == "2*label+side":
+        size *= 2
+    if size > 2**31 - 1:
+        _fail(path, f"the derived label count is {size}", "a count that fits in int32")
+    return size
 
 
 def check_along_across(n_along: int, n_across: int, along_name: str, across_name: str,
@@ -2692,6 +2804,8 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
             nbytes = 8 * (nlon + nlat + 2)
         meta.parts.append((f"grids.{name}", nbytes))
     for name, s in stats.labels.items():
+        if s.derived is not None:
+            continue
         layers, n_labels, names = 1, None, None
         if s.file is not None:
             import xarray as xr
@@ -2746,6 +2860,16 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
                       else (2, n_layers, meta.cells[r.grid][0]))
             meta.reference_info[name] = (rshape, nbytes)
             meta.parts.append((f"references.{name}", nbytes))
+    for name, spec in stats.labels.items():
+        band = spec.derived
+        if band is not None:
+            entries = meta.fields[band.field][0]
+            meta.layers[name] = entries
+            meta.names[name] = None
+            meta.n_labels[name] = band_label_size(
+                spec, entries, source_layers=meta.layers.get(band.entry_labels),
+                source_count=meta.n_labels.get(band.entry_labels),
+            )
     return meta
 
 
@@ -3044,6 +3168,7 @@ def info_lines(config, ds) -> List[str]:
         exact_b = f" ({fnbytes} B)" if fnbytes >= 2 ** 10 else ""
         out.append(f"    input fields.{fname}: {dims_str} {fdtype}, "
                    f"{format_bytes(fnbytes)}{exact_b}")
+    out.extend("    " + line for line in derived_label_lines(stats))
     for rname, (rshape, rnbytes) in meta.reference_info.items():
         dims_str = " x ".join(str(d) for d in rshape)
         exact_b = f" ({rnbytes} B)" if rnbytes >= 2 ** 10 else ""

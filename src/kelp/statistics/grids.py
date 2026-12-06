@@ -54,7 +54,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .config import GridSpec, LabelsSpec
+from .config import GridSpec, LabelsSpec, band_label_size
 
 try:
     from numba import njit, prange
@@ -555,6 +555,95 @@ def _coords_equal(file_c: np.ndarray, grid_c: np.ndarray, step: float) -> bool:
     return bool(np.all(np.abs(file_c - grid_c) <= tol))
 
 
+@njit(parallel=True, cache=True)
+def _lonlat_cell_of_kernel(lon: np.ndarray, lat: np.ndarray,
+                           lon_edges: np.ndarray, lat_edges: np.ndarray,
+                           inv_dlon: float, inv_dlat: float,
+                           full_turn: bool, out: np.ndarray) -> None:
+    """Regular lon-lat cell lookup with O(1) hint and exact edge check.
+
+    Bit-identical to ``np.searchsorted(..., side="right") - 1`` for every
+    float64 input, including NaN, infinities, exact edges and full-turn seams.
+    """
+    nlon = lon_edges.shape[0] - 1
+    nlat = lat_edges.shape[0] - 1
+    e0 = lon_edges[0]
+    e_hi = lon_edges[nlon]
+    lat0 = lat_edges[0]
+    lat_hi = lat_edges[nlat]
+    for p in prange(lon.shape[0]):
+        lo = lon[p]
+        la = lat[p]
+        if not (math.isfinite(lo) and math.isfinite(la)):
+            out[p] = np.int32(-1)
+            continue
+        if la < lat0 or la >= lat_hi:
+            out[p] = np.int32(-1)
+            continue
+        k = math.floor((lo - e0) / 360.0)
+        lon_s = lo - 360.0 * k
+        if lon_s < e0:
+            lon_s += 360.0
+        if lon_s < e0:
+            out[p] = np.int32(-1)
+            continue
+        if lon_s >= e_hi:
+            if not full_turn:
+                out[p] = np.int32(-1)
+                continue
+            i = nlon - 1
+        else:
+            i = int(math.floor((lon_s - e0) * inv_dlon))
+            if i < 0:
+                i = 0
+            elif i >= nlon:
+                i = nlon - 1
+            while i > 0 and lon_s < lon_edges[i]:
+                i -= 1
+            while i + 1 < nlon and lon_s >= lon_edges[i + 1]:
+                i += 1
+        j = int(math.floor((la - lat0) * inv_dlat))
+        if j < 0:
+            j = 0
+        elif j >= nlat:
+            j = nlat - 1
+        while j > 0 and la < lat_edges[j]:
+            j -= 1
+        while j + 1 < nlat and la >= lat_edges[j + 1]:
+            j += 1
+        out[p] = np.int32(j * nlon + i)
+
+
+@njit(parallel=True, cache=True)
+def _lookup_cells_kernel(pix: np.ndarray, lookup: np.ndarray, out: np.ndarray) -> None:
+    """Map NEST pixel ids through a box lookup table (``-1`` where ``pix < 0``)."""
+    for p in prange(pix.shape[0]):
+        px = pix[p]
+        out[p] = lookup[px] if px >= 0 else np.int32(-1)
+
+
+@njit(parallel=True, cache=True)
+def _depth_bin_kernel(edges: np.ndarray, z: np.ndarray, out: np.ndarray) -> None:
+    """Half-open bin index ``[edges[k], edges[k + 1])``, ``-1`` outside or NaN."""
+    n = edges.shape[0] - 1
+    e0 = edges[0]
+    e_hi = edges[n]
+    for p in prange(z.shape[0]):
+        v = z[p]
+        if not math.isfinite(v) or v < e0 or v >= e_hi:
+            out[p] = np.int32(-1)
+            continue
+        lo = 0
+        hi = n
+        while lo + 1 < hi:
+            mid = (lo + hi) >> 1
+            if edges[mid] <= v:
+                lo = mid
+            else:
+                hi = mid
+        out[p] = np.int32(lo)
+
+
 class LonLatGrid:
     """A regular lon-lat grid of ``nlat * nlon`` cells, ``cell = j * nlon + i``.
 
@@ -581,6 +670,9 @@ class LonLatGrid:
                              f"{_INT32_MAX} cells")
         span = float(self.lon_edges[-1] - self.lon_edges[0])
         self._full_turn = abs(span - 360.0) <= REL_TOL * 360.0
+        self._inv_dlon = float(self.nlon) / span if span > 0.0 else 0.0
+        lat_span = float(self.lat_edges[-1] - self.lat_edges[0])
+        self._inv_dlat = float(self.nlat) / lat_span if lat_span > 0.0 else 0.0
 
     @property
     def full_turn(self) -> bool:
@@ -620,6 +712,14 @@ class LonLatGrid:
         """
         lon = np.asarray(lon, dtype=np.float64)
         lat = np.asarray(lat, dtype=np.float64)
+        if HAS_NUMBA and lon.ndim == 1 and lat.ndim == 1 and lon.shape == lat.shape and lon.size >= 2048:
+            out = np.empty(lon.shape[0], dtype=np.int32)
+            _lonlat_cell_of_kernel(
+                np.ascontiguousarray(lon), np.ascontiguousarray(lat),
+                self.lon_edges, self.lat_edges,
+                self._inv_dlon, self._inv_dlat, self._full_turn, out,
+            )
+            return out
         e0 = float(self.lon_edges[0])
         with np.errstate(invalid="ignore"):
             k = np.floor((lon - e0) / 360.0)
@@ -716,6 +816,9 @@ class HealpixGrid:
                            np.ascontiguousarray(np.broadcast_to(lat, shape)).ravel())
         if self._lookup is None:
             cell = pix.astype(np.int32)
+        elif HAS_NUMBA and pix.size >= 2048:
+            cell = np.empty(pix.shape[0], dtype=np.int32)
+            _lookup_cells_kernel(pix, self._lookup, cell)
         else:
             cell = np.where(pix >= 0, self._lookup[pix], -1).astype(np.int32)
         return cell.reshape(shape)
@@ -791,6 +894,10 @@ class DepthBins:
     def index(self, z) -> np.ndarray:
         """Bin of each depth (int32), ``-1`` for ``z < edges[0]``, ``z >= edges[-1]`` or NaN."""
         z = np.asarray(z, dtype=np.float64)
+        if HAS_NUMBA and z.ndim == 1 and z.size >= 2048:
+            out = np.empty(z.shape[0], dtype=np.int32)
+            _depth_bin_kernel(self.edges, np.ascontiguousarray(z), out)
+            return out
         b = np.searchsorted(self.edges, z, side="right") - 1
         return np.where((b >= 0) & (b < self.n), b, -1).astype(np.int32)
 
@@ -902,9 +1009,61 @@ class Labels:
         c = np.asarray(cell)
         if c.ndim == 1 and HAS_NUMBA and c.dtype.kind in "iu":
             out = np.empty((self.n_layers, c.shape[0]), dtype=np.int32)
-            _labels_gather_kernel(self._ext_pm, np.ascontiguousarray(c, dtype=np.int64), out)
+            c_in = np.ascontiguousarray(c) if c.dtype in (np.int32, np.int64) else np.ascontiguousarray(c, dtype=np.int64)
+            _labels_gather_kernel(self._ext_pm, c_in, out)
             return out
         return np.ascontiguousarray(np.moveaxis(self._ext_pm[c], -1, 0))
+
+
+_NO_SEGMENT_LABELS = np.empty((0, 0), dtype=np.int32)
+
+
+@njit(inline="always")
+def band_label(value: float, width: float, segment: int, combine: int) -> int:
+    """Derive one label. An unordered comparison excludes NaN."""
+    if not abs(value) <= width or segment < 0:
+        return np.int64(-1)
+    side = np.int64(1) if value >= 0.0 else np.int64(0)
+    if combine == 0:
+        return side
+    if combine == 1:
+        return np.int64(segment)
+    return np.int64(2) * np.int64(segment) + side
+
+
+@njit(parallel=True, cache=True, nogil=True)
+def _band_labels_kernel(values, segments, width, combine, out):
+    has_seg = segments.size > 0
+    for layer in prange(values.shape[0]):
+        lay = np.int64(layer)
+        for p in range(values.shape[1]):
+            segment = np.int64(segments[lay, p]) if has_seg else lay
+            out[lay, p] = np.int32(band_label(values[lay, p], width, segment, combine))
+
+
+class DerivedLabels:
+    """A field band with one layer per entry and no resident label map."""
+
+    nbytes = 0
+    names = None
+
+    def __init__(self, spec: LabelsSpec, field: Any, source: Optional[Labels]) -> None:
+        self.grid = spec.grid
+        self.definition = spec.derived
+        self.field = field
+        self.n_layers = field.n_entries
+        self.n_labels = band_label_size(
+            spec, field.n_entries, source_layers=None if source is None else source.n_layers,
+            source_count=None if source is None else source.n_labels,
+        )
+        self.combine = {"side": 0, "label": 1, "2*label+side": 2}[self.definition.combine]
+
+    def from_values(self, values: np.ndarray, segments: Optional[np.ndarray]) -> np.ndarray:
+        """Return int32 labels for the field and optional gridded segment samples."""
+        out = np.empty(values.shape, dtype=np.int32)
+        seg = _NO_SEGMENT_LABELS if segments is None else segments
+        _band_labels_kernel(values, seg, self.definition.band_km, self.combine, out)
+        return out
 
 
 def label_layer(n_layers: int, layer: Optional[int], path: str) -> int:

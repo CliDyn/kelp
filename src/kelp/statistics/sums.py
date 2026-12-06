@@ -340,102 +340,160 @@ if _HAVE_NUMBA:
                             partials[t, b, half + 2] += qp
 
     @njit(parallel=True, cache=True)
-    def _sums_scatter_striped_kernel(
-        sel, out_bidx, out_flag, out_iq,
+    def _sums_count_buckets_kernel(out_bidx, n_bins, n_stripes, counts):  # pragma: no cover
+        n_layers = out_bidx.shape[0]
+        n_sel = out_bidx.shape[1]
+        n_threads = counts.shape[0]
+        chunk = (n_sel + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_sel:
+                hi = n_sel
+            for s in range(n_stripes):
+                counts[t, s] = 0
+            for lay in range(n_layers):
+                for k in range(lo, hi):
+                    b = out_bidx[lay, k]
+                    if b >= 0:
+                        s = (b * n_stripes) // n_bins
+                        counts[t, s] += 1
+
+    @njit(parallel=True, cache=True)
+    def _sums_partition_buckets_kernel(out_bidx, n_bins, n_stripes, offsets,
+                                       p_b, p_k):  # pragma: no cover
+        n_layers = out_bidx.shape[0]
+        n_sel = out_bidx.shape[1]
+        n_threads = offsets.shape[0]
+        chunk = (n_sel + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_sel:
+                hi = n_sel
+            for lay in range(n_layers):
+                for k in range(lo, hi):
+                    b = out_bidx[lay, k]
+                    if b >= 0:
+                        s = (b * n_stripes) // n_bins
+                        pos = offsets[t, s]
+                        p_b[pos] = b
+                        p_k[pos] = k
+                        offsets[t, s] = pos + 1
+
+    @njit(parallel=True, cache=True)
+    def _sums_scatter_buckets_kernel(
+        sel, p_b, p_k, bucket_bounds, out_flag, out_iq,
         q_off, n_sc, p_off, n_pc, prod_a, prod_b,
-        do_counts, weighted, weight_q, n_stripes, n_bins,
+        do_counts, weighted, weight_q,
         acc_n, acc_inv, acc_bey,
         s0, s1, s2, s3, s4, s5, s6, s7,
         p0, p1, p2, p3, p4, p5, p6, p7,
     ):  # pragma: no cover - compiled
-        n_layers = out_bidx.shape[0]
-        n_sel = sel.shape[0]
+        n_stripes = bucket_bounds.shape[0] - 1
         for st in prange(n_stripes):
-            lo = (st * n_bins) // n_stripes
-            hi = ((st + 1) * n_bins) // n_stripes
-            for lay in range(n_layers):
-                for k in range(n_sel):
-                    b = out_bidx[lay, k]
-                    if b < lo or b >= hi:
-                        continue
-                    fl = out_flag[k]
-                    if fl == 1:
-                        if weighted:
-                            qp = weight_q[sel[k]]
-                            if do_counts:
-                                acc_n[b] += qp
-                            if n_sc > 0:
-                                s0[b] += qp * out_iq[k, q_off]
-                            if n_sc > 1:
-                                s1[b] += qp * out_iq[k, q_off + 1]
-                            if n_sc > 2:
-                                s2[b] += qp * out_iq[k, q_off + 2]
-                            if n_sc > 3:
-                                s3[b] += qp * out_iq[k, q_off + 3]
-                            if n_sc > 4:
-                                s4[b] += qp * out_iq[k, q_off + 4]
-                            if n_sc > 5:
-                                s5[b] += qp * out_iq[k, q_off + 5]
-                            if n_sc > 6:
-                                s6[b] += qp * out_iq[k, q_off + 6]
-                            if n_sc > 7:
-                                s7[b] += qp * out_iq[k, q_off + 7]
-                            if n_pc > 0:
-                                p0[b] += qp * (out_iq[k, prod_a[p_off]] * out_iq[k, prod_b[p_off]])
-                            if n_pc > 1:
-                                p1[b] += qp * (out_iq[k, prod_a[p_off + 1]] * out_iq[k, prod_b[p_off + 1]])
-                            if n_pc > 2:
-                                p2[b] += qp * (out_iq[k, prod_a[p_off + 2]] * out_iq[k, prod_b[p_off + 2]])
-                            if n_pc > 3:
-                                p3[b] += qp * (out_iq[k, prod_a[p_off + 3]] * out_iq[k, prod_b[p_off + 3]])
-                            if n_pc > 4:
-                                p4[b] += qp * (out_iq[k, prod_a[p_off + 4]] * out_iq[k, prod_b[p_off + 4]])
-                            if n_pc > 5:
-                                p5[b] += qp * (out_iq[k, prod_a[p_off + 5]] * out_iq[k, prod_b[p_off + 5]])
-                            if n_pc > 6:
-                                p6[b] += qp * (out_iq[k, prod_a[p_off + 6]] * out_iq[k, prod_b[p_off + 6]])
-                            if n_pc > 7:
-                                p7[b] += qp * (out_iq[k, prod_a[p_off + 7]] * out_iq[k, prod_b[p_off + 7]])
-                        else:
-                            if do_counts:
-                                acc_n[b] += 1
-                            if n_sc > 0:
-                                s0[b] += out_iq[k, q_off]
-                            if n_sc > 1:
-                                s1[b] += out_iq[k, q_off + 1]
-                            if n_sc > 2:
-                                s2[b] += out_iq[k, q_off + 2]
-                            if n_sc > 3:
-                                s3[b] += out_iq[k, q_off + 3]
-                            if n_sc > 4:
-                                s4[b] += out_iq[k, q_off + 4]
-                            if n_sc > 5:
-                                s5[b] += out_iq[k, q_off + 5]
-                            if n_sc > 6:
-                                s6[b] += out_iq[k, q_off + 6]
-                            if n_sc > 7:
-                                s7[b] += out_iq[k, q_off + 7]
-                            if n_pc > 0:
-                                p0[b] += out_iq[k, prod_a[p_off]] * out_iq[k, prod_b[p_off]]
-                            if n_pc > 1:
-                                p1[b] += out_iq[k, prod_a[p_off + 1]] * out_iq[k, prod_b[p_off + 1]]
-                            if n_pc > 2:
-                                p2[b] += out_iq[k, prod_a[p_off + 2]] * out_iq[k, prod_b[p_off + 2]]
-                            if n_pc > 3:
-                                p3[b] += out_iq[k, prod_a[p_off + 3]] * out_iq[k, prod_b[p_off + 3]]
-                            if n_pc > 4:
-                                p4[b] += out_iq[k, prod_a[p_off + 4]] * out_iq[k, prod_b[p_off + 4]]
-                            if n_pc > 5:
-                                p5[b] += out_iq[k, prod_a[p_off + 5]] * out_iq[k, prod_b[p_off + 5]]
-                            if n_pc > 6:
-                                p6[b] += out_iq[k, prod_a[p_off + 6]] * out_iq[k, prod_b[p_off + 6]]
-                            if n_pc > 7:
-                                p7[b] += out_iq[k, prod_a[p_off + 7]] * out_iq[k, prod_b[p_off + 7]]
-                    elif do_counts:
-                        if fl == 2:
-                            acc_inv[b] += weight_q[sel[k]] if weighted else np.int64(1)
-                        elif fl == 3:
-                            acc_bey[b] += weight_q[sel[k]] if weighted else np.int64(1)
+            lo = bucket_bounds[st]
+            hi = bucket_bounds[st + 1]
+            for pos in range(lo, hi):
+                b = p_b[pos]
+                k = p_k[pos]
+                fl = out_flag[k]
+                if fl == 1:
+                    if weighted:
+                        qp = weight_q[sel[k]]
+                        if do_counts:
+                            acc_n[b] += qp
+                        if n_sc > 0:
+                            s0[b] += qp * out_iq[k, q_off]
+                        if n_sc > 1:
+                            s1[b] += qp * out_iq[k, q_off + 1]
+                        if n_sc > 2:
+                            s2[b] += qp * out_iq[k, q_off + 2]
+                        if n_sc > 3:
+                            s3[b] += qp * out_iq[k, q_off + 3]
+                        if n_sc > 4:
+                            s4[b] += qp * out_iq[k, q_off + 4]
+                        if n_sc > 5:
+                            s5[b] += qp * out_iq[k, q_off + 5]
+                        if n_sc > 6:
+                            s6[b] += qp * out_iq[k, q_off + 6]
+                        if n_sc > 7:
+                            s7[b] += qp * out_iq[k, q_off + 7]
+                        if n_pc > 0:
+                            p0[b] += qp * (out_iq[k, prod_a[p_off]] * out_iq[k, prod_b[p_off]])
+                        if n_pc > 1:
+                            p1[b] += qp * (out_iq[k, prod_a[p_off + 1]] * out_iq[k, prod_b[p_off + 1]])
+                        if n_pc > 2:
+                            p2[b] += qp * (out_iq[k, prod_a[p_off + 2]] * out_iq[k, prod_b[p_off + 2]])
+                        if n_pc > 3:
+                            p3[b] += qp * (out_iq[k, prod_a[p_off + 3]] * out_iq[k, prod_b[p_off + 3]])
+                        if n_pc > 4:
+                            p4[b] += qp * (out_iq[k, prod_a[p_off + 4]] * out_iq[k, prod_b[p_off + 4]])
+                        if n_pc > 5:
+                            p5[b] += qp * (out_iq[k, prod_a[p_off + 5]] * out_iq[k, prod_b[p_off + 5]])
+                        if n_pc > 6:
+                            p6[b] += qp * (out_iq[k, prod_a[p_off + 6]] * out_iq[k, prod_b[p_off + 6]])
+                        if n_pc > 7:
+                            p7[b] += qp * (out_iq[k, prod_a[p_off + 7]] * out_iq[k, prod_b[p_off + 7]])
+                    else:
+                        if do_counts:
+                            acc_n[b] += 1
+                        if n_sc > 0:
+                            s0[b] += out_iq[k, q_off]
+                        if n_sc > 1:
+                            s1[b] += out_iq[k, q_off + 1]
+                        if n_sc > 2:
+                            s2[b] += out_iq[k, q_off + 2]
+                        if n_sc > 3:
+                            s3[b] += out_iq[k, q_off + 3]
+                        if n_sc > 4:
+                            s4[b] += out_iq[k, q_off + 4]
+                        if n_sc > 5:
+                            s5[b] += out_iq[k, q_off + 5]
+                        if n_sc > 6:
+                            s6[b] += out_iq[k, q_off + 6]
+                        if n_sc > 7:
+                            s7[b] += out_iq[k, q_off + 7]
+                        if n_pc > 0:
+                            p0[b] += out_iq[k, prod_a[p_off]] * out_iq[k, prod_b[p_off]]
+                        if n_pc > 1:
+                            p1[b] += out_iq[k, prod_a[p_off + 1]] * out_iq[k, prod_b[p_off + 1]]
+                        if n_pc > 2:
+                            p2[b] += out_iq[k, prod_a[p_off + 2]] * out_iq[k, prod_b[p_off + 2]]
+                        if n_pc > 3:
+                            p3[b] += out_iq[k, prod_a[p_off + 3]] * out_iq[k, prod_b[p_off + 3]]
+                        if n_pc > 4:
+                            p4[b] += out_iq[k, prod_a[p_off + 4]] * out_iq[k, prod_b[p_off + 4]]
+                        if n_pc > 5:
+                            p5[b] += out_iq[k, prod_a[p_off + 5]] * out_iq[k, prod_b[p_off + 5]]
+                        if n_pc > 6:
+                            p6[b] += out_iq[k, prod_a[p_off + 6]] * out_iq[k, prod_b[p_off + 6]]
+                        if n_pc > 7:
+                            p7[b] += out_iq[k, prod_a[p_off + 7]] * out_iq[k, prod_b[p_off + 7]]
+                elif do_counts:
+                    if fl == 2:
+                        acc_inv[b] += weight_q[sel[k]] if weighted else np.int64(1)
+                    elif fl == 3:
+                        acc_bey[b] += weight_q[sel[k]] if weighted else np.int64(1)
+
+
+def _sums_scatter_striped_kernel(
+    sel, p_b, p_k, bucket_bounds, out_flag, out_iq,
+    q_off, n_sc, p_off, n_pc, prod_a, prod_b,
+    do_counts, use_weight, weight_q,
+    acc_n, acc_inv, acc_bey,
+    s0, s1, s2, s3, s4, s5, s6, s7,
+    p0, p1, p2, p3, p4, p5, p6, p7,
+):
+    """Scatter pre-partitioned disjoint bin stripes into flat ``Sums`` accumulators."""
+    _sums_scatter_buckets_kernel(
+        sel, p_b, p_k, bucket_bounds, out_flag, out_iq,
+        q_off, n_sc, p_off, n_pc, prod_a, prod_b,
+        do_counts, use_weight, weight_q,
+        acc_n, acc_inv, acc_bey,
+        s0, s1, s2, s3, s4, s5, s6, s7,
+        p0, p1, p2, p3, p4, p5, p6, p7,
+    )
 
 
 @register_item("sums")
@@ -815,15 +873,14 @@ class Sums(Counts):
             return
 
         Q = ctx.quantities
-        sampled_full: Dict[str, np.ndarray] = {}
-        raw_list: List[np.ndarray] = []
-        for q in self._quantities:
-            comp = EDDY_COMPONENT.get(q, q)
-            arr = sampled_full.get(comp)
-            if arr is None:
-                arr = np.ascontiguousarray(view.sample(comp, "end", keep), dtype=np.float64)
-                sampled_full[comp] = arr
-            raw_list.append(arr)
+        unique_comps = list(dict.fromkeys(EDDY_COMPONENT.get(q, q) for q in self._quantities))
+        sampled_full = {
+            comp: np.ascontiguousarray(arr, dtype=np.float64)
+            for comp, arr in view.sample_many(unique_comps, "end", keep).items()
+        }
+        raw_list: List[np.ndarray] = [
+            sampled_full[EDDY_COMPONENT.get(q, q)] for q in self._quantities
+        ]
 
         has_ref = self._reference is not None
         if has_ref:
@@ -993,37 +1050,54 @@ class Sums(Counts):
                         fv += reduced[:, half + 3 + n_q + pi]
             else:
                 n_stripes = min(n_threads, n_bins)
-                n_chunks = max(1, (n_q + 7) // 8, (n_prod + 7) // 8)
-                for c_idx in range(n_chunks):
-                    q_off = c_idx * 8
-                    p_off = c_idx * 8
-                    n_sc = max(0, min(8, n_q - q_off))
-                    n_pc = max(0, min(8, n_prod - p_off))
-                    s_pad = self._sums_flat[q_off:q_off + n_sc] + [self._dummy_i64] * (8 - n_sc)
-                    p_pad = self._prods_flat[p_off:p_off + n_pc] + [self._dummy_i64] * (8 - n_pc)
-                    _sums_scatter_striped_kernel(
-                        sel, out_bidx, out_flag, out_iq,
-                        q_off, n_sc, p_off, n_pc, self._prod_a, self._prod_b,
-                        c_idx == 0, False, weight_q, n_stripes, n_bins,
-                        acc_n, acc_inv, acc_bey,
-                        s_pad[0], s_pad[1], s_pad[2], s_pad[3],
-                        s_pad[4], s_pad[5], s_pad[6], s_pad[7],
-                        p_pad[0], p_pad[1], p_pad[2], p_pad[3],
-                        p_pad[4], p_pad[5], p_pad[6], p_pad[7],
-                    )
-                    if self._weighted:
-                        ws_pad = self._wsums_flat[q_off:q_off + n_sc] + [self._dummy_i64] * (8 - n_sc)
-                        wp_pad = self._wprods_flat[p_off:p_off + n_pc] + [self._dummy_i64] * (8 - n_pc)
+                counts = np.empty((n_threads, n_stripes), dtype=np.int64)
+                _sums_count_buckets_kernel(out_bidx, n_bins, n_stripes, counts)
+                bucket_totals = counts.sum(axis=0)
+                bucket_bounds = np.empty(n_stripes + 1, dtype=np.int64)
+                bucket_bounds[0] = 0
+                np.cumsum(bucket_totals, out=bucket_bounds[1:])
+                total_valid = int(bucket_bounds[n_stripes])
+                if total_valid > 0:
+                    offsets = np.empty((n_threads, n_stripes), dtype=np.int64)
+                    offsets[0] = bucket_bounds[:-1]
+                    if n_threads > 1:
+                        np.cumsum(counts[:-1], axis=0, out=offsets[1:])
+                        offsets[1:] += bucket_bounds[:-1]
+                    p_b = np.empty(total_valid, dtype=np.int64)
+                    p_k = np.empty(total_valid, dtype=np.int64)
+                    _sums_partition_buckets_kernel(
+                        out_bidx, n_bins, n_stripes, offsets, p_b, p_k)
+                    n_chunks = max(1, (n_q + 7) // 8, (n_prod + 7) // 8)
+                    for c_idx in range(n_chunks):
+                        q_off = c_idx * 8
+                        p_off = c_idx * 8
+                        n_sc = max(0, min(8, n_q - q_off))
+                        n_pc = max(0, min(8, n_prod - p_off))
+                        s_pad = self._sums_flat[q_off:q_off + n_sc] + [self._dummy_i64] * (8 - n_sc)
+                        p_pad = self._prods_flat[p_off:p_off + n_pc] + [self._dummy_i64] * (8 - n_pc)
                         _sums_scatter_striped_kernel(
-                            sel, out_bidx, out_flag, out_iq,
+                            sel, p_b, p_k, bucket_bounds, out_flag, out_iq,
                             q_off, n_sc, p_off, n_pc, self._prod_a, self._prod_b,
-                            c_idx == 0, True, weight_q, n_stripes, n_bins,
-                            acc_nw, acc_invw, acc_beyw,
-                            ws_pad[0], ws_pad[1], ws_pad[2], ws_pad[3],
-                            ws_pad[4], ws_pad[5], ws_pad[6], ws_pad[7],
-                            wp_pad[0], wp_pad[1], wp_pad[2], wp_pad[3],
-                            wp_pad[4], wp_pad[5], wp_pad[6], wp_pad[7],
+                            c_idx == 0, False, weight_q,
+                            acc_n, acc_inv, acc_bey,
+                            s_pad[0], s_pad[1], s_pad[2], s_pad[3],
+                            s_pad[4], s_pad[5], s_pad[6], s_pad[7],
+                            p_pad[0], p_pad[1], p_pad[2], p_pad[3],
+                            p_pad[4], p_pad[5], p_pad[6], p_pad[7],
                         )
+                        if self._weighted:
+                            ws_pad = self._wsums_flat[q_off:q_off + n_sc] + [self._dummy_i64] * (8 - n_sc)
+                            wp_pad = self._wprods_flat[p_off:p_off + n_pc] + [self._dummy_i64] * (8 - n_pc)
+                            _sums_scatter_striped_kernel(
+                                sel, p_b, p_k, bucket_bounds, out_flag, out_iq,
+                                q_off, n_sc, p_off, n_pc, self._prod_a, self._prod_b,
+                                c_idx == 0, True, weight_q,
+                                acc_nw, acc_invw, acc_beyw,
+                                ws_pad[0], ws_pad[1], ws_pad[2], ws_pad[3],
+                                ws_pad[4], ws_pad[5], ws_pad[6], ws_pad[7],
+                                wp_pad[0], wp_pad[1], wp_pad[2], wp_pad[3],
+                                wp_pad[4], wp_pad[5], wp_pad[6], wp_pad[7],
+                            )
 
         if self._labelled:
             self._outside += t_outside.sum(axis=0)

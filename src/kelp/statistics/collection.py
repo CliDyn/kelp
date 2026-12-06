@@ -39,12 +39,13 @@ from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, Resolv
                    RunContext, RunPlan, StateArray, Statistic, StepFields, StepView,
                    check_headroom)
 from .clock import AgeBins, StatsClock
-from .config import (StatisticsConfig, TrajectorySelection, _check_along_path_extrema_names,
-                     _pair_item_body, added_read_vars, format_bytes, memory_estimate,
+from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
+                     _check_along_path_extrema_names, _pair_item_body, added_read_vars,
+                     band_label_definition, derived_label_lines, format_bytes, memory_estimate,
                      resolve_destination, store_format)
 from .fields import _check_int32, load_field, load_reference
-from .grids import (DepthBins, build_grid, geographic_positions, input_sha256, label_layer,
-                    load_labels)
+from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
+                    label_layer, load_labels)
 from .lines import build_line_set, load_lines
 from .quantities import resolve_quantities
 from .records import SetRecords, release_columns
@@ -95,6 +96,8 @@ def _shared_input_key(kind: str, spec: Any, grid_spec: Any, extra: Any = None) -
     def plain(s):
         d = dataclasses.asdict(s)
         d.pop("name", None)
+        if d.get("derived") is None:
+            d.pop("derived", None)
         return d
 
     files = [p for p in (getattr(spec, "file", None), getattr(spec, "polygons", None),
@@ -157,6 +160,16 @@ def _field_flat(f: Any) -> Tuple[Dict[str, np.ndarray], dict]:
     return {"data": f.data}, {"point_major": False}
 
 
+def _label_endpoints(item: ItemSpec) -> List[Tuple[str, str]]:
+    """Names of labels read by an item and the endpoints where it reads them."""
+    labels = [] if item.labels is None else [("end", item.labels)]
+    if item.type == "regions":
+        labels.extend([("start", item.labels), ("start", item.options["source_labels"]["labels"])])
+    if item.type == "along_path" and item.options.get("exposure") is not None:
+        labels.append(("end", item.options["exposure"]["labels"]))
+    return labels
+
+
 def resolve_inputs(stats: StatisticsConfig, shared: Any = None) -> ResolvedInputs:
     """Decode the inputs of a statistics section once.
 
@@ -191,6 +204,8 @@ def resolve_inputs(stats: StatisticsConfig, shared: Any = None) -> ResolvedInput
             provenance[f"grids.{n}"] = {"sha256": input_sha256(s.file), "grid": n, "path": s.file}
     labels = {}
     for n, s in stats.labels.items():
+        if s.derived is not None:
+            continue
         grid = grids[s.grid]
         path = s.file if s.file is not None else s.polygons
         labels[n], sha = node.get(
@@ -224,6 +239,16 @@ def resolve_inputs(stats: StatisticsConfig, shared: Any = None) -> ResolvedInput
                 point_major=m["point_major"]),
             lambda: input_sha256(s.file))
         provenance[f"fields.{n}"] = {"sha256": sha, "grid": s.grid, "path": s.file}
+    for n, s in stats.labels.items():
+        band = s.derived
+        if band is not None:
+            labels[n] = DerivedLabels(s, fields[band.field], labels.get(band.entry_labels))
+            definition = band_label_definition(band)
+            source = (None if band.entry_labels is None
+                      else provenance[f"labels.{band.entry_labels}"]["sha256"])
+            sha = _json_sha256({"grid": s.grid, "derived": definition, "entry_labels_sha256": source,
+                                "field_sha256": provenance[f"fields.{band.field}"]["sha256"]})
+            provenance[f"labels.{n}"] = {"sha256": sha, "grid": s.grid, "derived": definition}
     references = {}
     if stats.references:
         q = resolve_quantities(stats, scope_steps=1, three_d=False)
@@ -519,6 +544,15 @@ class StatisticsSet:
         self.realization_id = int(realization_id)
         self.temporal_interp = temporal_interp
         self._items = items
+        self._band_endpoints = {
+            item.name: tuple((end, name) for end, name in _label_endpoints(item)
+                             if isinstance(inputs.labels[name], DerivedLabels))
+            for item in cfg.items
+        }
+        self._band_fields = frozenset(
+            inputs.labels[name].field.name for endpoints in self._band_endpoints.values()
+            for end, name in endpoints if end == "end"
+        )
         picks = Counter(
             item.options[key] for item in cfg.items if item.type == "age_moments"
             for key in ("across", "along") if key in item.options)
@@ -878,6 +912,18 @@ class StatisticsSet:
                 row_bytes[name] = sum(np.dtype(dt).itemsize for spec in specs.values()
                                       for dt in spec.columns.values())
         sampler_bytes = 16 * (len(self.sample_needs) + len(self._shared_picks)) * p
+        band_fields: Dict[Tuple[str, str], int] = {}
+        band_labels: Dict[Tuple[str, str], int] = {}
+        for item, endpoints in self._band_endpoints.items():
+            for end, name in endpoints:
+                band = inputs.labels[name]
+                band_fields[end, band.field.name] = 8 * band.n_layers + int(end == "end")
+                if self._items[item].type not in ("counts", "failures"):
+                    band_labels[end, name] = 4 * band.n_layers
+                source = band.definition.entry_labels
+                if source is not None:
+                    band_labels[end, source] = 4 * band.n_layers
+        sampler_bytes += p * (sum(band_fields.values()) + sum(band_labels.values()))
         var_bytes = self._resident_records * sum(self.variable_bytes.values())
         state_bytes = {name: int(item.state_bytes_for(p, three_d=three_d))
                        for name, item in self._items.items()}
@@ -1124,6 +1170,7 @@ class StatisticsSet:
                 suffix = f"; positions table {bp} B per particle and age"
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
                        f"{bins} bins, {format_bytes(nbytes)}{suffix}")
+        out.extend("    " + line for line in derived_label_lines(self.cfg))
         if self.weights is not None:
             out.append("    " + self.weights.summary_line())
         if self.pairs is not None:
@@ -1412,7 +1459,8 @@ class StatisticsSet:
             sampler.bind(g, prev_state, state, fields)
         try:
             view = StepView(g, self.ctx, prev_state, state, lon0, lat0, lon1, lat1,
-                            sampler=sampler, shared_picks=self._shared_picks)
+                            sampler=sampler, shared_picks=self._shared_picks,
+                            band_fields=self._band_fields)
             for item in self._items.values():
                 item.update(view)
             if self._records is not None:
@@ -1536,6 +1584,10 @@ class StatisticsSet:
                 cd_fn = getattr(item, "coord_dims", None)
                 cd = dict(cd_fn()) if cd_fn is not None else {k: k for k in c}
                 attrs = dict(item.attrs())
+                bands = {label: self.inputs.provenance[f"labels.{label}"]["sha256"]
+                         for _, label in self._band_endpoints[name]}
+                if bands:
+                    attrs["derived_label_sha256"] = bands
                 if item.spec.options.get("weighted", False) and self.weights is not None:
                     attrs["weight_quantum"] = float(self.weights.quantum)
                     if self.weights.units is not None:

@@ -32,7 +32,7 @@ from .quantities import EDDY_COMPONENT, Quantity
 
 if TYPE_CHECKING:  # annotations only: the set imports the kernels' modules itself
     from .fields import FieldInput, ReferenceInput
-    from .grids import DepthBins, Labels
+    from .grids import DepthBins, DerivedLabels, Labels
     from .lines import LineSet
 
 try:
@@ -44,6 +44,9 @@ except ImportError:  # pragma: no cover - the environment ships numba
 
     def get_num_threads() -> int:
         return 1
+
+    def njit(**kwargs):
+        return lambda func: func
 
 __all__ = ["DenseArray", "StateArray", "StreamSpec", "Accumulator", "ResolvedInputs", "RunPlan",
            "RunContext", "Bracket", "StepFields", "StepView", "Statistic", "ITEM_TYPES",
@@ -197,7 +200,7 @@ class ResolvedInputs:
         without ``statistics.classes``.
     """
     grids: Mapping[str, object]
-    labels: Mapping[str, Labels]
+    labels: Mapping[str, Union[Labels, DerivedLabels]]
     depth_bins: Mapping[str, DepthBins]
     age_bins: Mapping[str, AgeBins]
     window_specs: Mapping[str, WindowSpec]
@@ -408,16 +411,19 @@ class StepView:
         forcing (then :meth:`sample` answers ``z`` and ``age`` only).
     shared_picks : iterable of str, optional
         Names of fields whose picked values can be reused by several consumers.
+    band_fields : iterable of str, optional
+        Names of fields shared with post-step band labels.
     """
 
     __slots__ = ("g", "ctx", "status0", "status1", "reason1", "lon0", "lat0", "z0",
                  "lon1", "lat1", "z1", "_prev", "_state", "_moved", "_cells", "_labels",
                  "_cells0", "_labels0", "_depth", "_windows", "_ages", "_sampler", "_samples",
-                 "_fields_end", "_picks_end")
+                 "_fields_end", "_fields_start", "_picks_end", "_band_fields")
 
     def __init__(self, g: int, ctx: RunContext, prev: Any, state: Any, lon0: np.ndarray,
                  lat0: np.ndarray, lon1: np.ndarray, lat1: np.ndarray, *,
-                 sampler: Any = None, shared_picks: Iterable[str] = ()) -> None:
+                 sampler: Any = None, shared_picks: Iterable[str] = (),
+                 band_fields: FrozenSet[str] = frozenset()) -> None:
         self.g = int(g)
         self.ctx = ctx
         self.status0 = _readonly_view(prev.status)
@@ -446,6 +452,8 @@ class StepView:
         # field name -> [covered (P,), values (n_entries, P)]: the values of a
         # statistics.fields input at the post-step positions taken so far
         self._fields_end: Dict[str, List[np.ndarray]] = {}
+        self._fields_start: Dict[str, np.ndarray] = {}
+        self._band_fields = band_fields
         # A field picked by multiple consumers may retain one entry and
         # value per particle for this step.
         self._picks_end = dict.fromkeys(shared_picks)
@@ -478,7 +486,15 @@ class StepView:
         covered, vals = self._field_end_values(field, mask)
         return np.where(mask, vals[e], np.nan)
 
-    def _field_end_values(self, field: Any, mask: np.ndarray) -> List[np.ndarray]:
+    def field_end_all(self, field: Any, mask: Optional[np.ndarray]) -> np.ndarray:
+        """Cached ``(n_entries, P)`` field values with every particle of ``mask`` evaluated.
+
+        The returned array is shared for this step and valid at every particle
+        of ``mask`` (callers must not mutate it or read outside ``mask``).
+        """
+        return self._field_end_values(field, mask)[1]
+
+    def _field_end_values(self, field: Any, mask: Optional[np.ndarray]) -> List[np.ndarray]:
         """``[covered, values]`` of a field with every particle of ``mask`` taken."""
         n = self.status0.shape[0]
         held = self._fields_end.get(field.name)
@@ -486,11 +502,34 @@ class StepView:
             held = [np.zeros(n, dtype=bool), np.empty((field.n_entries, n), dtype=np.float64)]
             self._fields_end[field.name] = held
         covered, vals = held
-        idx = np.flatnonzero(np.asarray(mask, dtype=bool) & ~covered)
+        need = ~covered
+        if mask is not None:
+            need &= np.asarray(mask, dtype=bool)
+        idx = np.flatnonzero(need)
         if idx.size:
             field.entries_at(self.lon1, self.lat1, idx, vals)
             covered[idx] = True
         return held
+
+    def band_end(self, spec: DerivedLabels, sel: np.ndarray
+                 ) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+        """Cached field values at ``sel`` and any gridded segment labels."""
+        values = self._field_end_selected(spec.field, sel)
+        source = spec.definition.entry_labels
+        return values, None if source is None else self.label(source)
+
+    def _field_end_selected(self, field: Any, sel: np.ndarray) -> np.ndarray:
+        n = self.status1.size
+        held = self._fields_end.get(field.name)
+        if held is None:
+            held = [np.zeros(n, dtype=bool), np.empty((field.n_entries, n), dtype=np.float64)]
+            self._fields_end[field.name] = held
+        covered, vals = held
+        miss = sel[~covered[sel]]
+        if miss.size:
+            field.entries_at(self.lon1, self.lat1, miss, vals)
+            covered[miss] = True
+        return vals
 
     def field_end_pick(self, field: Any, sel: np.ndarray, entry: np.ndarray) -> np.ndarray:
         """Entry ``entry[t]`` of a field at the post-step position of particle ``sel[t]``.
@@ -508,6 +547,14 @@ class StepView:
         """
         sel = np.asarray(sel, dtype=np.int64).reshape(-1)
         ent = np.asarray(entry, dtype=np.int64).reshape(-1)
+        if field.name in self._band_fields:
+            out = np.full(sel.size, np.nan, dtype=np.float64)
+            ok = ent >= 0
+            if ok.any():
+                s = sel[ok]
+                vals = self._field_end_selected(field, s)
+                out[ok] = vals[ent[ok], s]
+            return out
         held = self._fields_end.get(field.name)
         share = field.name in self._picks_end
         if held is None and not share:
@@ -621,6 +668,50 @@ class StepView:
             covered |= need
         return np.where(mask, held[1 + names.index(quantity)], np.nan)
 
+    def sample_many(self, quantities: Sequence[str], where: str,
+                    mask: np.ndarray) -> Dict[str, np.ndarray]:
+        """Sample multiple quantities at ``where`` for ``mask``, batching scalars.
+
+        Bit-identical to calling :meth:`sample` for each quantity, but evaluates
+        any uncached forcing scalars sharing the same needed particle mask in
+        one fused :meth:`EndpointSampler.sample_scalars` call.
+        """
+        if where not in SAMPLE_ENDS:
+            raise ValueError(f"StepView.sample: where={where!r}; valid: start, end")
+        mask = np.asarray(mask, dtype=bool)
+        n = self.status0.shape[0]
+        if mask.shape != (n,):
+            raise ValueError(f"StepView.sample: a mask of the shape {mask.shape} for {n} "
+                             "particles; valid: one bool per particle")
+        unique = list(dict.fromkeys(quantities))
+        sampler = self._sampler
+        # Group uncached forcing scalars that can share one sample_scalars call
+        if sampler is not None and hasattr(sampler, "sample_scalars"):
+            scalar_names = [q for q in unique if q not in ("z", "age", "u", "v", "w")]
+            if len(scalar_names) > 1:
+                by_need: Dict[bytes, Tuple[np.ndarray, List[str]]] = {}
+                for q in scalar_names:
+                    held = self._samples.get((q, where))
+                    if held is None:
+                        held = [np.zeros(n, dtype=bool), np.full(n, np.nan)]
+                        self._samples[(q, where)] = held
+                    need = mask & ~held[0]
+                    if need.any():
+                        key = held[0].tobytes()
+                        grp = by_need.get(key)
+                        if grp is None:
+                            by_need[key] = (need, [q])
+                        else:
+                            grp[1].append(q)
+                for need, grp_names in by_need.values():
+                    if len(grp_names) > 1:
+                        got_list = sampler.sample_scalars(grp_names, where, need)
+                        for q, x in zip(grp_names, got_list):
+                            held = self._samples[(q, where)]
+                            held[1][need] = x[need]
+                            held[0] |= need
+        return {q: self.sample(q, where, mask) for q in unique}
+
     @property
     def moved(self) -> np.ndarray:
         """bool ``(P,)``: any of the three state coordinates changed in the step."""
@@ -645,8 +736,15 @@ class StepView:
         """int32 ``(L, P)``: the labels of the post-step position, one row per layer."""
         lab = self._labels.get(labels)
         if lab is None:
+            from .grids import DerivedLabels
+
             spec = self.ctx.inputs.labels[labels]
-            lab = np.ascontiguousarray(spec.at(self.cell(spec.grid)))
+            if isinstance(spec, DerivedLabels):
+                values = self._field_end_values(spec.field, None)[1]
+                source = spec.definition.entry_labels
+                lab = spec.from_values(values, None if source is None else self.label(source))
+            else:
+                lab = np.ascontiguousarray(spec.at(self.cell(spec.grid)))
             lab.flags.writeable = False
             self._labels[labels] = lab
         return lab
@@ -665,8 +763,20 @@ class StepView:
         """int32 ``(L, P)``: the labels of the pre-step position, one row per layer."""
         lab = self._labels0.get(labels)
         if lab is None:
+            from .grids import DerivedLabels
+
             spec = self.ctx.inputs.labels[labels]
-            lab = np.ascontiguousarray(spec.at(self.cell0(spec.grid)))
+            if isinstance(spec, DerivedLabels):
+                field = spec.field
+                values = self._fields_start.get(field.name)
+                if values is None:
+                    values = np.empty((field.n_entries, self.status0.size), dtype=np.float64)
+                    field.entries_at(self.lon0, self.lat0, np.arange(self.status0.size), values)
+                    self._fields_start[field.name] = values
+                source = spec.definition.entry_labels
+                lab = spec.from_values(values, None if source is None else self.label0(source))
+            else:
+                lab = np.ascontiguousarray(spec.at(self.cell0(spec.grid)))
             lab.flags.writeable = False
             self._labels0[labels] = lab
         return lab
@@ -1185,45 +1295,83 @@ if _HAVE_NUMBA:
             flat[b] += acc_val
 
     @njit(parallel=True, cache=True, nogil=True)
-    def _check_bounds_kernel(idx, n_bins, bad_flags):  # pragma: no cover - compiled
+    def _scatter_count_buckets_kernel(idx, n_bins, n_stripes, counts, bad_flags):  # pragma: no cover
         n_items = idx.size
-        n_threads = bad_flags.shape[0]
+        n_threads = counts.shape[0]
         chunk = (n_items + n_threads - 1) // n_threads
         for t in prange(n_threads):
             lo = t * chunk
             hi = lo + chunk
             if hi > n_items:
                 hi = n_items
+            for s in range(n_stripes):
+                counts[t, s] = 0
             bad = -1
             for k in range(lo, hi):
-                if idx[k] >= n_bins:
+                i = idx[k]
+                if i >= n_bins:
                     bad = k
                     break
+                if i >= 0:
+                    s = (i * n_stripes) // n_bins
+                    counts[t, s] += 1
             bad_flags[t] = bad
 
     @njit(parallel=True, cache=True, nogil=True)
-    def _scatter_add_striped_kernel(flat, idx, n_stripes):  # pragma: no cover - compiled
-        n_bins = flat.size
+    def _scatter_partition_kernel(idx, n_bins, n_stripes, offsets, p_idx):  # pragma: no cover
         n_items = idx.size
-        for s in prange(n_stripes):
-            lo = (s * n_bins) // n_stripes
-            hi = ((s + 1) * n_bins) // n_stripes
-            for k in range(n_items):
+        n_threads = offsets.shape[0]
+        chunk = (n_items + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_items:
+                hi = n_items
+            for k in range(lo, hi):
                 i = idx[k]
-                if lo <= i < hi:
-                    flat[i] += 1
+                if i >= 0:
+                    s = (i * n_stripes) // n_bins
+                    pos = offsets[t, s]
+                    p_idx[pos] = i
+                    offsets[t, s] = pos + 1
 
     @njit(parallel=True, cache=True, nogil=True)
-    def _scatter_add_weighted_striped_kernel(flat, idx, w, n_stripes):  # pragma: no cover
-        n_bins = flat.size
+    def _scatter_partition_weighted_kernel(idx, w, n_bins, n_stripes, offsets,
+                                           p_idx, p_w):  # pragma: no cover
         n_items = idx.size
-        for s in prange(n_stripes):
-            lo = (s * n_bins) // n_stripes
-            hi = ((s + 1) * n_bins) // n_stripes
-            for k in range(n_items):
+        n_threads = offsets.shape[0]
+        chunk = (n_items + n_threads - 1) // n_threads
+        for t in prange(n_threads):
+            lo = t * chunk
+            hi = lo + chunk
+            if hi > n_items:
+                hi = n_items
+            for k in range(lo, hi):
                 i = idx[k]
-                if lo <= i < hi:
-                    flat[i] += w[k]
+                if i >= 0:
+                    s = (i * n_stripes) // n_bins
+                    pos = offsets[t, s]
+                    p_idx[pos] = i
+                    p_w[pos] = w[k]
+                    offsets[t, s] = pos + 1
+
+    @njit(parallel=True, cache=True, nogil=True)
+    def _scatter_buckets_kernel(flat, p_idx, bucket_bounds):  # pragma: no cover
+        n_stripes = bucket_bounds.shape[0] - 1
+        for s in prange(n_stripes):
+            lo = bucket_bounds[s]
+            hi = bucket_bounds[s + 1]
+            for j in range(lo, hi):
+                flat[p_idx[j]] += 1
+
+    @njit(parallel=True, cache=True, nogil=True)
+    def _scatter_buckets_weighted_kernel(flat, p_idx, p_w, bucket_bounds):  # pragma: no cover
+        n_stripes = bucket_bounds.shape[0] - 1
+        for s in prange(n_stripes):
+            lo = bucket_bounds[s]
+            hi = bucket_bounds[s + 1]
+            for j in range(lo, hi):
+                flat[p_idx[j]] += p_w[j]
 else:  # pragma: no cover
     def _scatter_add_kernel(flat, idx):
         bad = np.flatnonzero(idx >= flat.size)
@@ -1239,6 +1387,64 @@ else:  # pragma: no cover
         keep = ok >= 0
         np.add.at(flat, ok[keep], wk[keep])
         return first if bad.size else -1
+
+
+def _scatter_add_striped_kernel(
+    flat: np.ndarray, idx_1d: np.ndarray, n_threads: int, bad_flags: np.ndarray
+) -> bool:
+    """Partition indices into ``min(n_threads, n_bins)`` disjoint bin stripes and scatter."""
+    n_bins = int(flat.size)
+    n_stripes = min(n_threads, n_bins)
+    counts = np.empty((n_threads, n_stripes), dtype=np.int64)
+    _scatter_count_buckets_kernel(idx_1d, n_bins, n_stripes, counts, bad_flags)
+    if np.any(bad_flags >= 0):
+        return False
+    bucket_totals = counts.sum(axis=0)
+    bucket_bounds = np.empty(n_stripes + 1, dtype=np.int64)
+    bucket_bounds[0] = 0
+    np.cumsum(bucket_totals, out=bucket_bounds[1:])
+    total_valid = int(bucket_bounds[n_stripes])
+    if total_valid == 0:
+        return True
+    offsets = np.empty((n_threads, n_stripes), dtype=np.int64)
+    offsets[0] = bucket_bounds[:-1]
+    if n_threads > 1:
+        np.cumsum(counts[:-1], axis=0, out=offsets[1:])
+        offsets[1:] += bucket_bounds[:-1]
+    p_idx = np.empty(total_valid, dtype=np.int64)
+    _scatter_partition_kernel(idx_1d, n_bins, n_stripes, offsets, p_idx)
+    _scatter_buckets_kernel(flat, p_idx, bucket_bounds)
+    return True
+
+
+def _scatter_add_weighted_striped_kernel(
+    flat: np.ndarray, idx_1d: np.ndarray, w_1d: np.ndarray,
+    n_threads: int, bad_flags: np.ndarray,
+) -> bool:
+    """Partition weighted indices into ``min(n_threads, n_bins)`` disjoint bin stripes and scatter."""
+    n_bins = int(flat.size)
+    n_stripes = min(n_threads, n_bins)
+    counts = np.empty((n_threads, n_stripes), dtype=np.int64)
+    _scatter_count_buckets_kernel(idx_1d, n_bins, n_stripes, counts, bad_flags)
+    if np.any(bad_flags >= 0):
+        return False
+    bucket_totals = counts.sum(axis=0)
+    bucket_bounds = np.empty(n_stripes + 1, dtype=np.int64)
+    bucket_bounds[0] = 0
+    np.cumsum(bucket_totals, out=bucket_bounds[1:])
+    total_valid = int(bucket_bounds[n_stripes])
+    if total_valid == 0:
+        return True
+    offsets = np.empty((n_threads, n_stripes), dtype=np.int64)
+    offsets[0] = bucket_bounds[:-1]
+    if n_threads > 1:
+        np.cumsum(counts[:-1], axis=0, out=offsets[1:])
+        offsets[1:] += bucket_bounds[:-1]
+    p_idx = np.empty(total_valid, dtype=np.int64)
+    p_w = np.empty(total_valid, dtype=np.int64)
+    _scatter_partition_weighted_kernel(idx_1d, w_1d, n_bins, n_stripes, offsets, p_idx, p_w)
+    _scatter_buckets_weighted_kernel(flat, p_idx, p_w, bucket_bounds)
+    return True
 
 
 def scatter_add(acc: np.ndarray, flat_index: np.ndarray,
@@ -1307,13 +1513,10 @@ def scatter_add(acc: np.ndarray, flat_index: np.ndarray,
                 _reduce_partials_kernel(flat, partials)
                 return
         else:
-            _check_bounds_kernel(idx_1d, n_bins, bad_flags)
-            if not np.any(bad_flags >= 0):
-                n_stripes = min(n_threads, n_bins)
-                if w_1d is None:
-                    _scatter_add_striped_kernel(flat, idx_1d, n_stripes)
-                else:
-                    _scatter_add_weighted_striped_kernel(flat, idx_1d, w_1d, n_stripes)
+            ok = (_scatter_add_striped_kernel(flat, idx_1d, n_threads, bad_flags)
+                  if w_1d is None else
+                  _scatter_add_weighted_striped_kernel(flat, idx_1d, w_1d, n_threads, bad_flags))
+            if ok:
                 return
 
     if w_1d is None:
