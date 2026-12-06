@@ -226,3 +226,32 @@ class TestStaleNamespaces:
                              capture_output=True, text=True, timeout=120)
         assert out.returncode == 0, out.stderr
         assert out.stdout.split() == ["1", "True"], out.stdout
+
+
+def test_publish_survives_a_sibling_gc_at_unlock(tmp_path, monkeypatch):
+    """A sibling that collects the key between the publisher's unlock and
+    its attach must not make the publish fail: the publisher maps the
+    snapshot before it releases the lock (POSIX keeps unlinked pages)."""
+    import fcntl as _fcntl
+    import kelp.core.shared_fields as sf
+
+    pub = SharedFieldCache(tmp_path, "tag")
+    sibling = SharedFieldCache(tmp_path, "tag")
+    real_flock = _fcntl.flock
+    state = {"armed": True}
+
+    def flock(fd, op):
+        real_flock(fd, op)
+        if op == _fcntl.LOCK_UN and state["armed"]:
+            state["armed"] = False
+            sibling.gc(keep=set(), prefix="t")   # a shard further ahead
+
+    monkeypatch.setattr(sf.fcntl, "flock", flock)
+    data = np.arange(5.0)
+    (arrays, _), published = pub.get_or_publish(
+        "t00000007", lambda: ({"x": data}, {}))
+    assert published
+    np.testing.assert_array_equal(np.asarray(arrays["x"]), data)
+    assert not (tmp_path / "tag" / "t00000007").exists()
+    pub.close()
+    sibling.close()

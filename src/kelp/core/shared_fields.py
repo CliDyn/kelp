@@ -240,9 +240,13 @@ class SharedFieldCache:
                     {"arrays": sorted(arrays), "meta": meta}))
                 os.rename(tmp, d := self.root / key)
                 assert d.exists()
+                # map it BEFORE the unlock: a sibling further ahead may
+                # collect the key the moment the lock is free (its gc
+                # window need not cover this record); mapped pages
+                # survive the unlink
+                att = self.attach(key)
             finally:
                 fcntl.flock(lf, fcntl.LOCK_UN)
-        att = self.attach(key)
         if att is None:                 # pragma: no cover - fs failure
             raise OSError(
                 f"shared_fields: snapshot {key!r} vanished right after "
