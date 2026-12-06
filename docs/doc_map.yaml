@@ -31,7 +31,7 @@ configuration:
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/statistics/config.py:parse_statistics
   doc: docs/configuration.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -54,7 +54,7 @@ dev_config:
   - src/kelp/core/mesh.py:find_nearest_nodes
   - src/kelp/core/shared_fields.py:SharedFieldCache
   doc: docs/dev/config.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 dev_core:
   code:
   - src/kelp/core/particles.py:ParticleState
@@ -128,7 +128,7 @@ dev_readers:
   - src/kelp/readers/nemo/reader.py:_read_raster
   - src/kelp/readers/__init__.py:_scalar_names
   doc: docs/dev/readers.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 dev_statistics:
   code:
   - src/kelp/statistics/config.py:parse_statistics
@@ -166,7 +166,7 @@ dev_statistics:
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -181,7 +181,7 @@ dev_tracking:
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/dev/tracking.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 dev_visualization:
   code:
   - src/kelp/visualization/core.py:TrajectoryDataset
@@ -305,12 +305,12 @@ performance:
   - src/kelp/writers.py:TrajectoryWriter
   - src/kelp/resume.py:WallBudget
   doc: docs/performance.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 resume:
   code:
   - src/kelp/resume.py
   doc: docs/running.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 running:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -318,13 +318,13 @@ running:
   - src/kelp/cli/main.py:main
   - src/kelp/resume.py:WallBudget
   doc: docs/running.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 shared_fields:
   code:
   - src/kelp/core/shared_fields.py:SharedFieldCache
   - src/kelp/tracking.py:_shared_fields_tag
   doc: docs/configuration.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 statistics:
   code:
   - src/kelp/statistics/collection.py:StatisticsSet
@@ -365,7 +365,7 @@ statistics:
   - src/kelp/statistics/weights.py:resolve_weights
   - utils/concat_statistics.py
   doc: docs/statistics.md
-  verified_at: 68bc23e
+  verified_at: 56db315
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step

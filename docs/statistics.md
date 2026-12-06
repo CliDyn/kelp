@@ -323,34 +323,39 @@ only when the labels have one.
     `2 * s + side`.
   - **Accepted and refused consumers:** accepted by `counts` (where out-of-band `-1`
     particles are skipped rather than counted in `outside`), `snapshots` and `failures`
-    (where out-of-band `-1` particles ARE counted in `outside` and `outside_weight`,
-    preserving the per-layer denominator `count + outside + ended == released`),
-    `regions` (`labels` and `source_labels`), and `along_path` (`exposure.labels`).
-    Refused at parse time by `sums`, `field_events`, `horizon_crossings` (`area.labels`),
-    `cohorts.release_label`, and as `entry_labels` of another derived label.
+    (each places its eligible unmatched `-1` observations in `outside`, and updates
+    `outside_weight` when `weighted: true`; for `snapshots` this preserves the per-layer
+    denominator across the applicable `count`, `outside`, `ended` and `no_cohort`
+    outputs), `regions` (`labels` and `source_labels`), and `along_path`
+    (`exposure.labels`). Refused at parse time by `sums`, `field_events`,
+    `horizon_crossings` (`area.labels`), `cohorts.release_label`, and as `entry_labels`
+    of another derived label.
   - **Compatibility and provenance:** the compatibility record stores
     `{"grid": ..., "derived": {"field": ..., "band_km": ..., "combine": ..., "entry_labels": ...}}`;
-    each item using a derived label stamps `derived_label_sha256` (hashing the
-    definition together with the field's and any `entry_labels`'s SHA-256). `kelp info`
-    lists each derived label's field, band width, combine rule and entry labels.
+    each item using a derived label stamps `derived_label_sha256` as a
+    `{label_name: digest}` mapping (hashing the definition together with the field's
+    and any `entry_labels`'s SHA-256). `kelp info` lists each derived label's field,
+    band width, combine rule and entry labels.
 
-  *Worked example — 17-layer band/side label from a signed distance field (`|d| <= 50 km`, `side = sign`, `band = 2*segment + side`):*
+  *Worked example — 17-layer band/side label from a signed distance field (`|d| <= 50 km`, `side = int(d >= 0)`, `band = 2*segment + side`):*
 
   ```yaml
   statistics:
     grids:
       front_grid:
         lonlat: {lon: [-180.0, 180.0, 0.025], lat: [-80.0, -30.0, 0.025]}
+    windows:
+      monthly: {every: 1M}           # calendar months: requires a calendar time axis
     fields:
       dist_km:
         grid: front_grid
         file: signed_distance_17.nc
-        var: dist_km                 # (17, lat, lon), signed distance in km
+        var: dist_km                 # (field, lat, lon) with 17 entries, signed distance in km
     labels:
       seg_17:
         grid: front_grid
         file: segment_ids_17.nc
-        var: seg_id                  # (17, lat, lon), int32 segment index per contour
+        var: seg_id                  # (layer, lat, lon) with 17 layers, int32 segment index
       band_50km:
         derived:
           field: dist_km
@@ -365,9 +370,14 @@ only when the labels have one.
         by: [window, label]
   ```
 
-  This replaces a precomputed `(17, lat, lon)` band/side label raster in memory while
-  producing bit-identical `counts` (sharing the per-step `dist_km` interpolation with
-  any `field_events` or `age_moments` items that read the same field).
+  This avoids storing a `(17, lat, lon)` band/side label raster in memory (and shares
+  the per-step `dist_km` interpolation with any `field_events` or `age_moments` items
+  that read the same field). Note that derived band counts are **not** bit-identical to
+  a precomputed band raster: `StepView.band_end` classifies the bilinearly interpolated
+  distance at each particle's position whereas a precomputed raster classifies grid
+  cells, and `Counts._skip_derived_outside` skips `-1` instead of counting it in
+  `outside`. Calendar windows (`every: 1M`) require a forcing time axis with a calendar
+  epoch (`collection._config_refusals`).
 
 ### 5.4 Lines and the side rule
 
@@ -2093,11 +2103,13 @@ compared, so a resumed leg may write another selection.
 Each leg of a custom chain driver writes its own store (with `resumed_from` naming the
 store and generation it continues); those legs are merged with `--kind legs` (§8).
 
-**Continuing the same store in resume mode (`kelp run --resume`).** Under
-`numerics.resume: auto` or `numerics.max_wall_minutes` (`running.md`), `kelp run` does
+**Continuing the same store in resume mode (`kelp run --resume`).** With
+`numerics.resume: auto` (CLI `--resume`, `running.md`), `kelp run` does
 not create separate leg stores: it **continues the same statistics store** in place
-(`StatisticsStore.reopen` + `build_statistics_set(..., continue_store=True)`). On
-reopen, the store verifies `store_uuid` and the checkpoint's generation `G`, removes any
+(`StatisticsStore.reopen` + `build_statistics_set(..., continue_store=True)`). Setting
+`numerics.max_wall_minutes` alone writes the resumable layout and stops on the budget,
+but without `resume: auto` / `--resume` a subsequent invocation removes the old restart
+and starts fresh from step 0. On reopen, the store verifies `store_uuid` and the checkpoint's generation `G`, removes any
 later or older `gen_*` directories and any row parts not listed in generation `G`'s
 record, and keeps generation `G` (the **base generation**) on disk for the whole job.
 Every commit of the resumed job folds its in-memory counts into generation `G` using the
@@ -2528,9 +2540,11 @@ censoring, denominators and exact fixed-point quanta:
 
 **Memory.** At start the run estimates the memory of its statistics, part by
 part: the decoded inputs (grids, labels, lines, fields and references; shared by
-every realization, and — when `numerics.shared_fields_dir` is set — decoded once per
-node and mapped read-only across co-resident processes via `_SharedInputs`, with the
-startup `statistics.variables` size probe shared under `probe<index>`), every dense array (its bins × 8 bytes; multiplied by the
+every realization, and — when `numerics.shared_fields_dir` opens with a valid
+generation — decoded once per node and mapped read-only across co-resident processes
+via `_SharedInputs`, with the startup `statistics.variables` size probe shared under
+`probe<index>`; static-input fallback to local decoding is independent of the snapshot
+cache), every dense array (its bins × 8 bytes; multiplied by the
 number of groups whenever `group` is in `by`, and by `K` whenever `class` is), the per-step scratch (including
 `8·Q·P` for a `sums` item with `Q` quantities, `8·E·P` plus `4·P + 8·C` for a
 `field_events` item's `F1` scratch and pending-buffer lookup, and `20·P` for an

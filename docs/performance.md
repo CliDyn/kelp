@@ -316,14 +316,17 @@ again since.
   the 4-snapshot PCHIP blend upcasts first and keeps its fast path) — on a big temporal-interp run
   weigh the halved snapshot RAM against serial per-step lerps.
 - **Background read-ahead (`numerics.prefetch_background`):** `false`/`0` (off), `true`/`1` (one
-  record or prefetch window ahead), or `2` (two ahead, read serially by one helper thread). Reads
-  velocities and every sampled scalar (including resident `statistics.variables`) while steps run;
-  each record/window read ahead holds one extra resident snapshot in memory. NetCDF trajectory
-  appends and checkpoints wait (`settle`) for reads in flight only when an input uses NetCDF/HDF5
-  (Zarr inputs never wait). Stays enabled under `--max-wall` (the longest background read measured
-  in the job is added to `WallBudget.margin()`, and no new read is queued after a stop request).
-  Under Numba's `workqueue` layer it falls back to synchronous reads with a warning; if
-  `shared_fields_dir` fails at runtime while depth is `2`, depth drops to `1` with a warning.
+  record or prefetch window ahead), or `2` (two ahead). Queued helper reads are serialized (each
+  queued read waits for the previous one) and read velocities plus every sampled scalar (including
+  resident `statistics.variables`) while steps run. Each additional **record** read ahead holds one
+  extra resident snapshot in memory, and each prefetch window contributes up to `prefetch_size`
+  records. Periodic NetCDF trajectory appends and checkpoints fence (`settle`) reads in flight
+  unless the dataset is recognized as HDF5-free (`_hdf5_free`, which treats unrecognized backends
+  and dask wrappers conservatively); final cleanup joins the active helper for every backend. Stays
+  enabled under `--max-wall` (the longest background read measured in the job is added to
+  `WallBudget.margin()`, and no new read is queued after a stop request). Under Numba's `workqueue`
+  layer it falls back to synchronous reads with a warning; if an active `shared_fields_dir` snapshot
+  cache fails at runtime while depth is `2`, depth drops to `1` with a warning.
   - *Local synthetic measurement* (Zarr forcing, NetCDF output, 4 steps/model day, alternating 15 ms
     and 105 ms scalar-read delays): off `0.1706 s/day` (boundary I/O max `123.1 ms`), depth `1`
     `0.1113 s/day` (`28.7 ms`), depth `2` `0.0995 s/day` (`1.8 ms`).
@@ -331,26 +334,35 @@ again since.
     `rk2 + pchip`, 48 steps): day-boundary read dropped from `1,339 ms` (default) to `17 ms` with
     `prefetch_background: true` (`9.8` → `7.9 s/model day`, peak RSS `10.6` → `10.7 GB`, outputs
     bit-identical).
-- **Node-shared snapshots and statistics inputs (`numerics.shared_fields_dir`):** one co-resident
-  process publishes each velocity+scalar snapshot, the startup variable-size probe (`probe<index>`),
-  and the decoded static statistics inputs (labels, fields, references via `_SharedInputs`) with
-  atomic rename; siblings attach read-only memory maps (`mmap_mode="r"`). Static input keys are
-  left intact by record `gc()`. Files in a tmpfs such as `/dev/shm` count against the job's cgroup
-  memory limit, not against any process RSS, and have no size cap: shards of one run that drift
-  apart (e.g. each stopping on its own wall budget) map separate record windows and lose the sharing.
+- **Node-shared snapshots and statistics inputs (`numerics.shared_fields_dir`):** when the cache
+  opens with a valid generation (`shared_fields_generation`), one co-resident process publishes
+  each velocity+scalar snapshot, the startup variable-size probe (`probe<index>`), and the decoded
+  static statistics inputs (labels, fields, references via `_SharedInputs`) with atomic rename;
+  siblings attach read-only memory maps (`mmap_mode="r"`). Matching root, namespace tag (which
+  includes added `statistics.variables` when non-empty) and generation permit reuse across
+  processes or jobs; set a fresh generation for a separate run or an in-place input rewrite. Static
+  input keys are left intact by record `gc()`. Files in a directory on a node-local tmpfs count
+  against the job's cgroup memory limit, mapped pages can also appear in each process's RSS, and
+  the cache imposes no size cap: shards of one run that drift apart (e.g. each stopping on its own
+  wall budget) map separate record windows and lose the sharing.
   - *Local synthetic measurement* (4 co-resident processes): private built 8 resident snapshots
-    (per-process PSS `213.0–214.2 MiB`, total PSS `853.8 MiB`); shared built 2 snapshots
-    (per-process PSS `155.4–167.7 MiB`, total PSS `641.0 MiB`, outputs bit-identical).
+    (per-process RSS `314.9–316.6 MiB`, per-process PSS `213.0–214.2 MiB`, total PSS `853.8 MiB`);
+    shared built 2 snapshots (per-process RSS `291.8–316.6 MiB`, per-process PSS `155.4–167.7 MiB`,
+    total PSS `641.0 MiB`, outputs bit-identical).
 - **HEALPix 3-D compact reads (`readers/healpix.py`):** `_compact_3d` checks `_unwrap_direct_zarr_v2`
-  for local Zarr-v2 arrays with C-order float32/float64, 1-level chunks, no CF scale/offset/fill
-  transform and a non-null `fill_value`, then runs `_read_zarr_v2_direct_3d` to decode only the
-  cell chunks containing tracked nodes in parallel (`ThreadPoolExecutor`, 1-thread Blosc per worker)
-  directly into the compact `float64` target. Stores with `fill_value=None` (null-fill Zarr v2),
-  CF transforms, multi-level chunks, NetCDF, kerchunk or Zarr v3 take the coalesced cell-chunk-run
-  xarray fallback. A chunk layout `(1, 1, C)` aligned to latitude caps skips unused caps without
-  reading or decompressing them.
+  for local Zarr-v2 arrays (`LocalStore`, C-order float32/float64, no filters, no CF
+  scale/offset/fill transform, 1-record time chunks when a time axis is present, 1-level chunks,
+  positive cell chunk width, and a non-null `fill_value`), then runs `_read_zarr_v2_direct_3d` to
+  decode only the cell chunks containing tracked nodes in parallel (`ThreadPoolExecutor`, 1-thread
+  Blosc per worker) directly into the compact `float64` target. Stores with `fill_value=None`
+  (null-fill Zarr v2), filters, multi-record time chunks, multi-level chunks, CF transforms,
+  NetCDF, kerchunk or Zarr v3 take the xarray fallback (level-blocked reads over coalesced
+  cell-chunk runs when usable cell chunk metadata is available, or a single bounding cell slice
+  otherwise). A chunk layout `(1, 1, C)` aligned to latitude caps skips unused caps without reading
+  or decompressing them.
   - *Synthetic measurement* (`nside=1024`, 12.58M cells, 69 levels, southern subset, Blosc-zstd
-    Zarr v2, 32 threads): `_compact_3d` dropped from `3.747 s` to `0.165 s` (**22.7×**, bit-identical).
+    Zarr v2, 32 threads): `_compact_3d` dropped from `3.747 s` (baseline full-sphere float64 read
+    plus `np.take`) to `0.165 s` (**22.7×**, bit-identical).
 - **In-run statistics kernels (`statistics/`):**
   - Multi-layer `counts` (both gridded `Labels` and `DerivedLabels`) accumulate directly per layer
     in parallel via `_add_label_layers` (`prange(n_layers)` with a shared `_base_index`), avoiding
@@ -359,7 +371,8 @@ again since.
     use 2-pass bucket-partitioned parallel scatter instead of `O(n_threads × P)` striped rescans;
     `Sums.update` batches forcing scalars via `StepView.sample_many`; `FieldEvents` uses a shared
     `StepView.field_end_all` view and a high-water-bounded parallel pending-end scan; `LonLatGrid.cell_of`,
-    `DepthBins.index` and `HealpixGrid.cell_of` run parallel Numba kernels above 2,048 particles.
+    `DepthBins.index` and `HealpixGrid.cell_of` run parallel Numba kernels for at least 2,048
+    eligible inputs.
   - *Synthetic measurements* (`P = 3.57M`, 17 layers, 32 threads): 17-layer band `counts`
     `2,454.3 ms` → `38.2 ms` (**64.2×**); `LonLatGrid.cell_of` `516–702 ms` → `1.8–2.0 ms`;
     `Regions.update` `1,054.6 ms` → `12.2 ms`; `3 × FieldEvents.update` `3,851–4,634 ms` → `321.5 ms`;

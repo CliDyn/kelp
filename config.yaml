@@ -88,10 +88,12 @@ numerics:
   #                           #   the window holds every dataset variable at full depth,
   #                           #   in the on-disk dtype, for N records
   # prefetch_background: false # false/0 (off), true/1 (one record/window ahead), 2 (two ahead);
-  #                           #   reads velocities + sampled scalars (incl. statistics.variables)
-  #                           #   in a helper thread; +1 resident snapshot per record/window ahead
+  #                           #   serialized helper reads of velocities + sampled scalars (incl.
+  #                           #   statistics.variables); +1 resident snapshot per extra record ahead
+  #                           #   (each window contributes up to prefetch_size records)
   # shared_fields_dir: null   # node-shared cache for snapshots, startup probe & static statistics
-  #                           #   inputs (one publisher, read-only mmap; tmpfs counts against job cgroup)
+  #                           #   inputs when a valid generation is set (one publisher, read-only mmap;
+  #                           #   node-local tmpfs counts against job cgroup and mapped pages can appear in RSS)
   # shared_fields_generation: null  # generation tag (default: $KELP_SHARED_FIELDS_GENERATION or SLURM id)
 
   # --- resumable runs and wall-clock budget (docs/running.md) ---
@@ -240,8 +242,8 @@ time:
 #       boxes:
 #         west: [-40.0, -20.0, 50.0, 70.0]
 #         east: [-20.0, 0.0, 50.0, 70.0]
-#     band_50km:               # derived band/side label from a signed field (no label map in RAM)
-#       derived: {field: cross_dist, band_km: 50.0, combine: "2*label+side"}  # optional entry_labels: <gridded>
+#     band_50km:               # derived band/side label from cross_dist (dist_m in metres; no label map in RAM)
+#       derived: {field: cross_dist, band_km: 50000.0, combine: "2*label+side"}  # band_km matches the field's raw units (50000 m = 50 km); optional entry_labels: <gridded>
 #   age_bins:
 #     stay_days: {every_days: 5.0, max_days: 100.0}
 #   windows:

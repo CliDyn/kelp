@@ -431,16 +431,18 @@ statistics:
   grids:
     front_grid:
       lonlat: {lon: [-180.0, 180.0, 0.025], lat: [-80.0, -30.0, 0.025]}
+  windows:
+    monthly: {every: 1M}           # calendar months: requires a calendar time axis
   fields:
     dist_km:
       grid: front_grid
       file: signed_distance_17.nc
-      var: dist_km                 # (17, lat, lon), signed distance in km
+      var: dist_km                 # (field, lat, lon) with 17 entries, signed distance in km
   labels:
     seg_17:
       grid: front_grid
       file: segment_ids_17.nc
-      var: seg_id                  # (17, lat, lon), int32 segment index per layer
+      var: seg_id                  # (layer, lat, lon) with 17 layers, int32 segment index
     band_50km:
       derived:
         field: dist_km
@@ -455,21 +457,26 @@ statistics:
       by: [window, label]
 \end{lstlisting}
 The mapping \conf{derived} takes \conf{field} (a name in \conf{statistics.fields}), \conf{band\_km} (a finite
-positive half-width), \conf{combine} (\code{"side"}, \code{"label"}, or \code{"2*label+side"}), and optional
-\conf{entry\_labels} (a gridded non-derived label on the same grid with the same layer count as \conf{field} has
-entries; refused with \code{combine: side}); optional \conf{grid} defaults to the field's grid and must match if
-given. For field value $v$ and segment $s$ (from \conf{entry\_labels} when set, else the layer index),
-\fn{band\_label} assigns $-1$ whenever $\neg(|v|\le\text{\conf{band\_km}})$ or $s<0$: \code{NaN} therefore always
-gives $-1$, while the exact boundary $|v|=\text{\conf{band\_km}}$ is inside. Inside the band, $\text{side}=1$ if
-$v\ge 0$ else $0$ (zero lies on side $1$), and \code{"side"} returns $\text{side}$, \code{"label"} returns $s$, and
-\code{"2*label+side"} returns $2s+\text{side}$. Derived band labels are accepted by \code{counts} (out-of-band
-$-1$ skipped rather than counted in \code{outside}), \code{snapshots} and \code{failures} (out-of-band $-1$ counted
-in \code{outside} and \code{outside\_weight}, preserving the per-layer denominator), \code{regions}
+positive half-width in the field's raw units), \conf{combine} (\code{"side"}, \code{"label"}, or
+\code{"2*label+side"}), and optional \conf{entry\_labels} (a gridded non-derived label on the same grid with the
+same layer count as \conf{field} has entries; refused with \code{combine: side}); optional \conf{grid} defaults to
+the field's grid and must match if given. Calendar windows such as \code{every: 1M} require a forcing time axis
+with a calendar epoch (\fn{\_config\_refusals}). For field value $v$ and segment $s$ (from \conf{entry\_labels}
+when set, else the layer index), \fn{band\_label} assigns $-1$ whenever $\neg(|v|\le\text{\conf{band\_km}})$ or
+$s<0$: \code{NaN} therefore always gives $-1$, while the exact boundary $|v|=\text{\conf{band\_km}}$ is inside.
+Inside the band, $\text{side}=1$ if $v\ge 0$ else $0$ (zero lies on side $1$), and \code{"side"} returns
+$\text{side}$, \code{"label"} returns $s$, and \code{"2*label+side"} returns $2s+\text{side}$. Derived band labels
+are accepted by \code{counts} (out-of-band $-1$ skipped rather than counted in \code{outside}), \code{snapshots}
+and \code{failures} (each places its eligible unmatched $-1$ observations in \code{outside}, and updates
+\code{outside\_weight} when \conf{weighted: true}; for \code{snapshots} this preserves the per-layer denominator
+across the applicable \code{count}, \code{outside}, \code{ended} and \code{no\_cohort} outputs), \code{regions}
 (\conf{labels} and \conf{source\_labels}) and \code{along\_path} (\conf{exposure.labels}); they are refused at
 parse time by \code{sums}, \code{field\_events}, \code{horizon\_crossings} (\conf{area.labels}),
-\conf{cohorts.release\_label} and as \conf{entry\_labels} of another derived label. The compatibility record stores
-the \conf{derived} definition and each item stamps \code{derived\_label\_sha256} from the definition, field and
-optional \conf{entry\_labels} digests.
+\conf{cohorts.release\_label} and as \conf{entry\_labels} of another derived label. Because \fn{StepView.band\_end}
+classifies the interpolated field at each particle's position rather than grid cells (and \code{counts} skips $-1$
+instead of counting it in \code{outside}), derived band counts are not bit-identical to a precomputed band raster.
+The compatibility record stores the \conf{derived} definition and each item stamps \code{derived\_label\_sha256} as
+a \code{\{label\_name: digest\}} mapping from the definition, field and optional \conf{entry\_labels} digests.
 
 \codeanchor{\raggedright \fn{LonLatGrid}, \fn{HealpixGrid} with \fn{ang2pix\_nest}, \fn{DepthBins}, \fn{Labels},
 \fn{DerivedLabels}, \fn{band\_label} and \fn{label\_layer} in \srcfile{statistics/grids.py}.}
@@ -2665,11 +2672,12 @@ A calendar window is refused on such an axis even when no item uses it (\fn{\_co
 \code{kelp run} and in \code{kelp info} alike.
 
 \paragraph{Memory.} The estimate is made part by part: the decoded inputs (grids, labels, lines, fields and
-int32 references; shared by every realization, and --- when \conf{numerics.shared\_fields\_dir} is set --- decoded
-once per node and mapped read-only across co-resident processes via \fn{\_SharedInputs}, with the start-up
-\conf{statistics.variables} size probe shared under \code{probe<index>}; derived band labels add \SI{0}{B} of
-resident raster), every dense array (its bins times \SI{8}{B}; resident \conf{statistics.variables} snapshots
-include $\text{depth}\times\text{window}$ extra snapshots when \conf{numerics.prefetch\_background} is enabled),
+int32 references; shared by every realization, and --- when \conf{numerics.shared\_fields\_dir} opens with a valid
+generation --- decoded once per node and mapped read-only across co-resident processes via \fn{\_SharedInputs},
+with the start-up \conf{statistics.variables} size probe shared under \code{probe<index>} and static-input
+fallback independent of the snapshot cache; derived band labels add \SI{0}{B} of resident raster), every dense
+array (its bins times \SI{8}{B}; resident \conf{statistics.variables} snapshots include
+$\text{depth}\times\text{window}$ extra snapshots when \conf{numerics.prefetch\_background} is enabled),
 the per-step
 scratch ($P\,(8+4k)$ bytes per item for $P$ particles and $k$ its \conf{by} keys times its label layers, plus
 $48\,P$ on a rotated mesh, $8\,Q\,P$ for a \code{sums} item's $Q$ integer sample arrays,
