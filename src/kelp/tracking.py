@@ -2083,6 +2083,8 @@ def _run_single_realization(
     max_age_steps: Optional[int] = None,
     run_record: Optional[str] = None,
     budget=None,
+    stop_every: Optional[int] = None,
+    stop_flag=None,
     record_t_g0: Optional[float] = None,
     _resources: ExitStack,
 ) -> TrajectoryRecord:
@@ -2315,6 +2317,15 @@ def _run_single_realization(
             "budget (a wall budget) needs run_record: the stop writes a resume-mode "
             "checkpoint; valid: run_record=kelp.resume.run_record(...) and a restart_path, "
             "or budget=None")
+    if stop_every is not None:
+        if isinstance(stop_every, bool) or not isinstance(stop_every, int) or stop_every < 1:
+            raise ValueError(
+                f"stop_every must be an integer >= 1 (or None), got {stop_every!r}")
+        if run_record is None:
+            raise ValueError(
+                "stop_every needs run_record: the stop writes a resume-mode "
+                "checkpoint; valid: run_record=kelp.resume.run_record(...) and a "
+                "restart_path, or stop_every=None")
     if run_record is not None and restart_path is None:
         raise ValueError(
             "run_record (resume mode) needs restart_path, the standalone restart every "
@@ -2864,6 +2875,7 @@ def _run_single_realization(
     # stop, and the record count rule of the restart
     resume_ckpt_step = None
     stopped_by_budget = False
+    stop_cause: Optional[str] = None
     _rec_every = max(int(output_freq), 1)
     _ckpt_kw = None
     if run_record is not None:
@@ -3461,14 +3473,36 @@ def _run_single_realization(
         last_global_step_i = global_step_i
         last_file_idx = file_idx if use_tinterp else ckpt_file_idx
 
-        # The wall budget, at a step boundary: never after the last step of
-        # the call (it completes the run).  The step's duration leaves out
-        # the checkpoint written in it (noted on its own).
+        # Step-boundary stop checks: never after the last step of the call
+        # (it completes the run).  SIGTERM stops immediately; stop_every stops
+        # at the first global step g > start_step_i with g % stop_every == 0;
+        # the wall budget stays an emergency guard with its unchanged 1-step margin.
         if budget is not None:
             budget.note_step(_time.perf_counter() - _t_budget0 - _t_ckpt_step)
-            if step_i < n_steps - 1 and budget.should_stop(global_step_i):
+        if step_i < n_steps - 1:
+            _sigterm_now = (
+                (budget is not None and budget.stop_requested)
+                or (stop_flag is not None and stop_flag.stop_requested)
+            )
+            if _sigterm_now:
+                if budget is not None:
+                    budget.should_stop(global_step_i)
+                    budget.request_stop()
+                stopped_by_budget = True
+                stop_cause = "sigterm"
+                break
+            if (stop_every is not None
+                    and global_step_i > start_step_i
+                    and global_step_i % stop_every == 0):
+                if budget is not None:
+                    budget.request_stop()
+                stopped_by_budget = True
+                stop_cause = "stop_every"
+                break
+            if budget is not None and budget.should_stop(global_step_i):
                 budget.request_stop()
                 stopped_by_budget = True
+                stop_cause = "budget"
                 break
 
     # the helper's record read still in flight (prefetch_background) ends here
@@ -3503,7 +3537,8 @@ def _run_single_realization(
                     restart_path=restart_path, ckpt_kw=_ckpt_kw,
                     last_global_step_i=last_global_step_i, last_file_idx=last_file_idx,
                     resume_ckpt_step=resume_ckpt_step, stopped_by_budget=stopped_by_budget,
-                    start_step_i=start_step_i, n_steps=n_steps)
+                    start_step_i=start_step_i, n_steps=n_steps,
+                    stop_every=stop_every, stop_cause=stop_cause)
         return record
 
     if (writer is not None and checkpoint_freq > 0 and traj_sel is None
@@ -3605,16 +3640,17 @@ def _resume_checkpoint(*, writer, stats, restart_path, state, step_i, file_idx, 
 
 def _resume_end(*, record, stats, budget, restart_path, ckpt_kw, last_global_step_i,
                 last_file_idx, resume_ckpt_step, stopped_by_budget, start_step_i,
-                n_steps) -> None:
+                n_steps, stop_every=None, stop_cause=None) -> None:
     """The end of a call in resume mode.
 
     The checkpoint of the last executed step, unless the periodic one wrote
     it (a fresh call in which no step ran: the checkpoint of step -1; a
     resumed call in which no step ran keeps the restart it started from),
     then the base generation of a continued statistics set removed (the
-    restart names a later one).  A budget stop prints its line and sets
-    ``record.stopped_by_budget``; any other end marks the restart complete,
-    last, so a kill before the mark leaves a checkpoint the next call marks.
+    restart names a later one).  A budget or ``stop_every`` stop prints its
+    line and sets ``record.stopped_by_budget``; any other end marks the
+    restart complete, last, so a kill before the mark leaves a checkpoint
+    the next call marks.
     """
     from . import writers as _writers
     if last_global_step_i is not None:
@@ -3629,14 +3665,32 @@ def _resume_end(*, record, stats, budget, restart_path, ckpt_kw, last_global_ste
     if stopped_by_budget:
         c = int(last_global_step_i)
         k = c + 1 - int(start_step_i)
-        se_note = (f", stop every {budget.stop_every}"
-                   if budget is not None and budget.stop_every > 1 else "")
-        line = (f"resume: wall budget reached after global step {c} (steps done {c + 1} "
-                f"of {int(start_step_i) + int(n_steps)}, {k} this job{se_note}); checkpoint "
-                f"{restart_path}; run again to continue (exit 75)")
-        if k < 10:
-            line += (f"; warning: {k} step(s) in this job, the wall budget is too small "
-                     "for this run")
+        total = int(start_step_i) + int(n_steps)
+        if stop_cause == "stop_every":
+            line = (f"resume: stop-every {stop_every} reached after global step {c} "
+                    f"(steps done {c + 1} of {total}, {k} this job); checkpoint "
+                    f"{restart_path}; run again to continue (exit 75)")
+        elif stop_cause == "sigterm" and budget is None:
+            line = (f"resume: SIGTERM received after global step {c} "
+                    f"(steps done {c + 1} of {total}, {k} this job); checkpoint "
+                    f"{restart_path}; run again to continue (exit 75)")
+            if stop_every is not None and not (c > int(start_step_i) and c % stop_every == 0):
+                next_mult = ((c + 1) // stop_every + 1) * stop_every
+                line += (f"; warning: leg ended off the stop-every {stop_every} grid "
+                         f"(shards of this run may be out of step until global step "
+                         f"{next_mult}, where the next job realigns)")
+        else:
+            line = (f"resume: wall budget reached after global step {c} (steps done {c + 1} "
+                    f"of {total}, {k} this job); checkpoint "
+                    f"{restart_path}; run again to continue (exit 75)")
+            if k < 10:
+                line += (f"; warning: {k} step(s) in this job, the wall budget is too small "
+                         "for this run")
+            if stop_every is not None and not (c > int(start_step_i) and c % stop_every == 0):
+                next_mult = ((c + 1) // stop_every + 1) * stop_every
+                line += (f"; warning: leg ended off the stop-every {stop_every} grid "
+                         f"(shards of this run may be out of step until global step "
+                         f"{next_mult}, where the next job realigns)")
         print(line)
         record.stopped_by_budget = True
     else:
@@ -4428,6 +4482,7 @@ def run_tracking(
     checkpoint_freq: Optional[int] = None,
     temporal_interp: Optional[bool] = None,
     budget=None,
+    stop_flag=None,
 ) -> List[TrajectoryRecord]:
     """Run the full tracking simulation from an AppConfig.
 
@@ -4501,11 +4556,11 @@ def run_tracking(
     """
     with ExitStack() as resources:
         return _run_tracking(config, verbose, output_path, checkpoint_freq,
-                             temporal_interp, budget, resources)
+                             temporal_interp, budget, stop_flag, resources)
 
 
 def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp,
-                  budget, resources: ExitStack) -> List[TrajectoryRecord]:
+                  budget, stop_flag, resources: ExitStack) -> List[TrajectoryRecord]:
     # Resolve parameters: kwargs override config values
     if output_path is None and config.data.output_path:
         output_path = config.data.output_path
@@ -4526,29 +4581,18 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         raise ValueError(
             "a wall budget needs resume mode: valid: numerics.max_wall_minutes (or "
             "kelp run --max-wall), or no budget")
-    if (config.numerics.stop_every is not None
-            and budget is None and config.numerics.max_wall_minutes is None):
-        raise ValueError(
-            "numerics.stop_every (--stop-every) requires a wall budget; "
-            "valid: set --max-wall / numerics.max_wall_minutes or omit --stop-every")
-    if (budget is not None and config.numerics.stop_every is not None
-            and budget.stop_every != config.numerics.stop_every):
-        raise ValueError(
-            f"numerics.stop_every is {config.numerics.stop_every}, but the passed "
-            f"budget has stop_every={budget.stop_every}")
     if resume_on:
         if int(config.time.num_runs) > 1:
             raise ValueError(
-                "resume mode (numerics.resume / numerics.max_wall_minutes) runs one "
-                f"realization per command, time.num_runs is {config.time.num_runs}; "
-                "valid: time.num_runs: 1")
+                "resume mode (numerics.resume / numerics.max_wall_minutes / "
+                f"numerics.stop_every) runs one realization per command, "
+                f"time.num_runs is {config.time.num_runs}; valid: time.num_runs: 1")
         writes_traj = (config.statistics is None
                        or config.statistics.trajectories.kind != "none")
         resume_dests = _resume.run_destinations(config, output_path,
                                                 trajectories=writes_traj)
         if budget is None and config.numerics.max_wall_minutes is not None:
-            budget = _resume.WallBudget(config.numerics.max_wall_minutes,
-                                        stop_every=config.numerics.stop_every)
+            budget = _resume.WallBudget(config.numerics.max_wall_minutes)
         if config.numerics.resume == "auto":
             ref0 = _resume.find_checkpoint([resume_dests.restart])
             if ref0 is not None and ref0.run_complete:
@@ -5382,12 +5426,13 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             print(f"resume: continuing from {resume_dests.restart} at step "
                   f"{resume_from['start_step_i']} (steps done "
                   f"{resume_from['start_step_i']} of {n_steps})")
-        if budget is not None:
-            mw = budget.budget_s / 60.0
-            b_line = f"resume: wall budget {mw:g} min"
-            if budget.stop_every > 1 or config.numerics.stop_every is not None:
-                unit = "step" if budget.stop_every == 1 else "steps"
-                b_line += f", stop every {budget.stop_every} {unit}"
+        if config.numerics.stop_every is not None:
+            se = config.numerics.stop_every
+            unit = "step" if se == 1 else "steps"
+            b_line = f"resume: stop every {se} {unit}"
+            if budget is not None:
+                mw = budget.budget_s / 60.0
+                b_line += f", wall budget {mw:g} min"
             print(b_line)
 
     records = []
@@ -5609,7 +5654,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 max_age_steps=max_age_steps,
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
-                **({"run_record": run_rec, "budget": budget} if resume_on else {}),
+                **({"run_record": run_rec, "budget": budget,
+                    "stop_every": config.numerics.stop_every,
+                    "stop_flag": stop_flag} if resume_on else {}),
             )
         finally:
             if writer is not None:

@@ -66,19 +66,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
         from dataclasses import replace
         config.numerics = replace(config.numerics,
                                   stop_every=args.stop_every)
-    if (config.numerics.stop_every is not None
-            and config.numerics.max_wall_minutes is None):
-        raise ValueError(
-            "numerics.stop_every (--stop-every) requires a wall budget; "
-            "valid: set --max-wall / numerics.max_wall_minutes or omit --stop-every")
     extra = {}
     restore = None
     if config.numerics.max_wall_minutes is not None:
         from ..resume import WallBudget, install_sigterm
-        budget = WallBudget(config.numerics.max_wall_minutes, start=t0,
-                            stop_every=config.numerics.stop_every)
+        budget = WallBudget(config.numerics.max_wall_minutes, start=t0)
         extra["budget"] = budget
         restore = install_sigterm(budget)
+    elif config.numerics.stop_every is not None:
+        from ..resume import StopFlag, install_sigterm
+        stop_flag = StopFlag()
+        extra["stop_flag"] = stop_flag
+        restore = install_sigterm(stop_flag)
     try:
         records = run_tracking(
             config,
@@ -290,13 +289,9 @@ def _info_resume(config, ds) -> list:
     if n_runs > 1:
         return state(
             "not resumable: resume mode (numerics.resume / "
-            "numerics.max_wall_minutes) runs one realization per command, "
-            f"time.num_runs is {n_runs}; valid: time.num_runs: 1")
-    if se is not None and mw is None:
-        return state(
-            "not resumable: numerics.stop_every (--stop-every) requires a wall "
-            "budget; valid: set --max-wall / numerics.max_wall_minutes or omit "
-            "--stop-every")
+            "numerics.max_wall_minutes / numerics.stop_every) runs one "
+            f"realization per command, time.num_runs is {n_runs}; "
+            "valid: time.num_runs: 1")
     stats = config.statistics
     output_path = config.data.output_path or None
     writes_traj = stats is None or stats.trajectories.kind != "none"
@@ -511,8 +506,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
             for line in lines:
                 print(line)
         from ..resume import resume_mode
-        if (args.resume or resume_mode(config.numerics)
-                or config.numerics.stop_every is not None):
+        if args.resume or resume_mode(config.numerics):
             for line in _info_resume(config, ds):
                 print(line)
     finally:
@@ -578,9 +572,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     p_run.add_argument(
         "--stop-every", type=_stop_every_int, default=None, metavar="N",
-        help="align wall-budget stops to global steps g with g %% N == 0 "
-             "(integer >= 1; requires --max-wall / numerics.max_wall_minutes; "
-             "SIGTERM still stops immediately; sets numerics.stop_every)",
+        help="stop each leg at the first global step g > start_step with "
+             "g %% N == 0, with a complete checkpoint and exit status 75 "
+             "(integer >= 1; SIGTERM and --max-wall still stop immediately; "
+             "sets numerics.stop_every)",
     )
     p_run.set_defaults(func=_cmd_run)
 

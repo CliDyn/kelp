@@ -313,8 +313,8 @@ class NumericsConfig:
     # Wall-clock budget in minutes: stop at a step boundary before it with a
     # complete checkpoint (exit code 75). None = no budget.
     max_wall_minutes: Optional[float] = None
-    # Align wall-budget stops to global steps g with g % stop_every == 0.
-    # Integer >= 1 (requires max_wall_minutes / --max-wall); None = any step.
+    # Fixed-length leg stop: stop at the first global step g > start_step_i
+    # with g % stop_every == 0 (exit code 75). Integer >= 1; None = off.
     stop_every: Optional[int] = None
 
     def __post_init__(self) -> None:

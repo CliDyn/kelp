@@ -1,21 +1,26 @@
-"""Tests for ``--stop-every N`` / ``numerics.stop_every`` wall-budget step alignment.
+"""Tests for ``--stop-every N`` / ``numerics.stop_every`` fixed-length leg stops.
 
 Every test uses synthetic 2-D cases built in ``tmp_path`` and deterministic
 fake clocks:
 
-- ``WallBudget(stop_every=N)`` stops only at global steps ``g`` with
-  ``g % N == 0``, at the last multiple whose next ``N`` steps still fit;
-- two shards with different per-step costs stop at the same global step;
-- a cut-and-resumed run with ``--stop-every`` equals the uncut run bit for bit
+- a leg stops at the first global step ``g > start_step_i`` with ``g % N == 0``
+  (start at 0, at a non-multiple restart step, at a multiple, and ``N == 1``);
+- two shards with different per-step costs stop at the exact same step;
+- an emergency ``--max-wall`` stop before the multiple warns that the leg ended
+  off the ``N`` grid and names the realignment step, and the next leg realigns;
+- SIGTERM stops immediately (with or without ``--max-wall``);
+- a run ending before (or on) the multiple finishes naturally with exit 0, and
+  a huge ``N`` (``2**63``) does not overflow;
+- cut-and-resumed runs with ``--stop-every`` equal the uncut run bit for bit
   (trajectories and statistics), both single-process and sharded;
-- SIGTERM still stops immediately even at a non-multiple of ``N``;
-- refusals (``N <= 0``, non-integer, missing wall budget) and operational
-  invariance (run record, statistics compatibility record, resumed cross-run);
-- ``kelp info --resume`` and the run log report ``stop_every``.
+- operational invariance (run record, statistics compatibility record, resumed
+  cross-run), refusals, ``kelp info --resume``, and zero extra stdout lines
+  when ``--stop-every`` is omitted.
 """
 from __future__ import annotations
 
 import copy
+import dataclasses
 import io
 import os
 import signal
@@ -59,13 +64,13 @@ class _FakeClock:
         return self.t
 
 
-def _paced_budget(minutes: float, *, stop_every: int, step_cost: float):
+def _paced_budget(minutes: float, *, step_cost: float):
     """Build a real ``WallBudget`` with a deterministic fake clock that
     advances by ``step_cost`` seconds on each noted step."""
     from kelp.resume import WallBudget
 
     clock = _FakeClock(0.0)
-    budget = WallBudget(minutes, start=0.0, clock=clock, stop_every=stop_every)
+    budget = WallBudget(minutes, start=0.0, clock=clock)
     real_note_step = budget.note_step
 
     def _note(_real_seconds: float) -> None:
@@ -77,207 +82,287 @@ def _paced_budget(minutes: float, *, stop_every: int, step_cost: float):
 
 
 # ---------------------------------------------------------------------------
-# 1. WallBudget: multiple of N, last fitting multiple, sliding-window margin
+# 1. Fixed-length stop at the first global step g > start_step_i with g % N == 0
 # ---------------------------------------------------------------------------
 
-def test_wall_budget_stop_every_last_fitting_multiple():
-    """With ``stop_every=N`` the budget stops only at ``g % N == 0``, at the
-    last multiple that still fits when the margin covers the ``N`` steps up to
-    the next multiple."""
-    from kelp.resume import WallBudget
+def test_stop_every_first_multiple_after_start(tmp_path):
+    """Each leg stops at the first global step ``g > start_step_i`` with
+    ``g % N == 0`` (exit 75), without needing ``--max-wall``:
 
-    clock = _FakeClock(0.0)
-    # budget = 300 s, ckpt = 4 s -> fixed overhead = 1.5*4 + 10 = 16 s.
-    # Each step takes 20 s; next 6 steps take 120 s -> margin = 136 s.
-    # Usable time before checkpoint = 284 s.
-    # Multiples of 6:
-    #   g =  0: elapsed =  20, +136 = 156 <= 300 -> continue
-    #   g =  6: elapsed = 140, +136 = 276 <= 300 -> continue (g = 12 fits: 260 + 16 = 276)
-    #   g = 12: elapsed = 260, +136 = 396 >  300 -> STOP (g = 18 would be 380 + 16 = 396)
-    b = WallBudget(5.0, start=0.0, clock=clock, stop_every=6)
-    assert b.stop_every == 6
-    b.note_checkpoint(4.0)
-
-    stopped = None
-    for g in range(25):
-        clock.t += 20.0
-        b.note_step(20.0)
-        if b.should_stop(g):
-            stopped = g
-            break
-    assert stopped == 12
-    assert stopped % 6 == 0
-    assert b.stopped_at == 12
-
-    # Exact boundary test at a multiple vs non-multiple:
-    # elapsed + margin == budget_s -> False; + 1e-6 -> False at non-multiple, True at multiple.
-    c2 = _FakeClock(0.0)
-    b2 = WallBudget(5.0, start=0.0, clock=c2, stop_every=6)
-    b2.note_checkpoint(4.0)
-    b2.note_step(20.0)
-    assert b2.margin() == pytest.approx(6 * 20.0 + 1.5 * 4.0 + 10.0)
-    c2.t = 300.0 - b2.margin()
-    assert not b2.should_stop(6)
-    c2.t += 1e-6
-    for non_mult in (1, 2, 3, 4, 5, 7, 11):
-        assert not b2.should_stop(non_mult)
-    assert b2.stopped_at is None
-    assert b2.should_stop(6)
-    assert b2.stopped_at == 6
-
-    # Spiky steps (1 slow read step + 5 fast steps): sliding-window margin is
-    # 50 + 5*2 = 60 s (not 6*50 = 300 s), and drops to 12 s once the spike ages out.
-    c3 = _FakeClock(0.0)
-    b3 = WallBudget(10.0, start=0.0, clock=c3, stop_every=6)
-    b3.note_checkpoint(4.0)
-    b3.note_step(50.0)
-    for _ in range(5):
-        b3.note_step(2.0)
-    assert b3.margin() == pytest.approx(60.0 + 16.0)
-    for _ in range(25):
-        b3.note_step(2.0)
-    assert b3.margin() == pytest.approx(12.0 + 16.0)
-
-    # stop_every=1 matches stop_every=None.
-    c4 = _FakeClock(0.0)
-    b_none = WallBudget(5.0, start=0.0, clock=c4)
-    b_one = WallBudget(5.0, start=0.0, clock=c4, stop_every=1)
-    assert b_none.stop_every == 1 and b_one.stop_every == 1
-    for s in (1.0, 5.0, 2.0):
-        b_none.note_step(s)
-        b_one.note_step(s)
-    assert b_one.margin() == b_none.margin()
-
-    # Refusals on WallBudget.
-    for bad in (0, -1, -6, True, False, 1.5, "6"):
-        with pytest.raises(ValueError, match="stop_every"):
-            WallBudget(5.0, stop_every=bad)  # type: ignore[arg-type]
-
-
-# ---------------------------------------------------------------------------
-# 2. SIGTERM stays immediate even at a non-multiple of N
-# ---------------------------------------------------------------------------
-
-def test_stop_every_sigterm_immediate(tmp_path):
-    """SIGTERM (``request_stop``) stops at the next step boundary immediately
-    without waiting for a multiple of ``N`` — both on ``WallBudget`` directly
-    and inside ``run_tracking``."""
-    from kelp.resume import WallBudget, install_sigterm
+    - start at 0 -> stops at 6, then 12, then finishes naturally at 15 (exit 0);
+    - start at a non-multiple restart step (4, after an off-grid cut at 3) -> stops at 6;
+    - start at a multiple (6, after an off-grid cut at 5) -> stops at 12 (not 6);
+    - ``N == 1`` from start 0 -> stops at 1, then 3, then finishes at 4.
+    """
+    from kelp.cli.main import main
+    from kelp.resume import EXIT_BUDGET, StopFlag
     from kelp.tracking import run_tracking
     from kelp.writers import load_restart
 
-    before = signal.getsignal(signal.SIGTERM)
-    b = WallBudget(60.0, stop_every=6)
-    restore = install_sigterm(b)
-    try:
-        assert not b.should_stop(1)
-        assert not b.should_stop(6)
-        os.kill(os.getpid(), signal.SIGTERM)
-        assert b.should_stop(1)
-        assert b.stopped_at == 1
-    finally:
-        restore()
-    assert signal.getsignal(signal.SIGTERM) is before
+    # A. Start at 0 with N=6, n_steps=16 (g = 0..15): stops at 6, 12, finishes at 15.
+    dir_a = tmp_path / "start0"
+    cfg_a = synth.case_2d_yaml(dir_a, ext=".zarr", n_steps=16, integrator="rk2",
+                               temporal_interp=True)
+    stops_a: List[int] = []
+    for _ in range(5):
+        rc = main(["run", str(cfg_a), "--resume", "--stop-every", "6"])
+        r = load_restart(str(dir_a / "out_restart.nc"))
+        if rc == EXIT_BUDGET:
+            stops_a.append(int(r["step_i"]))
+        else:
+            assert rc == 0 and r["step_i"] == 15 and r["run_complete"] is True
+            break
+    assert stops_a == [6, 12]
 
-    # End-to-end inside run_tracking: request_stop during step 2 with stop_every=6
-    # stops right after global step 2 (not step 6).
-    cfg = synth.case_2d_config(
-        tmp_path, ext=".zarr", n_steps=12, integrator="rk2",
-        temporal_interp=True, resume="auto", max_wall_minutes=60.0,
-        stop_every=6,
-    )
-    clock = _FakeClock(0.0)
-    budget = WallBudget(60.0, start=0.0, clock=clock, stop_every=6)
-    real_note = budget.note_step
-    seen_steps = {"n": 0}
+    # B. Start at non-multiple (4) -> stops at 6; start at multiple (6) -> stops at 12.
+    for cut_at, expected_next in ((3, 6), (5, 12)):
+        sub = tmp_path / f"cut_{cut_at}"
+        cfg = synth.case_2d_config(sub, ext=".zarr", n_steps=16, integrator="rk2",
+                                   temporal_interp=True, resume="auto",
+                                   max_wall_minutes=60.0, stop_every=6)
+        # Cut leg 1 off-grid at cut_at via request_stop on a budget.
+        from kelp.resume import WallBudget
+        b = WallBudget(60.0, start=0.0, clock=_FakeClock(0.0))
+        real_note = b.note_step
+        seen = {"n": 0}
 
-    def _note_and_term(secs: float) -> None:
-        real_note(secs)
-        if seen_steps["n"] == 2:
-            budget.request_stop()
-        seen_steps["n"] += 1
+        def _cut(secs: float, _b=b, _real=real_note, _seen=seen, _target=cut_at) -> None:
+            _real(secs)
+            if _seen["n"] == _target:
+                _b.request_stop()
+            _seen["n"] += 1
 
-    budget.note_step = _note_and_term  # type: ignore[method-assign]
-    recs = run_tracking(copy.deepcopy(cfg), budget=budget)
-    assert len(recs) == 1 and recs[0].stopped_by_budget is True
-    restart = load_restart(str(tmp_path / "out_restart.nc"))
-    assert restart["step_i"] == 2
-    assert restart["run_complete"] is False
+        b.note_step = _cut  # type: ignore[method-assign]
+        recs1 = run_tracking(copy.deepcopy(cfg), budget=b)
+        assert recs1[0].stopped_by_budget is True
+        assert load_restart(str(sub / "out_restart.nc"))["step_i"] == cut_at
+
+        # Leg 2 starts at cut_at + 1 (4 or 6) with stop_every=6, no budget.
+        cfg2 = dataclasses.replace(
+            cfg, numerics=dataclasses.replace(cfg.numerics, max_wall_minutes=None)
+        )
+        recs2 = run_tracking(cfg2, stop_flag=StopFlag())
+        assert recs2[0].stopped_by_budget is True
+        assert load_restart(str(sub / "out_restart.nc"))["step_i"] == expected_next
+
+    # C. N=1 from start 0, n_steps=5 (g=0..4): stops at 1, then 3, finishes at 4.
+    dir_c = tmp_path / "n1"
+    cfg_c = synth.case_2d_yaml(dir_c, ext=".zarr", n_steps=5, integrator="rk2",
+                               temporal_interp=True)
+    stops_c: List[int] = []
+    for _ in range(5):
+        rc = main(["run", str(cfg_c), "--resume", "--stop-every", "1"])
+        r = load_restart(str(dir_c / "out_restart.nc"))
+        if rc == EXIT_BUDGET:
+            stops_c.append(int(r["step_i"]))
+        else:
+            assert rc == 0 and r["step_i"] == 4 and r["run_complete"] is True
+            break
+    assert stops_c == [1, 3]
 
 
 # ---------------------------------------------------------------------------
-# 3. Two shards with different step costs stop at the same global step
+# 2. Two shards with very different step costs stop at the exact same step
 # ---------------------------------------------------------------------------
 
 def test_two_shards_different_step_costs_stop_together(tmp_path):
-    """Two shards running at different speeds drift apart without
-    ``stop_every``, and stop at the exact same global step with
-    ``stop_every=6``."""
+    """Two shards running at 6 s/step and 10 s/step under a shared 5-min
+    budget drift apart without ``stop_every``, and stop at the exact same
+    global step (``6``, then ``12``) with ``stop_every=6``."""
     from kelp.tracking import run_tracking
     from kelp.writers import load_restart
 
-    # Budget = 5 min (300 s), default ckpt overhead = 1.5*60 + 10 = 100 s.
-    # Shard A: 8.5 s/step; Shard B: 9.5 s/step.
-    # Without stop_every (N=1): A stops at g=22, B stops at g=20 (drift!).
-    # With stop_every=6:
-    #   A: g=12 -> 110.5 + 51 + 100 = 261.5 <= 300; g=18 -> 161.5 + 51 + 100 = 312.5 > 300 -> 18
-    #   B: g=12 -> 123.5 + 57 + 100 = 280.5 <= 300; g=18 -> 180.5 + 57 + 100 = 337.5 > 300 -> 18
-    # Both stop at g=18.
-    costs = (8.5, 9.5)
+    # Budget = 5 min (300 s), default ckpt overhead = 100 s -> 200 s usable.
+    # At 6 s/step vs 10 s/step, 6 steps cost 36 s and 60 s (both well under 200 s).
+    # Without stop_every: shard 0 stops at g=32, shard 1 stops at g=18.
+    # With stop_every=6: both stop at g=6 on leg 1 and g=12 on leg 2.
+    costs = (6.0, 10.0)
 
-    unaligned_stops: List[int] = []
+    unaligned: List[int] = []
     for idx, cost in enumerate(costs):
         sdir = tmp_path / f"unaligned_{idx}"
         cfg = synth.case_2d_config(
-            sdir, ext=".zarr", n_steps=24, integrator="rk2",
+            sdir, ext=".zarr", n_steps=40, integrator="rk2",
             temporal_interp=True, resume="auto", max_wall_minutes=5.0,
         )
-        budget, _ = _paced_budget(5.0, stop_every=1, step_cost=cost)
+        budget, _ = _paced_budget(5.0, step_cost=cost)
         recs = run_tracking(cfg, budget=budget)
         assert recs[0].stopped_by_budget is True
-        unaligned_stops.append(int(load_restart(str(sdir / "out_restart.nc"))["step_i"]))
-    assert unaligned_stops == [22, 20]
-    assert unaligned_stops[0] != unaligned_stops[1]
+        unaligned.append(int(load_restart(str(sdir / "out_restart.nc"))["step_i"]))
+    assert unaligned[0] != unaligned[1]
 
-    aligned_stops: List[int] = []
+    aligned: List[List[int]] = []
     for idx, cost in enumerate(costs):
         sdir = tmp_path / f"aligned_{idx}"
         cfg = synth.case_2d_config(
-            sdir, ext=".zarr", n_steps=24, integrator="rk2",
+            sdir, ext=".zarr", n_steps=40, integrator="rk2",
             temporal_interp=True, resume="auto", max_wall_minutes=5.0,
             stop_every=6,
         )
-        budget, _ = _paced_budget(5.0, stop_every=6, step_cost=cost)
-        recs = run_tracking(cfg, budget=budget)
-        assert recs[0].stopped_by_budget is True
-        step_i = int(load_restart(str(sdir / "out_restart.nc"))["step_i"])
-        assert step_i % 6 == 0
-        aligned_stops.append(step_i)
-    assert aligned_stops == [18, 18]
+        shard_stops: List[int] = []
+        for _ in range(2):
+            budget, _ = _paced_budget(5.0, step_cost=cost)
+            recs = run_tracking(copy.deepcopy(cfg), budget=budget)
+            assert recs[0].stopped_by_budget is True
+            shard_stops.append(int(load_restart(str(sdir / "out_restart.nc"))["step_i"]))
+        aligned.append(shard_stops)
+    assert aligned == [[6, 12], [6, 12]]
 
 
 # ---------------------------------------------------------------------------
-# 4. Cut-and-resumed run with stop_every equals uncut run bit for bit
-#    (trajectories + statistics, single-process and sharded)
+# 3. Emergency --max-wall stop warns off-grid and next leg realigns;
+#    WallBudget keeps its 1-step margin (no stop_every look-ahead)
+# ---------------------------------------------------------------------------
+
+def test_emergency_budget_stop_warns_and_realigns(tmp_path, capsys):
+    """``WallBudget`` keeps its unchanged 1-step margin (refuses a ``stop_every``
+    keyword).  When ``--max-wall`` stops a leg before the ``N`` multiple, the
+    run prints an off-grid warning naming the realignment step, and the next
+    leg stops at that multiple with no warning."""
+    from kelp.resume import WallBudget
+    from kelp.tracking import run_tracking
+    from kelp.writers import load_restart
+
+    # WallBudget has no stop_every look-ahead arithmetic anymore.
+    with pytest.raises(TypeError):
+        WallBudget(5.0, stop_every=6)  # type: ignore[call-arg]
+
+    # Budget = 3 min (180 s), default ckpt overhead = 100 s -> 80 s usable.
+    # Step cost = 30 s -> 1-step margin = 130 s.
+    # g=0: elapsed=30, +130=160 <= 180; g=1: elapsed=60, +130=190 > 180 -> emergency stop at g=1!
+    cfg = synth.case_2d_config(
+        tmp_path, ext=".zarr", n_steps=16, integrator="rk2",
+        temporal_interp=True, resume="auto", max_wall_minutes=3.0,
+        stop_every=6,
+    )
+    capsys.readouterr()
+    budget1, _ = _paced_budget(3.0, step_cost=30.0)
+    recs1 = run_tracking(copy.deepcopy(cfg), budget=budget1)
+    assert recs1[0].stopped_by_budget is True
+    assert load_restart(str(tmp_path / "out_restart.nc"))["step_i"] == 1
+    out1 = capsys.readouterr().out
+    assert "wall budget reached after global step 1" in out1
+    assert "off the stop-every 6 grid" in out1
+    assert "global step 6" in out1
+
+    # Leg 2 with ample budget starts at g=2 and realigns cleanly at g=6 (no off-grid warning).
+    cfg2 = dataclasses.replace(
+        cfg, numerics=dataclasses.replace(cfg.numerics, max_wall_minutes=60.0)
+    )
+    budget2, _ = _paced_budget(60.0, step_cost=1.0)
+    recs2 = run_tracking(cfg2, budget=budget2)
+    assert recs2[0].stopped_by_budget is True
+    assert load_restart(str(tmp_path / "out_restart.nc"))["step_i"] == 6
+    out2 = capsys.readouterr().out
+    assert "stop-every 6 reached after global step 6" in out2
+    assert "off the stop-every" not in out2
+
+
+# ---------------------------------------------------------------------------
+# 4. SIGTERM stops immediately, both with and without --max-wall
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("with_wall", [False, True], ids=["no-wall", "with-wall"])
+def test_sigterm_immediate_with_and_without_max_wall(tmp_path, monkeypatch, capsys, with_wall):
+    """SIGTERM during step 2 with ``--stop-every 6`` stops immediately after
+    global step 2 (not waiting for step 6), exits 75, prints the off-grid
+    warning, and restores the previous SIGTERM handler."""
+    import kelp.tracking
+    from kelp.cli.main import main
+    from kelp.resume import EXIT_BUDGET
+    from kelp.writers import load_restart
+
+    cfg_path = synth.case_2d_yaml(
+        tmp_path, ext=".zarr", n_steps=12, integrator="rk2",
+        temporal_interp=True,
+    )
+    real_step_fn = kelp.tracking.get_integrator
+    step_count = {"n": 0}
+
+    def _wrapped_get_integrator(name):
+        fn = real_step_fn(name)
+
+        def _step(*a, **kw):
+            out = fn(*a, **kw)
+            if step_count["n"] == 2:
+                os.kill(os.getpid(), signal.SIGTERM)
+            step_count["n"] += 1
+            return out
+
+        return _step
+
+    monkeypatch.setattr(kelp.tracking, "get_integrator", _wrapped_get_integrator)
+    before = signal.getsignal(signal.SIGTERM)
+    argv = ["run", str(cfg_path), "--resume", "--stop-every", "6"]
+    if with_wall:
+        argv += ["--max-wall", "60m"]
+    capsys.readouterr()
+    rc = main(argv)
+    assert signal.getsignal(signal.SIGTERM) is before
+    assert rc == EXIT_BUDGET
+    r = load_restart(str(tmp_path / "out_restart.nc"))
+    assert r["step_i"] == 2 and r["run_complete"] is False
+    out = capsys.readouterr().out
+    assert "off the stop-every 6 grid" in out
+
+
+# ---------------------------------------------------------------------------
+# 5. Natural end before (or on) the multiple exits 0; huge N does not overflow
+# ---------------------------------------------------------------------------
+
+def test_natural_end_before_multiple_exits_0_and_huge_n_no_overflow(tmp_path):
+    """A run ending before the multiple (``n_steps=4``, ``stop_every=6``) or
+    exactly on the multiple (``n_steps=7``, ``stop_every=6``) finishes
+    naturally with exit 0 and marks the restart complete.  A huge ``N``
+    (``2**63``) does not overflow."""
+    from kelp.cli.main import main
+    from kelp.writers import load_restart
+
+    # Ends before multiple (g=0..3, stop_every=6), also with tight-ish 3m wall
+    # that fits all 4 steps cleanly.
+    for n_steps, tag in ((4, "before"), (7, "on")):
+        sub = tmp_path / tag
+        cfg = synth.case_2d_yaml(sub, ext=".zarr", n_steps=n_steps,
+                                 integrator="rk2", temporal_interp=True)
+        assert main(["run", str(cfg), "--resume", "--max-wall", "3m",
+                     "--stop-every", "6"]) == 0
+        r = load_restart(str(sub / "out_restart.nc"))
+        assert r["step_i"] == n_steps - 1 and r["run_complete"] is True
+
+    # Huge N = 2**63 (both with and without --max-wall): no OverflowError.
+    huge = str(2**63)
+    for extra, tag in (([], "huge_nowall"), (["--max-wall", "60m"], "huge_wall")):
+        sub = tmp_path / tag
+        cfg = synth.case_2d_yaml(sub, ext=".zarr", n_steps=4,
+                                 integrator="rk2", temporal_interp=True)
+        assert main(["run", str(cfg), "--resume", "--stop-every", huge, *extra]) == 0
+        r = load_restart(str(sub / "out_restart.nc"))
+        assert r["step_i"] == 3 and r["run_complete"] is True
+
+
+# ---------------------------------------------------------------------------
+# 6. Cut-and-resumed == uncut bit for bit (trajectories + statistics, sharded)
 # ---------------------------------------------------------------------------
 
 def test_stop_every_resumed_equals_uncut_and_sharded(tmp_path):
-    """Single-process and 2-shard runs cut on a fake-clock budget with
-    ``stop_every=4`` stop only at multiples of 4, finish naturally at a
-    non-multiple final step, and equal the uncut unsharded run bit for bit
-    (trajectories and statistics)."""
+    """Single-process and 2-shard runs cut with ``--stop-every 4`` (including
+    one shard recovering from an off-grid emergency budget stop and realigning
+    at ``g = 4``) equal the uncut unsharded run bit for bit (trajectories and
+    statistics)."""
     utils_dir = str(Path(__file__).resolve().parents[1] / "utils")
     if utils_dir not in sys.path:
         sys.path.insert(0, utils_dir)
     import concat_statistics
     import concat_trajectories
     import split_seeds
+    from kelp.cli.main import main
     from kelp.core.config import DiffusionConfig, load_config
+    from kelp.resume import EXIT_BUDGET
     from kelp.tracking import run_tracking
     from kelp.writers import load_restart
 
     n_particles = 12
-    n_steps = 15  # final step is g = 14 (not a multiple of 4)
+    n_steps = 15  # final step g = 14 (not a multiple of 4)
     diff = DiffusionConfig(enabled=True, kh_zonal=25.0, kh_meridional=25.0, seed=77)
     stats_sec = _stats_2d()
 
@@ -289,54 +374,29 @@ def test_stop_every_resumed_equals_uncut_and_sharded(tmp_path):
     )
     rh.uncut(ref_cfg)
 
-    # Single-process multi-leg run with stop_every=4:
-    # Budget = 3 min (180 s), default ckpt overhead = 100 s -> 80 s usable.
-    # Step cost = 10 s -> 4-step margin = 40 s.
-    # Leg 1: g=0 (10+40+100=150<=180), g=4 (50+40+100=190>180) -> stops at g=4.
-    # Leg 2: g=5..8 -> g=8 (40+40+100=180<=180), g=12 (80+40+100=220>180) -> stops at g=12.
-    # Leg 3: g=13..14 -> completes naturally at g=14.
+    # Single-process multi-leg CLI run with --resume --stop-every 4 (no --max-wall).
     single_dir = tmp_path / "single"
     single_dir.mkdir()
     base_doc = yaml.safe_load(ref_cfg.read_text(encoding="utf-8"))
     sdoc = copy.deepcopy(base_doc)
     sdoc["data"]["output_path"] = str(single_dir / "out.zarr")
-    sdoc["numerics"]["resume"] = "auto"
-    sdoc["numerics"]["max_wall_minutes"] = 3.0
-    sdoc["numerics"]["stop_every"] = 4
     single_yaml = single_dir / "config.yaml"
     single_yaml.write_text(yaml.safe_dump(sdoc, sort_keys=False), encoding="utf-8")
 
     single_stops: List[int] = []
     for _ in range(6):
-        cfg = load_config(str(single_yaml))
-        budget, _ = _paced_budget(3.0, stop_every=4, step_cost=10.0)
-        recs = run_tracking(cfg, budget=budget)
-        assert len(recs) == 1
+        rc = main(["run", str(single_yaml), "--resume", "--stop-every", "4"])
         r = load_restart(str(single_dir / "out_stats_restart.nc"))
-        if recs[0].stopped_by_budget:
-            assert r["step_i"] % 4 == 0
+        if rc == EXIT_BUDGET:
             single_stops.append(int(r["step_i"]))
         else:
-            assert r["step_i"] == n_steps - 1
-            assert r["run_complete"] is True
+            assert rc == 0 and r["step_i"] == n_steps - 1 and r["run_complete"] is True
             break
-    assert single_stops == [4, 12]
+    assert single_stops == [4, 8, 12]
     rh.assert_runs_equal(single_dir, ref_dir, label="single-stop-every")
 
-    # Sharded (2 shards with different step costs 10.0 s vs 11.0 s):
-    # Check both shards stop at the SAME global steps [4, 12] (Wait: at cost=11.0,
-    # leg 2 at g=8 has elapsed=44, +44+100=188>180 -> stops at 8; use 9.5 vs 10.5
-    # with budget 3.1 min = 186 s:
-    #   cost 9.5: leg1 g=0(147.5), g=4(185.5<=186)... use cost 10.0 vs 10.5, budget 3.0m=180s:
-    #   At cost 10.5: leg1 g=0 (10.5+42+100=152.5<=180), g=4 (52.5+42+100=194.5>180) -> 4;
-    #   leg2 g=5..8 (42+42+100=184>180) -> 8.
-    #   Use cost 9.0 vs 9.5 with budget 3.0m = 180s:
-    #     cost 9.0: leg1 g=0(145<=180), g=4(181>180) -> 4;
-    #               leg2 g=8(172<=180), g=12(208>180) -> 12;
-    #               leg3 g=13..14 -> complete.
-    #     cost 9.5: leg1 g=0(147.5<=180), g=4(185.5>180) -> 4;
-    #               leg2 g=8(176<=180), g=12(214>180) -> 12;
-    #               leg3 g=13..14 -> complete.
+    # 2-shard run: shard 0 takes an off-grid emergency budget stop at g=1 then
+    # realigns at g=4 and runs [4, 8, 12]; shard 1 runs cleanly [4, 8, 12].
     shards_dir = tmp_path / "shards"
     shards_dir.mkdir()
     split_seeds.main([str(ref_dir / "seeds.dat"), "--shards", "2",
@@ -347,36 +407,42 @@ def test_stop_every_resumed_equals_uncut_and_sharded(tmp_path):
     shard_trajs: List[Path] = []
     shard_stats: List[Path] = []
     shard_stop_lists: List[List[int]] = []
-    for idx, (sfile, cost) in enumerate(zip(shard_files, (9.0, 9.5))):
+    for idx, sfile in enumerate(shard_files):
         sdir = tmp_path / f"shard_{idx}"
         sdir.mkdir()
         doc = copy.deepcopy(base_doc)
         doc["data"]["inicloud"] = str(sfile)
         doc["data"]["output_path"] = str(sdir / f"out_s{idx}.zarr")
-        doc["numerics"]["resume"] = "auto"
-        doc["numerics"]["max_wall_minutes"] = 3.0
-        doc["numerics"]["stop_every"] = 4
         scfg_path = sdir / "config.yaml"
         scfg_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
 
         stops: List[int] = []
-        for _ in range(6):
+        if idx == 0:
+            # Emergency budget stop at g=1 on leg 1.
             scfg = load_config(str(scfg_path))
-            budget, _ = _paced_budget(3.0, stop_every=4, step_cost=cost)
-            recs = run_tracking(scfg, budget=budget)
+            scfg = dataclasses.replace(
+                scfg, numerics=dataclasses.replace(
+                    scfg.numerics, resume="auto", max_wall_minutes=3.0, stop_every=4
+                )
+            )
+            b_em, _ = _paced_budget(3.0, step_cost=30.0)
+            recs = run_tracking(scfg, budget=b_em)
+            assert recs[0].stopped_by_budget is True
+            stops.append(int(load_restart(str(sdir / f"out_s{idx}_stats_restart.nc"))["step_i"]))
+
+        for _ in range(6):
+            rc = main(["run", str(scfg_path), "--resume", "--stop-every", "4"])
             r = load_restart(str(sdir / f"out_s{idx}_stats_restart.nc"))
-            if recs[0].stopped_by_budget:
-                assert r["step_i"] % 4 == 0
+            if rc == EXIT_BUDGET:
                 stops.append(int(r["step_i"]))
             else:
-                assert r["step_i"] == n_steps - 1
-                assert r["run_complete"] is True
+                assert rc == 0 and r["step_i"] == n_steps - 1 and r["run_complete"] is True
                 break
         shard_stop_lists.append(stops)
         shard_trajs.append(sdir / f"out_s{idx}.zarr")
         shard_stats.append(sdir / f"out_s{idx}_stats.zarr")
 
-    assert shard_stop_lists == [[4, 12], [4, 12]]
+    assert shard_stop_lists == [[1, 4, 8, 12], [4, 8, 12]]
 
     merged_traj = tmp_path / "merged.zarr"
     concat_trajectories.main([str(merged_traj), *(str(p) for p in shard_trajs)])
@@ -397,27 +463,31 @@ def test_stop_every_resumed_equals_uncut_and_sharded(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 5. Operational, not run-defining (run_record, compat_record, cross-resume)
+# 7. Operational invariance, refusals, kelp info --resume, and stdout parity
 # ---------------------------------------------------------------------------
 
-def test_stop_every_operational_not_run_defining(tmp_path):
-    """``numerics.stop_every`` is excluded from the run record and statistics
-    compatibility record; a run cut with ``stop_every`` can be resumed without
-    it (or with another value) and still equals the uncut run bit for bit."""
-    import dataclasses
-    from kelp.resume import outputs_section, run_record
+def test_operational_info_log_refusals_and_no_extra_stdout_when_omitted(tmp_path, capsys):
+    """``numerics.stop_every`` is operational (excluded from run_record and
+    compat_record); omitting it adds no stdout line to budgeted runs; CLI /
+    config refusals work; ``kelp info --resume`` reports it with or without
+    ``max_wall_minutes``."""
+    from kelp.cli.main import main
+    from kelp.core.config import NumericsConfig
+    from kelp.resume import outputs_section, resume_mode, run_record
     from kelp.statistics.collection import compat_record, resolve_inputs
     from kelp.tracking import run_tracking
 
     mesh = SimpleNamespace(rotation_angles=None, _gh_cell_size=0.5)
-    cfg = synth.case_2d_config(tmp_path, ext=".zarr", n_steps=10,
+    cfg = synth.case_2d_config(tmp_path / "op", ext=".zarr", n_steps=10,
                                integrator="rk2", temporal_interp=True,
                                statistics=_stats_2d(), resume="auto",
-                               max_wall_minutes=3.0)
+                               max_wall_minutes=30.0)
     with_se = dataclasses.replace(
         cfg, numerics=dataclasses.replace(cfg.numerics, stop_every=4)
     )
+    assert resume_mode(NumericsConfig(stop_every=4)) is True
 
+    # Run record and statistics compat_record are invariant to stop_every.
     out = outputs_section(cfg, output_path=cfg.data.output_path,
                           particle_offset=0, temporal_interp=True)
     r0 = run_record(cfg, mesh, temporal_interp=True, composition=None,
@@ -435,155 +505,74 @@ def test_stop_every_operational_not_run_defining(tmp_path):
                        time_averaging="instant", inputs=inputs)
     assert c0 == c1
 
-    # Cut leg 1 with stop_every=4, then resume leg 2 without stop_every -> accepted
-    # and bit-identical to the uncut run.
+    # Cut leg 1 with stop_every=4 (no wall budget), resume leg 2 without stop_every.
     run_tracking(copy.deepcopy(cfg))
-    ref_dir = tmp_path / "ref"
-    rh.move_outputs(tmp_path, ref_dir)
-
-    b1, _ = _paced_budget(3.0, stop_every=4, step_cost=10.0)
-    recs1 = run_tracking(copy.deepcopy(with_se), budget=b1)
+    ref_dir = tmp_path / "op_ref"
+    rh.move_outputs(tmp_path / "op", ref_dir)
+    only_se = dataclasses.replace(
+        cfg, numerics=dataclasses.replace(cfg.numerics, max_wall_minutes=None, stop_every=4)
+    )
+    recs1 = run_tracking(only_se)
     assert recs1[0].stopped_by_budget is True
-    # Resume with stop_every=None (no refusal, finishes cleanly).
     recs2 = run_tracking(copy.deepcopy(cfg))
     assert recs2[0].stopped_by_budget is False
-    rh.assert_runs_equal(tmp_path, ref_dir, label="cross-stop-every-resume")
+    rh.assert_runs_equal(tmp_path / "op", ref_dir, label="cross-stop-every")
 
+    # No extra stdout line when --stop-every is omitted (budgeted run).
+    plain_yaml = synth.case_2d_yaml(tmp_path / "plain", ext=".zarr", n_steps=4,
+                                    integrator="rk2", temporal_interp=True)
+    capsys.readouterr()
+    assert main(["run", str(plain_yaml), "--resume", "--max-wall", "60m"]) == 0
+    plain_out = capsys.readouterr().out
+    assert "resume: wall budget" not in plain_out
+    assert "stop every" not in plain_out
 
-# ---------------------------------------------------------------------------
-# 6. CLI flags, refusals, kelp info --resume, and run log
-# ---------------------------------------------------------------------------
+    # With --stop-every: startup and stop log print it; checkpoint_freq unchanged.
+    se_yaml = synth.case_2d_yaml(tmp_path / "se", ext=".zarr", n_steps=10,
+                                 integrator="rk2", temporal_interp=True)
+    capsys.readouterr()
+    assert main(["run", str(se_yaml), "--resume", "--stop-every", "4"]) == 75
+    se_out = capsys.readouterr().out
+    assert "resume: stop every 4 steps" in se_out
+    assert "resume: stop-every 4 reached after global step 4" in se_out
+    assert "too small" not in se_out
 
-def test_cli_stop_every_flags_and_refusals(tmp_path, monkeypatch):
-    """CLI ``--stop-every`` reaches ``NumericsConfig`` and ``WallBudget``;
-    non-positive / non-integer values exit 2 via argparse; using
-    ``--stop-every`` or ``numerics.stop_every`` without a wall budget is
-    refused; ``--max-wall`` alone (without ``--resume``) is accepted."""
-    import kelp.tracking
-    from kelp.cli.main import main
-    from kelp.core.config import NumericsConfig
-    from kelp.resume import EXIT_BUDGET, WallBudget
+    # kelp info --resume prints stop every with or without max_wall_minutes.
+    doc = yaml.safe_load(se_yaml.read_text(encoding="utf-8"))
+    doc["numerics"]["resume"] = "auto"
+    doc["numerics"]["stop_every"] = 4
+    se_yaml.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        assert main(["info", str(se_yaml), "--resume"]) == 0
+    info_no_wall = buf.getvalue()
+    assert "no max wall, stop every 4 steps" in info_no_wall
+    assert "state:           resumable" in info_no_wall
 
-    cfg_path = synth.case_2d_yaml(tmp_path, ext=".zarr", n_steps=10)
-    calls = []
+    doc["numerics"]["max_wall_minutes"] = 30
+    se_yaml.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        assert main(["info", str(se_yaml), "--resume"]) == 0
+    info_with_wall = buf.getvalue()
+    assert "max wall 30 min, stop every 4 steps" in info_with_wall
+    assert "state:           resumable" in info_with_wall
 
-    def _capture(config, **kw):
-        calls.append((config, kw))
-        return [SimpleNamespace(stopped_by_budget=True)]
-
-    monkeypatch.setattr(kelp.tracking, "run_tracking", _capture)
-
-    # --resume --max-wall --stop-every (checkpoint_freq is unchanged)
-    assert main(["run", str(cfg_path), "--resume", "--max-wall", "30m",
-                 "--stop-every", "6"]) == EXIT_BUDGET
-    config, kw = calls[-1]
-    assert config.numerics.stop_every == 6
-    assert config.numerics.checkpoint_freq == 0
-    assert isinstance(kw["budget"], WallBudget)
-    assert kw["budget"].stop_every == 6
-
-    # --max-wall alone (no --resume) + --stop-every works
-    assert main(["run", str(cfg_path), "--max-wall", "30m",
-                 "--stop-every", "4", "--checkpoint-freq", "5"]) == EXIT_BUDGET
-    config, kw = calls[-1]
-    assert config.numerics.resume == "never"
-    assert config.numerics.stop_every == 4
-    assert kw["checkpoint_freq"] == 5
-    assert kw["budget"].stop_every == 4
-
-    # Bad values -> argparse exit 2 before run_tracking
+    # Refusals: CLI non-positive / non-integer -> argparse exit 2;
+    # NumericsConfig validation; num_runs > 1 refused in resume mode.
     for bad in ("0", "-1", "-6", "1.5", "abc"):
-        n = len(calls)
         with pytest.raises(SystemExit) as exc:
-            main(["run", str(cfg_path), "--resume", "--max-wall", "30m",
-                  "--stop-every", bad])
+            main(["run", str(plain_yaml), "--resume", "--stop-every", bad])
         assert exc.value.code == 2
-        assert len(calls) == n
 
-    # Missing wall budget -> refused before run_tracking
-    for argv in (
-        ["run", str(cfg_path), "--stop-every", "6"],
-        ["run", str(cfg_path), "--resume", "--stop-every", "6"],
-    ):
-        n = len(calls)
-        with pytest.raises(ValueError, match=r"stop_every.*max_wall|wall budget"):
-            main(argv)
-        assert len(calls) == n
-
-    # YAML stop_every + CLI --max-wall works; YAML stop_every alone refused
-    doc = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-    doc["numerics"]["stop_every"] = 6
-    cfg_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    assert main(["run", str(cfg_path), "--max-wall", "20m"]) == EXIT_BUDGET
-    assert calls[-1][1]["budget"].stop_every == 6
-    with pytest.raises(ValueError, match=r"stop_every.*max_wall|wall budget"):
-        main(["run", str(cfg_path), "--resume"])
-
-    # YAML max_wall_minutes + CLI --stop-every works
-    doc["numerics"].pop("stop_every")
-    doc["numerics"]["max_wall_minutes"] = 20
-    cfg_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    assert main(["run", str(cfg_path), "--stop-every", "8"]) == EXIT_BUDGET
-    assert calls[-1][1]["budget"].stop_every == 8
-
-    # NumericsConfig validation
     for bad in (0, -2, True, False, 1.5, "6"):
         with pytest.raises(ValueError, match=r"numerics\.stop_every"):
             NumericsConfig(stop_every=bad)  # type: ignore[arg-type]
 
-    # Direct run_tracking refusal when stop_every is set without a wall budget
-    monkeypatch.undo()
-    bare = synth.case_2d_config(tmp_path / "direct", ext=".zarr", n_steps=4,
-                                resume="auto", stop_every=4)
-    with pytest.raises(ValueError, match=r"stop_every.*max_wall|wall budget"):
-        kelp.tracking.run_tracking(bare)
-
-
-def test_info_and_run_log_print_stop_every(tmp_path, capsys):
-    """``kelp info --resume`` and the run log print ``stop_every`` alongside
-    the wall budget."""
-    from kelp.cli.main import main
-    from kelp.core.config import load_config
-    from kelp.tracking import run_tracking
-
-    cfg_path = synth.case_2d_yaml(
-        tmp_path, ext=".zarr", n_steps=10, integrator="rk2",
-        temporal_interp=True,
+    multi = synth.case_2d_config(tmp_path / "multi", ext=".zarr", n_steps=4,
+                                 stop_every=2)
+    multi = dataclasses.replace(
+        multi, time=dataclasses.replace(multi.time, num_runs=2, run_interval=1)
     )
-    doc = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
-    doc["numerics"]["resume"] = "auto"
-    doc["numerics"]["max_wall_minutes"] = 3.0
-    doc["numerics"]["stop_every"] = 4
-    cfg_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        assert main(["info", str(cfg_path), "--resume"]) == 0
-    info_out = buf.getvalue()
-    assert "Resume:" in info_out
-    assert "max wall 3 min, stop every 4 steps" in info_out
-
-    # Without max_wall_minutes: info reports not resumable
-    doc_bad = copy.deepcopy(doc)
-    doc_bad["numerics"].pop("max_wall_minutes")
-    bad_path = tmp_path / "bad.yaml"
-    bad_path.write_text(yaml.safe_dump(doc_bad, sort_keys=False), encoding="utf-8")
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        assert main(["info", str(bad_path), "--resume"]) == 0
-    bad_out = buf.getvalue()
-    assert "stop every 4 steps" in bad_out
-    assert "not resumable:" in bad_out and "wall budget" in bad_out
-
-    # Run log prints stop_every at startup and on the wall-budget stop line
-    capsys.readouterr()
-    cfg = load_config(str(cfg_path))
-    budget, _ = _paced_budget(3.0, stop_every=4, step_cost=10.0)
-    recs = run_tracking(cfg, budget=budget)
-    assert recs[0].stopped_by_budget is True
-    run_out = capsys.readouterr().out
-    assert "resume: wall budget 3 min, stop every 4 steps" in run_out
-    stop_lines = [ln for ln in run_out.splitlines() if "wall budget reached" in ln]
-    assert len(stop_lines) == 1
-    assert "after global step 4" in stop_lines[0]
-    assert "stop every 4" in stop_lines[0]
+    with pytest.raises(ValueError, match=r"time\.num_runs"):
+        run_tracking(multi)
