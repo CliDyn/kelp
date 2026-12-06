@@ -3326,6 +3326,8 @@ def info_lines(config, ds) -> List[str]:
         props = it.options.get("log_properties") or ()
         if props:
             tail += f"; row properties {', '.join(props)} (+{8 * len(props)} B per row)"
+        if it.type == "crossings" and it.options.get("first_of_set", False):
+            tail += "; first line reached: 21 B per particle"
 
         unknown = None
         exact = True

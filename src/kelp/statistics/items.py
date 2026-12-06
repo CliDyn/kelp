@@ -1040,6 +1040,17 @@ SUMMARY_COLUMNS: Tuple[Tuple[str, type, float], ...] = (
     ("last_direction", np.int8, 0), ("last_segment", np.int32, 0),
 )
 
+#: The first line reached of a ``crossings`` item with ``first_of_set: true``, dims
+#: ``(particle,)``: ``(name, dtype, value while the particle has no hit)``.
+#: ``first_hit_line`` indexes the item's ``line`` coordinate; ``first_hit_direction``
+#: is in physical time, as the rows (21 bytes per particle).
+FIRST_HIT_COLUMNS: Tuple[Tuple[str, type, float], ...] = (
+    ("first_hit_line", np.int32, -1), ("first_hit_g", np.int64, -1),
+    ("first_hit_frac", np.float64, np.nan), ("first_hit_direction", np.int8, -1),
+)
+#: Which crossing of a particle is its first line reached (attribute ``first_hit_order``).
+FIRST_HIT_ORDER = "the run's order of steps; within a step by frac, then piece"
+
 #: The event rows of a ``crossings`` item with ``log: true``.
 ROW_COLUMNS: Tuple[Tuple[str, type], ...] = (
     ("particle", np.int64), ("line", np.int32), ("segment", np.int32), ("piece", np.int32),
@@ -1058,7 +1069,8 @@ HORIZON_ROW_COLUMNS: Tuple[Tuple[str, type], ...] = (
 _VELOCITY_UNITS: Mapping[str, str] = {"u": "m s-1", "v": "m s-1", "w": "m s-1"}
 
 __all__ += ["LINES_DIRECTION_CONVENTION", "HORIZON_DIRECTION_CONVENTION", "FIRST_LAST_ORDER",
-            "SUMMARY_COLUMNS", "ROW_COLUMNS", "HORIZON_ROW_COLUMNS", "event_property"]
+            "SUMMARY_COLUMNS", "FIRST_HIT_COLUMNS", "FIRST_HIT_ORDER", "ROW_COLUMNS",
+            "HORIZON_ROW_COLUMNS", "event_property"]
 
 
 def event_property(x0: np.ndarray, x1: np.ndarray, frac: np.ndarray) -> np.ndarray:
@@ -1385,14 +1397,33 @@ class Crossings(_EventItem):
     the line's depth range, whatever its bins.  The ``ordinal`` of a row is
     its rank among the particle's crossings of the item in the step (by
     ``frac``, then piece).
+
+    ``first_of_set: true`` keeps, per particle, the first line reached: the
+    first crossing the item keeps (inside its line's depth range, whatever
+    its bins), in the run's order of steps and, within a step, the event
+    with ordinal 0 (:data:`FIRST_HIT_COLUMNS`, ``-1`` / NaN while there is
+    none).  It is counted once, with the keys of that crossing, in the dense
+    array ``first_hit`` (the dims of ``count``), or in ``first_hit_outside``
+    when a key is -1; a weighted item adds the particle's ``q_p`` to the
+    twins ``first_hit_weight`` and ``first_hit_outside_weight``.  So
+    ``first_hit.sum() + first_hit_outside`` is the number of particles with a
+    hit.  The state goes through restarts; a later crossing never changes it.
+    A jobs merge rebases ``first_hit_g`` where it is ``>= 0``.
     """
 
     step_columns = ("first_g", "last_g", "g")
+    table_step_rules = {"first_g": "count", "last_g": "count", "first_hit_g": "nonneg"}
 
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
         self._ls = inputs.line_sets[spec.name]
         self._per_particle = bool(spec.options.get("per_particle", False))
+        self._first = bool(spec.options.get("first_of_set", False))
+        self._hit: Optional[Dict[str, np.ndarray]] = None
+        self._first_hit: Optional[np.ndarray] = None
+        self._first_hit_outside: Optional[np.ndarray] = None
+        self._first_hit_weight: Optional[np.ndarray] = None
+        self._first_hit_outside_weight: Optional[np.ndarray] = None
         self._log = bool(spec.options.get("log", False))
         self._has_log_properties = "log_properties" in spec.options
         self._log_properties: Tuple[str, ...] = tuple(spec.options.get("log_properties", ()))
@@ -1417,17 +1448,59 @@ class Crossings(_EventItem):
         """The number of pieces of the item's lines (a bound known at start)."""
         return int(self._ls.n_pieces)
 
+    def shapes(self, *, windows: Mapping[str, Windows],
+               cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
+               track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
+        """The arrays of :meth:`_EventItem.shapes`; with ``first_of_set`` also
+        ``first_hit`` (the dims of ``count``) and ``first_hit_outside`` ``()``,
+        and for a weighted item their twins ``first_hit_weight`` and
+        ``first_hit_outside_weight``."""
+        out = super().shapes(windows=windows, cohort_table=cohort_table, three_d=three_d,
+                             track_reason=track_reason)
+        if not self._first:
+            return out
+        out["first_hit"] = out["count"]
+        out["first_hit_outside"] = ((), ())
+        if self._weighted:
+            out["first_hit_weight"] = out["count"]
+            out["first_hit_outside_weight"] = ((), ())
+        return out
+
+    def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
+        """The accumulators of :meth:`_EventItem.accumulators`; with
+        ``first_of_set`` also ``first_hit`` and ``first_hit_outside`` (and the
+        twins with ``max_term = weight_term``), multiplicity 1 and
+        ``step_bound = 1``: a particle adds to them once in its life."""
+        out = super().accumulators(weight_term)
+        if not self._first:
+            return out
+        out += [Accumulator("first_hit", 1, 1, step_bound=1),
+                Accumulator("first_hit_outside", 1, 1, step_bound=1)]
+        if self._weighted:
+            out += [Accumulator("first_hit_weight", 1, int(weight_term), step_bound=1),
+                    Accumulator("first_hit_outside_weight", 1, int(weight_term), step_bound=1)]
+        return out
+
     def state_bytes(self, n_particles: int) -> int:
-        """``58 * P * n_lines`` bytes of summary with ``per_particle``, else 0."""
-        return 58 * int(n_particles) * int(self._ls.n_lines) if self._per_particle else 0
+        """``58 * P * n_lines`` bytes of summary with ``per_particle``, plus
+        ``21 * P`` with ``first_of_set``."""
+        n = int(n_particles)
+        out = 58 * n * int(self._ls.n_lines) if self._per_particle else 0
+        if self._first:
+            out += 21 * n
+        return out
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
-        """Allocate the leg's arrays; the per-particle summary starts empty, or
-        from ``state_in`` (the item's restart state: one ``(P, n_lines)`` array
-        per summary column, copied)."""
+        """Allocate the leg's arrays; the per-particle summary and the first
+        line reached start empty, or from ``state_in`` (the item's restart
+        state: one ``(P, n_lines)`` array per summary column, one ``(P,)``
+        array per first-hit column, copied)."""
         super().start(ctx, state_in)
         self._rows = []
         self._table = None
+        self._hit = None
+        if self._first:
+            self._start_first(ctx, state_in)
         if not self._per_particle:
             return
         shape = (int(ctx.n_particles), int(self._ls.n_lines))
@@ -1446,6 +1519,57 @@ class Crossings(_EventItem):
                                  f"has the shape {a.shape}; valid: {shape} (particles, lines)")
             table[col] = np.array(a, dtype=dtype, order="C")
         self._table = table
+
+    def _start_first(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
+        """Allocate the first-hit arrays of the leg and the per-particle state
+        (from ``state_in`` when resumed; a missing or misshaped column is refused)."""
+        cshape = tuple(self._count.shape)
+        self._first_hit = np.zeros(cshape, dtype=np.int64)
+        self._first_hit_outside = np.zeros((), dtype=np.int64)
+        if self._weighted:
+            self._first_hit_weight = np.zeros(cshape, dtype=np.int64)
+            self._first_hit_outside_weight = np.zeros((), dtype=np.int64)
+        shape = (int(ctx.n_particles),)
+        hit: Dict[str, np.ndarray] = {}
+        for col, dtype, fill in FIRST_HIT_COLUMNS:
+            if state_in is None:
+                hit[col] = np.full(shape, fill, dtype=dtype)
+                continue
+            if col not in state_in:
+                raise ValueError(f"statistics item {self.name!r}: the restart state has no "
+                                 f"{col!r}; valid: the columns "
+                                 f"{', '.join(c for c, _, _ in FIRST_HIT_COLUMNS)}")
+            a = np.asarray(state_in[col])
+            if a.shape != shape:
+                raise ValueError(f"statistics item {self.name!r}: the restart state's {col!r} "
+                                 f"has the shape {a.shape}; valid: {shape} (particles)")
+            hit[col] = np.array(a, dtype=dtype, order="C")
+        self._hit = hit
+
+    def _first_hits(self, g: int, particle: np.ndarray, line: np.ndarray, frac: np.ndarray,
+                    direction: np.ndarray, ordinal: np.ndarray,
+                    keys: Mapping[str, np.ndarray]) -> None:
+        """Record and bin the first line reached of the particles whose first
+        kept crossing is in this step: the event with ordinal 0 (the kept
+        events re-ranked) of a particle without a hit yet."""
+        hit = self._hit
+        new = (ordinal == 0) & (hit["first_hit_g"][particle] < 0)
+        if not new.any():
+            return
+        p = particle[new]
+        hit["first_hit_line"][p] = line[new]
+        hit["first_hit_g"][p] = g
+        hit["first_hit_frac"][p] = frac[new]
+        hit["first_hit_direction"][p] = direction[new]
+        flat, bad = self._by_flat(g, p, frac[new], {k: v[new] for k, v in keys.items()})
+        cidx = np.where(bad, -1, flat).astype(np.int64, copy=False)
+        oidx = np.where(bad, 0, -1).astype(np.int64)
+        scatter_add(self._first_hit, cidx)
+        scatter_add(self._first_hit_outside, oidx)
+        if self._weighted:
+            q = self._ctx.weight_q[p]
+            scatter_add(self._first_hit_weight, cidx, q)
+            scatter_add(self._first_hit_outside_weight, oidx, q)
 
     def update(self, view: StepView) -> None:
         ctx = self._ctx
@@ -1482,6 +1606,8 @@ class Crossings(_EventItem):
                 keys[key] = self.inputs.depth_bins[sp.depth_bins].index(z)
         g = view.g
         self._bin(g, particle, frac, keys)
+        if self._first:
+            self._first_hits(g, particle, line, frac, direction, ordinal, keys)
         if self._per_particle:
             self._summarise(g, particle, line, frac, direction, segment)
         if self._log:
@@ -1528,17 +1654,35 @@ class Crossings(_EventItem):
         sign = 1 - 2 * direction.astype(np.int64)            # +1 for direction 0, -1 for 1
         t["net"].reshape(-1)[entry] += np.add.reduceat(sign[order], starts)
 
+    def commit(self) -> Dict[str, DenseArray]:
+        """The arrays of :meth:`_EventItem.commit`; with ``first_of_set`` also
+        copies of ``first_hit``, ``first_hit_outside`` and their twins."""
+        out = super().commit()
+        if not self._first:
+            return out
+        out["first_hit"] = DenseArray(self._first_hit.copy(), self._dims["first_hit"])
+        out["first_hit_outside"] = DenseArray(self._first_hit_outside.copy(),
+                                              self._dims["first_hit_outside"])
+        if self._weighted:
+            out["first_hit_weight"] = DenseArray(self._first_hit_weight.copy(),
+                                                 self._dims["first_hit_weight"])
+            out["first_hit_outside_weight"] = DenseArray(
+                self._first_hit_outside_weight.copy(), self._dims["first_hit_outside_weight"])
+        return out
+
     def _own_coords(self) -> Dict[str, np.ndarray]:
         out: Dict[str, np.ndarray] = {}
-        if "line" in self.spec.by or self._per_particle:    # the summary's dim too
+        # the summary's dim, and the names first_hit_line indexes
+        if "line" in self.spec.by or self._per_particle or self._first:
             out["line"] = np.array(self._ls.names, dtype=str)
         if "line_segment" in self.spec.by:
             out["line_segment"] = np.arange(self._ls.n_segments, dtype=np.int32)
         return out
 
     def attrs(self) -> Dict[str, object]:
-        """``direction_convention``, ``first_last_order``, and ``log_properties``
-        when the key is set on the item."""
+        """``direction_convention``, ``first_last_order``, ``log_properties``
+        when the key is set on the item, and ``first_hit_order`` with
+        ``first_of_set``."""
         self._require()
         out: Dict[str, object] = {
             "direction_convention": LINES_DIRECTION_CONVENTION,
@@ -1546,19 +1690,27 @@ class Crossings(_EventItem):
         }
         if self._has_log_properties:
             out["log_properties"] = _log_property_attrs(self._log_properties, self._ctx)
+        if self._first:
+            out["first_hit_order"] = FIRST_HIT_ORDER
         return out
 
     def state_out(self) -> Dict[str, StateArray]:
-        """The per-particle summary (copies, dims ``(particle, line)``); empty
-        without ``per_particle``."""
+        """The per-particle summary (copies, dims ``(particle, line)``) with
+        ``per_particle``, then the first line reached (copies, dims
+        ``(particle,)``) with ``first_of_set``; empty without either."""
         self._require()
-        if self._table is None:
-            return {}
-        return {col: StateArray(self._table[col].copy(), ("particle", "line"))
-                for col, _, _ in SUMMARY_COLUMNS}
+        out: Dict[str, StateArray] = {}
+        if self._table is not None:
+            out.update({col: StateArray(self._table[col].copy(), ("particle", "line"))
+                        for col, _, _ in SUMMARY_COLUMNS})
+        if self._hit is not None:
+            out.update({col: StateArray(self._hit[col].copy(), ("particle",))
+                        for col, _, _ in FIRST_HIT_COLUMNS})
+        return out
 
     def write_open_state(self) -> Dict[str, StateArray]:
-        """The end-of-store table: the per-particle summary at the last covered step."""
+        """The end-of-store table: the per-particle summary and the first line
+        reached at the last covered step (:meth:`state_out`)."""
         return self.state_out()
 
     def stream_columns(self) -> Optional[Dict[str, np.dtype]]:

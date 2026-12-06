@@ -1169,6 +1169,8 @@ class StatisticsSet:
             if item.type == "snapshots" and item.spec.options.get("per_particle", False):
                 bp = 25 if plan.three_d else 17
                 suffix = f"; positions table {bp} B per particle and age"
+            if item.type == "crossings" and item.spec.options.get("first_of_set", False):
+                suffix = "; first line reached: 21 B per particle"
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
                        f"{bins} bins{bin_parts}, {format_bytes(nbytes)}{suffix}")
         out.extend("    " + line for line in derived_label_lines(self.cfg))
