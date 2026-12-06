@@ -52,6 +52,18 @@ def _quad(name, lon, lat, t):
     return base + 1e-9 * t * t + 0.0 * np.asarray(lon, dtype=np.float64)
 
 
+def _rev(name, lon, lat, t):
+    """A flow that reverses at every hourly record, plus 1e-9 m/s per record:
+    the blend half-way between two records is a small difference of large
+    values."""
+    k = np.rint(np.asarray(t, dtype=np.float64) / FILE_DT)
+    sign = np.where(k % 2 == 0, 1.0, -1.0)
+    c = ((0.17 + 0.027 * (np.asarray(lon, dtype=np.float64) - 5.0)
+          - 0.011 * (np.asarray(lat, dtype=np.float64) - 5.0))
+         * (1.0 if name == "u" else 2.0))
+    return sign * c + k * 1e-9
+
+
 def _api():
     import kelp.statistics as ks
     return ks.sample_velocity, ks.FlowSampler
@@ -199,6 +211,23 @@ def _integrator_steps(cfg):
     return calls
 
 
+def _run_step_uv(cfg, tmp_path, release_sec, step, lon=LON, lat=LAT):
+    """The start velocity of the run's step ``step`` (its step function's own
+    ``u`` / ``v``) for seeds at ``lon``, ``lat`` released at ``release_sec``."""
+    tmp = Path(tmp_path)
+    tmp.mkdir(parents=True, exist_ok=True)
+    seeds = tmp / "seeds_release.dat"
+    seeds.write_text("".join(f"{float(a)!r} {float(b)!r} 0.0 {float(release_sec)!r}\n"
+                             for a, b in zip(lon, lat)))
+    cfg = dataclasses.replace(
+        cfg, data=dataclasses.replace(cfg.data, inicloud=str(seeds),
+                                      output_path=str(tmp / "out_release.nc")),
+        time=dataclasses.replace(cfg.time, n_steps=max(int(cfg.time.n_steps), step + 1)))
+    st, out = _integrator_steps(cfg)[step]
+    assert np.all(st.status == ParticleStatus.ALIVE)
+    return out.u, out.v
+
+
 def _run_start_samples(cfg, tmp_path, release_sec, n_steps):
     """Run the configuration with every seed of :data:`LON`, :data:`LAT` released
     at ``release_sec``; returns ``{g: (u, v)}`` of the step-start samples."""
@@ -308,8 +337,7 @@ def test_between_records_equals_the_run_bit_for_bit(tmp_path):
     sample_velocity, _ = _api()
     cfg = _cfg2d(tmp_path, dt=FILE_DT / 2.0)
     rel = 2.5 * FILE_DT                                       # r = 5, half way to record 3
-    run = _run_start_samples(cfg, tmp_path / "run", rel, n_steps=7)
-    u_run, v_run = run[5]
+    u_run, v_run = _run_step_uv(cfg, tmp_path / "run", rel, 5)
     u, v = sample_velocity(cfg, LON, LAT, release_sec=rel)
     np.testing.assert_array_equal(u, u_run)                  # the instant is the run's clock
     np.testing.assert_array_equal(v, v_run)
@@ -442,15 +470,15 @@ def test_release_instant_follows_the_runs_clock_onto_each_record(tmp_path):
     dt = 1800.001
     cfg = _cfg2d(tmp_path / "cfg", dt=dt)
     cfg = dataclasses.replace(cfg, time=dataclasses.replace(cfg.time, n_steps=15))
-    run = _run_start_samples(cfg, tmp_path / "run", 14 * dt, n_steps=15)
+    run = _run_step_uv(cfg, tmp_path / "run", 14 * dt, 14)
     with FlowSampler(cfg) as fs:
         assert fs.release_instant(3 * dt)[1] == 3600.0 + dt      # not 3 dt
         assert fs.release_instant(14 * dt)[1] == 7 * FILE_DT      # the last record
         u, v = fs.velocity(LON, LAT, release_sec=14 * dt)
-    np.testing.assert_array_equal(u, run[14][0])
-    np.testing.assert_array_equal(v, run[14][1])
+    np.testing.assert_array_equal(u, run[0])
+    np.testing.assert_array_equal(v, run[1])
     for r in (3, 5):
-        run_r = _run_start_samples(cfg, tmp_path / f"run{r}", r * dt, n_steps=r + 1)[r]
+        run_r = _run_step_uv(cfg, tmp_path / f"run{r}", r * dt, r)
         u_r, v_r = sample_velocity(cfg, LON, LAT, release_sec=r * dt)
         np.testing.assert_array_equal(u_r, run_r[0])
         np.testing.assert_array_equal(v_r, run_r[1])
@@ -484,6 +512,25 @@ def test_sigma_mesh_between_records_takes_the_layer_of_the_surface_at_the_instan
     np.testing.assert_array_equal(us, out.u[:1])
     np.testing.assert_array_equal(vs, out.v[:1])
     np.testing.assert_allclose(us, 0.1, rtol=0, atol=1e-12)
+
+
+@pytest.mark.parametrize("float32", [False, True], ids=["float64", "float32"])
+def test_between_records_the_field_is_blended_before_it_is_interpolated(tmp_path, float32):
+    """The run's step blends the field values of the two records and then
+    interpolates in space; on a reversing flow the other order differs in the
+    last bits.  Pinned against the step function's own start velocity, with
+    the run's kernels (JIT on, the fused path of node velocities)."""
+    sample_velocity, _ = _api()
+    cfg = _cfg2d(tmp_path, field=_rev, dt=FILE_DT / 2.0, velocity_float32=float32)
+    lon, lat = np.array([4.11, 4.7, 5.3]), np.array([4.23, 4.8, 4.95])
+    Path(cfg.data.inicloud).write_text("".join(
+        f"{float(a)!r} {float(b)!r} 0.0 {FILE_DT / 2.0!r}\n" for a, b in zip(lon, lat)))
+    st, out = _integrator_steps(cfg)[1]
+    assert np.all(st.status == ParticleStatus.ALIVE)
+    u, v = sample_velocity(cfg, lon, lat, release_sec=FILE_DT / 2.0)
+    np.testing.assert_array_equal(u, out.u)
+    np.testing.assert_array_equal(v, out.v)
+    assert np.all(np.abs(u) < 1e-3)                       # the near-cancelling blend
 
 
 def test_discrete_mode_takes_the_record_of_the_release_step(tmp_path, monkeypatch):
@@ -749,6 +796,95 @@ def test_nemo_3d_on_the_tpoint_path_is_refused_as_the_run_refuses_it(tmp_path):
         _integrator_steps(cfg)
     with pytest.raises(NotImplementedError) as smp_err:
         FlowSampler(cfg)
+    assert str(smp_err.value) == str(run_err.value)
+
+
+def _refused_rk45_3d(tmp_path):
+    cfg, _ = _cfg3d(tmp_path)
+    return dataclasses.replace(cfg, numerics=dataclasses.replace(cfg.numerics,
+                                                                 integrator="rk45"))
+
+
+def _refused_composition(tmp_path):
+    from kelp.core.config import DiffusionConfig
+    return _cfg2d(tmp_path, diffusion=DiffusionConfig(
+        enabled=True, scheme="uniform", kh_zonal=1.0, kh_meridional=1.0,
+        composition="combined"))
+
+
+def _refused_release_date(tmp_path):
+    cfg = _cfg2d(tmp_path)
+    return dataclasses.replace(cfg, time=dataclasses.replace(
+        cfg.time, n_pulses=1, release_dates=["2001-01-31T00:20:00"]))  # 1200 s: off dt
+
+
+def _refused_dry_mask(tmp_path):
+    from kelp.core.config import BeachingConfig
+    cfg = _cfg2d(tmp_path)
+    return dataclasses.replace(cfg, numerics=dataclasses.replace(
+        cfg.numerics, beaching=BeachingConfig(enabled=True, dry_mask_var="no_such_mask")))
+
+
+#: configurations the run refuses before its first step, one per kind of check
+_RUN_REFUSALS = {
+    "rk45_3d": _refused_rk45_3d,
+    "rk45_node_velocities": lambda p: _cfg2d(p, integrator="rk45"),
+    "diffusion_composition": _refused_composition,
+    "periodic_with_rotation": lambda p: _cfg2d(p, rotation=[30.0, 40.0, 20.0],
+                                               periodic_lon=[3.5, 6.5]),
+    "step_off_the_record_grid": lambda p: _cfg2d(p, dt=2400.0),
+    "discrete_dt_off_the_spacing": lambda p: _cfg2d(p, temporal_interp=False, dt=1800.0),
+    "later_realization_outside": lambda p: _cfg2d(p, num_runs=9, run_interval=1),
+    "max_age_off_the_step_grid": lambda p: _cfg2d(p, max_age_days=0.03),
+    "sampled_variable_missing": lambda p: _cfg2d(p, sample_vars=["no_such_variable"]),
+    "release_date_off_the_step_grid": _refused_release_date,
+    "beaching_dry_mask_missing": _refused_dry_mask,
+}
+
+
+@pytest.mark.parametrize("case", list(_RUN_REFUSALS))
+def test_configurations_the_run_refuses_are_refused_with_its_message(tmp_path, case):
+    _, FlowSampler = _api()
+    cfg = _RUN_REFUSALS[case](tmp_path)
+    with pytest.raises((ValueError, NotImplementedError)) as run_err:
+        _integrator_steps(cfg)
+    with pytest.raises((ValueError, NotImplementedError)) as smp_err:
+        with FlowSampler(cfg) as fs:
+            fs.velocity(LON[:1], LAT[:1], *([np.array([10.0])] if fs.three_d else []))
+    assert type(smp_err.value) is type(run_err.value)
+    assert str(smp_err.value) == str(run_err.value)
+
+
+def test_pchip_stencil_records_are_read_in_the_runs_order(tmp_path):
+    """Both flanks of a PCHIP stencil missing (w in its own store): the run
+    names the earlier record, and so does the sampler."""
+    from tests.test_healpix_separate_stores import _split
+    from tests.test_healpix_vertical_axes import SEEDS
+    from tests.test_healpix_vertical_axes import _cfg as heal_cfg
+    from tests.test_healpix_vertical_axes import _vstore
+    sample_velocity, _ = _api()
+
+    def ten_days(ds):
+        return ds.isel(time=[0] * 10).assign_coords(
+            time=np.datetime64("2020-01-02") + np.arange(10).astype("timedelta64[D]"))
+
+    store = _vstore(tmp_path / "forcing.nc", edit=ten_days)
+
+    def gap(ds):
+        w = ds["avg_wo"].values.copy()
+        w[[5, 8]] = np.nan
+        ds["avg_wo"] = (ds["avg_wo"].dims, w)
+
+    parts = _split(tmp_path, store, edits={"wst": gap})
+    cfg = heal_cfg(tmp_path, parts["main"], "stencil", sample=(), seeds=[SEEDS[0]],
+                   start_date="2020-01-08", ncinput_v=parts["vst"], ncinput_w=parts["wst"],
+                   dt=3600.0, n_steps=1, temporal_interp=True, w_interp="barycentric",
+                   temporal_reconstruction="pchip")
+    with pytest.raises(ValueError) as run_err:
+        _integrator_steps(cfg)
+    with pytest.raises(ValueError) as smp_err:
+        sample_velocity(cfg, *SEEDS[0][:3])
+    assert "time index 5" in str(run_err.value)
     assert str(smp_err.value) == str(run_err.value)
 
 

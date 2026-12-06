@@ -1362,6 +1362,299 @@ def _refuse_nemo_3d_tpoint(config) -> None:
             "mode.Fdrift3D: false for the T-point path.")
 
 
+def _refuse_run_options(config, reader, mesh, ds) -> None:
+    """The refusals of option combinations a run makes before any output
+    exists, on the loaded mesh and the opened dataset (metadata only): the
+    u/v layout against ``numerics.uv_interp``, the exact C-grid options, NEMO
+    3-D off the C-grid, spatial Kh on the readers without it, the combined
+    diffusion drift, the periodic windows, the rk45 limits and the Az
+    source.  ``run_tracking`` and ``kelp.statistics.FlowSampler`` call it."""
+    # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
+    # The probe is metadata-only (dims/sizes).  Readers without it keep
+    # the step-0 in-loop guard as backstop.
+    probe_fn = getattr(reader, "probe_uv_layout", None)
+    if probe_fn is not None:
+        # mode.uv_vertical: linear also refuses element u/v on a mesh
+        # without the element bottoms or with ice-shelf cavities here
+        _validate_uv_compat(probe_fn(ds, config.mode, mesh),
+                            config.numerics.uv_interp,
+                            uv_vertical_option=_uv_vertical_option(
+                                config.mode),
+                            mesh=mesh)
+    if config.numerics.uv_interp == "nemo_cgrid":
+        _refuse_nemo_cgrid_unsupported(config)
+    _refuse_nemo_3d_tpoint(config)
+    if (getattr(mesh, "metadata", None)
+            and mesh.metadata.get("healpix_geometry") == "pixel"
+            and config.numerics.diffusion.enabled
+            and config.numerics.diffusion.scheme in ("em", "m1")):
+        # Pre-writer twin of the reader's fail-fast: without it the
+        # NotImplementedError fires on the first velocity read, AFTER
+        # the output file was created (2026-08 review round 3).
+        raise ValueError(
+            "healpix pixel geometry v1 does not support spatial Kh "
+            "fields (em/m1 diffusion) — use the dual geometry or "
+            "uniform Kh.")
+    if (config.mesh.type == "fesom14"
+            and config.numerics.diffusion.enabled
+            and config.numerics.diffusion.scheme in ("em", "m1")):
+        # Same pre-writer rule: the reader never reads diffusivity fields,
+        # so the step would fail on the missing Kh after the output exists.
+        raise ValueError(
+            f"mesh.type 'fesom14': diffusion scheme "
+            f"{config.numerics.diffusion.scheme!r} reads spatial Kh fields "
+            "(diffusion.var_kh_zonal / var_kh_meridional), which FESOM 1.4 "
+            "output does not carry. Use diffusion.scheme: uniform with "
+            "kh_zonal / kh_meridional.")
+    # -- combined-diffusion x uv_interp fail-fast (pre-writer) --
+    # em/m1 + Euler auto-resolves to composition='combined', whose drift
+    # kernel is element-centre leastsq math; without this guard the
+    # conflict only surfaced inside step 0, AFTER the writer had created
+    # the output file (review 2026-07-02; the run_single_realization /
+    # euler_step check remains as the backstop for direct callers).
+    _diff_pre = config.numerics.diffusion
+    if (_diff_pre.enabled and _diff_pre.scheme in ("em", "m1")
+            and config.numerics.uv_interp != "leastsq"
+            and _resolve_composition(
+                _diff_pre, config.numerics.integrator) == "combined"):
+        raise ValueError(
+            "diffusion scheme 'em'/'m1' with integrator 'euler' resolves "
+            "to composition='combined', whose drift kernel is element-"
+            "centre leastsq math — incompatible with numerics.uv_interp="
+            f"{config.numerics.uv_interp!r}.  Use uv_interp: leastsq, or "
+            "integrator rk2/rk4 with diffusion.composition: split_rk.")
+
+    # -- periodic-window fail-fasts (pre-writer) --
+    # The windows act on MESH-FRAME coordinates; a rotated mesh would
+    # fold rotated longitudes while the user reasons geographically.
+    # The raising sanity checks (window/mesh non-overlap, dateline
+    # straddle) also run here so a typo'd config cannot leave an empty
+    # output file behind; run_single_realization repeats both (with the
+    # ghost-side warnings) as the direct-caller backstop.
+    if (getattr(config.numerics, "periodic_lon", None) is not None
+            or getattr(config.numerics, "periodic_lat", None) is not None):
+        if getattr(mesh, "rotation_angles", None) is not None:
+            raise ValueError(
+                "numerics.periodic_lon/periodic_lat apply to MESH-FRAME "
+                "coordinates and cannot be combined with mesh.rotation "
+                "(the fold would act on rotated longitudes)."
+            )
+        _validate_periodic_windows(
+            mesh, getattr(config.numerics, "periodic_lon", None),
+            getattr(config.numerics, "periodic_lat", None), warn=False)
+
+    # -- rk45 fail-fasts (pre-writer, TODO 2.3) --
+    # The adaptive integrator is v1-narrow: 2-D + leastsq + linear time
+    # interpolation only.  Reject unsupported combinations BEFORE the
+    # writer creates the output file (node-layout + leastsq is already
+    # rejected by the uv-compat probe above).
+    if config.numerics.integrator == "rk45":
+        if config.mode.Fdrift3D:
+            raise NotImplementedError(
+                "integrator 'rk45' is 2-D only (v1); use rk2/rk4 for 3-D "
+                "runs")
+        if config.numerics.uv_interp != "leastsq":
+            raise NotImplementedError(
+                "integrator 'rk45' supports uv_interp='leastsq' only "
+                f"(v1), got {config.numerics.uv_interp!r} — node-layout "
+                "runs need rk2/rk4 + barycentric")
+        if getattr(config.numerics, "temporal_reconstruction",
+                   "linear") == "pchip":
+            raise ValueError(
+                "integrator 'rk45' does not support "
+                "temporal_reconstruction='pchip' (v1) — per-particle "
+                "substep times cannot use the 4-snapshot bundle yet")
+        if getattr(config.numerics, "elem_search", "local") == "walk":
+            raise ValueError(
+                "elem_search='walk' is not supported with integrator "
+                "'rk45' (v1): carried elements would be neither used nor "
+                "updated")
+
+    # -- Az vertical diffusion fail-fasts (pre-writer, TODO 2.2b) --
+    # Gated on an ACTUAL source (var_az set or az_const > 0): az_enabled
+    # with a zero source is documented byte-identical/dormant, so it must
+    # neither raise here nor add metadata below (review 2026-08-15).
+    # Guard order matters for error clarity: an unsupported var_az reader
+    # is reported before the 2-D complaint (a fesomc config typically has
+    # both problems at once; the reader restriction is the deeper one).
+    _az_active = (
+        _diff_pre.enabled and getattr(_diff_pre, "az_enabled", False)
+        and (bool(getattr(_diff_pre, "var_az", None))
+             or getattr(_diff_pre, "az_const", 0.0) > 0.0))
+    if _az_active:
+        if getattr(_diff_pre, "var_az", None) and config.mesh.type != "fesom2":
+            raise ValueError(
+                "diffusion.var_az is supported on the fesom2 reader only "
+                f"(v1); mesh.type={config.mesh.type!r} runs must use the "
+                "constant az_const source")
+        if not config.mode.Fdrift3D:
+            raise ValueError(
+                "diffusion.az_enabled requires 3-D tracking "
+                "(mode.Fdrift3D: true): the vertical Az kick is "
+                "meaningless in 2-D")
+        if _diff_pre.var_az:
+            if _diff_pre.var_az not in ds:
+                raise ValueError(
+                    f"diffusion.var_az={_diff_pre.var_az!r} not found in "
+                    f"the dataset (variables: {sorted(ds.data_vars)})")
+            # Metadata-only layout probe (no data load), so a wrong-layout
+            # Az fails BEFORE the writer creates the output file — the
+            # same promise the sample_vars probe makes.
+            from .readers.fesom2 import _az_var_is_mid_layer
+            if _az_var_is_mid_layer(ds, _diff_pre.var_az):
+                raise ValueError(
+                    f"diffusion.var_az={_diff_pre.var_az!r} lives on the "
+                    "mid-layers — Az must be interface-based (dim nz, "
+                    "same layout as w)")
+
+
+
+def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
+                       n_time_total, on_exhausted, temporal_interp, dt, cyc,
+                       n_steps) -> None:
+    """The refusals of the realizations' starts a run makes before any
+    output exists: under ``on_exhausted: stop`` every start on the records,
+    and in a time-interpolated RK run every start on the step grid
+    (``_check_step_grid``).  ``run_tracking`` and
+    ``kelp.statistics.FlowSampler`` call it."""
+    # Under "stop" every realization must start on a record (cycle wraps):
+    # refuse before the probes and before any output exists (an interpolated
+    # run failed in a later realization, a discrete one ran zero steps).
+    if on_exhausted == "stop":
+        for ire in range(config.time.num_runs):
+            idx = start_idx + ire * config.time.run_interval
+            if not 0 <= idx < n_time_total and ire == 0:
+                raise ValueError(
+                    f"the run starts at time index {idx} (time.start_time_idx, "
+                    f"or time.end_time_idx for a backward run), outside the "
+                    f"records [0, {n_time_total}) of the forcing "
+                    f"(on_exhausted: stop); move the start onto the records")
+            if not 0 <= idx < n_time_total:
+                raise ValueError(
+                    f"realization {ire} of time.num_runs = "
+                    f"{config.time.num_runs} (time.run_interval = "
+                    f"{config.time.run_interval}) starts at time index {idx}, "
+                    f"outside the records [0, {n_time_total}) of the forcing "
+                    f"(on_exhausted: stop); lower num_runs or run_interval, "
+                    f"move the start, or set on_exhausted: cycle")
+        # A start_date between records shifts every realization's start by
+        # the record times between the start indices (the shift at the end
+        # of the realization loop, repeated operation for operation): an
+        # index on the records can still start past them, and that
+        # realization would write no record.  Bound as _resolve_time_bracket's.
+        if temporal_interp and sim_time_start is not None and n_time_total > 0:
+            t_run = sim_time_start
+            idx = start_idx
+            for ire in range(config.time.num_runs):
+                if ire > 0:
+                    t_run += (
+                        _index_to_sim_time(idx + config.time.run_interval,
+                                           file_times, n_time_total,
+                                           on_exhausted, dt=dt, cycle=cyc)
+                        - _index_to_sim_time(idx, file_times, n_time_total,
+                                             on_exhausted, dt=dt, cycle=cyc))
+                    idx += config.time.run_interval
+                if not (file_times[0] - 1e-6 <= t_run
+                        <= file_times[-1] + 1e-6):
+                    raise ValueError(
+                        f"realization {ire} of time.num_runs = "
+                        f"{config.time.num_runs} (time.run_interval = "
+                        f"{config.time.run_interval}) starts {t_run:g} s "
+                        f"after the first time stamp (time.start_date "
+                        f"{config.time.start_date!r} plus {ire} x "
+                        f"run_interval records), outside the record times "
+                        f"[{file_times[0]:g}, {file_times[-1]:g}] s of the "
+                        f"forcing (on_exhausted: stop); lower num_runs or "
+                        f"run_interval, move time.start_date, or set "
+                        f"on_exhausted: cycle")
+
+    # A time-interpolated RK run takes steps that land on every record they
+    # reach (_check_step_grid): refused here, before any output exists, for
+    # every realization's start (run_single_realization repeats the check).
+    if temporal_interp and file_times is not None and n_time_total > 0:
+        _dir = 1 if config.mode.time_dir >= 0 else -1
+
+        def _start_time(idx):
+            if 0 <= idx < n_time_total:
+                return float(file_times[idx])
+            return _index_to_sim_time(idx, file_times, n_time_total,
+                                      on_exhausted, dt=dt, cycle=cyc)
+
+        for ire in range(config.time.num_runs):
+            idx = start_idx + ire * config.time.run_interval
+            t_run = (_start_time(idx) if sim_time_start is None
+                     else sim_time_start + _start_time(idx)
+                     - _start_time(start_idx))
+            _check_step_grid(integrator=config.numerics.integrator,
+                             temporal_interp=True, file_times=file_times,
+                             n_time_total=n_time_total,
+                             on_exhausted=on_exhausted, cycle=cyc, dt=dt,
+                             sim_time=t_run, n_steps=n_steps, direction=_dir)
+
+
+def _release_date_offsets(config, ds, *, temporal_interp, sim_time_start,
+                          start_idx, file_times, n_time_total, dt, n_steps):
+    """The release offsets (s) of ``time.release_dates``, or None without the
+    key; refused when the dates and ``time.n_pulses`` disagree or a date is
+    not a whole number of steps from the record clock origin
+    (``core.release.release_date_offsets``).  ``run_tracking`` and
+    ``kelp.statistics.FlowSampler`` call it."""
+    from .core.release import release_clock_origin, release_date_offsets
+    release_dates = config.time.release_dates
+    release_offsets = None
+    if release_dates is not None:
+        if len(release_dates) != int(config.time.n_pulses):
+            raise ValueError(
+                f"time.release_dates holds {len(release_dates)} date(s) but "
+                f"time.n_pulses = {config.time.n_pulses}; with release_dates "
+                "leave n_pulses unset (it is the number of dates)")
+        t_g0_release = release_clock_origin(
+            temporal_interp=bool(temporal_interp), sim_time_start=sim_time_start,
+            start_idx=start_idx, file_times=file_times,
+            n_time_total=n_time_total, dt=dt)
+        release_offsets = release_date_offsets(
+            release_dates, t_g0=t_g0_release, epoch=time_axis_epoch(ds), dt=dt,
+            direction=1 if config.mode.time_dir >= 0 else -1, n_steps=n_steps)
+    return release_offsets
+
+
+def _probe_scalars(reader, ds, mesh, mode, start_idx, n_time_total, names):
+    """Read the scalar fields ``names`` at the start index (clamped into the
+    records), so a missing or misplaced variable is refused before any output
+    exists.  ``run_tracking`` (``mode.sample_vars``, ``beaching.dry_mask_var``)
+    and ``kelp.statistics.FlowSampler`` call it."""
+    probe_idx = max(0, min(int(start_idx), n_time_total - 1))
+    reader.read_scalar_fields(ds, probe_idx, mesh, names, mode)
+
+
+def _refuse_beaching_inputs(config, ds) -> None:
+    """The refusals of a beaching configuration on the opened dataset:
+    ``beaching.use_eta`` without a sea-surface height.  ``run_tracking`` and
+    ``kelp.statistics.FlowSampler`` call it (beaching enabled)."""
+    beach_cfg = config.numerics.beaching
+    eta_names = ["ssh", "eta", "zos"]
+    cfg_eta = getattr(config.mode, "var_eta", None)
+    if cfg_eta:
+        eta_names.append(cfg_eta)
+    if (beach_cfg.use_eta and "fesom14_has_eta" in ds.attrs
+            and not int(ds.attrs["fesom14_has_eta"])):
+        # the FESOM 1.4 reader opened no sea-surface height: eta = 0
+        name = cfg_eta or "zos"
+        raise ValueError(
+            "beaching.use_eta: true needs the sea-surface height, but no "
+            f"file under data.ncinput holds {name!r} (FESOM 1.4 data "
+            "without it has eta = 0 everywhere, so eta never dries a "
+            f"node). Add the {name!r} files to data.ncinput (or set "
+            "mode.var_eta to the name the files use), or set "
+            "beaching.use_eta: false")
+    if beach_cfg.use_eta and not any(k in ds for k in eta_names):
+        raise ValueError(
+            "beaching.use_eta=true requires an ssh/eta/zos (or the "
+            "configured mode.var_eta) variable in the dataset (the "
+            "FESOM2 reader otherwise substitutes zeros, hiding all "
+            "eta-driven drying).")
+
+
 # --- u/v interpolation x layout compatibility (spec 2026-06-06) ---
 def _validate_uv_compat(uv_layout: str, uv_interp: str,
                         uv_vertical_option: str = "layer", *,
@@ -4965,79 +5258,13 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             and config.mode.time_dir < 0):
         start_idx = config.time.end_time_idx
 
-    # Under "stop" every realization must start on a record (cycle wraps):
-    # refuse before the probes and before any output exists (an interpolated
-    # run failed in a later realization, a discrete one ran zero steps).
-    if on_exhausted == "stop":
-        for ire in range(config.time.num_runs):
-            idx = start_idx + ire * config.time.run_interval
-            if not 0 <= idx < n_time_total and ire == 0:
-                raise ValueError(
-                    f"the run starts at time index {idx} (time.start_time_idx, "
-                    f"or time.end_time_idx for a backward run), outside the "
-                    f"records [0, {n_time_total}) of the forcing "
-                    f"(on_exhausted: stop); move the start onto the records")
-            if not 0 <= idx < n_time_total:
-                raise ValueError(
-                    f"realization {ire} of time.num_runs = "
-                    f"{config.time.num_runs} (time.run_interval = "
-                    f"{config.time.run_interval}) starts at time index {idx}, "
-                    f"outside the records [0, {n_time_total}) of the forcing "
-                    f"(on_exhausted: stop); lower num_runs or run_interval, "
-                    f"move the start, or set on_exhausted: cycle")
-        # A start_date between records shifts every realization's start by
-        # the record times between the start indices (the shift at the end
-        # of the realization loop, repeated operation for operation): an
-        # index on the records can still start past them, and that
-        # realization would write no record.  Bound as _resolve_time_bracket's.
-        if temporal_interp and sim_time_start is not None and n_time_total > 0:
-            t_run = sim_time_start
-            idx = start_idx
-            for ire in range(config.time.num_runs):
-                if ire > 0:
-                    t_run += (
-                        _index_to_sim_time(idx + config.time.run_interval,
-                                           file_times, n_time_total,
-                                           on_exhausted, dt=dt, cycle=cyc)
-                        - _index_to_sim_time(idx, file_times, n_time_total,
-                                             on_exhausted, dt=dt, cycle=cyc))
-                    idx += config.time.run_interval
-                if not (file_times[0] - 1e-6 <= t_run
-                        <= file_times[-1] + 1e-6):
-                    raise ValueError(
-                        f"realization {ire} of time.num_runs = "
-                        f"{config.time.num_runs} (time.run_interval = "
-                        f"{config.time.run_interval}) starts {t_run:g} s "
-                        f"after the first time stamp (time.start_date "
-                        f"{config.time.start_date!r} plus {ire} x "
-                        f"run_interval records), outside the record times "
-                        f"[{file_times[0]:g}, {file_times[-1]:g}] s of the "
-                        f"forcing (on_exhausted: stop); lower num_runs or "
-                        f"run_interval, move time.start_date, or set "
-                        f"on_exhausted: cycle")
-
-    # A time-interpolated RK run takes steps that land on every record they
-    # reach (_check_step_grid): refused here, before any output exists, for
-    # every realization's start (run_single_realization repeats the check).
-    if temporal_interp and file_times is not None and n_time_total > 0:
-        _dir = 1 if config.mode.time_dir >= 0 else -1
-
-        def _start_time(idx):
-            if 0 <= idx < n_time_total:
-                return float(file_times[idx])
-            return _index_to_sim_time(idx, file_times, n_time_total,
-                                      on_exhausted, dt=dt, cycle=cyc)
-
-        for ire in range(config.time.num_runs):
-            idx = start_idx + ire * config.time.run_interval
-            t_run = (_start_time(idx) if sim_time_start is None
-                     else sim_time_start + _start_time(idx)
-                     - _start_time(start_idx))
-            _check_step_grid(integrator=config.numerics.integrator,
-                             temporal_interp=True, file_times=file_times,
-                             n_time_total=n_time_total,
-                             on_exhausted=on_exhausted, cycle=cyc, dt=dt,
-                             sim_time=t_run, n_steps=n_steps, direction=_dir)
+    # every realization's start on the records (stop) and on the step grid
+    # of a time-interpolated RK run (one function with
+    # kelp.statistics.sample_velocity)
+    _refuse_run_starts(config, start_idx=start_idx, sim_time_start=sim_time_start,
+                       file_times=file_times, n_time_total=n_time_total,
+                       on_exhausted=on_exhausted, temporal_interp=temporal_interp,
+                       dt=dt, cyc=cyc, n_steps=n_steps)
 
     direction_str = "forward" if config.mode.time_dir >= 0 else "backward"
     print(f"  Tracking steps:    {n_steps} ({direction_str}), start_idx={start_idx}")
@@ -5062,20 +5289,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # calendar (the record clock origin of realization 0; num_runs > 1 is
     # refused by the configuration), refused before any output.
     release_dates = config.time.release_dates
-    release_offsets = None
-    if release_dates is not None:
-        if len(release_dates) != int(config.time.n_pulses):
-            raise ValueError(
-                f"time.release_dates holds {len(release_dates)} date(s) but "
-                f"time.n_pulses = {config.time.n_pulses}; with release_dates "
-                "leave n_pulses unset (it is the number of dates)")
-        t_g0_release = release_clock_origin(
-            temporal_interp=bool(temporal_interp), sim_time_start=sim_time_start,
-            start_idx=start_idx, file_times=file_times,
-            n_time_total=n_time_total, dt=dt)
-        release_offsets = release_date_offsets(
-            release_dates, t_g0=t_g0_release, epoch=time_axis_epoch(ds), dt=dt,
-            direction=1 if config.mode.time_dir >= 0 else -1, n_steps=n_steps)
+    release_offsets = _release_date_offsets(
+        config, ds, temporal_interp=temporal_interp, sim_time_start=sim_time_start,
+        start_idx=start_idx, file_times=file_times, n_time_total=n_time_total,
+        dt=dt, n_steps=n_steps)
     init_state = build_release_state(
         _seed_lon, _seed_lat, _seed_z, _seed_release_sec,
         n_pulses=config.time.n_pulses,
@@ -5152,9 +5369,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     sample_var_attrs = {}
     if user_sample_vars:
         # Probe at the start index (clamped into range for cycle/legacy).
-        probe_idx = max(0, min(int(start_idx), n_time_total - 1))
-        reader.read_scalar_fields(ds, probe_idx, mesh, user_sample_vars,
-                                  config.mode)
+        _probe_scalars(reader, ds, mesh, config.mode, start_idx, n_time_total,
+                       user_sample_vars)
         for name in user_sample_vars:
             attrs = {}
             if name in ds.variables:
@@ -5167,45 +5383,11 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print(f"  Sampling:          {', '.join(user_sample_vars)} "
               f"(method={'cell value' if config.numerics.uv_interp == 'nemo_cgrid' else sample_interp})")
 
-    # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
-    # The probe is metadata-only (dims/sizes).  Readers without it keep
-    # the step-0 in-loop guard as backstop.
-    probe_fn = getattr(reader, "probe_uv_layout", None)
-    if probe_fn is not None:
-        # mode.uv_vertical: linear also refuses element u/v on a mesh
-        # without the element bottoms or with ice-shelf cavities here
-        _validate_uv_compat(probe_fn(ds, config.mode, mesh),
-                            config.numerics.uv_interp,
-                            uv_vertical_option=_uv_vertical_option(
-                                config.mode),
-                            mesh=mesh)
-    if config.numerics.uv_interp == "nemo_cgrid":
-        _refuse_nemo_cgrid_unsupported(config)
-    _refuse_nemo_3d_tpoint(config)
+    # the option, layout, periodic-window, rk45 and Az refusals, before any
+    # output exists (one function with kelp.statistics.sample_velocity)
+    _refuse_run_options(config, reader, mesh, ds)
     if config.numerics.uv_interp != "leastsq":
         print(f"  uv_interp:         {config.numerics.uv_interp}")
-    if (getattr(mesh, "metadata", None)
-            and mesh.metadata.get("healpix_geometry") == "pixel"
-            and config.numerics.diffusion.enabled
-            and config.numerics.diffusion.scheme in ("em", "m1")):
-        # Pre-writer twin of the reader's fail-fast: without it the
-        # NotImplementedError fires on the first velocity read, AFTER
-        # the output file was created (2026-08 review round 3).
-        raise ValueError(
-            "healpix pixel geometry v1 does not support spatial Kh "
-            "fields (em/m1 diffusion) — use the dual geometry or "
-            "uniform Kh.")
-    if (config.mesh.type == "fesom14"
-            and config.numerics.diffusion.enabled
-            and config.numerics.diffusion.scheme in ("em", "m1")):
-        # Same pre-writer rule: the reader never reads diffusivity fields,
-        # so the step would fail on the missing Kh after the output exists.
-        raise ValueError(
-            f"mesh.type 'fesom14': diffusion scheme "
-            f"{config.numerics.diffusion.scheme!r} reads spatial Kh fields "
-            "(diffusion.var_kh_zonal / var_kh_meridional), which FESOM 1.4 "
-            "output does not carry. Use diffusion.scheme: uniform with "
-            "kh_zonal / kh_meridional.")
     if config.numerics.uv_interp == "edge_leastsq":
         # Pre-warm the lazy edge-adjacency table so step 0 doesn't pay
         # the one-time build inside the tracking loop.
@@ -5235,107 +5417,6 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 "edge_leastsq to benefit fully.",
                 RuntimeWarning, stacklevel=2)
 
-    # -- combined-diffusion x uv_interp fail-fast (pre-writer) --
-    # em/m1 + Euler auto-resolves to composition='combined', whose drift
-    # kernel is element-centre leastsq math; without this guard the
-    # conflict only surfaced inside step 0, AFTER the writer had created
-    # the output file (review 2026-07-02; the run_single_realization /
-    # euler_step check remains as the backstop for direct callers).
-    _diff_pre = config.numerics.diffusion
-    if (_diff_pre.enabled and _diff_pre.scheme in ("em", "m1")
-            and config.numerics.uv_interp != "leastsq"
-            and _resolve_composition(
-                _diff_pre, config.numerics.integrator) == "combined"):
-        raise ValueError(
-            "diffusion scheme 'em'/'m1' with integrator 'euler' resolves "
-            "to composition='combined', whose drift kernel is element-"
-            "centre leastsq math — incompatible with numerics.uv_interp="
-            f"{config.numerics.uv_interp!r}.  Use uv_interp: leastsq, or "
-            "integrator rk2/rk4 with diffusion.composition: split_rk.")
-
-    # -- periodic-window fail-fasts (pre-writer) --
-    # The windows act on MESH-FRAME coordinates; a rotated mesh would
-    # fold rotated longitudes while the user reasons geographically.
-    # The raising sanity checks (window/mesh non-overlap, dateline
-    # straddle) also run here so a typo'd config cannot leave an empty
-    # output file behind; run_single_realization repeats both (with the
-    # ghost-side warnings) as the direct-caller backstop.
-    if (getattr(config.numerics, "periodic_lon", None) is not None
-            or getattr(config.numerics, "periodic_lat", None) is not None):
-        if getattr(mesh, "rotation_angles", None) is not None:
-            raise ValueError(
-                "numerics.periodic_lon/periodic_lat apply to MESH-FRAME "
-                "coordinates and cannot be combined with mesh.rotation "
-                "(the fold would act on rotated longitudes)."
-            )
-        _validate_periodic_windows(
-            mesh, getattr(config.numerics, "periodic_lon", None),
-            getattr(config.numerics, "periodic_lat", None), warn=False)
-
-    # -- rk45 fail-fasts (pre-writer, TODO 2.3) --
-    # The adaptive integrator is v1-narrow: 2-D + leastsq + linear time
-    # interpolation only.  Reject unsupported combinations BEFORE the
-    # writer creates the output file (node-layout + leastsq is already
-    # rejected by the uv-compat probe above).
-    if config.numerics.integrator == "rk45":
-        if config.mode.Fdrift3D:
-            raise NotImplementedError(
-                "integrator 'rk45' is 2-D only (v1); use rk2/rk4 for 3-D "
-                "runs")
-        if config.numerics.uv_interp != "leastsq":
-            raise NotImplementedError(
-                "integrator 'rk45' supports uv_interp='leastsq' only "
-                f"(v1), got {config.numerics.uv_interp!r} — node-layout "
-                "runs need rk2/rk4 + barycentric")
-        if getattr(config.numerics, "temporal_reconstruction",
-                   "linear") == "pchip":
-            raise ValueError(
-                "integrator 'rk45' does not support "
-                "temporal_reconstruction='pchip' (v1) — per-particle "
-                "substep times cannot use the 4-snapshot bundle yet")
-        if getattr(config.numerics, "elem_search", "local") == "walk":
-            raise ValueError(
-                "elem_search='walk' is not supported with integrator "
-                "'rk45' (v1): carried elements would be neither used nor "
-                "updated")
-
-    # -- Az vertical diffusion fail-fasts (pre-writer, TODO 2.2b) --
-    # Gated on an ACTUAL source (var_az set or az_const > 0): az_enabled
-    # with a zero source is documented byte-identical/dormant, so it must
-    # neither raise here nor add metadata below (review 2026-08-15).
-    # Guard order matters for error clarity: an unsupported var_az reader
-    # is reported before the 2-D complaint (a fesomc config typically has
-    # both problems at once; the reader restriction is the deeper one).
-    _az_active = (
-        _diff_pre.enabled and getattr(_diff_pre, "az_enabled", False)
-        and (bool(getattr(_diff_pre, "var_az", None))
-             or getattr(_diff_pre, "az_const", 0.0) > 0.0))
-    if _az_active:
-        if getattr(_diff_pre, "var_az", None) and config.mesh.type != "fesom2":
-            raise ValueError(
-                "diffusion.var_az is supported on the fesom2 reader only "
-                f"(v1); mesh.type={config.mesh.type!r} runs must use the "
-                "constant az_const source")
-        if not config.mode.Fdrift3D:
-            raise ValueError(
-                "diffusion.az_enabled requires 3-D tracking "
-                "(mode.Fdrift3D: true): the vertical Az kick is "
-                "meaningless in 2-D")
-        if _diff_pre.var_az:
-            if _diff_pre.var_az not in ds:
-                raise ValueError(
-                    f"diffusion.var_az={_diff_pre.var_az!r} not found in "
-                    f"the dataset (variables: {sorted(ds.data_vars)})")
-            # Metadata-only layout probe (no data load), so a wrong-layout
-            # Az fails BEFORE the writer creates the output file — the
-            # same promise the sample_vars probe makes.
-            from .readers.fesom2 import _az_var_is_mid_layer
-            if _az_var_is_mid_layer(ds, _diff_pre.var_az):
-                raise ValueError(
-                    f"diffusion.var_az={_diff_pre.var_az!r} lives on the "
-                    "mid-layers — Az must be interface-based (dim nz, "
-                    "same layout as w)")
-
     # -- Beaching setup (TODO 2.2) --
     # Fail fast at startup (spec): use_eta with no ssh/eta variable would
     # silently substitute zeros (FESOM2 reader) and hide all drying; a
@@ -5345,31 +5426,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     read_vars = list(user_sample_vars)
     beach_cfg = config.numerics.beaching
     if beach_cfg is not None and beach_cfg.enabled:
-        eta_names = ["ssh", "eta", "zos"]
-        cfg_eta = getattr(config.mode, "var_eta", None)
-        if cfg_eta:
-            eta_names.append(cfg_eta)
-        if (beach_cfg.use_eta and "fesom14_has_eta" in ds.attrs
-                and not int(ds.attrs["fesom14_has_eta"])):
-            # the FESOM 1.4 reader opened no sea-surface height: eta = 0
-            name = cfg_eta or "zos"
-            raise ValueError(
-                "beaching.use_eta: true needs the sea-surface height, but no "
-                f"file under data.ncinput holds {name!r} (FESOM 1.4 data "
-                "without it has eta = 0 everywhere, so eta never dries a "
-                f"node). Add the {name!r} files to data.ncinput (or set "
-                "mode.var_eta to the name the files use), or set "
-                "beaching.use_eta: false")
-        if beach_cfg.use_eta and not any(k in ds for k in eta_names):
-            raise ValueError(
-                "beaching.use_eta=true requires an ssh/eta/zos (or the "
-                "configured mode.var_eta) variable in the dataset (the "
-                "FESOM2 reader otherwise substitutes zeros, hiding all "
-                "eta-driven drying).")
+        _refuse_beaching_inputs(config, ds)
         if beach_cfg.dry_mask_var:
-            probe_idx = max(0, min(int(start_idx), n_time_total - 1))
-            reader.read_scalar_fields(
-                ds, probe_idx, mesh, [beach_cfg.dry_mask_var], config.mode)
+            _probe_scalars(reader, ds, mesh, config.mode, start_idx,
+                           n_time_total, [beach_cfg.dry_mask_var])
             if beach_cfg.dry_mask_var not in read_vars:
                 read_vars.append(beach_cfg.dry_mask_var)
         crit_csv = ",".join(beach_cfg.criteria)

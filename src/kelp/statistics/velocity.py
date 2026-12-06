@@ -3,13 +3,15 @@
 :func:`sample_velocity` (and :class:`FlowSampler`, which keeps the data open
 for many calls) answers: what horizontal velocity does the run of this
 configuration see at ``(lon, lat[, z])`` when a particle is released there
-``release_sec`` seconds after the start?  The answer is the endpoint sample
-of the in-run statistics (``kelp.statistics.sampler``) — the velocity the run's
-unfused Euler step evaluates first at the point, with the run's
-``numerics.uv_interp``, its layer or depth rule and, on the NEMO C-grid path,
-its face fluxes — in geographic east and north components (m/s, the sense of
-the flow, also in a backward run), NaN where the run has no velocity
-(outside the mesh; on the C-grid path outside every cell).
+``release_sec`` seconds after the start?  The answer is the velocity the
+run's step evaluates first at the point: the run's field at the instant (the
+field values of the two records blended in time, then interpolated in space,
+the step's order), sampled by the in-run statistics' endpoint sampler
+(``kelp.statistics.sampler``) with the run's ``numerics.uv_interp``, its
+layer or depth rule and, on the NEMO C-grid path, its face fluxes — in
+geographic east and north components (m/s, the sense of the flow, also in a
+backward run), NaN where the run has no velocity (outside the mesh; on the
+C-grid path outside every cell).
 
 **The time axis** is the run's own, opened with the helpers a run and
 ``kelp info`` share: the record times from the reader or the stamp options
@@ -22,16 +24,15 @@ offset ``release_sec`` stands for the release step ``r = rint(release_sec /
 dt)`` (the rule of the seed files' fourth column).  With temporal
 interpolation its instant is the run's clock at the start of step ``r``:
 advanced by ``dt`` per step, and set onto a record whenever a multistage
-step (RK2, RK4, RK45) reaches it to within the snapshot band; the sample is
+step (RK2, RK4, RK45) reaches it to within the snapshot band; the field is
 the blend of the two records around that instant (``time.on_exhausted:
 cycle`` wraps it as the run does).  In discrete mode it is the record
 ``start + r * direction`` (modulo the records under ``cycle``).  With
-``numerics.temporal_reconstruction: pchip`` the sample is still the linear
-blend of the two bracketing records.  On a sigma mesh (FESOM-C) between
-records the field is blended first and the layer taken from the surface at
-the instant, as the run's step does at its start.  The sample equals
-the run's step-start sample of the release step bit for bit (with PCHIP: on
-a record).
+``numerics.temporal_reconstruction: pchip`` the field is still the linear
+blend of the two bracketing records.  On a sigma mesh (FESOM-C) the layer
+is taken from the surface at the instant, as the run's step does at its
+start.  The sample equals the start velocity of the run's step at the
+release step bit for bit (with PCHIP: on a record).
 
 **Rotated meshes**: the points are rotated into the mesh frame as the run
 rotates its seeds, and the velocity is turned back to geographic east and
@@ -43,18 +44,21 @@ the run folds its seeds before the first step.
 configuration without ``numerics.dt`` (a run would detect it from the
 records), without ``time.start_date`` (a run that starts at
 ``time.start_time_idx`` or, backward, at ``time.end_time_idx``), and a
-dataset whose time coordinate cannot be decoded into dates.  Refused with
-the run's own checks and messages: ``mode.uv_vertical`` the mesh or reader
-rules out, a velocity layout the interpolator cannot read (e.g. node
-velocities with ``uv_interp: leastsq``), the options the exact C-grid does
-not support, NEMO in 3-D off the C-grid path, and periodic windows the mesh
-rules out.  A record the run's
-step at the instant reads (the bracket, the next record of a discrete step,
-the four records of a PCHIP stencil) is read, so a reader's refusal of it
-comes up here as in the run.  A configuration the run refuses for its
-``dt`` (the step grid of RK integrators, the record spacing of discrete
-mode) is not checked again.  Multi-realization runs: the first
-realization's start.
+dataset whose time coordinate cannot be decoded into dates.  Every other
+configuration a run refuses before its first step is refused here with the
+run's own functions, messages and order: ``mode.uv_vertical``, the discrete
+cycle and ``dt``, the realizations' starts and the step grid of RK
+integrators, ``time.max_age_days``, ``time.release_dates``, the diffusion
+composition, the probes of ``mode.sample_vars`` and
+``beaching.dry_mask_var``, the option checks (velocity layout, exact C-grid,
+NEMO 3-D off the C-grid, spatial Kh, the periodic windows, rk45, Az) and the
+beaching inputs.  Left to the run: the refusals of its seeds, outputs,
+restarts (resume mode) and of the ``statistics:`` section, which the sampler
+does not read.  A record the run's step at the instant reads (the bracket,
+the next record of a discrete step, the four records of a PCHIP stencil, in
+the run's order) is read, so a reader's refusal of it comes up here as in
+the run.  Multi-realization runs: the first realization's start (the
+others' starts are checked).
 
 The module imports the tracking machinery; ``kelp.statistics`` reaches it
 lazily, and neither a run nor ``kelp info`` imports it.  It opens its own
@@ -86,17 +90,22 @@ from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
 # integrators): the seed rotation and the periodic fold of a run's release; its
 # step clock (time bracket, snapshot band, the step that ends on a record); the
 # records a step reads (velocity payload, PCHIP stencil) and the surface of a
-# sigma step's start; the refusals of the velocity layout, the C-grid options,
-# mode.uv_vertical, the discrete cycle and the periodic windows; the statistics
-# bracket and the snapshot cache.
+# sigma step's start; the refusals a run makes before its first step (the
+# functions run_tracking calls: mode.uv_vertical, the discrete cycle and dt,
+# the starts and the step grid, the release dates, the diffusion composition,
+# the scalar probes, the option checks, the beaching inputs, and the layout
+# check of the first step); the snapshot cache.
+from ..core.config import resolve_time_params
+from ..core.release import resolve_max_age_steps
 from ..numerics.integrators import _sigma_stage_field
-from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_uv_vertical_option,
-                        _eta_at_time, _index_to_sim_time, _maybe_rotate_seeds,
-                        _refuse_discrete_exact_cycle, _refuse_nemo_3d_tpoint,
-                        _refuse_nemo_cgrid_unsupported,
+from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_discrete_dt,
+                        _check_uv_vertical_option, _eta_at_time, _index_to_sim_time,
+                        _maybe_rotate_seeds, _probe_scalars, _refuse_beaching_inputs,
+                        _refuse_discrete_exact_cycle, _refuse_run_options,
+                        _refuse_run_starts, _release_date_offsets, _resolve_composition,
                         _resolve_recon_stencil, _resolve_time_bracket, _snapshot_band,
-                        _statistics_bracket, _step_end_on_record, _uv_vertical_option,
-                        _validate_periodic_windows, _validate_uv_compat, _VelCache)
+                        _step_end_on_record, _uv_vertical_option, _validate_uv_compat,
+                        _VelCache)
 from .base import Bracket, StepFields
 from .sampler import EndpointSampler
 
@@ -135,13 +144,16 @@ class FlowSampler:
     ------
     ValueError
         ``numerics.dt`` missing; ``time.start_date`` missing; the time
-        coordinate cannot be decoded; the refusals of the shared helpers
-        (the stamp options, ``time.start_date`` off the records, discrete
-        mode on a cycle of unequal averaging windows, the velocity layout,
-        ``mode.uv_vertical``, the periodic windows).
+        coordinate cannot be decoded; every refusal a run makes before its
+        first step, with the run's functions and messages (the stamp options,
+        ``time.start_date`` off the records, the discrete cycle and ``dt``, the
+        realizations' starts and the step grid, ``time.max_age_days``,
+        ``time.release_dates``, the scalar probes, the velocity layout,
+        ``mode.uv_vertical``, the periodic windows, the beaching inputs, ...).
     NotImplementedError
-        The options the exact C-grid does not support, and NEMO in 3-D off
-        the C-grid path (the run's refusals).
+        The run's refusals of that kind: the options the exact C-grid does
+        not support, NEMO in 3-D off the C-grid path, rk45 in 3-D or off
+        leastsq, a diffusion composition the integrator lacks.
 
     The dataset is closed again when any step after its opening raises.
 
@@ -175,9 +187,8 @@ class FlowSampler:
             time_avg = (data.time_averaging if data.time_averaging is not None
                         else default_time_averaging(cfg.mesh.type))
             if time_avg not in ("mean", "instant"):
-                raise ValueError(
-                    f"data.time_averaging: {time_avg!r} is not valid; valid: mean, instant, "
-                    "or data.time_stamp with data.time_window")
+                raise ValueError(        # the run's message
+                    f"data.time_averaging must be 'mean' or 'instant', got '{time_avg}'")
         self.dt = dt
         self.direction = 1 if mode.time_dir >= 0 else -1
         self.three_d = bool(mode.Fdrift3D)
@@ -200,27 +211,12 @@ class FlowSampler:
         else:
             apply_grid_hash_cell_rule(mesh, cfg.mesh.grid_hash_cell_rule)
         periodic = (getattr(num, "periodic_lon", None), getattr(num, "periodic_lat", None))
-        if periodic != (None, None):
-            # the windows are checked against the mesh as a run checks them
-            if getattr(mesh, "rotation_angles", None) is not None:
-                raise ValueError(
-                    "numerics.periodic_lon/periodic_lat apply to mesh-frame coordinates "
-                    "and cannot be combined with mesh.rotation")
-            _validate_periodic_windows(mesh, periodic[0], periodic[1], warn=True)
         ds = _open_run_dataset(reader, mesh, cfg)
         try:
             _prepare_dataset(reader, mesh, ds, mode)
-            # the velocity layout and the C-grid options, as a run checks them
-            # before its first step (the layout probe reads metadata only)
-            probe_fn = getattr(reader, "probe_uv_layout", None)
-            if probe_fn is not None:
-                _validate_uv_compat(probe_fn(ds, mode, mesh), num.uv_interp,
-                                    uv_vertical_option=_uv_vertical_option(mode), mesh=mesh)
-            if num.uv_interp == "nemo_cgrid":
-                _refuse_nemo_cgrid_unsupported(cfg)
-            _refuse_nemo_3d_tpoint(cfg)
             # 3. the record times
-            file_times, _file_dt = extract_time_info(ds)
+            n_time = int(ds.sizes["time"])
+            file_times, file_dt = extract_time_info(ds)
             if file_times is None:
                 raise ValueError(
                     "data.ncinput: the time coordinate 'time' could not be decoded "
@@ -228,15 +224,43 @@ class FlowSampler:
                     "time.start_date needs")
             if time_avg == "mean":
                 file_times = _shift_to_midpoints(file_times)
-            # 4. the start
+            if num.file_dt is not None:
+                file_dt = num.file_dt
             self._temporal = bool(num.temporal_interp)
-            start_idx, t_start = _resolve_start_date(ds, t.start_date, file_times,
-                                                     self._temporal)
-            n_time = int(ds.sizes["time"])
             cycle = (exact_cycle(ds, file_times, n_time)
                      if self._on_exhausted == "cycle" else None)
+            # 4. the run's refusals before its first step, with its functions
+            # and in its order (the ones a run makes on its seeds, outputs,
+            # restarts and statistics stay with the run)
             if not self._temporal:
                 _refuse_discrete_exact_cycle(cycle)
+            _check_discrete_dt(dt, self._temporal, file_dt, file_times, n_records=n_time)
+            start_idx, t_start = _resolve_start_date(ds, t.start_date, file_times,
+                                                     self._temporal)
+            n_steps = (int(t.duration_days * 86400.0 / dt) if t.duration_days is not None
+                       else resolve_time_params(t)[1])
+            _refuse_run_starts(cfg, start_idx=start_idx, sim_time_start=t_start,
+                               file_times=file_times, n_time_total=n_time,
+                               on_exhausted=self._on_exhausted,
+                               temporal_interp=self._temporal, dt=dt, cyc=cycle,
+                               n_steps=n_steps)
+            resolve_max_age_steps(t.max_age_days, dt)
+            _release_date_offsets(cfg, ds, temporal_interp=self._temporal,
+                                  sim_time_start=t_start, start_idx=start_idx,
+                                  file_times=file_times, n_time_total=n_time, dt=dt,
+                                  n_steps=n_steps)
+            if num.diffusion.enabled:
+                _resolve_composition(num.diffusion, num.integrator)
+            if mode.sample_vars:
+                _probe_scalars(reader, ds, mesh, mode, start_idx, n_time,
+                               list(mode.sample_vars))
+            _refuse_run_options(cfg, reader, mesh, ds)
+            beach = getattr(num, "beaching", None)
+            if beach is not None and beach.enabled:
+                _refuse_beaching_inputs(cfg, ds)
+                if beach.dry_mask_var:
+                    _probe_scalars(reader, ds, mesh, mode, start_idx, n_time,
+                                   [beach.dry_mask_var])
             angles = getattr(mesh, "rotation_angles", None)
             R = None
             if angles is not None:
@@ -370,19 +394,22 @@ class FlowSampler:
             vel, _vel_next, _dt_next, _idx = _build_vel_payload(
                 br, self._cache, reader, ds, mesh, mode, direction=self.direction,
                 keep_extra=extra)
-            for i in (extra or ()):
-                get(i)
+            for i in (stencil[0] if stencil is not None else ()):
+                get(i)                          # in the stencil's order, as the run reads it
             self._check_layout(vel)
+            # the field at the instant, as the step starts from it: the payload's
+            # field (the two records' values blended in time, then interpolated
+            # in space by the sampler, the run's order)
+            field = vel
             if self._sigma:
-                # a sigma step at its start: the field at the instant, its layer
-                # from the surface at the instant (linear in time)
+                # on a sigma mesh with the layer of the surface at the instant
+                # (linear in time)
                 eta0 = _eta_at_time(t, self._file_times, self._n_time, self._on_exhausted,
                                     self.direction, self._cache, reader, ds, mesh, mode,
                                     None, None, pchip=False, cycle=self._cycle,
                                     snap=self._snap)
                 field = _sigma_stage_field(vel, eta0)
-                return Bracket(field, field, 0.0)
-            return _statistics_bracket(br, get)
+            return Bracket(field, field, 0.0)
         idx = self._start_idx + r * self.direction
         if self._on_exhausted == "cycle":
             idx %= self._n_time
