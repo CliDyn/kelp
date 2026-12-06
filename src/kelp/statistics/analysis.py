@@ -53,6 +53,11 @@ store paths for :func:`compare_statistics`):
 - :func:`compare_statistics` — validate configuration and input-provenance
   compatibility across multiple stores and stack their item datasets along
   a ``run`` dimension.
+- :func:`face_divergence`, :func:`barotropic_streamfunction`,
+  :func:`overturning_streamfunction` — the flux divergence of every cell, the
+  barotropic streamfunction on the grid corners (two integration paths and
+  their residual) and the overturning streamfunction from a
+  ``face_transports`` item.
 
 Every row-reading helper treats one ``particle`` as a track in single-run,
 legs-merged and shards-merged stores (censored at ``(S + 1, 0.0)`` where ``S``
@@ -119,6 +124,9 @@ __all__ = [
     "exit_times",
     "write_groups",
     "compare_statistics",
+    "face_divergence",
+    "barotropic_streamfunction",
+    "overturning_streamfunction",
 ]
 
 _SECONDS_PER_DAY = 86400.0
@@ -5100,3 +5108,389 @@ def write_groups(
         },
     )
     ds.to_netcdf(str(path))
+
+
+# ---------------------------------------------------------------------------
+# Transports on the faces of a lon-lat grid: face_transports helpers
+# ---------------------------------------------------------------------------
+
+#: The item's own dims; every other dim of a face array is a ``by`` dim.
+_FACE_OWN_DIMS = ("vertical", "lat", "lon", "lat_edge", "lon_edge", "depth_edge")
+
+#: The ``convention`` attribute of :func:`face_divergence`.
+FACE_DIVERGENCE_CONVENTION = (
+    "divergence = outflow minus inflow through the faces of every cell (east face minus "
+    "west face of east, north face minus south face of north, lower minus upper face of "
+    "down), which equals the step starts minus the step ends in the cell; with a vertical "
+    "axis and without down the faces are summed over the vertical axis first, which holds "
+    "the identity only when no crossing fell outside the bins (outside)")
+
+#: The ``convention`` attribute of :func:`barotropic_streamfunction`.
+BAROTROPIC_CONVENTION = (
+    "eastward transport = -dpsi/dy, northward transport = dpsi/dx; psi = 0 at the corner of "
+    "the first latitude and longitude edges; with E = east and N = north summed over the "
+    "vertical axis, EJ[J, I] = sum over j < J of E[j, I mod M], NI[J, I] = sum over i < I of "
+    "N[J, i]: psi_north = -EJ[J, 0] + NI[J, I] (up the first meridian, then along the "
+    "parallel), psi_east = NI[0, I] - EJ[J, I] (along the first parallel, then up the "
+    "meridian), residual = psi_north - psi_east = the divergence summed over the cells "
+    "south-west of the corner; one horizontal family: psi_north = NI (the first meridian "
+    "taken as a streamline) or psi_east = -EJ (the first parallel)")
+
+#: The ``convention`` attribute of :func:`overturning_streamfunction`.
+OVERTURNING_CONVENTION = (
+    "psi[K, J] = sum over the vertical bins k < K and over longitude of north[k, J, lon]: "
+    "the net northward transport through the latitude edge J between the first vertical "
+    "edge (the surface for depth bins) and the vertical edge K")
+
+
+def _face_item(result: StatisticsResult, item: str, weighted: Optional[bool], caller: str):
+    """The dataset of a ``face_transports`` item, whether the weight twins
+    are read, the exact int64 arrays of the store (weighted) and the scale."""
+    ds = _require_item(result, item, "face_transports", caller)
+    has_twins = "outside_weight" in ds.data_vars
+    if weighted is not None and not isinstance(weighted, (bool, np.bool_)):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: weighted must be "
+            f"None, True or False, got {weighted!r}")
+    if weighted is None:
+        weighted = has_twins
+    if weighted and (not has_twins or "weight_quantum" not in ds.attrs):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: weighted=True "
+            "requires an item run with weighted: true; the item has no weight arrays")
+    raw = None
+    scale = None
+    if weighted:
+        raw = read_generation(result.path, result.generation, verify=False)["dense"][item]
+        scale = float(ds.attrs["weight_quantum"])
+    return ds, bool(weighted), raw, scale
+
+
+def _listed_faces(ds) -> List[str]:
+    if "face" in ds.coords:
+        return [str(f) for f in np.asarray(ds["face"].values).tolist()]
+    return [str(f) for f in (ds.attrs.get("faces") or [])]
+
+
+def _face_array(ds, raw, name: str, weighted: bool) -> Tuple[np.ndarray, Tuple[str, ...]]:
+    """The int64 array of a family (its weight twin when weighted), with the
+    ``by`` dims first and the item's own dims in the store's order."""
+    key = f"{name}_weight" if weighted else name
+    if raw is not None:
+        arr, dims = raw[key]
+        arr, dims = np.asarray(arr), tuple(dims)
+    else:
+        arr, dims = np.asarray(ds[key].values), tuple(ds[key].dims)
+    by = tuple(d for d in dims if d not in _FACE_OWN_DIMS)
+    own = tuple(d for d in dims if d in _FACE_OWN_DIMS)
+    order = by + own
+    if order != dims:
+        arr = np.transpose(arr, [dims.index(d) for d in order])
+    return np.asarray(arr, dtype=np.int64), order
+
+
+def _require_faces(result: StatisticsResult, ds, item: str, caller: str,
+                   need: Sequence[str], what: str) -> None:
+    listed = _listed_faces(ds)
+    missing = [f for f in need if f not in listed or f not in ds.data_vars]
+    if missing:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: {what}; the item lists "
+            f"{', '.join(listed) or 'none'}; missing: {', '.join(missing)}")
+
+
+def _by_dims(dims: Tuple[str, ...]) -> Tuple[str, ...]:
+    return tuple(d for d in dims if d not in _FACE_OWN_DIMS)
+
+
+def _by_coords(ds, by: Tuple[str, ...]) -> Dict[str, Any]:
+    """The coordinates of ``ds`` that lie on the ``by`` dims alone."""
+    out: Dict[str, Any] = {}
+    for name, c in ds.coords.items():
+        if c.dims and set(c.dims) <= set(by):
+            out[name] = c.variable
+    return out
+
+
+def _transport_attrs(ds, weighted: bool, convention: str) -> Dict[str, Any]:
+    attrs: Dict[str, Any] = {}
+    if weighted:
+        if ds.attrs.get("weight_units") is not None:
+            attrs["units"] = str(ds.attrs["weight_units"])
+    else:
+        attrs["units"] = "particles"
+    attrs["convention"] = convention
+    attrs["time_division"] = "none"
+    return attrs
+
+
+def _scaled(a: np.ndarray, scale: Optional[float]) -> np.ndarray:
+    """int64 counts unchanged; exact int64 weight sums decoded to float64."""
+    return a if scale is None else a.astype(np.float64) * scale
+
+
+def _vertical_sum(a: np.ndarray, dims: Tuple[str, ...]) -> Tuple[np.ndarray, Tuple[str, ...]]:
+    if "vertical" not in dims:
+        return a, dims
+    k = dims.index("vertical")
+    return a.sum(axis=k, dtype=np.int64), dims[:k] + dims[k + 1:]
+
+
+def face_divergence(result: StatisticsResult, item: str, *,
+                    weighted: Optional[bool] = None):
+    """Flux divergence of every cell of a ``face_transports`` item.
+
+    ``divergence = outflow - inflow`` through the faces of each cell: the
+    east face minus the west face of ``east``, the north face minus the
+    south face of ``north`` and, with ``down`` listed, the lower face minus
+    the upper face of ``down``.  By the item's cell identity this equals the
+    step starts minus the step ends in the cell, so a closed set of paths has
+    zero divergence everywhere and an open stream tube is a source (+) where
+    it starts and a sink (-) where it ends.
+
+    With ``down`` listed the result is per depth bin (the walk's bins).
+    Otherwise the faces are summed over the item's vertical axis first, if it
+    has one; that sum holds the identity only when no crossing fell outside
+    the bins, so the item's ``outside`` is returned beside the divergence.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of a ``face_transports`` item listing ``east`` and ``north``.
+    weighted : bool, optional
+        ``None`` (default): weighted when the item has weight twins.
+        ``True``: the weight sums (exact int64 arithmetic on the stored
+        integers, decoded to float64 by the item's ``weight_quantum``);
+        ``False``: the signed particle counts (int64).
+
+    Returns
+    -------
+    xarray.Dataset
+        ``divergence`` on ``(<by>..., [vertical,] lat, lon)`` and ``outside``
+        on ``face`` (``outside_weight`` when weighted, else ``outside``);
+        attributes ``units`` (the item's ``weight_units`` when weighted and
+        present, left out otherwise; ``"particles"`` when not weighted),
+        ``convention``, ``time_division = "none"`` and ``vertical_sum`` (1
+        when a vertical axis was summed, else 0).
+
+    Raises
+    ------
+    ValueError
+        Unknown item or an item of another type; an item without ``east`` or
+        ``north`` (a missing family is never read as zero); ``weighted=True``
+        on an item without weight twins.
+    """
+    import xarray as xr
+
+    caller = "face_divergence"
+    ds, weighted, raw, scale = _face_item(result, item, weighted, caller)
+    _require_faces(result, ds, item, caller, ("east", "north"),
+                   "the divergence of a cell needs its east and north faces")
+    listed = _listed_faces(ds)
+    E, e_dims = _face_array(ds, raw, "east", weighted)
+    N, n_dims = _face_array(ds, raw, "north", weighted)
+    by = _by_dims(e_dims)
+    nlon = int(ds.sizes["lon"])
+    full_turn = int(ds.sizes["lon_edge"]) == nlon
+    down = "down" in listed
+    if down:
+        _require_faces(result, ds, item, caller, ("down",), "the down faces are listed")
+        D, _d_dims = _face_array(ds, raw, "down", weighted)
+        vertical_sum = 0
+    else:
+        vertical_sum = 1 if "vertical" in e_dims else 0
+        E, e_dims = _vertical_sum(E, e_dims)
+        N, n_dims = _vertical_sum(N, n_dims)
+    if full_turn:
+        div = np.roll(E, -1, axis=-1) - E                # E[(i + 1) mod nlon] - E[i]
+    else:
+        div = E[..., 1:] - E[..., :-1]
+    div = div + (N[..., 1:, :] - N[..., :-1, :])
+    if down:
+        div = div + (D[..., 1:, :, :] - D[..., :-1, :, :])
+    out_dims = by + (("vertical",) if down else ()) + ("lat", "lon")
+    coords: Dict[str, Any] = _by_coords(ds, by)
+    coords["lat"] = ds["lat"].variable
+    coords["lon"] = ds["lon"].variable
+    if down:
+        for name in ("vertical_lo", "vertical_hi"):
+            if name in ds.coords:
+                coords[name] = ds[name].variable
+    o_raw, _o_dims = _face_array(ds, raw, "outside", weighted)
+    coords["face"] = ds["face"].variable
+    attrs = _transport_attrs(ds, weighted, FACE_DIVERGENCE_CONVENTION)
+    attrs["vertical_sum"] = vertical_sum
+    return xr.Dataset({"divergence": (out_dims, _scaled(div, scale)),
+                       "outside": (("face",), _scaled(o_raw, scale))},
+                      coords=coords, attrs=attrs)
+
+
+def barotropic_streamfunction(result: StatisticsResult, item: str, *,
+                              weighted: Optional[bool] = None):
+    """Barotropic streamfunction of a ``face_transports`` item on the grid corners.
+
+    With ``E`` = ``east`` and ``N`` = ``north`` summed over the vertical axis,
+    on the corners ``(lat_edge J, lon_corner I)``, ``I = 0 .. nlon``
+    (``lon_corner`` holds all ``nlon + 1`` longitude edges; on a full-turn
+    grid the last corner is the first one a turn later and ``E`` there is
+    ``E`` at edge 0)::
+
+        EJ[J, I] = sum over j < J of E[j, I mod M]
+        NI[J, I] = sum over i < I of N[J, i]
+        psi_north[J, I] = -EJ[J, 0] + NI[J, I]   # up the first meridian, then along parallel J
+        psi_east[J, I]  =  NI[0, I] - EJ[J, I]   # along the first parallel, then up meridian I
+        residual        = psi_north - psi_east
+
+    so that the eastward transport is ``-dpsi/dy`` and the northward one
+    ``dpsi/dx`` (the usual oceanographic sign: a counter-clockwise gyre is a
+    minimum of ``psi``), and ``psi`` is zero at the corner of the grid's first
+    latitude and longitude edges.  The residual is the divergence summed
+    over the cells south-west of each corner, so it is exactly zero for every
+    divergence-free set of paths, also for circumpolar flow and flow through
+    a regional grid.  An item with one horizontal family has one path:
+    ``psi_north = NI`` (``anchor = "first meridian"``: the first meridian is
+    taken as a streamline) or ``psi_east = -EJ`` (``anchor = "first
+    parallel"``).
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of a ``face_transports`` item listing ``east`` or ``north``.
+    weighted : bool, optional
+        As in :func:`face_divergence`.
+
+    Returns
+    -------
+    xarray.Dataset
+        On ``(<by>..., lat_edge, lon_corner)``: ``psi_north``, ``psi_east``
+        and ``residual`` (``anchor = "corner"``) with both horizontal
+        families, else the one path; int64 counts, or float64 weight sums
+        from exact int64 arithmetic.  Attributes ``units``, ``convention``,
+        ``time_division = "none"``, ``anchor``.  No division by time.
+
+    Raises
+    ------
+    ValueError
+        Unknown item or an item of another type; an item with neither
+        ``east`` nor ``north``; ``weighted=True`` without weight twins.
+    """
+    import xarray as xr
+
+    caller = "barotropic_streamfunction"
+    ds, weighted, raw, scale = _face_item(result, item, weighted, caller)
+    listed = _listed_faces(ds)
+    has_e = "east" in listed and "east" in ds.data_vars
+    has_n = "north" in listed and "north" in ds.data_vars
+    if not (has_e or has_n):
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: the barotropic "
+            f"streamfunction needs the east or the north faces; the item lists "
+            f"{', '.join(listed) or 'none'}")
+    nlat = int(ds.sizes["lat"])
+    nlon = int(ds.sizes["lon"])
+    m = int(ds.sizes["lon_edge"])
+    full_turn = m == nlon
+    columns = np.arange(nlon + 1) % m
+    EJ = NI = None
+    by: Tuple[str, ...] = ()
+    if has_e:
+        E, e_dims = _vertical_sum(*_face_array(ds, raw, "east", weighted))
+        by = _by_dims(e_dims)
+        cum = np.zeros(E.shape[:-2] + (nlat + 1, m), dtype=np.int64)
+        cum[..., 1:, :] = np.cumsum(E, axis=-2)
+        EJ = cum[..., columns]
+    if has_n:
+        N, n_dims = _vertical_sum(*_face_array(ds, raw, "north", weighted))
+        by = _by_dims(n_dims)
+        NI = np.zeros(N.shape[:-2] + (nlat + 1, nlon + 1), dtype=np.int64)
+        NI[..., :, 1:] = np.cumsum(N, axis=-1)
+    dims = by + ("lat_edge", "lon_corner")
+    data: Dict[str, Any] = {}
+    if has_e and has_n:
+        psi_north = -EJ[..., :, :1] + NI
+        psi_east = NI[..., :1, :] - EJ
+        data["psi_north"] = (dims, _scaled(psi_north, scale))
+        data["psi_east"] = (dims, _scaled(psi_east, scale))
+        data["residual"] = (dims, _scaled(psi_north - psi_east, scale))
+        anchor = "corner"
+    elif has_n:
+        data["psi_north"] = (dims, _scaled(NI, scale))
+        anchor = "first meridian"
+    else:
+        data["psi_east"] = (dims, _scaled(-EJ, scale))
+        anchor = "first parallel"
+    lon_edge = np.asarray(ds["lon_edge"].values, dtype=np.float64)
+    lon_corner = (np.append(lon_edge, lon_edge[0] + 360.0) if full_turn else lon_edge.copy())
+    coords: Dict[str, Any] = _by_coords(ds, by)
+    coords["lat_edge"] = ds["lat_edge"].variable
+    coords["lon_corner"] = (("lon_corner",), lon_corner)
+    attrs = _transport_attrs(ds, weighted, BAROTROPIC_CONVENTION)
+    attrs["anchor"] = anchor
+    return xr.Dataset(data, coords=coords, attrs=attrs)
+
+
+def overturning_streamfunction(result: StatisticsResult, item: str, *,
+                               weighted: Optional[bool] = None):
+    """Overturning streamfunction of a ``face_transports`` item.
+
+    ``psi[K, J]`` = the sum over the vertical bins ``k < K`` and over
+    longitude of ``north[k, J, lon]``: the net northward transport through
+    the latitude edge ``J`` between the first vertical edge (the surface for
+    depth bins, the first edge of a scalar axis) and the vertical edge ``K``,
+    on ``vertical_edge K = 0 .. V``.  ``psi[0, :]`` is zero; with depth bins
+    a northward upper flow over a southward deeper one gives a positive
+    ``psi`` between them.
+
+    Parameters
+    ----------
+    result : StatisticsResult
+    item : str
+        Name of a ``face_transports`` item listing ``north``, with a
+        ``vertical`` axis (depth bins or a scalar).
+    weighted : bool, optional
+        As in :func:`face_divergence`.
+
+    Returns
+    -------
+    xarray.DataArray
+        ``psi`` on ``(<by>..., vertical_edge, lat_edge)``: int64 counts, or
+        float64 weight sums from exact int64 arithmetic; attributes
+        ``units``, ``convention``, ``time_division = "none"`` and the item's
+        ``vertical``; ``vertical_edge`` carries the item's
+        ``vertical_units`` when it has them.  No division by time.
+
+    Raises
+    ------
+    ValueError
+        Unknown item or an item of another type; an item without ``north``
+        or without a vertical axis; ``weighted=True`` without weight twins.
+    """
+    import xarray as xr
+
+    caller = "overturning_streamfunction"
+    ds, weighted, raw, scale = _face_item(result, item, weighted, caller)
+    _require_faces(result, ds, item, caller, ("north",),
+                   "the overturning streamfunction needs the north faces")
+    N, dims = _face_array(ds, raw, "north", weighted)
+    if "vertical" not in dims or "vertical_lo" not in ds.coords:
+        raise ValueError(
+            f"statistics store {result.path}: item {item!r}: {caller}: the overturning "
+            "streamfunction needs a vertical axis (vertical: depth_bins or a variable); "
+            "the item has none")
+    by = _by_dims(dims)
+    zonal = N.sum(axis=dims.index("lon"), dtype=np.int64)      # (by..., vertical, lat_edge)
+    psi = np.zeros(zonal.shape[:-2] + (zonal.shape[-2] + 1, zonal.shape[-1]), dtype=np.int64)
+    psi[..., 1:, :] = np.cumsum(zonal, axis=-2)
+    lo = np.asarray(ds["vertical_lo"].values, dtype=np.float64)
+    hi = np.asarray(ds["vertical_hi"].values, dtype=np.float64)
+    vedge_attrs = ({"units": str(ds.attrs["vertical_units"])}
+                   if ds.attrs.get("vertical_units") is not None else {})
+    coords: Dict[str, Any] = _by_coords(ds, by)
+    coords["vertical_edge"] = (("vertical_edge",), np.append(lo, hi[-1]), vedge_attrs)
+    coords["lat_edge"] = ds["lat_edge"].variable
+    attrs = _transport_attrs(ds, weighted, OVERTURNING_CONVENTION)
+    attrs["vertical"] = str(ds.attrs.get("vertical", ""))
+    return xr.DataArray(_scaled(psi, scale), dims=by + ("vertical_edge", "lat_edge"),
+                        coords=coords, name="psi", attrs=attrs)

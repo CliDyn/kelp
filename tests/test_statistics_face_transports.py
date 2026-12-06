@@ -29,6 +29,7 @@ import kelp.statistics.item_types  # noqa: F401  (registers the item types)
 from kelp.core.config import NumericsConfig
 from kelp.core.particles import ParticleStatus, make_state
 from kelp.statistics import face_walk as FW
+from kelp.statistics.analysis import face_divergence
 from tests import _stats_synth as synth
 
 ALIVE = int(ParticleStatus.ALIVE)
@@ -143,18 +144,6 @@ def _ds_of(arrays, item):
                       coords={c: (cdims[c], v) for c, v in coords.items()})
 
 
-def _net_inflow(east, north, down, full_turn):
-    """Inflow minus outflow of every cell ``([depth,] lat, lon)``, by slices."""
-    if full_turn:
-        net = east - np.concatenate([east[..., 1:], east[..., :1]], axis=-1)
-    else:
-        net = east[..., :-1] - east[..., 1:]
-    net = net + north[..., :-1, :] - north[..., 1:, :]
-    if down is not None:
-        net = net + down[:-1] - down[1:]
-    return net
-
-
 def _content_change(lon_e, lat_e, full, depth_e, steps):
     """Step ends minus step starts of every cell of the moved steps."""
     lon0, lat0, z0, lon1, lat1, z1 = steps
@@ -255,8 +244,13 @@ def test_cell_identity_through_the_store(tmp_path):
     d3, d2 = res.items["ft3"], res.items["ft2"]
     assert d3["east"].dims == ("vertical", "lat", "lon_edge")
     assert d3["down"].dims == ("depth_edge", "lat", "lon")
-    net3 = _net_inflow(d3["east"].values, d3["north"].values, d3["down"].values, True)
-    net2 = _net_inflow(d2["east"].values, d2["north"].values, None, True)
+    # outflow - inflow = step starts - step ends of every cell
+    div3 = face_divergence(res, "ft3")
+    div2 = face_divergence(res, "ft2")
+    assert div3["divergence"].dims == ("vertical", "lat", "lon")
+    assert div2["divergence"].dims == ("lat", "lon")
+    net3 = -div3["divergence"].values
+    net2 = -div2["divergence"].values
     assert np.abs(want3).sum() > 1000 and np.abs(want2).sum() > 1000
     assert int(d3["outside"].sum()) > 0                  # depths outside the bins were met
     diff3 = int(np.count_nonzero(net3 != want3))
