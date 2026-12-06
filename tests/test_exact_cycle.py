@@ -382,9 +382,13 @@ def test_cycle_keyword_is_required():
     visit(ast.parse(inspect.getsource(tr)), None)
     missing = [c for c in calls if not c[2]]
     assert calls and not missing, missing
+    # the run entries may delegate to a private body of the same name
+    # (``run_tracking`` -> ``_run_tracking``)
+    callers = {c[0].lstrip("_") if c[0] in {"_run_tracking", "_run_single_realization"}
+               else c[0] for c in calls}
     assert {"run_single_realization", "run_tracking", "_eta_at_time",
             "_interp_velocity_at_time",
-            "_record_clock_origin"} <= {c[0] for c in calls}
+            "_record_clock_origin"} <= callers
     assert constant_none == {"_record_clock_origin"}
 
 
