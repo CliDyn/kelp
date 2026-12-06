@@ -287,9 +287,11 @@ def _info_resume(config, ds) -> list:
 
     n_runs = int(config.time.num_runs)
     if n_runs > 1:
+        label = ("numerics.resume / numerics.max_wall_minutes / numerics.stop_every"
+                 if se is not None
+                 else "numerics.resume / numerics.max_wall_minutes")
         return state(
-            "not resumable: resume mode (numerics.resume / "
-            "numerics.max_wall_minutes / numerics.stop_every) runs one "
+            f"not resumable: resume mode ({label}) runs one "
             f"realization per command, time.num_runs is {n_runs}; "
             "valid: time.num_runs: 1")
     stats = config.statistics

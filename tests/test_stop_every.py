@@ -576,3 +576,275 @@ def test_operational_info_log_refusals_and_no_extra_stdout_when_omitted(tmp_path
     )
     with pytest.raises(ValueError, match=r"time\.num_runs"):
         run_tracking(multi)
+
+
+# ---------------------------------------------------------------------------
+# 8. StopFlag cancels a background reader's shared-cache publisher lock wait
+# ---------------------------------------------------------------------------
+
+def test_sigterm_stop_flag_cancels_shared_cache_lock_wait(tmp_path, monkeypatch):
+    """Under ``--resume --stop-every 6`` without ``--max-wall``, SIGTERM
+    cancels a speculative background read waiting on a sibling's shared-cache
+    publisher lock so the checkpoint is written before the lock is released."""
+    import fcntl
+    import threading
+    import kelp.tracking as T
+    from kelp.cli.main import main
+    from kelp.core.config import load_config
+    from kelp.core.shared_fields import SharedFieldCache
+    from kelp.readers.fesom2 import Fesom2Reader
+    from kelp.resume import EXIT_BUDGET
+    from kelp.writers import load_restart
+
+    cfg_path = synth.case_2d_yaml(
+        tmp_path, ext=".nc", n_steps=4, integrator="rk2",
+        temporal_interp=True,
+    )
+    doc = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    doc["numerics"]["prefetch_background"] = 1
+    doc["numerics"]["shared_fields_dir"] = str(tmp_path / "cache")
+    doc["numerics"]["shared_fields_generation"] = "stopflag-sigterm"
+    cfg_path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+    cfg = load_config(str(cfg_path))
+    cache = SharedFieldCache(cfg.numerics.shared_fields_dir, T._shared_fields_tag(cfg))
+    lock = (cache.root / ".lock").open("a")
+    original_get = T._VelCache._shared_get
+    original_read = Fesom2Reader.read_velocities
+    original_settle = T._VelCache.settle
+    speculative = threading.Event()
+    reads: List[int] = []
+    restart = tmp_path / "out_restart.nc"
+    while_locked: List[bool] = []
+    signaled = {"done": False}
+
+    def _get(vel_cache, index, *args, **kwargs):
+        if index == 2:
+            speculative.set()
+        result = original_get(vel_cache, index, *args, **kwargs)
+        if index == 1:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return result
+
+    def _read(ds, index, *args, **kwargs):
+        reads.append(int(index))
+        return original_read(ds, index, *args, **kwargs)
+
+    def _check_and_unlock():
+        while_locked.append(restart.exists())
+        fcntl.flock(lock, fcntl.LOCK_UN)
+
+    release = threading.Timer(3.0, _check_and_unlock)
+    settle_dt: List[float] = []
+
+    def _settle(vel_cache):
+        import time as _time
+        if not signaled["done"]:
+            signaled["done"] = True
+            assert speculative.wait(2.0)
+            release.start()
+            t0 = _time.monotonic()
+            os.kill(os.getpid(), signal.SIGTERM)
+            res = original_settle(vel_cache)
+            settle_dt.append(_time.monotonic() - t0)
+            return res
+        return original_settle(vel_cache)
+
+    monkeypatch.setattr(T._VelCache, "_shared_get", _get)
+    monkeypatch.setattr(Fesom2Reader, "read_velocities", staticmethod(_read))
+    monkeypatch.setattr(T._VelCache, "settle", _settle)
+    before = signal.getsignal(signal.SIGTERM)
+    checkpoint_while_locked = False
+    try:
+        rc = main(["run", str(cfg_path), "--resume", "--stop-every", "6"])
+        checkpoint_while_locked = restart.exists() and not while_locked
+    finally:
+        release.cancel()
+        if release.ident is not None:
+            release.join()
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+        cache.close()
+    assert signal.getsignal(signal.SIGTERM) is before
+    assert rc == EXIT_BUDGET
+    assert load_restart(str(restart))["step_i"] == 0
+    assert reads == [0, 1]
+    assert len(settle_dt) == 1 and settle_dt[0] < 0.5
+    assert checkpoint_while_locked is True
+
+
+# ---------------------------------------------------------------------------
+# 9. Scheduled grid hit on the last executable step (forcing exhausted) -> 0
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("temporal_interp,n_time", [
+    (False, 7),
+    (True, 7),
+], ids=["discrete", "temporal_interp"])
+def test_grid_hit_on_last_executable_step_exhausted_exits_0(tmp_path, temporal_interp, n_time):
+    """When forcing is exhausted right after a scheduled ``--stop-every 6``
+    grid hit under ``on_exhausted: stop``, the run completes naturally with
+    exit 0 (``run_complete=True``) instead of requesting an empty extra leg."""
+    from kelp.cli.main import main
+    from kelp.writers import load_restart
+
+    cfg = synth.case_2d_yaml(
+        tmp_path, ext=".zarr", n_steps=12, n_time=n_time,
+        integrator="euler", temporal_interp=temporal_interp,
+    )
+    rc = main(["run", str(cfg), "--resume", "--stop-every", "6"])
+    assert rc == 0
+    r = load_restart(str(tmp_path / "out_restart.nc"))
+    assert r["step_i"] == 6
+    assert r["run_complete"] is True
+
+
+# ---------------------------------------------------------------------------
+# 10. Resume diagnostics stay byte-identical when stop_every is omitted
+# ---------------------------------------------------------------------------
+
+def test_resume_diagnostics_unchanged_without_stop_every(tmp_path):
+    """Without ``numerics.stop_every``, resume error diagnostics do not mention
+    ``numerics.stop_every``; with it set, they name it."""
+    from kelp.cli.main import main
+    from kelp.resume import run_destinations
+    from kelp.tracking import run_tracking
+
+    # A. run_destinations missing destination
+    bare_no = SimpleNamespace(statistics=None, numerics=SimpleNamespace(stop_every=None))
+    with pytest.raises(ValueError) as exc_no:
+        run_destinations(bare_no, None, trajectories=True)
+    assert "stop_every" not in str(exc_no.value)
+
+    bare_yes = SimpleNamespace(statistics=None, numerics=SimpleNamespace(stop_every=6))
+    with pytest.raises(ValueError) as exc_yes:
+        run_destinations(bare_yes, None, trajectories=True)
+    assert "numerics.stop_every" in str(exc_yes.value)
+
+    # B. run_tracking num_runs > 1
+    cfg = synth.case_2d_config(tmp_path / "multi", ext=".zarr", n_steps=4, resume="auto")
+    cfg = dataclasses.replace(
+        cfg, time=dataclasses.replace(cfg.time, num_runs=2, run_interval=1)
+    )
+    with pytest.raises(ValueError) as exc_rt_no:
+        run_tracking(cfg)
+    assert "stop_every" not in str(exc_rt_no.value)
+
+    cfg_se = dataclasses.replace(
+        cfg, numerics=dataclasses.replace(cfg.numerics, stop_every=6)
+    )
+    with pytest.raises(ValueError) as exc_rt_yes:
+        run_tracking(cfg_se)
+    assert "numerics.stop_every" in str(exc_rt_yes.value)
+
+    # C. kelp info --resume num_runs > 1
+    ypath = synth.case_2d_yaml(tmp_path / "info", ext=".zarr", n_steps=4)
+    doc = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+    doc["time"]["num_runs"] = 2
+    doc["time"]["run_interval"] = 1
+    ypath.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        assert main(["info", str(ypath), "--resume"]) == 0
+    assert "stop_every" not in buf.getvalue()
+
+    doc["numerics"]["stop_every"] = 6
+    ypath.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        assert main(["info", str(ypath), "--resume"]) == 0
+    assert "numerics.stop_every" in buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# 11. Direct API: stop_flag without run_record / resume mode is refused
+# ---------------------------------------------------------------------------
+
+def test_run_single_realization_refuses_stop_flag_without_run_record(tmp_path):
+    """Passing ``stop_flag`` to ``run_single_realization`` without
+    ``run_record`` (or to ``run_tracking`` outside resume mode) raises
+    ``ValueError`` instead of silently returning a partial trajectory."""
+    from kelp.readers import get_reader
+    from kelp.resume import StopFlag
+    from kelp.tracking import run_single_realization, run_tracking
+
+    cfg = synth.case_2d_config(tmp_path, ext=".zarr", n_steps=4,
+                               integrator="euler", temporal_interp=True)
+    flag = StopFlag()
+    flag.request_stop()
+
+    with pytest.raises(ValueError, match=r"stop_flag.*resume mode"):
+        run_tracking(cfg, stop_flag=flag)
+
+    reader = get_reader(cfg.mesh.type)
+    mesh = reader.load_mesh(cfg.mesh)
+    ds = reader.open_dataset(cfg.data.ncinput)
+    try:
+        from kelp.core.particles import make_state
+        import numpy as np
+        state = make_state(np.array([4.5]), np.array([4.5]))
+        with pytest.raises(ValueError, match=r"stop_flag.*run_record"):
+            run_single_realization(
+                mesh, ds, reader, state, cfg.mode, cfg.numerics,
+                start_time_idx=0, n_steps=4, stop_flag=flag,
+            )
+    finally:
+        ds.close()
+
+
+# ---------------------------------------------------------------------------
+# 12. Emergency / SIGTERM stop landing on a multiple prints no off-grid warning
+# ---------------------------------------------------------------------------
+
+def test_emergency_stop_on_grid_multiple_no_off_grid_warning(tmp_path, monkeypatch, capsys):
+    """An emergency budget stop or SIGTERM landing on a step ``c`` with
+    ``c % N == 0`` (e.g. ``c == 0``) does not print an off-grid warning."""
+    import kelp.tracking
+    from kelp.cli.main import main
+    from kelp.resume import EXIT_BUDGET
+    from kelp.tracking import run_tracking
+    from kelp.writers import load_restart
+
+    # A. Emergency wall budget stops on global step 0 (0 % 6 == 0).
+    sub_a = tmp_path / "em0"
+    cfg = synth.case_2d_config(
+        sub_a, ext=".zarr", n_steps=10, integrator="rk2",
+        temporal_interp=True, resume="auto", max_wall_minutes=3.0,
+        stop_every=6,
+    )
+    capsys.readouterr()
+    budget, _ = _paced_budget(3.0, step_cost=100.0)
+    recs = run_tracking(cfg, budget=budget)
+    assert recs[0].stopped_by_budget is True
+    assert load_restart(str(sub_a / "out_restart.nc"))["step_i"] == 0
+    out_a = capsys.readouterr().out
+    assert "wall budget reached after global step 0" in out_a
+    assert "off the stop-every" not in out_a
+
+    # B. SIGTERM (no --max-wall) stops on global step 0 (0 % 6 == 0).
+    sub_b = tmp_path / "sig0"
+    cfg_path = synth.case_2d_yaml(sub_b, ext=".zarr", n_steps=10,
+                                  integrator="rk2", temporal_interp=True)
+    real_get = kelp.tracking.get_integrator
+    fired = {"yes": False}
+
+    def _wrapped(name):
+        fn = real_get(name)
+
+        def _step(*a, **kw):
+            out = fn(*a, **kw)
+            if not fired["yes"]:
+                fired["yes"] = True
+                os.kill(os.getpid(), signal.SIGTERM)
+            return out
+
+        return _step
+
+    monkeypatch.setattr(kelp.tracking, "get_integrator", _wrapped)
+    capsys.readouterr()
+    rc = main(["run", str(cfg_path), "--resume", "--stop-every", "6"])
+    assert rc == EXIT_BUDGET
+    assert load_restart(str(sub_b / "out_restart.nc"))["step_i"] == 0
+    out_b = capsys.readouterr().out
+    assert "SIGTERM received after global step 0" in out_b
+    assert "off the stop-every" not in out_b

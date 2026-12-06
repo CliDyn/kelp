@@ -609,16 +609,16 @@ def _uv_vertical_option(mode) -> str:
 
 
 class _ReadCancel(Event):
-    """Include the stop request in the reader's cancellation checks."""
+    """Include stop requests in the reader's cancellation checks."""
 
-    def __init__(self, budget):
+    def __init__(self, *stops):
         super().__init__()
-        self._budget = budget
+        self._stops = tuple(s for s in stops if s is not None)
 
     def is_set(self) -> bool:
         # A SIGTERM handler only assigns a flag. Cache lock waits already
         # poll is_set(), so the handler need not acquire the Event lock.
-        return super().is_set() or self._budget.stop_requested
+        return super().is_set() or any(s.stop_requested for s in self._stops)
 
 
 class _AheadRead:
@@ -631,10 +631,11 @@ class _AheadRead:
     """
 
     def __init__(self, index: int, job, after: "Optional[_AheadRead]" = None,
-                 budget=None):
+                 budget=None, stop_flag=None):
         self.index = int(index)
         self._out = {}
-        self._cancel = Event() if budget is None else _ReadCancel(budget)
+        self._cancel = (Event() if budget is None and stop_flag is None
+                        else _ReadCancel(budget, stop_flag))
         self._thread = Thread(target=self._run, args=(job, after, budget),
                               name=f"kelp-read-{index}")
         self._thread.start()
@@ -783,7 +784,8 @@ class _VelCache:
     def __init__(self, velocity_float32: bool = False,
                  prefetch_size: int = 1, direction: int = 1,
                  n_time: Optional[int] = None, cycle: bool = False,
-                 shared=None, background: int = 0, budget=None):
+                 shared=None, background: int = 0, budget=None,
+                 stop_flag=None):
         self._cache = {}   # file_idx -> VelocityField
         # Node-shared snapshot cache (core.shared_fields.SharedFieldCache):
         # the first co-resident process reads+publishes each snapshot, the
@@ -816,6 +818,7 @@ class _VelCache:
         self._depth = depth        # records the helper reads ahead (0: off)
         self._background = depth > 0
         self._budget = budget
+        self._stop_flag = stop_flag
         self._ahead_limit: Optional[int] = None
         self._aheads = []          # the helper's reads, oldest first
         self._ahead_errors = {}
@@ -937,14 +940,15 @@ class _VelCache:
         """Queue helper reads of the next records the run will miss, up to
         ``depth`` reads in flight or waiting to be taken."""
         while len(self._aheads) < self._depth:
-            if self._budget is not None and self._budget.stop_requested:
+            if ((self._budget is not None and self._budget.stop_requested)
+                    or (self._stop_flag is not None and self._stop_flag.stop_requested)):
                 return
             j = self._next_missing(file_idx, ds)
             if j is None:
                 return
             after = self._aheads[-1] if self._aheads else None
             job = functools.partial(self._read_record, j, reader, ds, mesh, mode, kw)
-            self._aheads.append(_AheadRead(j, job, after, self._budget))
+            self._aheads.append(_AheadRead(j, job, after, self._budget, self._stop_flag))
 
     def _take_ahead(self) -> None:
         """Take the oldest read, keeping its results by record index."""
@@ -2317,6 +2321,11 @@ def _run_single_realization(
             "budget (a wall budget) needs run_record: the stop writes a resume-mode "
             "checkpoint; valid: run_record=kelp.resume.run_record(...) and a restart_path, "
             "or budget=None")
+    if stop_flag is not None and run_record is None:
+        raise ValueError(
+            "stop_flag needs run_record: the stop writes a resume-mode "
+            "checkpoint; valid: run_record=kelp.resume.run_record(...) and a restart_path, "
+            "or stop_flag=None")
     if stop_every is not None:
         if isinstance(stop_every, bool) or not isinstance(stop_every, int) or stop_every < 1:
             raise ValueError(
@@ -2585,7 +2594,7 @@ def _run_single_realization(
         direction=direction, n_time=n_time_total,
         cycle=(on_exhausted == "cycle"),
         shared=shared_cache,
-        background=requested_ahead, budget=budget)
+        background=requested_ahead, budget=budget, stop_flag=stop_flag)
     _resources.callback(vel_cache.close)
     # a NetCDF file written by the loop (a trajectory record, a checkpoint)
     # waits for the helper's reads only when an input is read through
@@ -3494,11 +3503,27 @@ def _run_single_realization(
             if (stop_every is not None
                     and global_step_i > start_step_i
                     and global_step_i % stop_every == 0):
-                if budget is not None:
-                    budget.request_stop()
-                stopped_by_budget = True
-                stop_cause = "stop_every"
-                break
+                # If forcing is already exhausted for the next step under
+                # on_exhausted == "stop", let the next iteration exit naturally
+                # (complete, exit 0) instead of asking for an empty extra leg.
+                _next_exhausted = False
+                if on_exhausted == "stop":
+                    if use_tinterp:
+                        _next_exhausted = (
+                            _resolve_time_bracket(
+                                sim_time, file_times, n_time_total, on_exhausted,
+                                direction=direction, cycle=cyc, snap=_snap,
+                            ) is None
+                        )
+                    else:
+                        _next_idx = start_time_idx + (step_i + 1) * direction
+                        _next_exhausted = (_next_idx < 0 or _next_idx >= n_time_total)
+                if not _next_exhausted:
+                    if budget is not None:
+                        budget.request_stop()
+                    stopped_by_budget = True
+                    stop_cause = "stop_every"
+                    break
             if budget is not None and budget.should_stop(global_step_i):
                 budget.request_stop()
                 stopped_by_budget = True
@@ -3674,7 +3699,7 @@ def _resume_end(*, record, stats, budget, restart_path, ckpt_kw, last_global_ste
             line = (f"resume: SIGTERM received after global step {c} "
                     f"(steps done {c + 1} of {total}, {k} this job); checkpoint "
                     f"{restart_path}; run again to continue (exit 75)")
-            if stop_every is not None and not (c > int(start_step_i) and c % stop_every == 0):
+            if stop_every is not None and c % stop_every != 0:
                 next_mult = ((c + 1) // stop_every + 1) * stop_every
                 line += (f"; warning: leg ended off the stop-every {stop_every} grid "
                          f"(shards of this run may be out of step until global step "
@@ -3686,7 +3711,7 @@ def _resume_end(*, record, stats, budget, restart_path, ckpt_kw, last_global_ste
             if k < 10:
                 line += (f"; warning: {k} step(s) in this job, the wall budget is too small "
                          "for this run")
-            if stop_every is not None and not (c > int(start_step_i) and c % stop_every == 0):
+            if stop_every is not None and c % stop_every != 0:
                 next_mult = ((c + 1) // stop_every + 1) * stop_every
                 line += (f"; warning: leg ended off the stop-every {stop_every} grid "
                          f"(shards of this run may be out of step until global step "
@@ -4581,12 +4606,19 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         raise ValueError(
             "a wall budget needs resume mode: valid: numerics.max_wall_minutes (or "
             "kelp run --max-wall), or no budget")
+    if stop_flag is not None and not resume_on:
+        raise ValueError(
+            "stop_flag needs resume mode: valid: numerics.resume: auto, "
+            "numerics.max_wall_minutes, numerics.stop_every, or stop_flag=None")
     if resume_on:
         if int(config.time.num_runs) > 1:
+            label = ("numerics.resume / numerics.max_wall_minutes / numerics.stop_every"
+                     if config.numerics.stop_every is not None
+                     else "numerics.resume / numerics.max_wall_minutes")
             raise ValueError(
-                "resume mode (numerics.resume / numerics.max_wall_minutes / "
-                f"numerics.stop_every) runs one realization per command, "
-                f"time.num_runs is {config.time.num_runs}; valid: time.num_runs: 1")
+                f"resume mode ({label}) runs one "
+                f"realization per command, time.num_runs is {config.time.num_runs}; "
+                "valid: time.num_runs: 1")
         writes_traj = (config.statistics is None
                        or config.statistics.trajectories.kind != "none")
         resume_dests = _resume.run_destinations(config, output_path,

@@ -449,8 +449,10 @@ def run_destinations(config, output_path: Optional[str], *, trajectories: bool
                                trajectory=d.trajectory if trajectories else None,
                                statistics=d.store)
     if not output_path or not trajectories:
-        raise ValueError("resume mode (numerics.resume / numerics.max_wall_minutes / "
-                         "numerics.stop_every) needs a destination: valid: a trajectory "
+        se_set = getattr(getattr(config, "numerics", None), "stop_every", None) is not None
+        label = ("numerics.resume / numerics.max_wall_minutes / numerics.stop_every"
+                 if se_set else "numerics.resume / numerics.max_wall_minutes")
+        raise ValueError(f"resume mode ({label}) needs a destination: valid: a trajectory "
                          "output path (data.output_path or -o) or a statistics section")
     p = str(output_path).rstrip("/")
     stem, ext = os.path.splitext(p)
