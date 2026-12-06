@@ -2073,8 +2073,8 @@ of each mean square is the attribute `rounding_term` and is not subtracted.
 
 **The pair table.** At every commit the item writes its state as a table with one
 row per pair (row dim `pair`, sorted by `(a, b)`): the global indices `a < b` of the
-two members, `k` (the next scale), `last_g` and `last_frac` (the last passage, −1
-while there is none), `started` (1 from the pair's release step on), `closed_n` (the
+two members, `k` (the next scale), `last_g` and `last_frac` (the step and the fraction of the
+last passage; −1 and 0 while there is none), `started` (1 from the pair's release step on), `closed_n` (the
 step end of the closure, −1 while open) and `cause` (an index into the `cause`
 coordinate, −1 while open). It is read with `res.table(item)` and, like every table,
 is censored at the store's last covered step (§9). A pair the run never released
