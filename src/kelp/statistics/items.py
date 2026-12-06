@@ -1252,6 +1252,44 @@ class _EventItem(Statistic):
         ``keys`` holds the int index of every event on the item's own dims;
         ``window``, ``cohort`` and ``age`` are computed here.
         """
+        ctx = self._ctx
+        flat, bad = self._by_flat(g, particle, frac, keys, bad)
+        cidx = np.where(bad, -1, flat).astype(np.int64, copy=False)
+        oidx = np.where(bad, 0, -1).astype(np.int64)
+        scatter_add(self._count, cidx)
+        scatter_add(self._outside, oidx)
+        if self._weighted:
+            q = ctx.weight_q[particle]                     # one q_p per event
+            scatter_add(self._weight, cidx, q)
+            scatter_add(self._outside_weight, oidx, q)
+
+    def _by_flat(self, g: int, particle: np.ndarray, frac: np.ndarray,
+                 keys: Mapping[str, np.ndarray],
+                 bad: Optional[np.ndarray] = None) -> Tuple[np.ndarray, np.ndarray]:
+        """The flat index of every event over the ``by`` dims, and its "bad" mask.
+
+        Parameters
+        ----------
+        g : int
+            Global step of the events.
+        particle : numpy.ndarray
+            Local particle index of every event.
+        frac : numpy.ndarray
+            Step fraction of every event.
+        keys : mapping
+            The int index of every event on the item's own ``by`` dims;
+            ``window`` (of ``clock.time(g, frac)``), ``cohort``, ``group``,
+            ``class`` and ``age`` (at ``(g, frac)``) are computed here.
+        bad : numpy.ndarray, optional
+            bool per event, already outside (or-ed with the keys' ``-1``).
+
+        Returns
+        -------
+        (numpy.ndarray, numpy.ndarray)
+            int64 ``sum(index * stride)`` over the ``by`` keys with the
+            strides of ``self._stride`` (0 without ``by`` keys; meaningless
+            where bad), and bool: a key of ``-1`` or ``bad``.
+        """
         ctx, sp, inp, st = self._ctx, self.spec, self.inputs, self._stride
         n = int(particle.size)
         flat = np.zeros(n, dtype=np.int64)
@@ -1273,14 +1311,7 @@ class _EventItem(Statistic):
             idx = np.asarray(idx).astype(np.int64, copy=False)
             flat += idx * st[key]
             bad |= idx < 0
-        cidx = np.where(bad, -1, flat).astype(np.int64, copy=False)
-        oidx = np.where(bad, 0, -1).astype(np.int64)
-        scatter_add(self._count, cidx)
-        scatter_add(self._outside, oidx)
-        if self._weighted:
-            q = ctx.weight_q[particle]                     # one q_p per event
-            scatter_add(self._weight, cidx, q)
-            scatter_add(self._outside_weight, oidx, q)
+        return flat, bad
 
     def commit(self) -> Dict[str, DenseArray]:
         """Copies of ``count`` and ``outside`` and, weighted, of their twins (this leg)."""

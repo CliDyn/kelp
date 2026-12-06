@@ -398,7 +398,6 @@ def test_every_item_type_is_registered_in_a_fresh_process(module):
     subprocess.run([sys.executable, "-c", code], check=True, env=env)
 
 
-@pytest.mark.xfail(strict=True, reason="face_transports is parsed before its item class exists")
 def test_every_item_type_of_the_configuration_has_a_class():
     src = str(Path(kelp.__file__).resolve().parents[1])
     env = dict(os.environ)

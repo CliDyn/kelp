@@ -41,8 +41,8 @@ from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, Resolv
 from .clock import AgeBins, StatsClock
 from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      _check_along_path_extrema_names, _pair_item_body, added_read_vars,
-                     band_label_definition, derived_label_lines, format_bytes, memory_estimate,
-                     resolve_destination, store_format)
+                     band_label_definition, derived_label_lines, format_bytes, item_bins,
+                     memory_estimate, resolve_destination, store_format)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
@@ -1155,8 +1155,7 @@ class StatisticsSet:
                 continue
             shapes = plan.shapes[name]
             nbytes = sum(mem[f"{name}.{arr}"] for arr in shapes)
-            bins = (math.prod(int(x) for x in shapes[primary][1]) if primary in shapes
-                    else sum(math.prod(int(x) for x in s) for _d, s in shapes.values()))
+            bins, bin_parts = item_bins(primary, shapes)
             if item.type == "pair_separation":
                 q = plan.quantities.get("separation")
                 body = _pair_item_body(
@@ -1171,7 +1170,7 @@ class StatisticsSet:
                 bp = 25 if plan.three_d else 17
                 suffix = f"; positions table {bp} B per particle and age"
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
-                       f"{bins} bins, {format_bytes(nbytes)}{suffix}")
+                       f"{bins} bins{bin_parts}, {format_bytes(nbytes)}{suffix}")
         out.extend("    " + line for line in derived_label_lines(self.cfg))
         if self.weights is not None:
             out.append("    " + self.weights.summary_line())

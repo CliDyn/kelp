@@ -2564,6 +2564,41 @@ def _prod(shape: Sequence[int]) -> int:
     return out
 
 
+#: The relative tolerance of a full turn of longitude (that of ``grids.REL_TOL``).
+_GRID_REL_TOL = 1e-9
+
+
+def item_bins(primary: Any, shapes: Mapping[str, Tuple[Sequence[str], Sequence[int]]]
+              ) -> Tuple[int, str]:
+    """The bins of an item for the run's summary and ``kelp info``.
+
+    Parameters
+    ----------
+    primary : str, tuple of str or None
+        The item's ``primary_array``: one array name, or a tuple of names
+        whose elements together are the bins (a ``face_transports`` item: its
+        listed face families; ``outside`` and the weight twins are not bins).
+    shapes : mapping
+        ``name -> (dims, shape)`` of the item's dense arrays.
+
+    Returns
+    -------
+    (int, str)
+        The bins, and for a tuple of more than one array the counts per array
+        as text, `` (east 259200, north 260640)``; else ``""``.  An array name
+        not among ``shapes`` counts the elements of every array.
+    """
+    if isinstance(primary, tuple):
+        counts = [(a, _prod(shapes[a][1])) for a in primary]
+        total = sum(c for _a, c in counts)
+        parts = (" (" + ", ".join(f"{a} {c}" for a, c in counts) + ")"
+                 if len(counts) > 1 else "")
+        return total, parts
+    if primary in shapes:
+        return _prod(shapes[primary][1]), ""
+    return sum(_prod(s) for _d, s in shapes.values()), ""
+
+
 def memory_estimate(stats: StatisticsConfig, *, n_particles: int,
                     shapes: Mapping[str, Mapping[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]],
                     n_generations: int, inputs_bytes: int,
@@ -2743,6 +2778,7 @@ def _healpix_box_cells(nside: int, box: Sequence[float]) -> int:
 class _InputsMeta:
     """What the inputs' metadata say, before any of them is decoded."""
     cells: Dict[str, Tuple[int, bool]] = field(default_factory=dict)    # grid -> (n, exact)
+    lonlat: Dict[str, Tuple[int, int, bool]] = field(default_factory=dict)  # (nlon, nlat, full turn)
     layers: Dict[str, int] = field(default_factory=dict)                # labels -> layers
     n_labels: Dict[str, Optional[int]] = field(default_factory=dict)    # None: in the file
     names: Dict[str, Optional[List[str]]] = field(default_factory=dict)
@@ -2797,10 +2833,16 @@ def _inputs_meta(stats: StatisticsConfig) -> _InputsMeta:
                 import xarray as xr
                 with xr.open_dataset(g.file, decode_times=False, mask_and_scale=False) as ds:
                     nlon, nlat = int(ds["lon"].size), int(ds["lat"].size)
+                    lon = ds["lon"].values.reshape(-1)
+                    first, last = float(lon[0]), float(lon[-1])
+                # the cells of regular centres span nlon steps
+                span = (last - first) * nlon / (nlon - 1) if nlon > 1 else 0.0
             else:
                 nlon = int(round((g.lon[1] - g.lon[0]) / g.lon[2]))
                 nlat = int(round((g.lat[1] - g.lat[0]) / g.lat[2]))
+                span = float(g.lon[1] - g.lon[0])
             meta.cells[name] = (nlon * nlat, True)
+            meta.lonlat[name] = (nlon, nlat, abs(span - 360.0) <= _GRID_REL_TOL * 360.0)
             nbytes = 8 * (nlon + nlat + 2)
         meta.parts.append((f"grids.{name}", nbytes))
     for name, s in stats.labels.items():
@@ -3196,6 +3238,8 @@ def info_lines(config, ds) -> List[str]:
                                     three_d=three_d)
 
     grids = {g: SimpleNamespace(n_cells=c) for g, (c, _e) in meta.cells.items()}
+    for g, (nlon, nlat, full) in meta.lonlat.items():
+        grids[g].nlon, grids[g].nlat, grids[g].full_turn = nlon, nlat, full
     labels = {name: SimpleNamespace(n_layers=meta.layers[name],
                                     n_labels=meta.n_labels[name] or 1,
                                     names=meta.names[name], grid=stats.labels[name].grid)
@@ -3325,6 +3369,7 @@ def info_lines(config, ds) -> List[str]:
             continue
         shapes = {}
         bins = nbytes = 0
+        bin_parts = ""
         mark = exact_b = ""
         if unknown is None:
             windows = {}
@@ -3343,9 +3388,7 @@ def info_lines(config, ds) -> List[str]:
                 exact = exact and meta.cells[it.grid][1]
             shapes = item.shapes(windows=windows, cohort_table=table,
                                  three_d=three_d, track_reason=track_reason)
-            primary = getattr(item, "primary_array", "count")
-            bins = (_prod(shapes[primary][1]) if primary in shapes
-                    else sum(_prod(s) for _d, s in shapes.values()))
+            bins, bin_parts = item_bins(getattr(item, "primary_array", "count"), shapes)
             nbytes = sum(_prod(s) * 8 for _d, s in shapes.values())
             mark = "" if exact else "at most "
             if "cell" in it.by and it.grid is not None and not meta.cells[it.grid][1]:
@@ -3437,6 +3480,10 @@ def info_lines(config, ds) -> List[str]:
                 + f"{mark}{bins} bins, {n_arr} array{'s' if n_arr != 1 else ''}, "
                 + f"{mark}{format_bytes(nbytes)}{exact_b}{tail}"
             )
+        elif it.type == "face_transports":
+            body = (unknown if unknown is not None
+                    else f"{mark}{bins} bins{bin_parts}, {mark}{format_bytes(nbytes)}{exact_b}")
+            out.append(head + f"{item.describe()}, {body}{tail}")
         else:
             out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
     if stats.weights is not None:
