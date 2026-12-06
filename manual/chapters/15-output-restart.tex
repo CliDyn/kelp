@@ -227,8 +227,53 @@ refused, since each would move the expiry of the particles in flight. Pulses not
 resume from their stored release steps. A call without a maximum age refuses a state that holds expired
 particles.
 
-\paragraph{Resumable chains.} A run longer than one allocation of a batch system is split into a chain of
-jobs. Each job resumes from the newest standalone restart file --- written with \fn{write\_restart\_file}, which
+\paragraph{Resume mode and the wall-clock budget.} Setting \conf{numerics.resume: auto} (CLI \code{--resume}) or
+\conf{numerics.max\_wall\_minutes} (CLI \code{--max-wall}, accepting \code{<N>m}, \code{<N>h} or plain minutes)
+enables \emph{resume mode} for a single-realization run (\conf{time.num\_runs: 1}, at least one step and at least
+one destination). Rather than writing separate per-segment files, repeated submissions of
+\code{kelp run config.yaml --resume --max-wall <budget>} append to the same trajectory store and continue the same
+statistics store in place:
+\begin{itemize}[leftmargin=1.5em]
+  \item \emph{Standalone checkpoint only.} Every checkpoint goes to one fixed standalone restart file
+    (\code{<store>\_restart.nc} with statistics, else \code{<trajectory>\_restart.nc}); the trajectory file's
+    embedded \code{restart\_*} block is not written. Each checkpoint flushes buffered trajectory records, commits
+    the statistics generation, writes and \code{fsync}s the restart under a temporary sibling and replaces it with
+    \code{os.replace}, then retires previous generations (keeping the job's base statistics generation until the
+    job's final restart is committed).
+  \item \emph{Stop rule and exit codes.} The budget clock starts when \code{kelp run} begins (mesh loading and JIT
+    compilation lie inside the budget). At every step boundary except the last, the job stops when
+    \begin{equation}
+      \text{elapsed} + \text{margin} > \text{budget}, \qquad
+      \text{margin} = \max(\text{last 20 steps}) + 1.5\,C + R + \SI{10}{s},
+    \end{equation}
+    where $C$ is the longest checkpoint written in this job (or $\max(\SI{60}{s}, 0.05\times\text{budget})$ before
+    the first checkpoint) and $R$ is the longest background read measured in this job (or \SI{0}{s} before the
+    first background read or when \conf{prefetch\_background} is off). Receiving \code{SIGTERM} requests the same
+    stop at the next step boundary. On a budget stop, the job writes a complete checkpoint, closes all stores and
+    exits with status \code{75} (submit again to continue); normal completion marks \code{restart\_run\_complete}
+    and exits \code{0} (any later submission checks the checkpoint without reading the mesh or forcing, prints one
+    line and exits \code{0} without modifying any file); any other exit code signals an error.
+  \item \emph{Reopen, truncation and same-run check.} Before writing, a resumed job checks the canonical run record
+    stored in the restart and on the trajectory store (\code{kelp\_run\_record}) and refuses any change to
+    run-defining settings, naming the first differing key. Operational keys (\conf{resume}, \conf{max\_wall\_minutes},
+    \conf{checkpoint\_freq}, \conf{output\_flush\_every}, \conf{prefetch\_size}, \conf{prefetch\_background},
+    \conf{shared\_fields\_dir}, \conf{shared\_fields\_generation}) may change between jobs. After a hard kill, the
+    next \code{--resume} removes partial \code{.tmp*} siblings, truncates trajectory records past the checkpoint's
+    record count (in place for Zarr, filling the boundary chunk tail with fill values before resizing; via a
+    one-time same-directory copy-truncate for NetCDF only when extra records exist past the checkpoint), and
+    continues the statistics store from the checkpoint's generation. In resume mode, delayed-release activation
+    runs after the forcing-availability check so a pulse due on a step without forcing is not released.
+  \item \emph{Sizing the budget.} Size \code{--max-wall} from your own measured pre-command startup, step and
+    checkpoint durations on the target machine rather than from a fixed rule of thumb: the gap between the
+    scheduler's time limit and \code{--max-wall} covers only what lies outside the budget clock (scheduler launch,
+    environment setup and any post-command cleanup) plus desired headroom. Sharded runs resume per shard and merge
+    as before; queue serial jobs per shard with the scheduler's singleton dependency so only one job per shard runs
+    at a time. An optional scheduler \code{SIGTERM} signal acts as a best-effort safety net when delivered to the
+    \code{kelp} process.
+\end{itemize}
+
+\paragraph{Resumable chains.} Where a custom driver prefers separate per-segment trajectory and statistics stores,
+each job resumes from the newest standalone restart file --- written with \fn{write\_restart\_file}, which
 writes the same arrays to a separate NetCDF file under a temporary name and moves it into place only after a
 clean close, so a failed write keeps the previous restart --- writes its records into its own output segment,
 and drops a numbered restart at every checkpoint (\cref{fig:out-chain}). At the end the segments are

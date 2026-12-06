@@ -104,17 +104,36 @@ strictly by `kelp.statistics.config.parse_statistics`. (Every key is documented 
    `start_date` / `duration_days` request is converted to a start index and
    step count here.
 
-6. **Run the realizations.** The simulation may consist of several independent
-   realizations (`time.num_runs`), each starting `time.run_interval` snapshots
-   later than the last. For each one, `run_tracking` optionally opens a
-   `TrajectoryWriter` for the output file (`.nc` for NetCDF, `.zarr` for Zarr;
-   multi-realization runs get a `_rN` suffix per realization), stamps the run
-   metadata onto it, and calls `run_single_realization` to execute the step
-   loop. The writer is always closed afterwards, even on error. With a
-   `statistics:` section the statistics of every realization are built and
-   checked first (`_build_run_statistics`: destinations, memory, the resume
-   rules), before the first writer of any realization exists, so a refusal
-   leaves no output (`statistics.md`).
+6. **Run the realizations (and resume mode).** The simulation may consist of
+   several independent realizations (`time.num_runs`), each starting
+   `time.run_interval` snapshots later than the last. For each one,
+   `run_tracking` optionally opens a `TrajectoryWriter` for the output file
+   (`.nc` for NetCDF, `.zarr` for Zarr; multi-realization runs get a `_rN`
+   suffix per realization), stamps the run metadata onto it, and calls
+   `run_single_realization` to execute the step loop. The writer is always
+   closed afterwards, even on error. With a `statistics:` section the
+   statistics of every realization are built and checked first
+   (`_build_run_statistics`: destinations, memory, the resume rules), before
+   the first writer of any realization exists, so a refusal leaves no output
+   (`statistics.md`).
+
+   In **resume mode** (`numerics.resume: auto` or `numerics.max_wall_minutes`
+   set, `src/kelp/resume.py`), `run_tracking` enforces `time.num_runs == 1`,
+   `n_steps >= 1`, and at least one destination. With `resume: auto`, it
+   performs a fast mesh-free check on the standalone checkpoint first: if the
+   checkpoint is marked `restart_run_complete` and agrees on the mesh-free run
+   record (`run`, `data_stat`, `outputs`), `run_tracking` prints one line and
+   returns immediately without reading the mesh or forcing. Otherwise, after
+   loading the mesh and resolving time, it validates the full run record,
+   reopens the trajectory store (truncating any extra records past the
+   checkpoint) and continues the statistics store in place (`continue_store=True`),
+   passing the restored state, exact `sim_time` / `t_g0` clock and `WallBudget`
+   into `run_single_realization`. At every step boundary (except the last) the
+   loop checks `budget.should_stop(g)`; on stop it writes a complete standalone
+   checkpoint (flush trajectory → commit statistics → fsync & replace restart →
+   retire base generation), marks `record.stopped_by_budget = True`, and the CLI
+   exits with status `75`. On normal completion it writes the final standalone
+   checkpoint and marks it complete (`mark_restart_complete`).
 
 Each realization is the loop inside `run_single_realization`
 (`src/kelp/tracking.py:run_single_realization`); its per-step structure is

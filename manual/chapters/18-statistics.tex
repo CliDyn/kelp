@@ -423,8 +423,56 @@ write longitudes beyond $180^\circ$. A label item has the dimensions \code{layer
 $\text{lon0}<\text{lon1}\le\text{lon0}+360$ and $-90\le\text{lat0}<\text{lat1}\le90$; a box over the
 antimeridian is written with $\text{lon1}>180$.
 
-\codeanchor{\raggedright \fn{LonLatGrid}, \fn{HealpixGrid} with \fn{ang2pix\_nest}, \fn{DepthBins}, \fn{Labels} and
-\fn{label\_layer} in \srcfile{statistics/grids.py}.}
+\paragraph{Derived band labels.} A label entry under \conf{statistics.labels} can also be derived on the fly from a
+static signed field (\conf{statistics.fields}) with \textbf{no label map stored in memory} (\code{nbytes = 0}) and
+one layer per field entry:
+\begin{lstlisting}[style=cfg,columns=flexible,keepspaces=true]
+statistics:
+  grids:
+    front_grid:
+      lonlat: {lon: [-180.0, 180.0, 0.025], lat: [-80.0, -30.0, 0.025]}
+  fields:
+    dist_km:
+      grid: front_grid
+      file: signed_distance_17.nc
+      var: dist_km                 # (17, lat, lon), signed distance in km
+  labels:
+    seg_17:
+      grid: front_grid
+      file: segment_ids_17.nc
+      var: seg_id                  # (17, lat, lon), int32 segment index per layer
+    band_50km:
+      derived:
+        field: dist_km
+        band_km: 50.0
+        combine: "2*label+side"
+        entry_labels: seg_17       # optional; omit to use layer index 0..16
+  items:
+    - name: band_counts
+      type: counts
+      labels: band_50km
+      window: monthly
+      by: [window, label]
+\end{lstlisting}
+The mapping \conf{derived} takes \conf{field} (a name in \conf{statistics.fields}), \conf{band\_km} (a finite
+positive half-width), \conf{combine} (\code{"side"}, \code{"label"}, or \code{"2*label+side"}), and optional
+\conf{entry\_labels} (a gridded non-derived label on the same grid with the same layer count as \conf{field} has
+entries; refused with \code{combine: side}); optional \conf{grid} defaults to the field's grid and must match if
+given. For field value $v$ and segment $s$ (from \conf{entry\_labels} when set, else the layer index),
+\fn{band\_label} assigns $-1$ whenever $\neg(|v|\le\text{\conf{band\_km}})$ or $s<0$: \code{NaN} therefore always
+gives $-1$, while the exact boundary $|v|=\text{\conf{band\_km}}$ is inside. Inside the band, $\text{side}=1$ if
+$v\ge 0$ else $0$ (zero lies on side $1$), and \code{"side"} returns $\text{side}$, \code{"label"} returns $s$, and
+\code{"2*label+side"} returns $2s+\text{side}$. Derived band labels are accepted by \code{counts} (out-of-band
+$-1$ skipped rather than counted in \code{outside}), \code{snapshots} and \code{failures} (out-of-band $-1$ counted
+in \code{outside} and \code{outside\_weight}, preserving the per-layer denominator), \code{regions}
+(\conf{labels} and \conf{source\_labels}) and \code{along\_path} (\conf{exposure.labels}); they are refused at
+parse time by \code{sums}, \code{field\_events}, \code{horizon\_crossings} (\conf{area.labels}),
+\conf{cohorts.release\_label} and as \conf{entry\_labels} of another derived label. The compatibility record stores
+the \conf{derived} definition and each item stamps \code{derived\_label\_sha256} from the definition, field and
+optional \conf{entry\_labels} digests.
+
+\codeanchor{\raggedright \fn{LonLatGrid}, \fn{HealpixGrid} with \fn{ang2pix\_nest}, \fn{DepthBins}, \fn{Labels},
+\fn{DerivedLabels}, \fn{band\_label} and \fn{label\_layer} in \srcfile{statistics/grids.py}.}
 
 \section{Static fields and reference velocities}\label{sec:stats-fields}
 
@@ -2092,12 +2140,17 @@ The input files must therefore be the same unchanged files, and the engine versi
 own store, whose attribute \code{resumed\_from} names the store and generation it continues, and the legs are
 merged afterwards (\cref{sec:stats-merge}).
 
-\paragraph{Chains.} A run longer than one batch allocation is a chain of legs (\cref{fig:out-chain}). With
-statistics every leg writes its store and its standalone restart, and the next leg resumes from that restart.
-The leg driver of the experiment skill names each leg's store by its first global step (\code{stats\_<step>.zarr}
-beside the segments), so a leg run again after a kill replaces its own store, and the numbered restarts carry
-the statistics state from leg to leg. At the end the legs are merged with \code{--kind legs} into one store,
-which equals the store of the uncut run bit for bit.
+\paragraph{Continuing one store in resume mode.} Under \code{kelp run --resume --max-wall} (\cref{sec:out-restart}),
+the run does not create separate per-leg stores: \fn{StatisticsStore.reopen} continues the same store in place from
+the checkpoint's generation $G$ (the \emph{base generation}), removing any uncommitted or later generations and
+unreferenced row parts, folding every commit into $G$ via the \code{legs} merge rule, and retiring $G$
+(\fn{retire\_base}) only after the job's final restart is committed. Preflight counts $2\times$ the base
+generation's dense-array bytes in its working-memory estimate. Sharded resume-mode runs merge directly with
+\code{--kind shards}.
+
+\paragraph{Chains.} Where a custom driver prefers separate per-segment stores (\cref{fig:out-chain}), every leg
+writes its own store and its standalone restart, and the next leg resumes from that restart; at the end the legs
+are merged with \code{--kind legs} into one store, which equals the store of the uncut run bit for bit.
 
 \codeanchor{\raggedright \fn{\_statistics\_checkpoint} (\srcfile{tracking.py}) and \fn{write\_restart\_file} with the
 \code{statistics} payload, \fn{load\_restart} (\srcfile{writers.py}); the resume checks are
@@ -2143,7 +2196,10 @@ Every check runs before anything is written, and a refusal names the kind, the i
     steps move onto the step grid of the first job, step $g$ becoming $g$ plus the job's \code{rebase}, and
     rows and tables gain a \code{job} column. Equal time units mean the same epoch: jobs whose datasets start
     at different first records are refused, since no conversion between epochs is made. The merged store
-    equals the store of one combined run bit for bit only when the flow is deterministic.
+    equals the store of one combined run bit for bit only when the flow is deterministic, with one structural
+    difference for \code{budget}: the \code{budget} item counts each job inside its own coverage only
+    (\code{not\_released} before a job's start and every status after its end are not counted for that job, so a
+    \code{--kind jobs} merge of per-pulse runs differs from a single pulsed run on steps a job does not cover).
 \end{description}
 Because the compatibility record includes the engine version and the fingerprints of the input files, every kind
 needs inputs written by one engine version from the same files, and all inputs of one merge share the same
@@ -2609,7 +2665,12 @@ A calendar window is refused on such an axis even when no item uses it (\fn{\_co
 \code{kelp run} and in \code{kelp info} alike.
 
 \paragraph{Memory.} The estimate is made part by part: the decoded inputs (grids, labels, lines, fields and
-int32 references; shared by every realization), every dense array (its bins times \SI{8}{B}), the per-step
+int32 references; shared by every realization, and --- when \conf{numerics.shared\_fields\_dir} is set --- decoded
+once per node and mapped read-only across co-resident processes via \fn{\_SharedInputs}, with the start-up
+\conf{statistics.variables} size probe shared under \code{probe<index>}; derived band labels add \SI{0}{B} of
+resident raster), every dense array (its bins times \SI{8}{B}; resident \conf{statistics.variables} snapshots
+include $\text{depth}\times\text{window}$ extra snapshots when \conf{numerics.prefetch\_background} is enabled),
+the per-step
 scratch ($P\,(8+4k)$ bytes per item for $P$ particles and $k$ its \conf{by} keys times its label layers, plus
 $48\,P$ on a rotated mesh, $8\,Q\,P$ for a \code{sums} item's $Q$ integer sample arrays,
 $8\,E\,P + 4\,P + 8\,C$ for a \code{field\_events} item's field scratch and pending lookup,

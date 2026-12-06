@@ -509,7 +509,8 @@ axis.
 | `release_lat` | `(trajectory)` | float64 | as above | `units = "degrees_north"`; fill NaN |
 | `release_z` | `(trajectory)` | float64 | as above | `units = "m"`, depth positive down; fill NaN |
 | `release_time` | `(trajectory)` | float64 | as above | the `units` and `calendar` of `time`; never NaN |
-| `restart_*` | `(trajectory)` or one value | — | only after the first checkpoint | §6 |
+| `restart_*` | `(trajectory)` or one value | — | only after the first checkpoint (outside resume mode) | §6 |
+| `kelp_run_record` (global attr) | — | str (JSON) | resume mode only | canonical run record checked on reopen (§6); ignored and dropped by `utils/concat_trajectories.py` |
 
 The release variables have a `long_name` and `units` but no `standard_name`.
 The global attributes are
@@ -818,7 +819,11 @@ only when the option is on. A pulsed release writes `n_pulses` (when above 1),
 a run with `time.max_age_days` writes `max_age_days` (float, days) and
 `max_age_steps` (int, the resolved number of steps), and a run with
 `time.release_dates` writes `release_dates` (the dates as configured, joined by
-commas); runs without these keys carry none of them. Each of `time_stamp`, `time_window` and
+commas); runs without these keys carry none of them. A run in resume mode
+(`numerics.resume: auto` or `numerics.max_wall_minutes` set) writes `kelp_run_record`
+(canonical JSON of the run-defining settings, §6); `utils/concat_trajectories.py`
+ignores `kelp_run_record` when comparing shards (each shard has its own seed file and
+offset) and drops it from the merged store. Each of `time_stamp`, `time_window` and
 `time_offset` that is set is written as a string attribute of that name (for
 every reader, `fesom14` included); a key that is not set is not written, so a
 run without the stamp options carries exactly the attributes it carried before.
@@ -998,6 +1003,58 @@ after global step `g` when `(g + 1) % output_freq == 0`, so a run resumed in
 chunks writes exactly the records of the uninterrupted run. (Until 2026-09-23
 the record counter restarted at every call: a chain of 91-step chunks with
 `output_freq = 5` wrote a 6-step gap at every chunk boundary.)
+
+### Resume mode: standalone checkpoints, truncation and durability
+
+When `numerics.resume: auto` or `numerics.max_wall_minutes` is set (CLI `--resume` /
+`--max-wall`), the run uses **resume mode** (`running.md`):
+
+- **Standalone checkpoint only.** Every checkpoint is written to one fixed standalone
+  restart file — `<statistics store without .zarr>_restart.nc` when `statistics:` is
+  configured, else `<trajectory path without .nc / .zarr>_restart.nc`. The trajectory
+  file's embedded `restart_*` block is **not** written in resume mode and is never read
+  by `--resume`. Each checkpoint runs in strict order:
+  1. `writer.flush()` (every trajectory record through step `c` is on disk);
+  2. `stats.commit(c)` (when statistics are configured: generation `N` complete, record
+     fsynced and renamed into place);
+  3. `write_restart_file(...)` to `<restart>.tmp<pid>`, closed, **fsynced**, and
+     atomically renamed into place with same-directory `os.replace` — **the commit point**;
+  4. `stats.retire_previous()` (never retiring the job's base generation until the job's
+     final restart is in place).
+- **Resume-mode restart attributes.** Written only in resume mode and returned by
+  `load_restart` (absent keys load as `None`, `run_complete` as `False`):
+
+  | attribute | type | `load_restart` key | meaning |
+  |---|---|---|---|
+  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (run-defining settings, data fingerprints, selection, outputs) |
+  | `restart_n_records` | int64 | `n_records` | trajectory records written through step `c` (`(c + 1) // max(output_freq, 1)`, or 0 without records) |
+  | `restart_sim_time` | float64 | `sim_time` | interpolated mode: exact `sim_time` after step `c` (so resume is bit-identical even for non-integer `dt`) |
+  | `restart_t_g0` | float64 | `t_g0` | exact record clock origin `t_g0` |
+  | `restart_run_complete` | int 1 | `run_complete` (bool) | set by `mark_restart_complete` when the run finishes (step count reached or forcing exhausted under `stop`) |
+
+- **Reopen and truncation on resume.** A resumed job verifies the restart and stores
+  read-only (`resume.verify_checkpoint`: statistics `store_uuid` and complete generation;
+  trajectory store `kelp_run_record` and length `>= n_records`), checks that `time[n-1]`
+  matches the expected label bitwise, and reopens the trajectory store in place
+  (`TrajectoryWriter.reopen`):
+  - **Zarr:** when the store holds `M > n` records (possible after a kill), the reopen
+    fills `[n, min(M, chunk_end))` of the boundary chunk with the variable fill value
+    before calling `resize(n)` so stale values in the boundary chunk never reappear on
+    regrow; then appends from index `n`.
+  - **NetCDF:** reopened in append mode `"a"` when `M == n` (normal budget exit). Only
+    when `M > n` (after a kill past the last checkpoint), because HDF5/netCDF-4 cannot
+    shrink an unlimited dimension, the reopen writes a one-time truncated copy
+    `<path>.trunc<pid>` beside it (same schema, filters, chunking and attributes, data
+    `[:, :n]` in particle blocks), fsyncs it and `os.replace`s it into place. Leftover
+    `.trunc*` or `.tmp*` siblings from an interrupted job are removed on the next resume.
+- **Durability scope.** Job kills (`SIGKILL`, scheduler timeout) keep everything the
+  process wrote to the OS page cache, so the next job recovers cleanly from the latest
+  complete checkpoint. The restart file is fsynced before `os.replace` because it is
+  small and serves as the commit point. After a node crash, if a store holds fewer
+  records than the checkpoint names, resume refuses the mismatch (naming the counts)
+  rather than repairing or silently overwriting it. An existing restart file under its
+  final name that is incomplete (`restart_valid != 1`, unreadable, or missing resume
+  attributes) is always refused, never skipped.
 
 ### Standalone restart files and the resumable-chain pattern
 

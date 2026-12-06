@@ -9,6 +9,48 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **Resumable runs and wall-clock budget (`kelp run --resume --max-wall`)**:
+  - `numerics.resume` (`never` | `auto`) and `numerics.max_wall_minutes` (CLI
+    `--resume` and `--max-wall <N>m|<N>h|<N>`) enable resume mode for
+    single-realization runs: checkpoints go only to one standalone restart file,
+    the trajectory store is reopened in place (truncating extra records past the
+    checkpoint after a kill — in place for Zarr, one-time same-directory
+    copy-truncate for NetCDF), and the statistics store continues in place from
+    the checkpoint's base generation (retired only after the job's final
+    restart).
+  - `kelp.resume.WallBudget` starts when `kelp run` starts and stops cleanly at
+    a step boundary when `elapsed + margin > budget` (`margin = max(last 20
+    steps) + 1.5 × C + R + 10 s`, with `C` the longest checkpoint duration or
+    `max(60 s, 0.05 × budget)` and `R` the longest background read duration or
+    `0 s`) or on `SIGTERM`, writing a complete checkpoint and exiting with code
+    `75` (`0` on completion; a further submission prints one line and exits `0`
+    without reading the mesh or forcing). `kelp info --resume` prints the
+    checkpoint state and remaining steps.
+- **Background read-ahead (`numerics.prefetch_background`)**:
+  - `false`/`0` (default), `true`/`1` (one record or prefetch window ahead), or
+    `2` (two ahead, read serially by one helper thread) overlaps velocity and
+    sampled-scalar reads (including resident `statistics.variables`) with
+    tracking steps, bit-identically. Logs the effective depth at startup;
+    NetCDF trajectory appends and checkpoints wait for reads in flight only when
+    an input uses NetCDF/HDF5 (Zarr inputs never wait); stays active under
+    `--max-wall` (read durations enter `WallBudget.margin()`); falls back to
+    synchronous reads under Numba's `workqueue` layer and drops depth from `2`
+    to `1` with a warning if `shared_fields_dir` disables at runtime.
+- **Node-shared statistics inputs and startup probe (`numerics.shared_fields_dir`)**:
+  - Extends `SharedFieldCache` (one `flock`-elected publisher, atomic rename,
+    read-only memory maps, generation isolation) to the decoded static
+    statistics inputs (labels, fields and references via `_SharedInputs`,
+    preserved across record garbage collection) and the startup
+    `statistics.variables` size probe (`probe<index>`).
+- **Derived band labels under `statistics.labels`**:
+  - `derived: {field, band_km, combine ("side"|"label"|"2*label+side"),
+    entry_labels (optional)}` evaluates per-particle band/side labels on the fly
+    from a static signed `statistics.fields` entry with zero resident label map
+    memory. Accepted by `counts` (out-of-band skipped), `snapshots` and
+    `failures` (out-of-band counted in `outside`/`outside_weight`), `regions`,
+    and `along_path` (`exposure.labels`); refused by `sums`, `field_events`,
+    `horizon_crossings`, `cohorts.release_label` and chained derived labels.
+
 - In-run statistics: an optional `statistics:` section makes a run count, at
   every step and for every particle, where the particles are, which status
   changes they go through and which section lines and depth horizons they cross,
@@ -255,6 +297,20 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **Statistics and HEALPix 3-D read performance** (bit-identical outputs):
+  - Multi-layer `counts` accumulate per layer in parallel (`_add_label_layers`)
+    without materialising `(n_layers, P)` index arrays; large-target `counts`
+    and `sums` scatter use 2-pass bucket-partitioned parallel kernels; `sums`
+    batches forcing scalars via `StepView.sample_many`; `field_events` uses a
+    shared per-step field view and high-water-bounded parallel pending scan;
+    `LonLatGrid.cell_of`, `DepthBins.index` and `HealpixGrid.cell_of` run
+    parallel Numba kernels above 2,048 particles.
+  - HEALPix 3-D compact reads (`_compact_3d`) use a direct parallel local
+    Zarr-v2 chunk-subset decoder (`_unwrap_direct_zarr_v2`,
+    `_read_zarr_v2_direct_3d`) for untransformed 1-level-chunked stores with
+    non-null `fill_value`, falling back to coalesced cell-chunk-run xarray
+    reads for null-fill Zarr v2, CF-transformed, multi-level-chunked, NetCDF,
+    kerchunk or Zarr v3 stores.
 - A pulsed release (`time.n_pulses > 1`, or more than one release date) is now
   refused whenever the seed file carries a shard header or
   `data.particle_offset` is set, also for the first shard with offset 0, which

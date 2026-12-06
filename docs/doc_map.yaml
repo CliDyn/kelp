@@ -6,7 +6,7 @@ architecture:
   - src/kelp/core/io.py:VelocityField
   - src/kelp/core/particles.py:ParticleState
   doc: docs/architecture.md
-  verified_at: b63ab75
+  verified_at: 68bc23e
 beaching:
   code:
   - src/kelp/numerics/beaching.py:evaluate_beaching
@@ -31,7 +31,7 @@ configuration:
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/statistics/config.py:parse_statistics
   doc: docs/configuration.md
-  verified_at: b1e3622
+  verified_at: 68bc23e
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -54,7 +54,7 @@ dev_config:
   - src/kelp/core/mesh.py:find_nearest_nodes
   - src/kelp/core/shared_fields.py:SharedFieldCache
   doc: docs/dev/config.md
-  verified_at: 7f93fb7
+  verified_at: 68bc23e
 dev_core:
   code:
   - src/kelp/core/particles.py:ParticleState
@@ -128,7 +128,7 @@ dev_readers:
   - src/kelp/readers/nemo/reader.py:_read_raster
   - src/kelp/readers/__init__.py:_scalar_names
   doc: docs/dev/readers.md
-  verified_at: c4f71cc
+  verified_at: 68bc23e
 dev_statistics:
   code:
   - src/kelp/statistics/config.py:parse_statistics
@@ -166,7 +166,7 @@ dev_statistics:
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: a809f4f
+  verified_at: 68bc23e
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -181,7 +181,7 @@ dev_tracking:
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:exact_cycle
   doc: docs/dev/tracking.md
-  verified_at: b63ab75
+  verified_at: 68bc23e
 dev_visualization:
   code:
   - src/kelp/visualization/core.py:TrajectoryDataset
@@ -196,7 +196,7 @@ dev_writers:
   - src/kelp/writers.py:write_restart_file
   - src/kelp/writers.py:load_trajectories
   doc: docs/dev/writers.md
-  verified_at: 7f93fb7
+  verified_at: 68bc23e
 diffusion:
   code:
   - src/kelp/numerics/diffusion.py:diffusion_uniform_step_meters
@@ -268,8 +268,9 @@ io_and_time:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/fesom14/_timeaxis.py:resolve_stamps
   - src/kelp/readers/__init__.py:exact_cycle
+  - src/kelp/resume.py:verify_checkpoint
   doc: docs/io_and_time.md
-  verified_at: b63ab75
+  verified_at: 68bc23e
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -302,21 +303,28 @@ performance:
   - src/kelp/tracking.py:run_single_realization
   - src/kelp/core/io.py:LazyLerpField
   - src/kelp/writers.py:TrajectoryWriter
+  - src/kelp/resume.py:WallBudget
   doc: docs/performance.md
-  verified_at: b63ab75
+  verified_at: 68bc23e
+resume:
+  code:
+  - src/kelp/resume.py
+  doc: docs/running.md
+  verified_at: 68bc23e
 running:
   code:
   - src/kelp/tracking.py:run_tracking
   - src/kelp/core/config.py:TimeConfig
   - src/kelp/cli/main.py:main
+  - src/kelp/resume.py:WallBudget
   doc: docs/running.md
-  verified_at: b63ab75
+  verified_at: 68bc23e
 shared_fields:
   code:
   - src/kelp/core/shared_fields.py:SharedFieldCache
   - src/kelp/tracking.py:_shared_fields_tag
   doc: docs/configuration.md
-  verified_at: b63ab75
+  verified_at: 68bc23e
 statistics:
   code:
   - src/kelp/statistics/collection.py:StatisticsSet
@@ -357,7 +365,7 @@ statistics:
   - src/kelp/statistics/weights.py:resolve_weights
   - utils/concat_statistics.py
   doc: docs/statistics.md
-  verified_at: a809f4f
+  verified_at: 68bc23e
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step

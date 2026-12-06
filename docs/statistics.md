@@ -304,6 +304,71 @@ polygons) and counts each contribution once per layer. A cohort's
 `release_label` and a horizon's `area` use one layer: `layer` may be left out
 only when the labels have one.
 
+- **Derived band labels** (`{derived: {field, band_km, combine, entry_labels (optional)}, grid (optional)}`):
+  a per-particle band/side label evaluated on the fly from a static signed field
+  (`statistics.fields`), with **no label map stored in memory** (`nbytes = 0`) and one
+  layer per entry of `field`. `grid` is optional and defaults to the field's grid
+  (if given, it must match). `band_km` is a finite positive half-width in the field's
+  units; `combine` is one of `"side"`, `"label"`, or `"2*label+side"`; optional
+  `entry_labels` names a gridded (non-derived) label definition on the same grid with
+  the same number of layers as `field` has entries (`entry_labels` is refused when
+  `combine: side`).
+  - **NaN, boundary and side rule** (`grids.band_label`): a particle with field value
+    `v` and segment `s` (from `entry_labels[layer, p]` when set, else the layer index
+    `layer`) is outside the band (`-1`) whenever `not (abs(v) <= band_km)` or `s < 0`.
+    Because `abs(NaN) <= band_km` is false, **NaN always maps to `-1`**; the exact
+    boundary `|v| == band_km` is **inside** (`<=`). Inside the band, `side = 1` if
+    `v >= 0.0` else `0` (so `0.0` lies on side `1`). Then `combine: "side"` yields
+    `side` (axis length 2), `"label"` yields `s`, and `"2*label+side"` yields
+    `2 * s + side`.
+  - **Accepted and refused consumers:** accepted by `counts` (where out-of-band `-1`
+    particles are skipped rather than counted in `outside`), `snapshots` and `failures`
+    (where out-of-band `-1` particles ARE counted in `outside` and `outside_weight`,
+    preserving the per-layer denominator `count + outside + ended == released`),
+    `regions` (`labels` and `source_labels`), and `along_path` (`exposure.labels`).
+    Refused at parse time by `sums`, `field_events`, `horizon_crossings` (`area.labels`),
+    `cohorts.release_label`, and as `entry_labels` of another derived label.
+  - **Compatibility and provenance:** the compatibility record stores
+    `{"grid": ..., "derived": {"field": ..., "band_km": ..., "combine": ..., "entry_labels": ...}}`;
+    each item using a derived label stamps `derived_label_sha256` (hashing the
+    definition together with the field's and any `entry_labels`'s SHA-256). `kelp info`
+    lists each derived label's field, band width, combine rule and entry labels.
+
+  *Worked example — 17-layer band/side label from a signed distance field (`|d| <= 50 km`, `side = sign`, `band = 2*segment + side`):*
+
+  ```yaml
+  statistics:
+    grids:
+      front_grid:
+        lonlat: {lon: [-180.0, 180.0, 0.025], lat: [-80.0, -30.0, 0.025]}
+    fields:
+      dist_km:
+        grid: front_grid
+        file: signed_distance_17.nc
+        var: dist_km                 # (17, lat, lon), signed distance in km
+    labels:
+      seg_17:
+        grid: front_grid
+        file: segment_ids_17.nc
+        var: seg_id                  # (17, lat, lon), int32 segment index per contour
+      band_50km:
+        derived:
+          field: dist_km
+          band_km: 50.0
+          combine: "2*label+side"
+          entry_labels: seg_17       # omit to use the layer index 0..16 as label
+    items:
+      - name: band_counts
+        type: counts
+        labels: band_50km
+        window: monthly
+        by: [window, label]
+  ```
+
+  This replaces a precomputed `(17, lat, lon)` band/side label raster in memory while
+  producing bit-identical `counts` (sharing the per-step `dist_km` interpolation with
+  any `field_events` or `age_moments` items that read the same field).
+
 ### 5.4 Lines and the side rule
 
 A `crossings` item counts the crossings of **section lines**, polylines in
@@ -1982,7 +2047,7 @@ driver of the `kelp-experiment` skill does this). A resume without the
 - the compatibility record must be equal in each of its sections: `run` (the
   `mode`, `numerics`, `mesh`, `data` and `time` sections, without the output paths,
   `data.inicloud`, `data.particle_offset` and the output, flush, checkpoint,
-  prefetch and shared-field settings; `time.max_age_days` and
+  prefetch, shared-field and resume/wall-budget settings; `time.max_age_days` and
   `time.release_dates` enter it only when set, so a run without them keeps the
   record it had before they existed, and a resume that adds, removes or changes
   either is refused), `resolved` (what the run resolved: the
@@ -2025,19 +2090,35 @@ group index (compared through their digests). `classes` is part of the statistic
 configuration, so a resume with other classes is refused; `trajectories` is not
 compared, so a resumed leg may write another selection.
 
-Each leg writes its own store (with `resumed_from` naming the store and generation
-it continues); the legs are merged with `--kind legs` (§8).
+Each leg of a custom chain driver writes its own store (with `resumed_from` naming the
+store and generation it continues); those legs are merged with `--kind legs` (§8).
+
+**Continuing the same store in resume mode (`kelp run --resume`).** Under
+`numerics.resume: auto` or `numerics.max_wall_minutes` (`running.md`), `kelp run` does
+not create separate leg stores: it **continues the same statistics store** in place
+(`StatisticsStore.reopen` + `build_statistics_set(..., continue_store=True)`). On
+reopen, the store verifies `store_uuid` and the checkpoint's generation `G`, removes any
+later or older `gen_*` directories and any row parts not listed in generation `G`'s
+record, and keeps generation `G` (the **base generation**) on disk for the whole job.
+Every commit of the resumed job folds its in-memory counts into generation `G` using the
+exact same `legs` merge rule (`merge.fold_legs`: union of window/cohort coordinates,
+int64 sums added, tables from the current state, row parts = base parts + new parts,
+`covered_steps = [0, c]`), so the resulting store equals the uncut store without any
+`--kind legs` merge. `retire_previous()` never removes the base generation `G`; it is
+retired (`retire_base()`) only after the job's final restart (budget exit or normal end)
+is in place, so a kill at any point leaves either `G` or a newer restart-committed
+generation intact. Preflight counts `2 ×` the base generation's dense-array bytes in its
+working-memory estimate against `statistics.max_memory_gb`. Sharded resume-mode runs
+merge directly with `utils/concat_statistics.py --kind shards`.
 
 ### 7.4 Chains
 
-A run longer than one job is a chain of legs (`io_and_time.md` §6). With
-statistics every leg writes its statistics store and its standalone restart, and
-the next leg resumes from that restart. The leg driver of the `kelp-experiment`
-skill names each leg's store by its first global step (`stats_<step>.zarr` beside
-the segments), so a leg run again after a kill replaces its own store, and the
-numbered restarts carry the statistics state from leg to leg. At the end the legs
-are merged into one store, `python utils/concat_statistics.py --kind legs`, which
-equals the store of the uncut run bit for bit.
+For most multi-job runs, `kelp run --resume --max-wall` (`running.md`) continues one
+statistics store across jobs with no legs merge needed. When a custom driver wants
+separate per-segment trajectory and statistics stores, each leg writes its own store and
+standalone restart, resumes from the previous leg's restart, and merges at the end with
+`python utils/concat_statistics.py --kind legs`, which equals the uncut store bit for
+bit.
 
 ## §8 Merging stores
 
@@ -2076,7 +2157,11 @@ What the claims mean:
   at different first records are refused, as no conversion between epochs is made.
   Jobs with `min_follow_up_days` need planned ends that coincide on the common grid.
   The merged store equals the store of one combined run bit for bit only when the
-  flow is deterministic (no random draws).
+  flow is deterministic (no random draws), with one structural difference for `budget`:
+  the `budget` item counts each job inside its own coverage only (`not_released` before
+  a job's start and every status after its end are not counted for that job, so a
+  `--kind jobs` merge of per-pulse runs differs from a single pulsed run on steps a job
+  does not cover).
 - **weights** (only for stores of runs with `statistics.weights`, §6.2): the weight
   twins are dense arrays and are added like the counts. A `legs` merge compares the
   whole `weights` record of the compatibility record (the same particles carry the
@@ -2443,7 +2528,9 @@ censoring, denominators and exact fixed-point quanta:
 
 **Memory.** At start the run estimates the memory of its statistics, part by
 part: the decoded inputs (grids, labels, lines, fields and references; shared by
-every realization), every dense array (its bins × 8 bytes; multiplied by the
+every realization, and — when `numerics.shared_fields_dir` is set — decoded once per
+node and mapped read-only across co-resident processes via `_SharedInputs`, with the
+startup `statistics.variables` size probe shared under `probe<index>`), every dense array (its bins × 8 bytes; multiplied by the
 number of groups whenever `group` is in `by`, and by `K` whenever `class` is), the per-step scratch (including
 `8·Q·P` for a `sums` item with `Q` quantities, `8·E·P` plus `4·P + 8·C` for a
 `field_events` item's `F1` scratch and pending-buffer lookup, and `20·P` for an
@@ -2451,7 +2538,8 @@ number of groups whenever `group` is in `by`, and by `K` whenever `class` is), t
 state the loop already holds, the sampler scratch (`8 × |sample_needs| × P × 2`
 when any item samples forcing quantities), the resident snapshots of
 `statistics.variables` (two snapshots per variable not already in
-`mode.sample_vars` or the beaching dry mask), the event buffers (up to
+`mode.sample_vars` or the beaching dry mask, plus `depth × window` extra snapshots
+when `numerics.prefetch_background` is enabled), the event buffers (up to
 1,000,000 rows per logged stream: about 62 MiB for `crossings`, 53 MiB for
 `horizon_crossings`, 63 MiB for `regions`, 75 MiB for `field_events` `holds`,
 plus `8 MiB` per property of `log_properties`), the per-particle state

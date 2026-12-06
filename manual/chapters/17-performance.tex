@@ -360,12 +360,49 @@ the run, reduces the input volume by about two orders of magnitude and improves 
 because the smaller field fits in cache. The read-ahead (\cref{sec:temp-prefetch}) amortizes the
 per-read overhead; it is forced to one snapshot when snapshots are shared between processes or when
 the forcing is cycled. Several processes on one node can share one copy of each processed snapshot
-(\conf{numerics.shared\_fields\_dir}): one process, elected by a file lock, publishes each snapshot
-with an atomic rename and the others map it read-only. Every measurement placed the cache on the
-parallel file system: shared within one node it was nearly free and removed the per-process replication
-(\SI{16}{GB} to \SI{10}{GB} per process in one layout); shared by several nodes it slowed every step,
-because remote nodes fault pages in while stepping. Node-local memory has not been measured. The outputs are bit-for-bit identical with and without the shared
-cache, and any failure of the shared layer falls back to local reads.
+(\conf{numerics.shared\_fields\_dir}): one process, elected by a file lock (\code{flock}), publishes each
+processed velocity+scalar snapshot (including resident \conf{statistics.variables}), the start-up statistics
+variable-size probe (\code{probe<index>}), and the decoded static statistics inputs (labels, fields and references,
+kept intact across record garbage collection) via an atomic rename, and sibling processes map the bytes read-only.
+Generations (\conf{shared\_fields\_generation}) isolate separate runs and trigger clean rebuilds when needed.
+Every earlier large-scale measurement placed the cache on the parallel file system: shared within one node it was
+nearly free and removed the per-process replication (\SI{16}{GB} to \SI{10}{GB} per process in one layout); shared
+by several nodes it slowed every step, because remote nodes fault pages in while stepping. When pointing the cache
+at a node-local tmpfs such as \code{/dev/shm}, note that tmpfs files count against the job's memory limit (cgroup)
+rather than against any single process RSS and carry no size cap: shards of one run that drift apart (for example,
+each stopping on its own wall budget) map separate record windows and lose the sharing. In a local synthetic
+four-process measurement, sharing reduced built snapshots from eight to two and total PSS from \SI{853.8}{MiB} to
+\SI{641.0}{MiB} (per-process PSS \SIrange{213.0}{214.2}{MiB} to \SIrange{155.4}{167.7}{MiB}). The outputs are
+bit-for-bit identical with and without the shared cache, and any failure of the shared layer fails open to local
+reads (dropping \conf{prefetch\_background: 2} to \code{1} with a warning).
+
+\paragraph{Background read-ahead and HEALPix 3-D compact reads.} Overlapping reads with steps via
+\conf{numerics.prefetch\_background} (\cref{sec:temp-prefetch}) hides up to one record interval of I/O latency per
+record read ahead. In a local synthetic Zarr-forcing / NetCDF-output test (four steps per model day, alternating
+\SI{15}{ms} and \SI{105}{ms} scalar delays), wall time per model day dropped from \SI{0.1706}{s} (off) to
+\SI{0.1113}{s} (depth 1) and \SI{0.0995}{s} (depth 2), and largest boundary I/O from \SI{123.1}{ms} to
+\SI{28.7}{ms} and \SI{1.8}{ms}. For three-dimensional HEALPix stores, \fn{\_compact\_3d} detects local Zarr-v2
+arrays with C-order floating-point data, 1-level chunks, no CF scale/offset/fill transform and a non-null
+\code{fill\_value}, and decodes only the cell chunks containing tracked nodes in parallel directly into the compact
+\code{float64} target; null-fill Zarr-v2 stores (\code{fill\_value=None}), CF-transformed stores, multi-level
+chunks, NetCDF, kerchunk and Zarr-v3 stores take the coalesced cell-chunk-run xarray fallback. In a synthetic
+\code{nside=1024} (69-level, southern subset, 32-thread) measurement, \fn{\_compact\_3d} dropped from \SI{3.747}{s}
+to \SI{0.165}{s} ($22.7\times$, bit-identical).
+
+\paragraph{Parallel statistics kernels.} Multi-layer \code{counts} items (both gridded \fn{Labels} and
+\fn{DerivedLabels}) accumulate per layer in parallel (\fn{\_add\_label\_layers}) without materialising
+$(\text{layers}, P)$ index arrays; large-target \code{counts} and \code{sums} scatter use two-pass
+bucket-partitioned parallel kernels instead of $O(\text{threads}\times P)$ striped rescans; \code{sums} batches
+forcing scalars via \fn{StepView.sample\_many}; \code{field\_events} uses a shared per-step field view and a
+high-water-bounded parallel pending scan. In synthetic $P=\num{3.57e6}$, 32-thread measurements, 17-layer band
+\code{counts} dropped from \SI{2454.3}{ms} to \SI{38.2}{ms} ($64.2\times$), 78.5M-bin \code{counts} scatter from
+\SI{153.5}{ms} to \SI{75.4}{ms}, and 4.36M-bin \code{sums} scatter from \SI{243.2}{ms} to \SI{174.9}{ms}. On a
+real-data four-shard leg (four shards $\times$ 32 threads on one \SI{240}{GiB} node, \num{14.27e6} total particles,
+48 hourly steps, RK2+PCHIP, 12 statistics items, synchronous reads), combined HEALPix 3-D reads and statistics
+kernels reduced job elapsed time from \code{09:59} to \code{06:27}, mean \code{io} from
+\SIrange{2455}{2545}{ms} to \SIrange{358}{440}{ms}, warm non-6h \code{stat} from \SIrange{2119}{2330}{ms} to
+\SIrange{339}{397}{ms}, and warm 6h \code{stat} from \SIrange{7791}{8169}{ms} to \SIrange{1508}{1629}{ms} with
+bit-identical outputs across all four shards.
 
 \paragraph{Output.} The volume grows with the number of particles and records: at most about \SI{66}{B} per
 particle and record uncompressed (positions, status, velocity diagnostics and two sampled fields, the

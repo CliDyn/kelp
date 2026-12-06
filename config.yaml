@@ -87,6 +87,16 @@ numerics:
   # prefetch_size: 8          # read N snapshots per disk read (>=4 recommended with pchip);
   #                           #   the window holds every dataset variable at full depth,
   #                           #   in the on-disk dtype, for N records
+  # prefetch_background: false # false/0 (off), true/1 (one record/window ahead), 2 (two ahead);
+  #                           #   reads velocities + sampled scalars (incl. statistics.variables)
+  #                           #   in a helper thread; +1 resident snapshot per record/window ahead
+  # shared_fields_dir: null   # node-shared cache for snapshots, startup probe & static statistics
+  #                           #   inputs (one publisher, read-only mmap; tmpfs counts against job cgroup)
+  # shared_fields_generation: null  # generation tag (default: $KELP_SHARED_FIELDS_GENERATION or SLURM id)
+
+  # --- resumable runs and wall-clock budget (docs/running.md) ---
+  # resume: never             # never (default) | auto (continue from latest complete checkpoint)
+  # max_wall_minutes: null    # stop cleanly at step boundary before budget, checkpoint & exit 75
 
   # Stochastic horizontal diffusion (docs/configuration.md §3.1):
   # diffusion:
@@ -230,6 +240,8 @@ time:
 #       boxes:
 #         west: [-40.0, -20.0, 50.0, 70.0]
 #         east: [-20.0, 0.0, 50.0, 70.0]
+#     band_50km:               # derived band/side label from a signed field (no label map in RAM)
+#       derived: {field: cross_dist, band_km: 50.0, combine: "2*label+side"}  # optional entry_labels: <gridded>
 #   age_bins:
 #     stay_days: {every_days: 5.0, max_days: 100.0}
 #   windows:

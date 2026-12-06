@@ -232,15 +232,66 @@ leaves it unclosed); set `numerics.output_flush_every: N` for periodic
 close/append so it stays readable. Zarr is lock-free. The writer/restart
 mechanics and the resume recipe are in [`io_and_time.md`](io_and_time.md).
 
-For a long run that must survive a wall-clock limit (e.g. an 8-hour compute job
-continued across many submissions), the embedded checkpoint is not enough on its
-own — you want a kept history of restarts. `write_restart_file(...)` writes a
-**standalone, numbered** restart file per checkpoint (readable by the same
-`load_restart`), the building block for a **resumable-chain** driver: run in
-chunks, write one trajectory segment + one numbered restart per chunk, resume from
-the latest restart, resubmit until done, then concatenate the segments. A no-change
-resume is bit-for-bit identical to one uninterrupted run. The pattern is described
-in [`io_and_time.md`](io_and_time.md) §6.
+For a long run that spans multiple compute jobs, use **`kelp run --resume --max-wall`** (next subsection), which appends to the same trajectory store and continues the same statistics store in place. The lower-level `write_restart_file(...)` function remains available for custom drivers that want separate numbered restarts and per-segment stores ([`io_and_time.md`](io_and_time.md) §6).
+
+### Resumable runs: `--resume` and `--max-wall`
+
+A run longer than one scheduler allocation can be split across repeated submissions of the same command:
+
+```bash
+kelp run config.yaml --resume --max-wall <budget>
+```
+
+Setting `numerics.resume: auto` (or `--resume`) or `numerics.max_wall_minutes` (or `--max-wall`, accepting `<N>m`, `<N>h`, or plain minutes such as `40` or `1.5h`) enables **resume mode**. With `--resume`, a job continues from the latest complete standalone checkpoint of the run — or starts at step 0 when none exists. Setting `--max-wall` alone writes the resumable layout and stops cleanly at the budget, but a subsequent job only continues if `--resume` (or `numerics.resume: auto`) is set; without it, a second job starts fresh from step 0. Without either key, every run is bit-for-bit identical to a plain run. Resume mode requires `time.num_runs: 1`, `n_steps >= 1`, and at least one destination (a trajectory output path or a `statistics:` section); violations are refused before any output is written.
+
+**Exit codes.**
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Run finished (step count reached, or forcing exhausted under `on_exhausted: stop`). A further submission prints one line and exits `0` without reading the mesh or forcing and without modifying any file. |
+| `75` | Wall budget reached (or `SIGTERM` received); a complete checkpoint was written. Submit the same command again to continue. |
+| Other (`1`, `2`, …) | Failure (configuration/refusal error, bad CLI argument, or runtime error). |
+
+**Wall-clock budget stop rule.** The budget clock starts when the `kelp run` command starts — mesh loading, dataset opening and Numba JIT compilation are **inside** the budget. At every step boundary (except the last step of the run, which always finishes), the job checks whether to stop:
+
+```
+stop when:  elapsed + margin > budget
+margin   =  max(last 20 step durations) + 1.5 × C + R + 10 s
+C        =  max(checkpoint durations measured in this job),
+            or max(60 s, 0.05 × budget) before the first checkpoint
+R        =  max(background read durations measured in this job),
+            or 0 s before the first background read (or when prefetch_background is off)
+```
+
+A job always executes at least one step (if a budget exit occurs after fewer than 10 steps, the exit line warns that the budget is too small for the run). `SIGTERM` requests the same stop at the next step boundary. On a budget stop the job writes a complete checkpoint at the last executed step (unless a periodic `checkpoint_freq` checkpoint just wrote it), retires the statistics base generation, closes every store and exits `75`. On disk after a budget exit:
+
+- the trajectory store holds exactly the `n` records through the checkpoint step, flushed and closed;
+- the statistics store (when configured) holds one complete generation;
+- the standalone restart file (`<store>_restart.nc` with statistics, else `<trajectory>_restart.nc`) is complete and does not carry `restart_run_complete`;
+- no temporary files remain.
+
+**What a user meets in practice.**
+
+- **Same-run contract.** A resumed job must be the same run. Before writing any byte, KELP compares the canonical run record stored in the restart and on the trajectory store (`kelp_run_record`) and refuses any mismatch, naming the first differing key. Run-defining keys include `mode`, `mesh`, `time`, `numerics` (including `dt`, `output_freq`, `diffusion.seed`, `temporal_interp`), the `data.ncinput*` / `data.inicloud` / `mesh.meshpath` fingerprints (file names, sizes and mtimes), `data.particle_offset`, `n_particles`, the resolved settings (including `kelp_version`), and the `statistics` compatibility dict, `trajectories` selection and trajectory format. Keys free to change between jobs are `numerics.resume`, `numerics.max_wall_minutes`, `numerics.checkpoint_freq`, `numerics.output_flush_every`, `numerics.prefetch_size`, `numerics.prefetch_background`, `numerics.shared_fields_dir`, `numerics.shared_fields_generation`, `-v`, and the statistics keys already excluded from compatibility (e.g. `statistics.max_memory_gb`, `field_events` `pending_capacity`). Changing `-o` / `data.output_path` points at a different destination, which finds no checkpoint there and starts fresh at step 0.
+- **Kills and recovery.** A kill at any instant (SIGKILL, scheduler timeout, node failure) falls back to the previous complete checkpoint. The next `--resume` job removes any `.tmp*` restart siblings, truncates any extra trajectory records written past the checkpoint (in-place for Zarr; one-time same-directory copy-truncate for NetCDF when the file holds more records than the checkpoint — see [`io_and_time.md`](io_and_time.md) §6), and reopens the statistics store at the checkpoint's generation, removing any uncommitted or later generations and unreferenced row parts. A restart file that exists under its final name but is incomplete or disagrees with its stores is always refused, never silently skipped.
+- **Pulses at the end of forcing.** In resume mode, delayed-release activation runs after the forcing-availability check: a pulse due on a step without forcing (under `on_exhausted: stop`) is not released, so an uncut run and a run cut right before that step end with identical states.
+- **Sharded runs.** Each shard has its own seed file, output path, standalone restart and statistics store, so shards resume independently with the same `--resume --max-wall` command and merge afterwards with `utils/concat_trajectories.py` and `utils/concat_statistics.py --kind shards` as before. KELP uses **no lock file**: ensure **one job per shard at a time** through the scheduler. When co-resident shards share snapshots through `numerics.shared_fields_dir` on a tmpfs (such as `/dev/shm`), remember that tmpfs files count against the job's cgroup memory limit rather than any process RSS and have no size cap; if shards drift apart (for example, each stopping on its own wall budget and resuming at different steps), they map separate record windows and lose the sharing.
+
+**Checking progress with `kelp info`.** When resume mode is configured (or with `kelp info --resume config.yaml`), `kelp info` prints a `Resume:` block showing the restart file, last checkpoint (global step, steps done, steps left), trajectory record count (and whether extra records will be truncated), statistics generation, and state (`resumable`, `run complete (exit 0 without work)`, `no checkpoint: the next run starts at step 0`, or `not resumable: <reason>`).
+
+**Sizing the wall budget and scheduler recipe.** Size `--max-wall` from your own measured times on the target machine — startup time *before* `kelp run` starts (scheduler launch, environment activation, module load), steady step duration, and checkpoint duration. The gap between the scheduler's wall-time limit and `--max-wall` only needs to cover what lies **outside** the budget clock (startup before the `kelp run` command and any post-command cleanup), plus any safety headroom you want for I/O jitter; the internal `margin` already accounts for the next step and final checkpoint. Do not rely on a fixed rule of thumb — step costs, mesh sizes, checkpoint sizes and filesystem latencies vary widely. As a concrete example only: if pre-command startup takes ~2 min and you want ~3 min of headroom on top of the internal margin, a 60 min allocation might use `--max-wall 55m`.
+
+To run a shard to completion across multiple Slurm allocations without manual resubmission, queue `K` jobs with the **same job name** and `--dependency=singleton` (per `man sbatch`, *"only one job by that name and owned by that user can be running or suspended at any point in time"*), each running the same command:
+
+```bash
+# Example: queue K serial jobs for shard 03 (replace <budget> with your sized value)
+for i in $(seq 1 "$K"); do
+  sbatch --job-name=kelp_s03 --dependency=singleton --time=<limit> \
+    --wrap="kelp run shard03.yaml --resume --max-wall <budget>"
+done
+```
+
+Once a job finishes the run (exit `0`), any remaining queued jobs for that shard start, see the complete checkpoint, print one line and exit `0` without work. As an optional safety net, you can also configure the scheduler to send `SIGTERM` before the hard limit (e.g. Slurm's `--signal`), provided the signal actually reaches the `kelp` process: per `man sbatch`, `--signal=TERM@<seconds>` signals job steps (such as `srun kelp ...`) rather than the batch shell, while `--signal=B:TERM@<seconds>` signals only the batch shell (which requires `exec kelp ...` or forwarding the signal). Because a single step longer than the grace window can still be killed, `--max-wall` remains the primary stop mechanism and `SIGTERM` is best effort.
 
 ## Big meshes
 
