@@ -751,3 +751,34 @@ def test_configured_run_is_bit_identical(tmp_path, monkeypatch, recon):
         assert sorted(va) == sorted(vb)
         for k in vb:
             assert_bitwise(va[k][1], vb[k][1], k)
+
+
+def test_shared_fallback_reduces_read_ahead_to_one_record():
+    """When the shared cache fails, every process holds private copies:
+    two records read ahead then cost two more private snapshots per
+    process. The fallback drops the depth to one and says so; values stay
+    those of the synchronous read."""
+
+    class _Broken:
+        def get_or_publish(self, *a, **kw):
+            raise OSError("shared directory gone")
+
+        def gc(self, *a, **kw):
+            pass
+
+        def close(self):
+            pass
+
+    reader = _Reader()
+    cache = _VelCache(n_time=12, background=2, shared=_Broken())
+    if not cache._background:
+        pytest.skip("background reads unavailable on this platform")
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        got = _drive(cache, reader, range(0, 6))
+        cache.close()
+    msgs = [str(w.message) for w in rec]
+    assert any("shared_fields disabled" in m and "read ahead reduced to 1 record" in m
+               for m in msgs), msgs
+    assert cache._depth == 1
+    assert got == [(float(i), float(i + 1), 10.0 + i) for i in range(0, 6)]

@@ -870,9 +870,18 @@ class _VelCache:
                     return {}
                 raise
             except Exception as exc:
+                # every resident record is now a private copy: bound the
+                # extra memory of the read ahead to one record
+                note = ""
+                if self._depth > 1:
+                    self._depth = 1
+                    note = (" Background read ahead reduced to 1 record to "
+                            "bound memory; this process now holds private "
+                            "copies of its resident records (the memory of a "
+                            "run without shared_fields_dir).")
                 warnings.warn(
                     f"shared_fields disabled for this run: {exc!r} — "
-                    "falling back to local reads.", RuntimeWarning)
+                    f"falling back to local reads.{note}", RuntimeWarning)
                 self._shared = None
             else:
                 # outside the fail-open try: a refused record is an error of
