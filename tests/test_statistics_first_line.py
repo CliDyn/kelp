@@ -201,6 +201,59 @@ def test_first_hit_outside_the_bins_still_ends_the_search(tmp_path):
         == int((t["first_hit_g"] >= 0).sum())
 
 
+def test_depth_rejected_crossing_before_two_kept_ones_in_one_step(tmp_path):
+    # 3-D, one step g = 9 at 45 m from 4.95 E to 5.25 E crosses, in this order, ``deep``
+    # (line 1, depth range 100-200 m: no crossing), ``mid`` (line 2, frac 0.5) and
+    # ``far`` (line 0): the first kept crossing is ``mid``, whose ordinal is 0 only
+    # after the re-rank of the kept events.  Particle 0 is released north of every
+    # source box (no cohort): its hit goes to first_hit_outside with its weight 10.0;
+    # particle 1 (cohort ``south``, weight 1.0) makes the same step.
+    from kelp.statistics import open_statistics
+    case = synth.case_3d(n_time=8)
+    numerics = _numerics_3d()
+    lines = [_meridian("far", 5.2), _meridian("deep", 5.0, depth_range=[100.0, 200.0]),
+             _meridian("mid", 5.1)]
+    section = {"grids": {"g": {"lonlat": {"lon": [3, 7, 0.5], "lat": [3, 7, 0.5]}}},
+               "labels": {"src": {"grid": "g", "boxes": {"south": [3, 7, 3, 5],
+                                                         "north": [3, 7, 5, 6]}}},
+               "cohorts": {"by": ["release_label"], "release_label": {"labels": "src"}},
+               "weights": {"quantum": 0.5},
+               "items": [_item("x", ["cohort", "line"], lines, weighted=True,
+                               first_of_set=True, log=True)]}
+    store = tmp_path / "s.zarr"
+    s0 = _state([4.95, 4.95], [6.5, 4.5], [45.0, 45.0])
+    stats = _hand(tmp_path, section, 2, case=case, numerics=numerics, state=s0,
+                  particle_weights=np.array([10.0, 1.0]), output_path=str(store))
+    assert stats.ctx.cohort.tolist()[0] == -1 and stats.ctx.cohort.tolist()[1] >= 0
+    s1 = s0.replace(lon=np.array([5.25, 5.25]))
+    stats.update(s0, s1, 9)
+    stats.commit(9)                                         # the rows go to the store
+    res = open_statistics(str(store))
+    rows = {k: np.concatenate([b[k] for b in res.rows("x")])
+            for k in ("particle", "line", "ordinal", "frac")}
+    by_ordinal = np.lexsort((rows["ordinal"], rows["particle"]))
+    rows = {k: v[by_ordinal] for k, v in rows.items()}
+    assert rows["particle"].tolist() == [0, 0, 1, 1]
+    assert rows["line"].tolist() == [2, 0, 2, 0] and rows["ordinal"].tolist() == [0, 1, 0, 1]
+    t = _table(stats, "x")
+    assert t["first_hit_line"].tolist() == [2, 2]
+    assert t["first_hit_g"].tolist() == [9, 9]
+    assert t["first_hit_frac"][0] == pytest.approx(0.5, abs=1e-12)
+    assert t["first_hit_frac"].tolist() == rows["frac"][[0, 2]].tolist()
+    assert t["first_hit_direction"].tolist() == [1, 1]     # east: + side (west) to - side
+    d = _dense(stats, "x")
+    south = int(stats.ctx.cohort[1])
+    want = np.zeros_like(d["first_hit"])
+    want[south, 2] = 1
+    assert d["first_hit"].tolist() == want.tolist()
+    assert d["first_hit_weight"].tolist() == (2 * want).tolist()       # q = 1.0 / 0.5
+    assert int(d["first_hit_outside"]) == 1 and int(d["first_hit_outside_weight"]) == 20
+    assert int(d["outside"]) == 2 and int(d["outside_weight"]) == 40   # both kept crossings
+    ds = res.items["x"]
+    assert float(ds["first_hit_outside_weight"].values) == 10.0
+    assert int(ds["first_hit_outside"].values) == 1
+
+
 def test_particles_without_a_hit_keep_the_none_values(tmp_path):
     section = {"items": [_item("x", ["line"], [_meridian("m", 5.0)], first_of_set=True)]}
     rs = np.array([0, 0, 5], dtype=np.int32)
