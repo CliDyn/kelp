@@ -18,15 +18,25 @@ the tracker was developed privately from 2026-06.
     copy-truncate for NetCDF), and the statistics store continues in place from
     the checkpoint's base generation (retired only after the job's final
     restart).
+  - `numerics.stop_every` (CLI `--stop-every N`, integer ≥ 1) stops each job at
+    the first global step `g > start_step` that is a multiple of `N` (complete
+    standalone checkpoint, exit `75`) so all shards of a run stop together and
+    keep `shared_fields_dir` aligned across legs. Enables resume mode on its
+    own without requiring `--max-wall`; when paired with `--max-wall`, the wall
+    budget acts as an emergency stop (warning if a leg ends off the grid and
+    naming the next multiple where the following job realigns); `SIGTERM` stops
+    immediately even without `--max-wall` (via `resume.StopFlag`); natural end
+    and `checkpoint_freq` are unchanged; operational key excluded from the run
+    record and statistics compatibility record.
   - `kelp.resume.WallBudget` starts when `kelp run` starts and stops cleanly at
     a step boundary when `elapsed + margin > budget` (`margin = max(last 20
     steps) + 1.5 × C + R + 10 s`, with `C` the longest checkpoint duration or
     `max(60 s, 0.05 × budget)` and `R` the longest background read duration or
-    `0 s`) or on `SIGTERM` (handler installed when a wall budget is set),
-    writing a complete checkpoint and exiting with code `75` (`0` on completion;
-    with `--resume`, a further submission prints one line and exits `0` without
-    reading the mesh or forcing). `kelp info --resume` prints the checkpoint
-    state and remaining steps.
+    `0 s`) or on `SIGTERM` (handler installed when a wall budget or
+    `stop_every` is set), writing a complete checkpoint and exiting with code
+    `75` (`0` on completion; with `--resume`, a further submission prints one
+    line and exits `0` without reading the mesh or forcing). `kelp info --resume`
+    prints the checkpoint state, `stop_every` when set, and remaining steps.
 - **Background read-ahead (`numerics.prefetch_background`)**:
   - `false`/`0` (default), `true`/`1` (one record or prefetch window ahead), or
     `2` (two ahead) overlaps serialized helper reads of velocities and

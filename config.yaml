@@ -99,6 +99,8 @@ numerics:
   # --- resumable runs and wall-clock budget (docs/running.md) ---
   # resume: never             # never (default) | auto (continue from latest complete checkpoint)
   # max_wall_minutes: null    # stop cleanly at step boundary before budget, checkpoint & exit 75
+  # stop_every: null          # integer >= 1: stop at first global step g > start_step with g % N == 0
+  #                           #   (checkpoint & exit 75) so shards stay aligned; --max-wall is emergency only
 
   # Stochastic horizontal diffusion (docs/configuration.md §3.1):
   # diffusion:

@@ -227,13 +227,15 @@ refused, since each would move the expiry of the particles in flight. Pulses not
 resume from their stored release steps. A call without a maximum age refuses a state that holds expired
 particles.
 
-\paragraph{Resume mode and the wall-clock budget.} Setting \conf{numerics.resume: auto} (CLI \code{--resume}) or
-\conf{numerics.max\_wall\_minutes} (CLI \code{--max-wall}, accepting \code{<N>m}, \code{<N>h} or plain minutes)
-enables \emph{resume mode} for a single-realization run (\conf{time.num\_runs: 1}, at least one step and at least
-one destination). With \code{--resume} (\conf{numerics.resume: auto}), repeated submissions of
-\code{kelp run config.yaml --resume --max-wall <budget>} append to the same trajectory store and continue the same
-statistics store in place; setting \code{--max-wall} alone writes the resumable layout and stops cleanly at the
-budget, but a subsequent invocation without \code{--resume} removes the old restart and starts fresh from step~0:
+\paragraph{Resume mode, fixed-length legs and the wall-clock budget.} Setting \conf{numerics.resume: auto} (CLI
+\code{--resume}), \conf{numerics.max\_wall\_minutes} (CLI \code{--max-wall}, accepting \code{<N>m}, \code{<N>h} or
+plain minutes), or \conf{numerics.stop\_every} (CLI \code{--stop-every N}, integer $\ge 1$) enables \emph{resume
+mode} for a single-realization run (\conf{time.num\_runs: 1}, at least one step and at least one destination).
+With \code{--resume} (\conf{numerics.resume: auto}), repeated submissions of
+\code{kelp run config.yaml --resume --stop-every <N> --max-wall <budget>} (or without \code{--stop-every}) append
+to the same trajectory store and continue the same statistics store in place; setting \code{--max-wall} or
+\code{--stop-every} alone writes the resumable layout and stops cleanly with exit~\code{75}, but a subsequent
+invocation without \code{--resume} removes the old restart and starts fresh from step~0:
 \begin{itemize}[leftmargin=1.5em]
   \item \emph{Standalone checkpoint only.} Every checkpoint goes to one fixed standalone restart file
     (\code{<store>\_restart.nc} with statistics, else \code{<trajectory>\_restart.nc}); the trajectory file's
@@ -241,18 +243,31 @@ budget, but a subsequent invocation without \code{--resume} removes the old rest
     the statistics generation, writes and \code{fsync}s the restart under a temporary sibling and replaces it with
     \code{os.replace}, then retires previous generations (keeping the job's base statistics generation until the
     job's final restart is committed).
-  \item \emph{Stop rule and exit codes.} The budget clock starts when \code{kelp run} begins (mesh loading and JIT
-    compilation lie inside the budget). At every step boundary except the last, the job stops when
+  \item \emph{Fixed-length legs (\code{--stop-every N}).} When \conf{numerics.stop\_every} is set, each job stops
+    at the \emph{first global step $g > \text{start\_step}$ that is a multiple of $N$} ($g \bmod N = 0$), writes a
+    complete standalone checkpoint and exits with status~\code{75}. Every shard of a run therefore stops at the
+    same global step by construction, keeping \conf{numerics.shared\_fields\_dir} aligned across legs rather than
+    letting shards drift apart and map disjoint record windows into node-local tmpfs (which counts against the
+    job's cgroup memory limit with no cache size cap). \code{--stop-every} does not require \code{--max-wall} and
+    does not change \conf{checkpoint\_freq} or the natural end (if forcing is already exhausted for the next step
+    under \conf{on\_exhausted: stop} when $g$ hits the grid, the run completes normally with exit~\code{0}). When
+    paired with \code{--max-wall}, the wall budget serves only as an emergency guard: if an emergency budget or
+    \code{SIGTERM} stop ends a leg off the grid ($c \bmod N \ne 0$), the exit line prints a warning and names the
+    next multiple $(\lfloor (c+1)/N \rfloor + 1)N$ where the following job realigns.
+  \item \emph{Wall-clock stop rule, \code{SIGTERM} and exit codes.} The budget clock starts when \code{kelp run}
+    begins (mesh loading and JIT compilation lie inside the budget). At every step boundary except the last, the
+    wall budget stops the job when
     \begin{equation}
       \text{elapsed} + \text{margin} > \text{budget}, \qquad
       \text{margin} = \max(\text{last 20 steps}) + 1.5\,C + R + \SI{10}{s},
     \end{equation}
     where $C$ is the longest checkpoint written in this job (or $\max(\SI{60}{s}, 0.05\times\text{budget})$ before
     the first checkpoint) and $R$ is the longest background read measured in this job (or \SI{0}{s} before the
-    first background read or when \conf{prefetch\_background} is off). When a wall budget is set
-    (\code{--max-wall} or \conf{numerics.max\_wall\_minutes}), \fn{\_cmd\_run} installs \fn{install\_sigterm} so
-    \code{SIGTERM} requests the same stop at the next eligible step boundary (running \code{--resume} alone
-    without a wall budget does not install the \code{SIGTERM} handler). On a budget or \code{SIGTERM} stop, the
+    first background read or when \conf{prefetch\_background} is off). When \code{--max-wall} or
+    \code{--stop-every} is set, \fn{\_cmd\_run} installs \fn{install\_sigterm} (via \fn{WallBudget} or
+    \fn{StopFlag}) so \code{SIGTERM} requests an immediate stop at the next eligible step boundary regardless of
+    $g \bmod N$ and cancels queued background reads and shared-cache lock waits (running \code{--resume} alone
+    without \code{--max-wall} or \code{--stop-every} does not install the \code{SIGTERM} handler). On a stop, the
     job writes a complete checkpoint, closes all stores and exits with status \code{75} (submit again with
     \code{--resume} to continue); normal completion marks \code{restart\_run\_complete} and exits \code{0} (with
     \code{--resume}, a later submission checks the checkpoint without reading the mesh or forcing, prints one line
@@ -261,21 +276,24 @@ budget, but a subsequent invocation without \code{--resume} removes the old rest
   \item \emph{Reopen, truncation and same-run check.} Before writing, a resumed job checks the canonical run record
     stored in the restart and on the trajectory store (\code{kelp\_run\_record}) and refuses any change to
     run-defining settings, naming the first differing key. Operational keys (\conf{resume}, \conf{max\_wall\_minutes},
-    \conf{checkpoint\_freq}, \conf{output\_flush\_every}, \conf{prefetch\_size}, \conf{prefetch\_background},
-    \conf{shared\_fields\_dir}, \conf{shared\_fields\_generation}) may change between jobs. After a process kill
-    with a valid checkpoint and surviving stores, the next \code{--resume} removes partial \code{.tmp*} siblings,
-    truncates trajectory records past the checkpoint's record count (in place for Zarr, filling the boundary chunk
-    tail with fill values before resizing; via a one-time same-directory copy-truncate for NetCDF only when extra
-    records exist past the checkpoint), and continues the statistics store from the checkpoint's generation (if a
-    store holds fewer records than the checkpoint names, resume refuses). In resume mode, delayed-release
-    activation runs after the forcing-availability check so a pulse due on a step without forcing is not released.
-  \item \emph{Sizing the budget.} Size \code{--max-wall} from your own measured pre-command startup, step and
-    checkpoint durations on the target machine rather than from a fixed rule of thumb: the gap between the
-    scheduler's time limit and \code{--max-wall} covers only what lies outside the budget clock (scheduler launch,
-    environment setup and any post-command cleanup) plus desired headroom. Sharded runs resume per shard and merge
-    as before; queue serial jobs per shard with the scheduler's singleton dependency so only one job per shard runs
-    at a time. An optional scheduler \code{SIGTERM} signal acts as a best-effort safety net when a wall budget is
-    set and the signal is delivered to the \code{kelp} process.
+    \conf{stop\_every}, \conf{checkpoint\_freq}, \conf{output\_flush\_every}, \conf{prefetch\_size},
+    \conf{prefetch\_background}, \conf{shared\_fields\_dir}, \conf{shared\_fields\_generation}) may change between
+    jobs. After a process kill with a valid checkpoint and surviving stores, the next \code{--resume} removes
+    partial \code{.tmp*} siblings, truncates trajectory records past the checkpoint's record count (in place for
+    Zarr, filling the boundary chunk tail with fill values before resizing; via a one-time same-directory
+    copy-truncate for NetCDF only when extra records exist past the checkpoint), and continues the statistics store
+    from the checkpoint's generation (if a store holds fewer records than the checkpoint names, resume refuses). In
+    resume mode, delayed-release activation runs after the forcing-availability check so a pulse due on a step
+    without forcing is not released.
+  \item \emph{Sizing \code{--max-wall} and \code{--stop-every N}.} Size both from your own measured pre-command
+    startup, in-command startup (mesh load and JIT), step and checkpoint durations on the target machine rather
+    than from a fixed rule of thumb: the gap between the scheduler's time limit and \code{--max-wall} covers only
+    what lies outside the budget clock plus desired headroom, and $N$ is chosen so that startup plus $N$ steps plus
+    checkpointing fits comfortably inside \code{--max-wall} for the slowest shard (leaving \code{--max-wall} as an
+    emergency stop). Sharded runs resume per shard and merge as before; queue serial jobs per shard with the
+    scheduler's singleton dependency so only one job per shard runs at a time. An optional scheduler \code{SIGTERM}
+    signal acts as a best-effort safety net when \code{--max-wall} or \code{--stop-every} is set and the signal is
+    delivered to the \code{kelp} process.
 \end{itemize}
 
 \paragraph{Resumable chains.} Where a custom driver prefers separate per-segment trajectory and statistics stores,
