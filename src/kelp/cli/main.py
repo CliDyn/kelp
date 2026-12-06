@@ -496,7 +496,11 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         for line in lines:
             print(line)
-        if getattr(config.numerics, "output_float32", False):
+        # only when a trajectory store is written (not with
+        # statistics.trajectories: none; the path may still come from -o)
+        if getattr(config.numerics, "output_float32", False) and (
+                config.statistics is None
+                or config.statistics.trajectories.kind != "none"):
             print("  Trajectory output: float32 (lon, lat, z, velocities, "
                   "sampled fields; time, release and restart in float64)")
         if config.statistics is not None:

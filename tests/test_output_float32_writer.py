@@ -283,6 +283,30 @@ def test_float32_values_are_the_cast(tmp_path, monkeypatch, ext, flush_every):
     assert_bitwise(v["time"], np.array([_t(k) for k in range(NREC)]), "time")
 
 
+@pytest.mark.parametrize("target", [2 * P * 8, 4_000_000])
+def test_float32_zarr_chunks_unchanged(tmp_path, monkeypatch, target):
+    """A float32 Zarr store has the chunk shapes of the float64 store of
+    the same calls, for every array (record variables, ``status``, release
+    and restart arrays): with an obs chunk of 2 records
+    (``TARGET_CHUNK_BYTES = 2 * P * 8``) and with the default target.
+    Mutant: the obs chunk sized from 4 bytes per value for float32
+    (``per_col = traj_chunk * (4 if self._f32 else 8)``) -> red (``lon``
+    chunks ``(5, 4)``, the float64 store's ``(5, 2)``)."""
+    from kelp import writers as W
+    monkeypatch.setattr(W._ZarrBackend, "TARGET_CHUNK_BYTES", target)
+    a, b = tmp_path / "f4.zarr", tmp_path / "f8.zarr"
+    _write(a, checkpoint=True, float32=True)
+    _write(b, checkpoint=True)
+    ga = zarr.open_group(str(a), mode="r")
+    gb = zarr.open_group(str(b), mode="r")
+    assert sorted(ga.array_keys()) == sorted(gb.array_keys())
+    for name in gb.array_keys():
+        assert tuple(ga[name].chunks) == tuple(gb[name].chunks), name
+    if target == 2 * P * 8:
+        assert tuple(ga["lon"].chunks) == (P, 2)
+    assert ga["lon"].dtype == np.float32 and gb["lon"].dtype == np.float64
+
+
 @pytest.mark.parametrize("ext", [".nc", ".zarr"])
 def test_float32_lazy_var_mid_run(tmp_path, ext):
     """Records 0-1 carry no velocity, record 2 does: the lazily created

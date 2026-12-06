@@ -14,6 +14,7 @@ import dataclasses
 import hashlib
 import io
 import json
+import re
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -180,31 +181,67 @@ def test_thinned_selection_float32(tmp_path):
     assert json.dumps(c32, sort_keys=True) == json.dumps(c64, sort_keys=True)
 
 
+@pytest.mark.parametrize("ext", [".nc", ".zarr"])
+def test_statistics_store_unchanged_by_key(tmp_path, ext):
+    """The statistics store of a run with the key holds what the run
+    without it holds (``rh.assert_content_equal``: every array of every
+    generation, the end record, the fixed-point sums and the float64
+    per-particle ``path_m`` included); the statistics read the float64 state,
+    never the written records.  Mutant: the statistics fed the stored
+    precision (``stats.update`` in ``run_single_realization`` given
+    ``lon`` / ``lat`` rounded through float32 when the key is set) -> red
+    (``path_m`` differs)."""
+    stats = {"grids": GRID, "end_record": True,
+             "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "g"},
+                       {"name": "s", "type": "sums", "by": ["cell"], "grid": "g",
+                        "quantities": ["u", "v"]},
+                       {"name": "path", "type": "along_path", "path_length": True}]}
+    from kelp.core.config import DiffusionConfig
+    diff = DiffusionConfig(enabled=True, kh_zonal=10.0, kh_meridional=10.0, seed=3)
+    cfg64 = synth.case_2d_config(tmp_path, ext=ext, n_steps=6, statistics=stats,
+                                 integrator="rk2", temporal_interp=True,
+                                 diffusion=diff, output_flush_every=2)
+    cfg32 = _with(cfg64, "numerics", output_float32=True)
+    cfg32 = _with(cfg32, "data", output_path=str(tmp_path / f"out32{ext}"))
+    _run(cfg64)
+    _run(cfg32)
+    _, v32 = _read(cfg32.data.output_path)
+    assert v32["lon"].dtype == np.float32
+    rh.assert_content_equal(_stats_path(cfg32), _stats_path(cfg64),
+                            label="statistics-float32")
+
+
 # ---------------------------------------------------------------------------
 # resume
 # ---------------------------------------------------------------------------
 
-def _yaml32(tmp_path, *, key=True):
-    kw = {"output_float32": True} if key else {}
-    return synth.case_2d_yaml(tmp_path, ext=".zarr", n_steps=8, integrator="rk2",
+def _yaml32(tmp_path, *, key=True, ext=".zarr", **kw):
+    if key:
+        kw["output_float32"] = True
+    return synth.case_2d_yaml(tmp_path, ext=ext, n_steps=8, integrator="rk2",
                               temporal_interp=True, **kw)
 
 
-def test_resume_float32_equals_uncut(tmp_path):
-    """``kelp run --resume --max-wall`` cut after steps 2 and 5 and resumed:
-    the float32 store equals the uncut float32 run's bit for bit; the
-    standalone restart's ``restart_lon`` is float64 and equals the uncut
-    run's.  Mutant: ``run_tracking`` not passing ``float32=`` -> red
-    (float64 store); mutant: the reopened writer built with
-    ``float32=False`` -> red (the resumed job is refused: ``lon is stored
-    as float32``)."""
-    cfg = _yaml32(tmp_path)
+@pytest.mark.parametrize("ext,flush_every",
+                         [(".zarr", 0), (".nc", 0), (".nc", 2)])
+def test_resume_float32_equals_uncut(tmp_path, ext, flush_every):
+    """``kelp run --resume --max-wall`` cut after steps 2 and 5 and resumed,
+    on Zarr and on NetCDF (streaming and buffered): the float32 store
+    equals the uncut float32 run's bit for bit; the standalone restart's
+    ``restart_lon`` is float64 and equals the uncut run's.  Mutant:
+    ``run_tracking`` not passing ``float32=`` -> red (float64 store);
+    mutant: the reopened writer built with ``float32=False`` -> red on
+    every backend (the resumed job is refused: ``lon is stored as
+    float32``)."""
+    kw = {"output_flush_every": flush_every} if flush_every else {}
+    cfg = _yaml32(tmp_path, ext=ext, **kw)
+    store = tmp_path / f"out{ext}"
     rh.uncut(cfg)
     ref = tmp_path / "ref"
-    rh.move_outputs(tmp_path, ref, [tmp_path / "out.zarr", tmp_path / "out_restart.nc"])
+    rh.move_outputs(tmp_path, ref, [store, tmp_path / "out_restart.nc"])
     assert rh.jobs(cfg, (2, 5)) == [75, 75, 0]
-    rh.assert_stores_bitwise(tmp_path / "out.zarr", ref / "out.zarr", label="traj")
-    _, v = _read(tmp_path / "out.zarr")
+    rh.assert_stores_bitwise(store, ref / store.name, label="traj")
+    _, v = _read(store)
     assert v["lon"].dtype == np.float32
     rh.assert_stores_bitwise(tmp_path / "out_restart.nc", ref / "out_restart.nc",
                              label="restart")
@@ -325,6 +362,93 @@ def test_stop_every_float32_legs_and_shards(tmp_path):
     assert v["lon"].dtype == np.float32 and int(g["output_float32"]) == 1
 
 
+def _healpix_3d_backward_yaml(tmp_path, ext, flush_every, *, key=True):
+    """A synthetic 3-D HEALPix run (u, w and a mid-layer theta), backward
+    from the last of three daily records, 3-hour RK2 steps, theta sampled."""
+    pytest.importorskip("healpy")
+    from tests.test_healpix_3d import _store_3d
+    from tests.test_healpix_reader import LEVELS_M
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    store = tmp_path / "hp3d.nc"
+    if not store.exists():
+        _store_3d(tmp_path, name="hp3d.nc", u_value=0.35, w_value=2e-4,
+                  with_theta=True)
+    seeds = tmp_path / "seeds.dat"
+    seeds.write_text("10.0 10.0 5.0\n20.0 -15.0 5.0\n45.0 20.0 5.0\n"
+                     "10.0 10.0 20.0\n20.0 -15.0 20.0\n45.0 20.0 20.0\n")
+    numerics = {"dt": 10800.0, "integrator": "rk2", "temporal_interp": True,
+                "uv_interp": "barycentric"}
+    if flush_every:
+        numerics["output_flush_every"] = flush_every
+    if key:
+        numerics["output_float32"] = True
+    doc = {
+        "mode": {"Fdrift2D": False, "Fdrift3D": True, "time_dir": -1.0,
+                 "sample_vars": ["avg_thetao"]},
+        "numerics": numerics,
+        "mesh": {"type": "healpix", "meshpath": str(store), "levels": list(LEVELS_M)},
+        "data": {"ncinput": str(store), "inicloud": str(seeds),
+                 "output_path": str(tmp_path / f"out{ext}"),
+                 "time_averaging": "instant"},
+        "time": {"start_time_idx": 2, "n_steps": 14, "on_exhausted": "stop"},
+    }
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return cfg
+
+
+@pytest.mark.parametrize("ext,flush_every",
+                         [(".zarr", 0), (".nc", 0), (".nc", 2)])
+def test_stop_every_3d_backward_sampled(tmp_path, ext, flush_every):
+    """A 3-D backward run with a sampled field, cut by ``kelp run --resume
+    --stop-every 5`` into three legs on Zarr and NetCDF (streaming and
+    buffered): the float32 store equals the uncut float32 run bit for bit,
+    and the uncut float32 store is the cast of the float64 run's (``z``,
+    ``vel_w`` and ``avg_thetao`` included); the restart stays float64.
+    Mutants: ``vel_w`` created as ``"f8"`` (NetCDF ``_create_vel_var`` /
+    Zarr ``_ensure_w_var``) -> red (``vel_w`` dtype float64); the sampled
+    fields created as ``"f8"`` (``_ensure_sampled_vars``) -> red
+    (``avg_thetao`` dtype float64); the reopened writer built with
+    ``float32=False`` -> red (leg 2 refused: ``lon is stored as
+    float32``)."""
+    from kelp.cli.main import main
+    from kelp.resume import EXIT_BUDGET
+
+    store = f"out{ext}"
+    f64 = _healpix_3d_backward_yaml(tmp_path / "f64", ext, flush_every, key=False)
+    rh.uncut(f64)
+    run = tmp_path / "run"
+    cut = _healpix_3d_backward_yaml(run, ext, flush_every)
+    rh.uncut(cut)
+    rh.move_outputs(run, run / "ref", [run / store, run / "out_restart.nc"])
+    _, v64 = _read(tmp_path / "f64" / store)
+    _, vref = _read(run / "ref" / store)
+    for name in ("lon", "lat", "z", "vel_u", "vel_v", "vel_w", "avg_thetao"):
+        _assert_is_cast(vref[name], v64[name], name)
+    assert sorted(vref) == sorted(v64)
+    for name in SAME:
+        if name in v64:
+            assert_bitwise(vref[name], v64[name], name)
+    assert np.isfinite(vref["vel_w"]).any() and np.isfinite(vref["avg_thetao"]).any()
+    # backward: the record clock runs down
+    assert (np.diff(vref["time"]) < 0).all()
+
+    rcs = []
+    for _ in range(5):
+        rcs.append(main(["run", str(cut), "--resume", "--stop-every", "5"]))
+        if rcs[-1] != EXIT_BUDGET:
+            break
+    assert rcs == [EXIT_BUDGET, EXIT_BUDGET, 0]
+    rh.assert_stores_bitwise(run / store, run / "ref" / store,
+                             label="3d-backward-traj")
+    rh.assert_stores_bitwise(run / "out_restart.nc", run / "ref" / "out_restart.nc",
+                             label="3d-backward-restart")
+    _, r = _read(run / "out_restart.nc")
+    assert r["restart_lon"].dtype == np.float64
+    assert r["restart_z"].dtype == np.float64
+
+
 def _info_args(cfg_yaml, *extra):
     from kelp.cli.main import main
     buf = io.StringIO()
@@ -410,7 +534,24 @@ def test_info_line(tmp_path):
     flagged = _info(y)
     assert INFO_LINE in flagged
     assert not any("Trajectory output" in ln for ln in plain)
-    assert [ln for ln in flagged if ln != INFO_LINE] == plain
+    # timings ("ready  (0.1s)") vary between the two calls
+    timed = re.compile(r"\(\d+\.\d+s\)")
+    assert [timed.sub("(t)", ln) for ln in flagged if ln != INFO_LINE] == \
+        [timed.sub("(t)", ln) for ln in plain]
+
+
+def test_info_line_without_trajectory_store(tmp_path):
+    """With ``statistics.trajectories: none`` no trajectory store is
+    written, so ``kelp info`` prints no float32 line even with the key
+    (the statistics lines are printed).  Mutant: the line printed whenever
+    the key is set -> red."""
+    stats = {"grids": GRID, "trajectories": "none",
+             "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "g"}]}
+    y = synth.case_2d_yaml(tmp_path, n_steps=4, statistics=stats,
+                           output_float32=True)
+    lines = _info(y)
+    assert not any("Trajectory output" in ln for ln in lines), lines
+    assert any("trajectories" in ln for ln in lines), lines
 
 
 # ---------------------------------------------------------------------------
