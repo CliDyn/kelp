@@ -41,7 +41,8 @@ GRIDS = {"rot": {"lonlat": {"lon": [0, 20, 0.5], "lat": [-10, 10, 0.5]}},
          "g2": {"lonlat": {"lon": [-180, 180, 2], "lat": [-90, 90, 2]}},
          "g10": {"lonlat": {"lon": [-180, 180, 10], "lat": [-90, 90, 10]}},
          "m": {"lonlat": {"lon": [3, 7, 0.5], "lat": [3, 7, 0.5]}}}
-DEPTH_BINS = {"z": [0.0, 100.0, 500.0], "zz": [0.0, 50.0, 100.0]}
+DEPTH_BINS = {"z": [0.0, 100.0, 500.0], "zz": [0.0, 50.0, 100.0],
+              "s": [10.0, 100.0, 500.0]}
 
 
 def _sec(items, **top):
@@ -250,6 +251,75 @@ def test_residual_is_the_cumulated_divergence(grid, tmp_path):
                                       psi["psi_north"].values - psi["psi_east"].values)
 
 
+def test_residual_with_down_is_the_cumulated_horizontal_divergence(tmp_path):
+    # a closed overturning cell: north at 30 m, down across 50 and 100 m, south at
+    # 120 m (below the depth bins: in outside, on no horizontal face), up again.  The
+    # full divergence (with down) is zero everywhere; the residual is the horizontal
+    # divergence summed south-west of each corner, which is not zero here
+    lat = np.linspace(2.5, 7.5, 11)
+    north = np.stack([np.full(lat.size, 5.5), lat, np.full(lat.size, 30.0)], axis=-1)
+    z = np.linspace(30.0, 120.0, 6)[1:]
+    down = np.stack([np.full(z.size, 5.5), np.full(z.size, 7.5), z], axis=-1)
+    south = np.stack([np.full(lat.size, 5.5), lat[::-1], np.full(lat.size, 120.0)], axis=-1)[1:]
+    up = np.stack([np.full(z.size, 5.5), np.full(z.size, 2.5), z[::-1]], axis=-1)
+    up[-1, 2] = 30.0
+    track = np.concatenate([north, down, south, up])
+    track[-1] = track[0]                                         # closed
+    section = _sec([_ft("full", "r", faces=["east", "north", "down"],
+                        vertical={"depth_bins": "zz"}),
+                    _ft("hz", "r", vertical={"depth_bins": "zz"})])
+    res = _run(tmp_path, section, track[:, None, :], three_d=True)
+    full = face_divergence(res, "full")["divergence"].values
+    assert int(np.abs(full).sum()) == 0
+    horizontal = face_divergence(res, "hz")["divergence"].values  # summed over vertical
+    assert int(np.abs(horizontal).sum()) > 0
+    cum = np.zeros((horizontal.shape[0] + 1, horizontal.shape[1] + 1), dtype=np.int64)
+    cum[1:, 1:] = horizontal.cumsum(axis=0).cumsum(axis=1)
+    residual = barotropic_streamfunction(res, "full")["residual"].values
+    np.testing.assert_array_equal(residual, cum)
+    assert int(np.abs(residual).max()) == 1
+    np.testing.assert_array_equal(barotropic_streamfunction(res, "hz")["residual"].values, cum)
+
+
+def _zonal_result(tmp_path, lon0, direction, name):
+    """A configured run of ``case_2d`` (constant eastward flow) with a
+    ``face_transports`` item; the store and the positions of the run."""
+    from kelp.core.config import NumericsConfig
+    from kelp.core.particles import make_state
+    from kelp.statistics import open_statistics
+    from tests import _stats_synth as synth
+    case = synth.case_2d(n_time=10, u=0.3)
+    numerics = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True, output_freq=1)
+    section = {"grids": {"m": GRIDS["m"]}, "items": [_ft("ft", "m")]}
+    lat = np.array([3.6, 4.2, 4.8, 5.4, 6.0, 6.6])
+    init = make_state(np.asarray(lon0, dtype=np.float64), lat)
+    d = tmp_path / name
+    d.mkdir()
+    stats = synth.stats_for(section, case, d, n_particles=6, planned_steps=8,
+                            numerics=numerics, output_path=str(d / "s.zarr"))
+    rec = synth.run(case, init, numerics, n_steps=8, direction=direction,
+                    stats=stats)["record"].to_arrays()
+    return open_statistics(str(d / "s.zarr")), rec, lat
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_divergence_counts_starts_and_ends_in_physical_time(direction, tmp_path):
+    # forward: + in the cell where each particle starts, - where it ends; backward:
+    # the run's last position is the start in physical time, so the signs exchange
+    lon0 = np.array([4.44, 4.46, 4.48, 4.49, 4.30, 4.495]) + (0.0 if direction > 0 else 0.07)
+    res, rec, lat = _zonal_result(tmp_path, lon0, direction, f"d{direction}")
+    lon_end = rec["lon"][-1]
+    first, last = (lon0, lon_end) if direction > 0 else (lon_end, lon0)
+    div = face_divergence(res, "ft")["divergence"]
+    want = np.zeros(div.shape, dtype=np.int64)
+    for p in range(6):
+        j = int(math.floor((lat[p] - 3.0) / 0.5))
+        want[j, int(math.floor((first[p] - 3.0) / 0.5))] += 1
+        want[j, int(math.floor((last[p] - 3.0) / 0.5))] -= 1
+    assert int(np.abs(want).sum()) >= 4                          # some particles crossed
+    np.testing.assert_array_equal(div.values, want)
+
+
 # ---------------------------------------------------------------------------
 # One family, the sign, the full turn
 # ---------------------------------------------------------------------------
@@ -338,6 +408,22 @@ def test_overturning_of_a_two_layer_exchange(tmp_path):
     count = overturning_streamfunction(res, "flux", weighted=False)
     assert count.dtype == np.int64 and count.attrs["units"] == "particles"
     assert count.values[1, crossed].tolist() == [1] * int(crossed.sum())
+
+
+def test_overturning_reference_is_the_first_configured_edge(tmp_path):
+    # depth bins from 10 m: psi = 0 at 10 m; a crossing at 5 m (above the first edge)
+    # is in outside, not in psi
+    lat = np.linspace(2.5, 7.5, 21)
+    shallow = np.stack([np.full(lat.size, 5.5), lat, np.full(lat.size, 5.0)], axis=-1)
+    upper = np.stack([np.full(lat.size, 6.5), lat, np.full(lat.size, 50.0)], axis=-1)
+    section = _sec([_ft("flux", "r", vertical={"depth_bins": "s"})])
+    res = _run(tmp_path, section, np.stack([shallow, upper], axis=1), three_d=True)
+    psi = overturning_streamfunction(res, "flux")
+    assert psi["vertical_edge"].values.tolist() == [10.0, 100.0, 500.0]
+    assert psi["vertical_edge"].attrs["units"] == "m"
+    assert psi.sel(lat_edge=5.0).values.tolist() == [0, 1, 1]
+    assert int(res.items["flux"]["outside"].sel(face="north")) == 5   # the 5 m crossings
+    assert "shallowest configured depth edge" in psi.attrs["convention"]
 
 
 def test_overturning_on_a_scalar_axis(tmp_path):

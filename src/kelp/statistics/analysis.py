@@ -5121,9 +5121,12 @@ _FACE_OWN_DIMS = ("vertical", "lat", "lon", "lat_edge", "lon_edge", "depth_edge"
 FACE_DIVERGENCE_CONVENTION = (
     "divergence = outflow minus inflow through the faces of every cell (east face minus "
     "west face of east, north face minus south face of north, lower minus upper face of "
-    "down), which equals the step starts minus the step ends in the cell; with a vertical "
-    "axis and without down the faces are summed over the vertical axis first, which holds "
-    "the identity only when no crossing fell outside the bins (outside)")
+    "down), counted toward larger longitude, latitude and depth in physical time; it equals "
+    "the step starts minus the step ends in the cell in physical-time order (in a backward "
+    "run the end of each step in physical time is its start in the run), for the crossings "
+    "the slice holds; with a vertical axis and without down the faces are summed over the "
+    "vertical axis first, which holds the identity only when no crossing fell outside the "
+    "bins (outside)")
 
 #: The ``convention`` attribute of :func:`barotropic_streamfunction`.
 BAROTROPIC_CONVENTION = (
@@ -5132,15 +5135,19 @@ BAROTROPIC_CONVENTION = (
     "vertical axis, EJ[J, I] = sum over j < J of E[j, I mod M], NI[J, I] = sum over i < I of "
     "N[J, i]: psi_north = -EJ[J, 0] + NI[J, I] (up the first meridian, then along the "
     "parallel), psi_east = NI[0, I] - EJ[J, I] (along the first parallel, then up the "
-    "meridian), residual = psi_north - psi_east = the divergence summed over the cells "
-    "south-west of the corner; one horizontal family: psi_north = NI (the first meridian "
+    "meridian), residual = psi_north - psi_east = the horizontal divergence (east and north "
+    "faces only, summed over the vertical axis) summed over the cells south-west of the "
+    "corner; with down listed this is not the sum of face_divergence over depth, which adds "
+    "the down faces of the first and last depth edges; one horizontal family: psi_north = NI (the first meridian "
     "taken as a streamline) or psi_east = -EJ (the first parallel)")
 
 #: The ``convention`` attribute of :func:`overturning_streamfunction`.
 OVERTURNING_CONVENTION = (
     "psi[K, J] = sum over the vertical bins k < K and over longitude of north[k, J, lon]: "
     "the net northward transport through the latitude edge J between the first vertical "
-    "edge (the surface for depth bins) and the vertical edge K")
+    "edge and the vertical edge K; psi = 0 at the first edge: the shallowest configured "
+    "depth edge for depth bins (the surface only when that edge is 0 m), the smallest edge "
+    "for a scalar axis; crossings outside the axis are not in psi")
 
 
 def _face_item(result: StatisticsResult, item: str, weighted: Optional[bool], caller: str):
@@ -5243,10 +5250,16 @@ def face_divergence(result: StatisticsResult, item: str, *,
     ``divergence = outflow - inflow`` through the faces of each cell: the
     east face minus the west face of ``east``, the north face minus the
     south face of ``north`` and, with ``down`` listed, the lower face minus
-    the upper face of ``down``.  By the item's cell identity this equals the
-    step starts minus the step ends in the cell, so a closed set of paths has
-    zero divergence everywhere and an open stream tube is a source (+) where
-    it starts and a sink (-) where it ends.
+    the upper face of ``down``.  The faces count toward larger longitude,
+    latitude and depth in physical time, so by the item's cell identity the
+    divergence equals the step starts minus the step ends in the cell **in
+    physical-time order**: in a backward run each step's end in physical
+    time is its start in the run, so a particle tracked backward from A to B
+    is a source (+) at B and a sink (-) at A.  The identity covers the
+    crossings the slice holds (a crossing outside the grid or the vertical
+    bins, or with a ``by`` key of -1, is in ``outside`` instead).  A closed
+    set of paths has zero divergence everywhere and an open stream tube is a
+    source where it starts and a sink where it ends, in physical time.
 
     With ``down`` listed the result is per depth bin (the walk's bins).
     Otherwise the faces are summed over the item's vertical axis first, if it
@@ -5345,10 +5358,15 @@ def barotropic_streamfunction(result: StatisticsResult, item: str, *,
     so that the eastward transport is ``-dpsi/dy`` and the northward one
     ``dpsi/dx`` (the usual oceanographic sign: a counter-clockwise gyre is a
     minimum of ``psi``), and ``psi`` is zero at the corner of the grid's first
-    latitude and longitude edges.  The residual is the divergence summed
-    over the cells south-west of each corner, so it is exactly zero for every
-    divergence-free set of paths, also for circumpolar flow and flow through
-    a regional grid.  An item with one horizontal family has one path:
+    latitude and longitude edges.  The residual is the **horizontal**
+    divergence (the ``east`` and ``north`` faces only, summed over the
+    vertical axis) summed over the cells south-west of each corner, so it is
+    exactly zero for every set of paths whose vertically summed horizontal
+    flow is divergence-free, also for circumpolar flow and flow through a
+    regional grid.  With ``down`` listed it is not the sum over depth of
+    :func:`face_divergence`, which also holds the ``down`` faces of the first
+    and last depth edges: a closed overturning cell that crosses an outer
+    depth edge has zero :func:`face_divergence` and a nonzero residual.  An item with one horizontal family has one path:
     ``psi_north = NI`` (``anchor = "first meridian"``: the first meridian is
     taken as a streamline) or ``psi_east = -EJ`` (``anchor = "first
     parallel"``).
@@ -5437,10 +5455,13 @@ def overturning_streamfunction(result: StatisticsResult, item: str, *,
 
     ``psi[K, J]`` = the sum over the vertical bins ``k < K`` and over
     longitude of ``north[k, J, lon]``: the net northward transport through
-    the latitude edge ``J`` between the first vertical edge (the surface for
-    depth bins, the first edge of a scalar axis) and the vertical edge ``K``,
-    on ``vertical_edge K = 0 .. V``.  ``psi[0, :]`` is zero; with depth bins
-    a northward upper flow over a southward deeper one gives a positive
+    the latitude edge ``J`` between the first vertical edge and the vertical
+    edge ``K``, on ``vertical_edge K = 0 .. V``.  ``psi[0, :]`` is zero at
+    that reference: for depth bins the shallowest configured depth edge,
+    which is the surface only when that edge is 0 m (with edges from 10 m
+    the reference is 10 m, and crossings above it are in ``outside``, not in
+    ``psi``); for a scalar axis its smallest edge.  With depth bins a
+    northward upper flow over a southward deeper one gives a positive
     ``psi`` between them.
 
     Parameters
