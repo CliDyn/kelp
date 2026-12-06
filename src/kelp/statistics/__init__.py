@@ -12,6 +12,8 @@ _LAZY = {
     "open_statistics": ".read",
     "build_statistics_set": ".collection",
     "StatisticsSet": ".collection",
+    "sample_velocity": ".velocity",
+    "FlowSampler": ".velocity",
 }
 
 
