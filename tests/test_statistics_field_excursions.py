@@ -80,30 +80,35 @@ def _write_field(path: Path, *, n_entries: int = 1, nan_east_of: Optional[float]
     return path
 
 
-def _write_labels(path: Path, *, n_layers: int = 1) -> Path:
-    """Label 0 in the cells whose centre lies west of 5.0, else 1."""
+def _write_labels(path: Path, *, n_layers: int = 1, layers_differ: bool = False) -> Path:
+    """Label 0 in the cells whose centre lies west of 5.0, else 1; with
+    ``layers_differ`` every odd layer carries the opposite labels."""
     c = _centres()
     xx, _ = np.meshgrid(c, c)
     data = np.repeat(np.where(xx < 5.0, 0, 1).astype(np.int32)[None], n_layers, axis=0)
+    if layers_differ:
+        data[1::2] = 1 - data[1::2]
     xr.Dataset({"label": (("layer", "lat", "lon"), data)},
                coords={"lon": c, "lat": c}).to_netcdf(path)
     return path
 
 
-def _label_of(lon: float) -> int:
+def _label_of(lon: float, layer: int = 0, layers_differ: bool = False) -> int:
     """The label of :func:`_write_labels` at a longitude inside the grid."""
     cell = int(np.floor((lon - EDGES[0]) / EDGES[2]))
-    return 0 if _centres()[cell] < 5.0 else 1
+    lab = 0 if _centres()[cell] < 5.0 else 1
+    return 1 - lab if layers_differ and layer % 2 else lab
 
 
 def _section(tmp_path: Path, items, *, n_entries: int = 1, nan_east_of=None,
-             label_layers: int = 1, **top) -> dict:
+             label_layers: int = 1, layers_differ: bool = False, **top) -> dict:
     fpath = _write_field(tmp_path / "lat.nc", n_entries=n_entries, nan_east_of=nan_east_of)
     sec = {
         "grids": {"g": {"lonlat": {"lon": list(EDGES), "lat": list(EDGES)}}},
         "fields": {"lat": {"grid": "g", "file": str(fpath), "var": "f"}},
         "labels": {"zones": {"grid": "g", "file": str(_write_labels(
-            tmp_path / "zones.nc", n_layers=label_layers)), "var": "label"}},
+            tmp_path / "zones.nc", n_layers=label_layers, layers_differ=layers_differ)),
+            "var": "label"}},
         "items": list(items),
     }
     sec.update(top)
@@ -125,7 +130,7 @@ def _fe(levels: Sequence[float]) -> dict:
 
 def _run(tmp_path: Path, section: dict, lons, lats, statuses, *, zs=None, release=None,
          direction: int = 1, three_d: bool = False, max_age_steps: Optional[int] = None,
-         store: str = "run_stats.zarr"):
+         store: str = "run_stats.zarr", particle_weights=None):
     """Drive a set along explicit states (``n_steps + 1`` rows of ``P``):
     row ``t`` is the state after step ``t - 1`` (row 0 the initial state);
     ``NOT_RELEASED`` turns ``ALIVE`` before the step ``g >= release``."""
@@ -144,6 +149,8 @@ def _run(tmp_path: Path, section: dict, lons, lats, statuses, *, zs=None, releas
     if max_age_steps is not None:
         kw["time"] = TimeConfig(max_age_days=max_age_steps * DT / 86400.0)
         begin_kw["max_age_steps"] = int(max_age_steps)
+    if particle_weights is not None:
+        kw["particle_weights"] = np.asarray(particle_weights, dtype=np.float64)
     sec = dict(section, output_path=str(tmp_path / store))
     stats = synth.stats_for(sec, case, tmp_path, n_particles=n_p, planned_steps=n_steps,
                             numerics=num, **kw)
@@ -202,10 +209,13 @@ def _random_tracks(seed: int, n_p: int, n_steps: int, *, max_age_steps=None, lat
     return lon, lat, z, st, rel
 
 
-def _expected(res, *, levels, n_entries, by, edges_days, ends, depth_edges=None):
+def _expected(res, *, levels, n_entries, by, edges_days, ends, depth_edges=None,
+              label_per_entry=False, layers_differ=False, weights_q=None):
     """The in-run arrays from ``analysis.excursions`` of the item ``fe``:
     ``(intervals, intervals_outside)`` with the dims ``by + (begin, end,
-    duration, offset)``."""
+    duration, offset)``; entry ``e`` reads label layer ``e`` with
+    ``label_per_entry``, else layer 0; with ``weights_q`` (integer quanta per
+    particle) the weight sums in quanta instead of the counts."""
     edges_s = np.asarray(edges_days, dtype=np.float64) * 86400.0
     sizes = {"field": n_entries, "level": len(levels), "side": 2, "release_side": 2,
              "label": 2, "depth": None if depth_edges is None else len(depth_edges) - 1}
@@ -220,17 +230,19 @@ def _expected(res, *, levels, n_entries, by, edges_days, ends, depth_edges=None)
                 rv = r["release_value"][j]
                 keys = {"field": e, "level": k, "side": int(r["side"][j]),
                         "release_side": -1 if not np.isfinite(rv) else int(rv >= level),
-                        "label": _label_of(float(r["begin_lon"][j]))}
+                        "label": _label_of(float(r["begin_lon"][j]),
+                                           e if label_per_entry else 0, layers_differ)}
                 if depth_edges is not None:
                     d = int(np.searchsorted(depth_edges, r["end_z"][j], side="right")) - 1
                     keys["depth"] = d if 0 <= d < len(depth_edges) - 1 else -1
                 jd = int(np.searchsorted(edges_s, r["duration_s"][j], side="right")) - 1
                 idx = [keys[b] for b in by] + [int(r["begin"][j]), ends.index(
                     str(r["end_kind"][j])), jd, int(r["offset_bin"][j])]
+                inc = 1 if weights_q is None else int(weights_q[int(r["particle"][j])])
                 if min(idx) < 0 or jd >= len(edges_days) - 1:
-                    outside += 1
+                    outside += inc
                 else:
-                    out[tuple(idx)] += 1
+                    out[tuple(idx)] += inc
     return out, outside
 
 
@@ -430,7 +442,7 @@ def test_release_side_dim_equals_the_home_release_filter(tmp_path, path):
 
 def test_labels_at_the_begin_and_window_at_the_end(tmp_path, path):
     # released above at lon 4.6 (label 0), drifts east to label 1 and crosses
-    # down in step 5 (day 1 with four steps a day): label 0, window of day 1
+    # down in step 4 (rows 4 -> 5; day 1 with four steps a day): label 0, window of day 1
     lons = np.array([[4.6], [4.8], [5.0], [5.3], [5.5], [5.6], [5.6]])
     lats = np.array([[5.2], [5.2], [5.2], [5.2], [5.2], [4.8], [4.8]])
     st = np.full(lons.shape, ALIVE)
@@ -439,7 +451,7 @@ def test_labels_at_the_begin_and_window_at_the_end(tmp_path, path):
                    windows={"d": {"every_days": 1}})
     store, _ = _run(tmp_path, sec, lons, lats, st)
     got, got_out, ds = _dense(store)
-    t_end = (5 + 0.5) * DT                               # the crossing at frac 0.5
+    t_end = (4 + 0.5) * DT                               # the crossing at frac 0.5
     ws, we = ds.coords["window_start"].values, ds.coords["window_end"].values
     w = int(np.flatnonzero((ws <= t_end) & (t_end < we))[0])
     assert w > 0
@@ -539,6 +551,71 @@ def test_multi_layer_labels_without_label_per_entry_refused(tmp_path):
             r"field_excursions: label set zones has 2 layers; set label_per_entry: true "
             r"or use a one-layer set")):
         _run(tmp_path, sec, [[4.0], [4.0]], [[5.2], [5.2]], [[ALIVE], [ALIVE]])
+
+
+def test_label_per_entry_reads_the_layer_of_each_entry(tmp_path, path):
+    # two entries, two label layers with opposite labels: entry 1 must read layer 1
+    levels = [4.8, 5.0, 5.3]
+    by = ["field", "level", "side", "label"]
+    edges = [0.0, 0.25, 0.5, 1.0, 2.0, 3.0]
+    lon, lat, z, st, rel = _random_tracks(23, 40, 40)
+    fx = _fx(levels=levels, by=by, labels="zones", label_per_entry=True,
+             duration_edges_days=edges)
+    sec = _section(tmp_path, [_fe(levels), fx], n_entries=2, nan_east_of=6.1,
+                   label_layers=2, layers_differ=True)
+    store, _ = _run(tmp_path, sec, lon, lat, st, zs=z, release=rel)
+    got, got_out, ds = _dense(store)
+    res = open_statistics(str(store))
+    kw = dict(levels=levels, n_entries=2, by=by, edges_days=edges,
+              ends=list(ds.coords["end"].values), layers_differ=True)
+    want, want_out = _expected(res, label_per_entry=True, **kw)
+    layer0, _ = _expected(res, label_per_entry=False, **kw)
+    assert want[1].sum() > 20 and want_out > 0
+    assert not np.array_equal(want[1], layer0[1])       # the layer choice is visible
+    np.testing.assert_array_equal(want[0], layer0[0])
+    np.testing.assert_array_equal(got, want)
+    assert got_out == want_out
+
+
+@pytest.mark.parametrize("n_entries", [1, 3])
+def test_label_per_entry_with_another_layer_count_refused(tmp_path, n_entries):
+    sec = _section(tmp_path, [_fx(by=["label"], labels="zones", label_per_entry=True)],
+                   n_entries=n_entries, label_layers=2)
+    word = "entry" if n_entries == 1 else "entries"
+    with pytest.raises(ValueError, match=(
+            rf"labels 'zones' has 2 layers, but field 'lat' has {n_entries} {word}")):
+        _run(tmp_path, sec, [[4.0], [4.0]], [[5.2], [5.2]], [[ALIVE], [ALIVE]])
+
+
+def test_weighted_twins_of_intervals_and_outside(tmp_path, path):
+    levels = [4.8, 5.0, 5.3]
+    by = ["level", "side", "label"]
+    edges = [0.0, 0.25, 0.5, 1.0]
+    n_p, quantum = 40, 0.5
+    lon, lat, z, st, rel = _random_tracks(31, n_p, 40)
+    wq = (np.arange(n_p) * 7) % 11 + 1                  # 1 .. 11 quanta, not uniform
+    fx = _fx(levels=levels, by=by, labels="zones", duration_edges_days=edges,
+             weighted=True)
+    sec = _section(tmp_path, [_fe(levels), fx], nan_east_of=6.1,
+                   weights={"quantum": quantum, "units": "kg"})
+    store, _ = _run(tmp_path, sec, lon, lat, st, zs=z, release=rel,
+                    particle_weights=wq * quantum)
+    got, got_out, ds = _dense(store)
+    res = open_statistics(str(store))
+    kw = dict(levels=levels, n_entries=1, by=by, edges_days=edges,
+              ends=list(ds.coords["end"].values))
+    want, want_out = _expected(res, **kw)
+    want_q, want_out_q = _expected(res, weights_q=wq, **kw)
+    np.testing.assert_array_equal(got, want)
+    assert got_out == want_out
+    assert want_q.sum() > 50 and want_out_q > 0
+    # the weights are not uniform where it matters: a uniform weight would differ
+    assert not np.array_equal(want_q, want * int(wq.mean()))
+    wsum, wout = ds["intervals_weight"], ds["intervals_outside_weight"]
+    assert wsum.dims == ds["intervals"].dims
+    np.testing.assert_array_equal(wsum.values, want_q * quantum)
+    assert float(wout.values) == want_out_q * quantum
+    assert wsum.attrs["units"] == "kg" and wout.attrs["units"] == "kg"
 
 
 def test_horizon_refusal_in_2d_names_field_excursions(tmp_path):
