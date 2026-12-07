@@ -4105,10 +4105,14 @@ With the additions of §6.4, §6.5 and §6.20 the `field_events` line counts the
 interval state and `home` in its `state`, gives the row bytes with the instant
 columns (`rows 147 B + 24 per property` with `log_instants`; a home hold adds the
 1-byte `home_change` whenever the `holds` stream exists: `rows 76 B + 8 per
-property`, `rows 148 B + 24 per property`), and ends with the interval state and
-the change sums, for example
+property`, `rows 148 B + 24 per property`; the `row properties` part counts 24 B
+per property with `log_instants`; an item with one of these keys that writes no
+row stream, no logged hold and no `stream`, makes no row claim), and ends with the
+interval state and the change sums, sized by the keys of `change_sums.by` (known
+also when the item's own bins wait for the run, e.g. `label` in `by` but not in
+`change_sums.by`), for example
 
-    item fronts (field_events, by [hold, level, direction]): 1 field x 2 levels, 2 holds, 6 distinct values, 8 bins (1.0 KiB), state 212 B per particle (needs the particle count), rows 148 B + 24 per property, pending_capacity 1; row properties thetao, sigma2 (+16 B per row); interval state 128 B per particle (log_instants, change_sums); change sums of thetao, sigma2, z by [hold, level, direction], 8 bins (584 B), quanta thetao 0.01, sigma2 1e-05, z 2
+    item fronts (field_events, by [hold, level, direction]): 1 field x 2 levels, 2 holds, 6 distinct values, 8 bins (1.0 KiB), state 212 B per particle (needs the particle count), rows 148 B + 24 per property, pending_capacity 1; row properties thetao, sigma2 (+48 B per row); interval state 128 B per particle (log_instants, change_sums); change sums of thetao, sigma2, z by [hold, level, direction], 8 bins (584 B), quanta thetao 0.01, sigma2 1e-05, z 2
 
 (`interval state` names whichever of `log_instants` and `change_sums` the item
 sets); a `sums` item of `delta_<name>` quantities lists their quanta

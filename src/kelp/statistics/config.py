@@ -2028,7 +2028,7 @@ def _face_transports_options(raw: Mapping[str, Any], p: str,
 
     vp = f"{p}.vertical"
     vvalid = ("{depth_bins: name}, or {variable: name, edges: [e0, e1, ...]} with the name "
-              "listed under statistics.variables")
+              "listed under statistics.variables or statistics.derived")
     vertical: Optional[Dict[str, Any]] = None
     if "vertical" in raw:
         vraw = _mapping(raw["vertical"], vp, vvalid)
@@ -2046,9 +2046,10 @@ def _face_transports_options(raw: Mapping[str, Any], p: str,
             name = vraw["variable"]
             if not isinstance(name, str) or name not in variables:
                 _fail(f"{vp}.variable",
-                      f"{name!r} is not a name of statistics.variables "
-                      f"({_variables_text(variables)})",
-                      "a scalar name listed under statistics.variables")
+                      f"{name!r} is not a name of statistics.variables or "
+                      f"statistics.derived ({_variables_text(variables)})",
+                      "a scalar name listed under statistics.variables or "
+                      "statistics.derived")
             ep = f"{vp}.edges"
             if "edges" not in vraw:
                 _fail(ep, "missing (the bin edges of the variable)", _EDGES_VALID)
@@ -3602,30 +3603,37 @@ def info_lines(config, ds) -> List[str]:
         if it.type == "horizon_crossings" and it.options.get("log", False):
             tail += "; rows 53 B per row"
         props = it.options.get("log_properties") or ()
-        if props:
+        if props and it.type != "field_events":
             tail += f"; row properties {', '.join(props)} (+{8 * len(props)} B per row)"
         if it.type == "crossings" and it.options.get("first_of_set", False):
             tail += "; first line reached: 21 B per particle"
 
-        unknown = None
+        def _unknown_bins(keys) -> Optional[str]:
+            """Why the bins over ``keys`` are not known to kelp info (None: known)."""
+            label_txt = "bins: known at run start (the label values are not read by kelp info)"
+            reason = None
+            if "label" in keys:
+                lname = it.labels if it.type != "horizon_crossings" else (
+                    (it.options.get("area") or {}).get("labels"))
+                if lname is not None and meta.n_labels.get(lname) is None:
+                    reason = label_txt
+            if (reason is None and "cohort" in keys and stats.cohorts is not None
+                    and "release_label" in stats.cohorts.by):
+                reason = label_txt
+            if reason is None and "window" in keys and (n_steps is None or not dt):
+                reason = "bins: known at run start (needs time.n_steps and numerics.dt)"
+            if reason is None and "cohort" in keys and cohorts is None:
+                reason = "bins: known at run start (needs the release cohorts)"
+            if reason is None and "group" in keys and groups_stub.get("values") is None:
+                reason = "bins: known at run start (no group_values attribute)"
+            return reason
+
         exact = True
-        if "label" in it.by:
-            lname = it.labels if it.type != "horizon_crossings" else (
-                (it.options.get("area") or {}).get("labels"))
-            if lname is not None and meta.n_labels.get(lname) is None:
-                unknown = "bins: known at run start (the label values are not read by kelp info)"
+        unknown = _unknown_bins(it.by)
         if it.type == "regions":
             src_name = it.options["source_labels"]["labels"]
             if meta.n_labels.get(it.labels) is None or meta.n_labels.get(src_name) is None:
                 unknown = "bins: known at run start (the label values are not read by kelp info)"
-        if "cohort" in it.by and stats.cohorts is not None and "release_label" in stats.cohorts.by:
-            unknown = "bins: known at run start (the label values are not read by kelp info)"
-        if unknown is None and "window" in it.by and (n_steps is None or not dt):
-            unknown = "bins: known at run start (needs time.n_steps and numerics.dt)"
-        if unknown is None and "cohort" in it.by and cohorts is None:
-            unknown = "bins: known at run start (needs the release cohorts)"
-        if unknown is None and "group" in it.by and groups_stub.get("values") is None:
-            unknown = "bins: known at run start (no group_values attribute)"
         is_table_only = getattr(ITEM_TYPES[it.type], "primary_array", "count") is None
         if unknown is not None and not is_table_only and it.type not in (
                 "field_events", "regions", "age_moments", "pair_separation",
@@ -3698,6 +3706,13 @@ def info_lines(config, ds) -> List[str]:
             row_fixed = ((147 if instants else 75)
                          + int(bool(item._has_home) and bool(item._has_logged_hold)))
             row_prop = 24 if instants else 8
+            # an item of the additions without any row stream claims no row bytes
+            additions = (instants or bool(it.options.get("change_sums"))
+                         or bool(item._has_home))
+            rows = bool(item.streams()) or not additions
+            rows_str = f", rows {row_fixed} B + {row_prop} per property" if rows else ""
+            props_str = (f"; row properties {', '.join(props)} "
+                         f"(+{row_prop * len(props)} B per row)" if props and rows else "")
             x_str = ""
             x_bytes = int(item.interval_state_bytes_per_particle())
             if x_bytes:
@@ -3709,13 +3724,34 @@ def info_lines(config, ds) -> List[str]:
                 from .quantities import change_properties
                 c_props = change_properties(it, three_d)
                 c_by = it.options["change_sums"]["by"]
-                c_shapes = {a: ds_ for a, ds_ in shapes.items() if a.startswith("change_")}
-                if unknown is not None:
-                    c_bins = unknown
+                c_unknown = _unknown_bins(c_by)
+                if c_unknown is not None:
+                    c_bins = c_unknown
                 else:
+                    if unknown is None:
+                        c_shapes = {a: ds_ for a, ds_ in shapes.items()
+                                    if a.startswith("change_")}
+                        c_mark = mark
+                    else:
+                        # the item's bins are unknown, those of its change sums are not
+                        c_exact = True
+                        c_windows = {}
+                        if "window" in c_by:
+                            w = stats.windows[it.window]
+                            width = (86400.0 if w.every == "1D" else 28 * 86400.0
+                                     if w.every == "1M" else float(w.every_days) * 86400.0)
+                            c_windows[it.window] = SimpleNamespace(keys=np.empty(
+                                int(math.ceil(n_steps * float(dt or 0.0) / width)) + 1))
+                            c_exact = False
+                        c_table = None
+                        if "cohort" in c_by:
+                            c_table = {"cohort": np.empty(cohorts[0])}
+                            c_exact = c_exact and cohorts[1]
+                        c_shapes = item._change_shapes(c_windows, c_table, three_d)
+                        c_mark = "" if c_exact else "at most "
                     c_n = _prod(c_shapes["change_n"][1])
                     c_b = sum(_prod(s_) * 8 for _d, s_ in c_shapes.values())
-                    c_bins = f"{mark}{c_n} bins ({mark}{format_bytes(c_b)})"
+                    c_bins = f"{c_mark}{c_n} bins ({c_mark}{format_bytes(c_b)})"
                 c_q = ", ".join(f"{q} {quants[f'change_{q}'].quantum:g}" for q in c_props)
                 change_str = (f"; change sums of {', '.join(c_props)} by [{', '.join(c_by)}], "
                               f"{c_bins}, quanta {c_q}")
@@ -3726,8 +3762,8 @@ def info_lines(config, ds) -> List[str]:
                 + f"{n_h} hold{'s' if n_h != 1 else ''}, "
                 + f"{n_v} distinct value{'s' if n_v != 1 else ''}, "
                 + f"{bins_str}, "
-                + f"state {sp_str} B per particle (needs the particle count), "
-                + f"rows {row_fixed} B + {row_prop} per property{cap_str}{tail}"
+                + f"state {sp_str} B per particle (needs the particle count)"
+                + f"{rows_str}{cap_str}{tail}{props_str}"
                 + x_str + change_str
             )
         elif it.type == "field_excursions":

@@ -677,7 +677,7 @@ def test_info_lines_of_the_additions(tmp_path, capsys):
         "    item fronts (field_events, by [hold, level, direction]): 1 field x 2 levels, "
         "2 holds, 6 distinct values, 8 bins (1.0 KiB), state 212 B per particle (needs the "
         "particle count), rows 148 B + 24 per property, pending_capacity 1; row properties "
-        "thetao, sigma2 (+16 B per row); interval state 128 B per particle (log_instants, "
+        "thetao, sigma2 (+48 B per row); interval state 128 B per particle (log_instants, "
         "change_sums); change sums of thetao, sigma2, z by [hold, level, direction], 8 bins "
         "(584 B), quanta thetao 0.01, sigma2 1e-05, z 2"), fe
 
@@ -729,9 +729,15 @@ def test_info_row_bytes_with_a_home_hold(tmp_path):
     assert "rows 76 B + 8 per property" in fe_line(home_log=True)
     assert "rows 76 B + 8 per property" in fe_line(home_log=False)
     assert "rows 148 B + 24 per property" in fe_line(home_log=False, log_instants=True)
-    # no holds stream (log: false): no home_change column
-    assert "rows 75 B + 8 per property" in fe_line(home_log=True, log=False,
-                                                    change_sums=True)
+    # the row properties of a holds stream with the instants: 24 B each
+    assert fe_line(home_log=False, log_instants=True).endswith(
+        "; row properties thetao (+24 B per row); interval state 56 B per particle "
+        "(log_instants)")
+    # no row stream at all (log: false, stream: false): no row bytes are claimed
+    no_rows = fe_line(home_log=True, log=False, change_sums=True)
+    assert "rows" not in no_rows and "row properties" not in no_rows, no_rows
+    assert ("state 122 B per particle (needs the particle count), pending_capacity 1; "
+            "interval state 56 B per particle (change_sums)") in no_rows, no_rows
 
 
 def test_info_resolves_quantities_for_change_sums(tmp_path):
@@ -748,21 +754,61 @@ def test_info_resolves_quantities_for_change_sums(tmp_path):
                        "z 2"), fe
 
 
-def test_info_field_excursions_with_a_label_file(tmp_path):
+def _labels_file(path: Path, n_layers: int) -> Path:
+    """A label file on the grid ``fg`` of the additions' case (``n_layers`` layers)."""
+    lon = 3.0 + 0.25 * (np.arange(20) + 0.5)
+    lat = 3.0 + 0.25 * (np.arange(10) + 0.5)
+    if n_layers == 1:
+        da = xr.DataArray(np.zeros((10, 20), dtype=np.int32), dims=("lat", "lon"),
+                          coords={"lat": lat, "lon": lon})
+    else:
+        da = xr.DataArray(np.zeros((n_layers, 10, 20), dtype=np.int32),
+                          dims=("layer", "lat", "lon"),
+                          coords={"layer": np.arange(n_layers), "lat": lat, "lon": lon})
+    xr.Dataset({"lab": da}).to_netcdf(path)
+    return path
+
+
+def test_info_change_sums_sized_by_their_own_keys(tmp_path):
+    from kelp.core.config import load_config
     from kelp.statistics.config import info_lines
 
-    def labels_file(path: Path, n_layers: int) -> Path:
-        lon = 3.0 + 0.25 * (np.arange(20) + 0.5)
-        lat = 3.0 + 0.25 * (np.arange(10) + 0.5)
-        if n_layers == 1:
-            da = xr.DataArray(np.zeros((10, 20), dtype=np.int32), dims=("lat", "lon"),
-                              coords={"lat": lat, "lon": lon})
-        else:
-            da = xr.DataArray(np.zeros((n_layers, 10, 20), dtype=np.int32),
-                              dims=("layer", "lat", "lon"),
-                              coords={"layer": np.arange(n_layers), "lat": lat, "lon": lon})
-        xr.Dataset({"lab": da}).to_netcdf(path)
-        return path
+    def fe_line(sub: str, change_by):
+        d = tmp_path / sub
+        mesh_path, nc, seeds = _write_3d_case(d, theta_units="K")
+        fpath = _write_field(d / "ssh_mean.nc", (3.0, 8.0, 0.25), (3.0, 5.5, 0.25))
+        holds = [{"offset": 0.1, "days": 7.0, "log": True},
+                 {"offset": 0.1, "days": 3.0, "log": True}]
+        item = {"name": "fronts", "type": "field_events", "field": "ssh_mean",
+                "levels": [0.0], "holds": holds, "by": ["hold", "label"], "labels": "basins",
+                "log": True, "log_properties": ["thetao"],
+                "change_sums": {"by": change_by}}
+        sec = _additions_section(fpath, [item])
+        sec["labels"] = {"basins": {"grid": "fg", "file": str(_labels_file(d / "lab.nc", 1)),
+                                    "var": "lab"}}
+        yml = d / "cfg.yaml"
+        yml.write_text(yaml.safe_dump(_info_doc(mesh_path, nc, seeds, sec, d / "out.zarr"),
+                                      sort_keys=False))
+        (ln,) = [x for x in info_lines(load_config(str(yml)), None)
+                 if x.lstrip().startswith("item fronts ")]
+        return ln
+
+    # the item's bins need the label values; its change sums by [hold] do not:
+    # n, invalid, beyond, sums of thetao and z, their squares (7 x 2 bins) and a
+    # scalar change_outside = 15 x 8 B
+    ln = fe_line("hold", ["hold"])
+    assert "bins: known at run start (the label values are not read by kelp info)" in ln, ln
+    assert ln.endswith("; change sums of thetao, z by [hold], 2 bins (120 B), quanta "
+                       "thetao 0.01, z 2"), ln
+    # change sums by the label: unknown as well
+    ln = fe_line("label", ["hold", "label"])
+    assert ln.endswith("; change sums of thetao, z by [hold, label], bins: known at run "
+                       "start (the label values are not read by kelp info), quanta "
+                       "thetao 0.01, z 2"), ln
+
+
+def test_info_field_excursions_with_a_label_file(tmp_path):
+    from kelp.statistics.config import info_lines
 
     def cfg_for(sub: str, n_layers: int, **kw):
         from kelp.core.config import load_config
@@ -773,8 +819,8 @@ def test_info_field_excursions_with_a_label_file(tmp_path):
                 "levels": [0.0, 0.5], "offsets": [0.1], "duration_edges_days": [0, 1, 7],
                 "by": ["label", "side"], "labels": "basins", **kw}
         sec = _additions_section(fpath, [item])
-        sec["labels"] = {"basins": {"grid": "fg", "file": str(labels_file(d / "lab.nc",
-                                                                          n_layers)),
+        sec["labels"] = {"basins": {"grid": "fg",
+                                    "file": str(_labels_file(d / "lab.nc", n_layers)),
                                     "var": "lab"}}
         yml = d / "cfg.yaml"
         yml.write_text(yaml.safe_dump(_info_doc(mesh_path, nc, seeds, sec, d / "out.zarr"),

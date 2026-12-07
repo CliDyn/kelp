@@ -316,6 +316,21 @@ def test_derived_parsed_and_refusals(tmp_path):
 # change_<p> and delta_<name> bounds; delta_<name> quantities of sums
 # ---------------------------------------------------------------------------
 
+def test_face_transports_vertical_variable_names_variables_and_derived(tmp_path):
+    ft = {"name": "ft", "type": "face_transports", "grid": "ll",
+          "vertical": {"variable": "rho", "edges": [35.0, 36.0]}}
+    msg = _refused(_section(items=[ft], derived=DERIVED), tmp_path,
+                   "statistics.items[0].vertical.variable",
+                   "'rho' is not a name of statistics.variables or statistics.derived "
+                   "(thetao, so, sigma2)")
+    assert msg.endswith("valid: a scalar name listed under statistics.variables or "
+                        "statistics.derived"), msg
+    # a derived name is accepted
+    ok = dict(ft, vertical={"variable": "sigma2", "edges": [35.0, 36.0]})
+    assert _parse(_section(items=[ok], derived=DERIVED), tmp_path).items[0].options[
+        "vertical"] == {"variable": "sigma2", "edges": (35.0, 36.0)}
+
+
 def test_change_and_delta_bounds_take_max_only(tmp_path):
     base_q = {"thetao": {"quantum": 0.001, "max": 40.0}, "so": {"quantum": 0.001, "max": 45.0}}
 
