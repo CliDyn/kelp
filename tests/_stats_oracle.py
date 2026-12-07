@@ -4708,3 +4708,107 @@ def _oracle_face_transports(
         c["vertical_hi"] = e_v[1:].copy()
     c["face"] = np.array(faces)
     coords[name] = c
+
+
+# ---------------------------------------------------------------------------
+# Excursion intervals of a field_events stream, with their begin and end points
+# ---------------------------------------------------------------------------
+
+#: Status row kinds of a ``field_events`` stream (the codes of its ``kind`` column).
+_STATUS_KIND_CODES = {"release": 0, "gap": 1, "after_gap": 2, "resuspended": 3,
+                      "beached": 4, "outside": 5, "expired": 6}
+
+
+def excursion_rows_with_positions(result: Any, item: str, level: int,
+                                  field: int = 0) -> Dict[str, np.ndarray]:
+    """Every ended interval of one level of a ``field_events`` item with
+    ``values`` and ``status`` streams, with the positions of its begin and end.
+
+    The intervals are those of ``analysis.excursions`` with ``home = 1`` and
+    ``home = -1`` (together every interval of the level), without the ones
+    still open when the store ends.  The begin and end points are joined from
+    the item's own rows by ``(particle, g, frac)``: the ``values`` row of the
+    level's value for a level crossing, the ``status`` row of the begin kind
+    (``release``, ``after_gap``, ``resuspended``) or of the end (``gap``,
+    ``beached``, ``outside``, ``expired``) otherwise.
+
+    Returns
+    -------
+    dict
+        1-D arrays, one entry per interval: ``particle``, ``side`` (0 below,
+        1 at or above), ``begin`` (0 at a level crossing, 1 at a start),
+        ``begin_kind``, ``end_kind``, ``begin_g``, ``begin_frac``, ``end_g``,
+        ``end_frac``, ``duration_s``, ``max_offset``, ``begin_lon``,
+        ``begin_lat``, ``begin_z``, ``end_lon``, ``end_lat``, ``end_z`` and
+        ``release_value`` (the field at the particle's release row, NaN
+        without one).
+    """
+    from kelp.statistics import analysis
+
+    parts = [analysis.excursions(result, item, level, home=h, field=field) for h in (1, -1)]
+    ex = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+    keep = ex["end_kind"] != "open"
+    ex = {k: v[keep] for k, v in ex.items()}
+    lv = int(np.asarray(result.items[item].coords["level_value"].values)[level])
+
+    def _rows(stream: str) -> Dict[str, np.ndarray]:
+        blocks = list(result.rows(item, stream=stream))
+        if not blocks:
+            return {}
+        out = {c: np.concatenate([b[c] for b in blocks]) for c in blocks[0]}
+        sel = out["field"] == field
+        return {c: v[sel] for c, v in out.items()}
+
+    vals = _rows("values")
+    stat = _rows("status")
+    at_value: Dict[Tuple[int, int, float], Tuple[float, float, float]] = {}
+    if vals:
+        for p, g, f, v, lo, la, z in zip(vals["particle"].tolist(), vals["g"].tolist(),
+                                         vals["frac"].tolist(), vals["value"].tolist(),
+                                         vals["lon"].tolist(), vals["lat"].tolist(),
+                                         vals["z"].tolist()):
+            if int(v) == lv:
+                at_value[(int(p), int(g), float(f))] = (lo, la, z)
+    at_status: Dict[Tuple[int, int, float, int], Tuple[float, float, float]] = {}
+    release_value: Dict[int, float] = {}
+    if stat:
+        for p, g, f, k, lo, la, z, v in zip(stat["particle"].tolist(), stat["g"].tolist(),
+                                            stat["frac"].tolist(), stat["kind"].tolist(),
+                                            stat["lon"].tolist(), stat["lat"].tolist(),
+                                            stat["z"].tolist(), stat["value"].tolist()):
+            at_status[(int(p), int(g), float(f), int(k))] = (lo, la, z)
+            if int(k) == _STATUS_KIND_CODES["release"]:
+                release_value[int(p)] = float(v)
+
+    n = int(ex["particle"].size)
+    pts = {k: np.empty(n, dtype=np.float64) for k in
+           ("begin_lon", "begin_lat", "begin_z", "end_lon", "end_lat", "end_z")}
+    rel = np.full(n, np.nan, dtype=np.float64)
+    for j in range(n):
+        p = int(ex["particle"][j])
+        bk, ek = str(ex["begin_kind"][j]), str(ex["end_kind"][j])
+        bg, bf = int(ex["begin_g"][j]), float(ex["begin_frac"][j])
+        eg, ef = int(ex["end_g"][j]), float(ex["end_frac"][j])
+        b = (at_value[(p, bg, bf)] if bk == "crossing"
+             else at_status[(p, bg, bf, _STATUS_KIND_CODES[bk])])
+        e = (at_value[(p, eg, ef)] if ek == "crossing"
+             else at_status[(p, eg, ef, _STATUS_KIND_CODES[ek])])
+        pts["begin_lon"][j], pts["begin_lat"][j], pts["begin_z"][j] = b
+        pts["end_lon"][j], pts["end_lat"][j], pts["end_z"][j] = e
+        rel[j] = release_value.get(p, np.nan)
+    offsets = sorted({float(x) for x in np.asarray(
+        result.items[item].coords["pair_offset"].values) if float(x) > 0.0})
+    off_bin = np.array([0 if m == 0.0 else offsets.index(float(m)) + 1
+                        for m in ex["max_offset"].tolist()], dtype=np.int64)
+    out: Dict[str, np.ndarray] = {
+        "particle": ex["particle"],
+        "side": np.where(ex["side"] > 0, 1, 0).astype(np.int64),
+        "begin": np.where(ex["begin_kind"] == "crossing", 0, 1).astype(np.int64),
+        "begin_kind": ex["begin_kind"], "end_kind": ex["end_kind"],
+        "begin_g": ex["begin_g"], "begin_frac": ex["begin_frac"],
+        "end_g": ex["end_g"], "end_frac": ex["end_frac"],
+        "duration_s": ex["duration_s"], "max_offset": ex["max_offset"],
+        "offset_bin": off_bin, "release_value": rel,
+    }
+    out.update(pts)
+    return out

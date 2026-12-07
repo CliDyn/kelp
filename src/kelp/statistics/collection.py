@@ -2050,7 +2050,8 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
             raise ValueError(f"{p}.type: horizon_crossings needs a 3-D run (mode.Fdrift3D: "
                              "true); this run is 2-D; valid: counts, failures, crossings, "
                              "snapshots, sums, field_events, regions, age_moments, budget, "
-                             "along_path, pair_separation, face_transports")
+                             "along_path, pair_separation, face_transports, "
+                             "field_excursions")
         if not three_d and it.type == "face_transports":
             vertical = it.options.get("vertical") or {}
             if "down" in it.options.get("faces", ()):
@@ -2205,7 +2206,6 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
 _UNBUILT_KEYS: Dict[str, str] = {
     "change_sums": "change_sums",
     "delta": "delta_<name> quantities",
-    "field_excursions": "the item type field_excursions",
     "hold_home": "hold: home",
 }
 
