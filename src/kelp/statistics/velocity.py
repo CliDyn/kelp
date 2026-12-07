@@ -526,9 +526,11 @@ class FlowSampler:
         on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bottom depth of the
         node nearest to the point (``mesh.depth``), and never below the
         deepest level of the mesh, where the layers of the data end; on a
-        sigma mesh (FESOM-C) the column height ``max(depth + eta, Dmin)`` at
-        the point and the release instant, interpolated as the run's step
-        interpolates it (``numerics.w_interp``); on the NEMO C-grid path the
+        sigma mesh (FESOM-C) the column height ``H = max(depth + eta, Dmin)``
+        at the point and the release instant, interpolated as the run's step
+        interpolates it (``numerics.w_interp``), times ``1 - sigma[-1]``: the
+        depth of the deepest interface of the mesh (``H`` itself unless
+        ``mode.max_levels`` cut the levels above the bed); on the NEMO C-grid path the
         floor of the T cell that contains the point, the depth of its
         fractional level coordinate ``s = nlev`` (the top of its deepest wet
         level plus that level's thickness: the partial bottom cell's own
@@ -595,9 +597,14 @@ class FlowSampler:
         if self._sigma:
             # the column the run's sigma step clamps a particle to, at the instant
             snap = self._bracket(r, t).a
-            return np.asarray(_sigma_col_H(mesh, state.lon, state.lat, nn, snap.eta,
-                                           np.ones(n, dtype=bool), self._numerics.w_interp,
-                                           self._numerics.Dmin), dtype=np.float64)
+            H = np.asarray(_sigma_col_H(mesh, state.lon, state.lat, nn, snap.eta,
+                                        np.ones(n, dtype=bool), self._numerics.w_interp,
+                                        self._numerics.Dmin), dtype=np.float64)
+            # the deepest interface of the mesh, z = (1 - sigma[-1]) H: the bed itself
+            # (sigma 0) unless mode.max_levels cut the levels above it, below which
+            # the run reads the deepest kept layer (vertical_sigma.find_layer_sigma)
+            s_last = float(np.asarray(mesh.sigma, dtype=np.float64)[-1])
+            return (1.0 - s_last) * H if s_last != 0.0 else H
         depth = np.asarray(mesh.depth, dtype=np.float64)[nn]
         return np.minimum(depth, float(np.asarray(mesh.z_levels, dtype=np.float64)[-1]))
 

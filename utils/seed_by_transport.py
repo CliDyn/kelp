@@ -45,7 +45,9 @@ missing ``config``, ``section``, ``release_sec``, ``max_transport`` or
 or neither; values out of range (``depth_edges`` start at 0 or deeper:
 depth is positive down); a ``numerics.dt`` that is not a finite step above
 0; a release step at or past the run's last step (``time.n_steps`` or
-``time.duration_days``); a section line with a ``depth_range``; an existing
+``time.duration_days``); a 3-D NEMO C-grid run with
+``mesh.nemo_partial_cells: porous`` (the depth of a partial bottom cell is
+then not its thickness); a section line with a ``depth_range``; an existing
 output without ``--force``.  After the sampling: a job that yields
 no seed.
 
@@ -233,6 +235,16 @@ def load_job(path, *, force: bool = False) -> Job:
                          "weights are the transport at the release instants of the first "
                          "realization; valid: time.num_runs: 1")
 
+    if (three_d and cfg.mesh.type == "nemo"
+            and getattr(cfg.mesh, "nemo_grid", "tpoint") == "cgrid"
+            and getattr(cfg.mesh, "nemo_partial_cells", "shrunk") == "porous"):
+        raise ValueError("mesh.nemo_partial_cells: porous in the run configuration: a partial "
+                         "bottom cell then spans the full reference layer in metres while the "
+                         "velocity is the physical one, so velocity x depth overstates its "
+                         "transport by the reference thickness over the cell's own; valid: "
+                         "mesh.nemo_partial_cells: shrunk (the same fluxes, the bottom cell "
+                         "in its own thickness)")
+
     # the depth cells
     has_e, has_h = "depth_edges" in raw, "thickness" in raw
     if has_e and has_h:
@@ -388,7 +400,7 @@ def compute_rows(job: Job) -> Dict[str, np.ndarray]:
         elif filt and filt + nan + zero + below == cells:
             why = (f"the direction filter took all: direction {job.direction} removed {filt} "
                    f"sub-cells whose transport has the other sign ({nan} had no velocity, "
-                   f"{zero} zero transport)")
+                   f"{zero} zero transport, {below} lay below the run's bed)")
         else:
             why = (f"{nan} sub-cells had no velocity, {zero} zero transport and {below} lay "
                    "below the run's bed")

@@ -967,3 +967,108 @@ def test_bed_nemo_cgrid_floor_of_the_cell(tmp_path, partial):
     rows = _rows(cfg, gate, [0.0, 10.0, 50.0])
     assert rows["weight"].size > 0 and (rows["depth"] < floor).all(), rows["depth"]
     np.testing.assert_allclose(rows["weight"].sum(), wet["weight"].sum(), rtol=1e-12)
+
+
+def _nemo_cfg(tmp_path, partial="shrunk"):
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from tests.test_nemo_cgrid3d import K, NX, NY, _write_case
+    Path(tmp_path).mkdir(parents=True, exist_ok=True)
+    nl = np.full((NY, NX), 2)
+    u = np.zeros((K, NY, NX))
+    u[:2] = 0.2
+    gt, mm = _write_case(tmp_path, nl, np.full((NY, NX), 6.0), u, np.zeros_like(u), n_time=3)
+    return AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+        numerics=NumericsConfig(dt=600.0, integrator="euler", temporal_interp=True),
+        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid",
+                        nemo_partial_cells=partial),
+        data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "none.dat"),
+                        output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
+        time=TimeConfig(start_date="2020-01-01T00:00", n_steps=2))
+
+
+def test_tool_refuses_porous_partial_cells(tmp_path, monkeypatch):
+    """mesh.nemo_partial_cells: porous measures a partial bottom cell on the
+    full reference layer while the velocity is the physical one: refused
+    before any data is opened; shrunk (the same fluxes) is accepted."""
+    import kelp.statistics.velocity as velocity
+    from tests.test_nemo_cgrid import D
+    tool = _tool()
+    opened = []
+    real_init = velocity.FlowSampler.__init__
+
+    def spy_init(self, *a, **k):
+        opened.append(1)
+        return real_init(self, *a, **k)
+    monkeypatch.setattr(velocity.FlowSampler, "__init__", spy_init)
+    gate = [{"name": "g", "coords": [[3.5 * D, 1.5 * D], [3.5 * D, 3.5 * D]]}]
+    keys = dict(thickness=None, depth_edges=[0.0, 10.0, 50.0], section={"inline": gate},
+                release_sec=[0.0], max_piece_km=1.0e4)
+    porous = _dump_run_yaml(_nemo_cfg(tmp_path / "p", "porous"), tmp_path / "porous.yaml")
+    with pytest.raises(ValueError, match=r"^mesh.nemo_partial_cells: porous .*valid: "
+                                         r"mesh.nemo_partial_cells: shrunk"):
+        tool.load_job(_job(tmp_path, porous, name="porous_job.yaml", **keys))
+    assert opened == []
+    shrunk = _dump_run_yaml(_nemo_cfg(tmp_path / "s", "shrunk"), tmp_path / "shrunk.yaml")
+    job = _job(tmp_path, shrunk, name="shrunk_job.yaml", **keys)
+    assert tool.main([str(job)]) == 0
+    z = np.loadtxt(tmp_path / "transport_seeds.dat", usecols=2)
+    # the wet column is 16 m (10 m + a 6 m partial bottom cell)
+    assert z.size > 0 and (z < 16.0).all()
+    with velocity.FlowSampler(_nemo_cfg(tmp_path / "s", "shrunk")) as fs:
+        np.testing.assert_allclose(fs.bed_depth([3.5 * D], [2.5 * D]), 16.0, atol=1e-12)
+
+
+def test_bed_fesomc_follows_max_levels(tmp_path):
+    """FESOM-C sigma 1 / 0.5 / 0, a 12 m column, u -0.2 in the upper layer
+    and -0.8 in the lower: with mode.max_levels: 2 the run keeps the upper
+    layer (0..6 m) and reads it below too, so the bed is 6 m and the rows sum
+    to 0.2 x 6 m x L; without the cut the bed stays 12 m."""
+    pytest.importorskip("netCDF4")
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from kelp.statistics import FlowSampler
+    from tests.test_fesomc_w_contract import _write
+    t = np.arange(3) * 3600.0
+    u = np.broadcast_to(np.array([-0.2, -0.8])[None, None, :], (3, 8, 2)).copy()
+    nc = _write(tmp_path / "sigma.nc", t, np.full((3, 9), 2.0), np.zeros((3, 3, 9)),
+                sig=np.array([1.0, 0.5, 0.0]), u_elem=u)
+
+    def cfg(**mode):
+        return AppConfig(
+            mode=ModeConfig(Fdrift2D=False, Fdrift3D=True, **mode),
+            mesh=MeshConfig(type="fesomc", meshpath=str(nc)),
+            numerics=NumericsConfig(dt=1800.0, integrator="rk2", temporal_interp=True),
+            data=DataConfig(ncinput=str(nc), inicloud=str(tmp_path / "none.dat"),
+                            output_path=str(tmp_path / "out.nc")),
+            time=TimeConfig(start_date="2000-01-01", n_steps=2))
+    gate = [{"name": "g", "coords": [[4.85, -0.5], [4.85, 0.5]]}]
+    cut = cfg(max_levels=2)
+    with FlowSampler(cut) as fs:
+        np.testing.assert_allclose(fs.bed_depth([4.85, 5.2], [0.0, 0.3]), 6.0, rtol=1e-12)
+    _check_wet(_rows(cut, gate, [0.0, 4.0, 12.0]), 6.0, 0.2, 1.0 * MPD)
+    with FlowSampler(cfg()) as fs:
+        np.testing.assert_allclose(fs.bed_depth([4.85], [0.0]), 12.0, rtol=1e-12)
+
+
+def test_no_seed_message_counts_the_sub_cells_below_the_bed(tmp_path):
+    """direction: negative on a flow toward the + side with a cell below the
+    bed: the message names every sub-cell (removed, no velocity, zero, below
+    the bed) and the counts add up."""
+    import re
+    tool = _tool()
+    cfg = _fesom2_bed_cfg(tmp_path / "f2", lambda lon, lat: np.full(np.shape(lon), 30.0))
+    yml = _dump_run_yaml(cfg, tmp_path / "f2" / "run.yaml")
+    gate = [{"name": "g", "coords": [[5.0, 4.2], [5.0, 4.8]]}]
+    job = _job(tmp_path, yml, thickness=None, depth_edges=[0.0, 20.0, 100.0, 200.0],
+               section={"inline": gate}, release_sec=[0.0], max_transport=1.0e12,
+               max_piece_km=100.0, direction="negative")
+    with pytest.raises(ValueError, match=r"the direction filter took all") as exc:
+        tool.compute_rows(tool.load_job(job))
+    msg = str(exc.value)
+    m = re.search(r"removed (\d+) sub-cells .*\((\d+) had no velocity, (\d+) zero transport, "
+                  r"(\d+) lay below the run's bed\)", msg)
+    assert m, msg
+    removed, nan, zero, below = map(int, m.groups())
+    assert below == 1 and removed + nan + zero + below == 3, msg
