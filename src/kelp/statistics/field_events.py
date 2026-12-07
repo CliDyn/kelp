@@ -1838,8 +1838,30 @@ class FieldEvents(Statistic):
             return 0
         return int(math.ceil(self._pending_capacity * int(n_particles)))
 
+    def interval_state_bytes_per_particle(self) -> int:
+        """Bytes per particle of the interval state of ``log_instants`` and
+        ``change_sums``: ``(48 + 8 * n_props) * E * K`` (``x_g``, ``x_frac``,
+        ``x_lon``, ``x_lat``, ``x_z``, ``x_ext`` and one ``x_prop_<p>`` per
+        ``log_properties`` name); 0 without either key."""
+        if not self._track_x:
+            return 0
+        e = int(self._field.n_entries)
+        k = len(self._levels)
+        return (48 + 8 * len(self._x_props)) * e * k
+
+    def home_state_bytes_per_particle(self) -> int:
+        """Bytes per particle of the state ``home`` (int8, one per entry,
+        level and home hold); 0 without a home hold."""
+        if not self._has_home:
+            return 0
+        e = int(self._field.n_entries)
+        k = len(self._levels)
+        return e * k * int(self._home_holds.size)
+
     def state_bytes(self, n_particles: int) -> int:
-        """Per-particle bands, done bits and pending buffer at capacity (0 without holds)."""
+        """Per-particle bands, done bits, pending buffer at capacity, the
+        interval state (``log_instants``, ``change_sums``) and the state
+        ``home`` (home holds); 0 without holds."""
         if not self._has_holds:
             return 0
         p = int(n_particles)
@@ -1849,11 +1871,14 @@ class FieldEvents(Statistic):
         done_b = int(np.dtype(self._done_dtype).itemsize) * e * k * p
         cap = self._capacity_for(p)
         rec_b = _PENDING_BASE_BYTES + 8 * len(self._hold_props)
-        return bands + done_b + cap * rec_b
+        extra = (self.interval_state_bytes_per_particle()
+                 + self.home_state_bytes_per_particle()) * p
+        return bands + done_b + cap * rec_b + extra
 
     def state_bytes_per_particle(self) -> float:
         """Per-particle state rate in bytes (bands, done bits, pending buffer at
-        configured capacity; 0 without holds)."""
+        configured capacity, the interval state and the state ``home``; 0
+        without holds)."""
         if not self._has_holds:
             return 0.0
         e = int(self._field.n_entries)
@@ -1862,16 +1887,21 @@ class FieldEvents(Statistic):
         done_b = int(np.dtype(self._done_dtype).itemsize) * e * k
         pend = (self._pending_capacity * (_PENDING_BASE_BYTES + 8 * len(self._hold_props))
                 if self._has_pending_holds else 0.0)
-        return float(bands + done_b) + float(pend)
+        extra = self.interval_state_bytes_per_particle() + self.home_state_bytes_per_particle()
+        return float(bands + done_b + extra) + float(pend)
 
     def scratch_bytes(self, n_particles: int) -> int:
         """Per-step ``F1`` scratch (``8 * E * P``) and, with holds, the pending
-        buffer lookup (``4 * P + 8 * C``)."""
+        buffer lookup (``4 * P + 8 * C``); with the interval state, the
+        decision buffers' instant columns, ``(72 + 16 * n_props) * C``
+        (``C`` the pending capacity)."""
         p = int(n_particles)
         e = int(self._field.n_entries)
         out = 8 * e * p
         if self._has_holds:
             out += 4 * p + 8 * self._capacity_for(p)
+        if self._track_x:
+            out += (72 + 16 * len(self._x_props)) * self._capacity_for(p)
         return out
 
     def generation_line(self) -> Optional[str]:

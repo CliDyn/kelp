@@ -3,8 +3,7 @@
 ``statistics.derived``, the bounds ``change_<p>`` and ``delta_<name>`` of
 ``statistics.quantities``, ``delta_<name>`` quantities of a ``sums`` item and
 the item type ``field_excursions``: their canonical text, their refusals (in
-the parser and in the run-level refusals), the quantities they resolve and the
-build-time guard that refuses a key whose item code is not part of the build.
+the parser and in the run-level refusals) and the quantities they resolve.
 
 Synthetic configurations only: the parser resolves paths, it opens no file.
 """
@@ -18,17 +17,6 @@ from kelp.statistics import collection
 from kelp.statistics.base import Accumulator, _quantum_advice
 from kelp.statistics.config import parse_statistics, store_format
 from kelp.statistics.quantities import quantum_parent, resolve_quantities
-
-#: The guard with every key it was written for, so that the tests of the
-#: refusal order do not depend on which keys the build already runs.
-ALL_UNBUILT = {
-    "change_sums": "change_sums",
-    "delta": "delta_<name> quantities",
-    "derived": "statistics.derived",
-    "field_excursions": "the item type field_excursions",
-    "hold_home": "hold: home",
-    "log_instants": "log_instants",
-}
 
 #: The canonical text of :func:`_section` without any of the added keys (its
 #: config directory written as <dir>): a section that sets none of them keeps
@@ -456,13 +444,12 @@ def test_field_excursions_keys_and_refusals(tmp_path):
     refused(_fx(weighted=True), f"{p}.weighted", "weighted: true needs statistics.weights")
 
 
-def test_field_excursions_periodic_and_derived_labels_refused(tmp_path, monkeypatch):
+def test_field_excursions_periodic_and_derived_labels_refused(tmp_path):
     labels = {"band": {"derived": {"field": "ssh", "band_km": 0.5, "combine": "side"}}}
     _refused(_section(items=[_fx(by=["label"], labels="band")], labels=labels,
                       variables=None, quantities=None),
              tmp_path, "statistics.items[0].labels",
              "field_excursions does not support derived labels")
-    monkeypatch.setattr(collection, "_UNBUILT_KEYS", dict(ALL_UNBUILT))
     stats = _parse(_section(items=[_fx()], variables=None, quantities=None), tmp_path)
     for key in ("periodic_lon", "periodic_lat"):
         _run_refused(stats, "statistics.items[0]",
@@ -471,10 +458,10 @@ def test_field_excursions_periodic_and_derived_labels_refused(tmp_path, monkeypa
 
 
 # ---------------------------------------------------------------------------
-# Run-level refusals and the build-time guard
+# Run-level refusals
 # ---------------------------------------------------------------------------
 
-def test_two_d_refusals_of_change_sums_and_delta_z(tmp_path, monkeypatch):
+def test_two_d_refusals_of_change_sums_and_delta_z(tmp_path):
     p = "statistics.items[0]"
     no_props = _parse(_section(items=[_fe(log=None, log_properties=None, change_sums=True)]),
                       tmp_path)
@@ -483,84 +470,37 @@ def test_two_d_refusals_of_change_sums_and_delta_z(tmp_path, monkeypatch):
     delta_z = _parse(_section(items=[_sums(quantities=["delta_z", "delta_so"], products=[])]),
                      tmp_path)
     cases = ((no_props, f"{p}.change_sums",
-              "change_sums needs at least one property: a 2-D run has no z", "change_sums"),
-             (z_product, f"{p}.change_sums.products", "z is not a property of a 2-D run",
-              "change_sums"),
-             (delta_z, f"{p}.quantities", "delta_z needs a 3-D run", "delta"))
-    monkeypatch.setattr(collection, "_UNBUILT_KEYS", dict(ALL_UNBUILT))
-    for stats, path, text, key in cases:
-        # 2-D: the refusal of the mode, before the guard
-        _run_refused(stats, path, text, three_d=False)
-        # 3-D: the guard while the key is not built
-        _run_refused(stats, path.split(".products")[0] if key == "change_sums" else path,
-                     f"{ALL_UNBUILT[key]} is not available in this build")
-    monkeypatch.setattr(collection, "_UNBUILT_KEYS", {})
-    for stats, path, text, key in cases:
+              "change_sums needs at least one property: a 2-D run has no z"),
+             (z_product, f"{p}.change_sums.products", "z is not a property of a 2-D run"),
+             (delta_z, f"{p}.quantities", "delta_z needs a 3-D run"))
+    for stats, path, text in cases:
         _refusals(stats, three_d=True)
         _run_refused(stats, path, text, three_d=False)
 
 
-def _guarded_sections():
-    """``(guard key, section, path of the refusal)`` for every guarded key."""
-    q = {"thetao": {"quantum": 0.001, "max": 40.0}, "so": {"quantum": 0.001, "max": 45.0},
-         "sigma2": {"quantum": 1e-5, "max": 50.0}}
+def _sections_of_every_addition():
+    """``(section, what it adds)`` for every key of the additions."""
+    q = {"thetao": {"quantum": 0.001, "max": 40.0}, "so": {"quantum": 0.001, "max": 45.0}}
     home = [{"offset": 0.1, "days": 7}, {"offset": 0.1, "days": 7, "hold": "home"}]
-    p = "statistics.items[0]"
     return [
-        ("change_sums", _section(items=[_fe(change_sums=True)]), f"{p}.change_sums"),
-        ("delta", _section(items=[_sums(quantities=["delta_so"], products=[])]),
-         f"{p}.quantities"),
-        ("derived", _section(items=[_sums()], derived=DERIVED, quantities=q),
-         "statistics.derived"),
-        ("field_excursions", _section(items=[_fx()], variables=None, quantities=None),
-         f"{p}.type"),
-        ("hold_home", _section(items=[_fe(holds=home)]), f"{p}.holds[1].hold"),
-        ("log_instants", _section(items=[_fe(log_instants=True)]), f"{p}.log_instants"),
+        (_section(items=[_fe(change_sums=True)]), "change_sums"),
+        (_section(items=[_sums(quantities=["delta_so"], products=[])]), "delta"),
+        (_section(items=[_sums()], derived=DERIVED,
+                  quantities=dict(q, sigma2={"quantum": 1e-5, "max": 50.0})), "derived"),
+        (_section(items=[_fx()], variables=None, quantities=None), "field_excursions"),
+        (_section(items=[_fe(holds=home)]), "hold_home"),
+        (_section(items=[_fe(log_instants=True)]), "log_instants"),
+        (_section(quantities=dict(q, change_thetao={"max": 1.0})), "change bound"),
+        (_section(quantities=dict(q, delta_so={"max": 1.0})), "delta bound"),
     ]
 
 
-def test_new_keys_refused_until_built(tmp_path, monkeypatch):
-    # the guard of the module lists its keys in order, one each, from the known set
-    keys = list(getattr(collection, "_UNBUILT_KEYS", {}))
-    assert keys == sorted(keys) and set(keys) <= set(ALL_UNBUILT), keys
-    sections = _guarded_sections()
-    assert [k for k, _, _ in sections] == list(ALL_UNBUILT)
-    # a section without any added key passes
-    monkeypatch.setattr(collection, "_UNBUILT_KEYS", dict(ALL_UNBUILT))
-    _refusals(_parse(_section(), tmp_path))
-    for key, raw, path in sections:
-        stats = _parse(raw, tmp_path)
-        monkeypatch.setattr(collection, "_UNBUILT_KEYS", dict(ALL_UNBUILT))
-        _run_refused(stats, path, f"{ALL_UNBUILT[key]} is not available in this build")
-        # every other key unbuilt: this section is still refused
-        monkeypatch.setattr(collection, "_UNBUILT_KEYS", {key: ALL_UNBUILT[key]})
-        _run_refused(stats, path, f"{ALL_UNBUILT[key]} is not available in this build")
-        # only this key built: the section passes
-        monkeypatch.setattr(collection, "_UNBUILT_KEYS",
-                            {k: v for k, v in ALL_UNBUILT.items() if k != key})
-        _refusals(stats)
-    # a delta bound or change bound alone is a key of its feature
-    q = {"thetao": {"quantum": 0.001, "max": 40.0}, "so": {"quantum": 0.001, "max": 45.0}}
-    for key, name in (("change_sums", "change_thetao"), ("delta", "delta_so")):
-        stats = _parse(_section(quantities=dict(q, **{name: {"max": 1.0}})), tmp_path)
-        monkeypatch.setattr(collection, "_UNBUILT_KEYS", {key: ALL_UNBUILT[key]})
-        _run_refused(stats, f"statistics.quantities.{name}",
-                     f"{ALL_UNBUILT[key]} is not available in this build")
-        monkeypatch.setattr(collection, "_UNBUILT_KEYS", {})
-        _refusals(stats)
-
-
-def test_unbuilt_keys_are_checked_last(tmp_path, monkeypatch):
-    monkeypatch.setattr(collection, "_UNBUILT_KEYS", dict(ALL_UNBUILT))
-    stats = _parse(_section(items=[_fe(log_instants=True, change_sums=True)]), tmp_path)
-    _run_refused(stats, "statistics.items[0]",
-                 "a field_events item cannot run with numerics.periodic_lon",
-                 periodic_lon=(0.0, 10.0))
-    # a section with a refusal of the mode and an unbuilt key: the refusal of the mode
-    stats = _parse(_section(items=[_fe(log_instants=True, depth_bins="layers",
-                                       by=["hold", "depth"])],
-                            depth_bins={"layers": [0, 100, 500]}), tmp_path)
-    _run_refused(stats, "statistics.items[0].by", "depth needs a 3-D run", three_d=False)
+def test_no_unbuilt_keys_remain(tmp_path):
+    # the build runs every key of the additions: no guard is left to refuse one
+    assert not hasattr(collection, "_UNBUILT_KEYS")
+    assert not hasattr(collection, "_refuse_unbuilt")
+    for raw, what in _sections_of_every_addition():
+        _refusals(_parse(raw, tmp_path))
 
 
 # ---------------------------------------------------------------------------

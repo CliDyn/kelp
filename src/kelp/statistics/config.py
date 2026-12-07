@@ -3413,9 +3413,9 @@ def info_lines(config, ds) -> List[str]:
         crossings, horizon, field_events,
         regions, age_moments, face_transports or field_excursions item with a
         periodic window; ``change_sums`` without ``log_properties``, ``z`` in
-        ``change_sums.products`` or ``delta_z`` in a 2-D run; a key whose
-        item code is not part of this build (``collection._UNBUILT_KEYS``,
-        checked after every other of these refusals);
+        ``change_sums.products`` or ``delta_z`` in a 2-D run; a
+        ``field_excursions`` item with ``label`` in ``by`` on a label set of
+        more than one layer without ``label_per_entry: true``;
         a ``face_transports`` item with ``down`` or ``vertical.depth_bins``
         in a 2-D run; a calendar window
         on a time axis without calendar epoch; the ages of a ``snapshots`` or
@@ -3558,6 +3558,16 @@ def info_lines(config, ds) -> List[str]:
                 fname = it.options["field"]
                 check_label_per_entry(meta.layers[it.labels], meta.fields[fname][0],
                                       it.labels, fname, f"statistics.items[{i}]")
+        if it.type == "field_excursions" and "label" in it.by:
+            fname = it.options["field"]
+            n_layers = int(meta.layers[it.labels])
+            if it.options.get("label_per_entry", False):
+                check_label_per_entry(n_layers, meta.fields[fname][0],
+                                      it.labels, fname, f"statistics.items[{i}]")
+            elif n_layers > 1:
+                raise ValueError(
+                    f"statistics.items[{i}].labels: field_excursions: label set {it.labels} "
+                    f"has {n_layers} layers; set label_per_entry: true or use a one-layer set")
         if it.type == "regions":
             from .grids import label_layer
             src_opt = it.options["source_labels"]
@@ -3618,7 +3628,8 @@ def info_lines(config, ds) -> List[str]:
             unknown = "bins: known at run start (no group_values attribute)"
         is_table_only = getattr(ITEM_TYPES[it.type], "primary_array", "count") is None
         if unknown is not None and not is_table_only and it.type not in (
-                "field_events", "regions", "age_moments", "pair_separation"):
+                "field_events", "regions", "age_moments", "pair_separation",
+                "field_excursions"):
             out.append(head + unknown + tail)
             continue
 
@@ -3680,6 +3691,34 @@ def info_lines(config, ds) -> List[str]:
                         else f"{mark}{bins} bins ({mark}{format_bytes(nbytes)})")
             cap_str = (f", pending_capacity {it.options.get('pending_capacity', 1.0):g}"
                        if n_h > 0 else "")
+            instants = bool(it.options.get("log_instants", False))
+            # the holds stream: 75 B fixed and 8 B per property; with log_instants
+            # 72 B of instant columns and 16 B more per property; home_change (1 B)
+            # whenever a home hold and the holds stream exist
+            row_fixed = ((147 if instants else 75)
+                         + int(bool(item._has_home) and bool(item._has_logged_hold)))
+            row_prop = 24 if instants else 8
+            x_str = ""
+            x_bytes = int(item.interval_state_bytes_per_particle())
+            if x_bytes:
+                x_keys = [k for k in ("log_instants", "change_sums") if it.options.get(k)]
+                x_str = (f"; interval state {x_bytes} B per particle "
+                         f"({', '.join(x_keys)})")
+            change_str = ""
+            if it.options.get("change_sums"):
+                from .quantities import change_properties
+                c_props = change_properties(it, three_d)
+                c_by = it.options["change_sums"]["by"]
+                c_shapes = {a: ds_ for a, ds_ in shapes.items() if a.startswith("change_")}
+                if unknown is not None:
+                    c_bins = unknown
+                else:
+                    c_n = _prod(c_shapes["change_n"][1])
+                    c_b = sum(_prod(s_) * 8 for _d, s_ in c_shapes.values())
+                    c_bins = f"{mark}{c_n} bins ({mark}{format_bytes(c_b)})"
+                c_q = ", ".join(f"{q} {quants[f'change_{q}'].quantum:g}" for q in c_props)
+                change_str = (f"; change sums of {', '.join(c_props)} by [{', '.join(c_by)}], "
+                              f"{c_bins}, quanta {c_q}")
             out.append(
                 head
                 + f"{n_e} field{'s' if n_e != 1 else ''} x "
@@ -3688,7 +3727,27 @@ def info_lines(config, ds) -> List[str]:
                 + f"{n_v} distinct value{'s' if n_v != 1 else ''}, "
                 + f"{bins_str}, "
                 + f"state {sp_str} B per particle (needs the particle count), "
-                + f"rows 75 B + 8 per property{cap_str}{tail}"
+                + f"rows {row_fixed} B + {row_prop} per property{cap_str}{tail}"
+                + x_str + change_str
+            )
+        elif it.type == "field_excursions":
+            n_e = int(meta.fields[it.options["field"]][0])
+            n_l = len(it.options["levels"])
+            n_o = len(it.options["offsets"])
+            n_d = len(it.options["duration_edges_days"]) - 1
+            n_c = len(item._end_causes())
+            sp = int(item.state_bytes(1))
+            bins_str = (unknown if unknown is not None
+                        else f"{mark}{bins} bins ({mark}{format_bytes(nbytes)})")
+            out.append(
+                head
+                + f"{n_e} field{'s' if n_e != 1 else ''} x "
+                + f"{n_l} level{'s' if n_l != 1 else ''}, "
+                + f"{n_o} offset{'s' if n_o != 1 else ''} ({n_o + 1} offset bins), "
+                + f"{n_d} duration bin{'s' if n_d != 1 else ''}, "
+                + f"{n_c} end causes, "
+                + f"{bins_str}, "
+                + f"state {sp} B per particle (needs the particle count){tail}"
             )
         elif it.type == "regions":
             src_name = it.options["source_labels"]["labels"]
@@ -3779,6 +3838,17 @@ def info_lines(config, ds) -> List[str]:
     if stats.variables:
         out.append(f"    variables: {', '.join(stats.variables)} "
                    "(resident snapshots: known at run start)")
+    for dname, dspec in stats.derived.items():
+        theta, salinity = str(dspec["theta"]), str(dspec["salinity"])
+        t_units = None
+        if ds is not None:
+            try:
+                t_units = (getattr(ds[theta], "attrs", None) or {}).get("units")
+            except (KeyError, TypeError, ValueError):
+                t_units = None
+        t_str = f"{theta} [{t_units}]" if t_units is not None else theta
+        out.append(f"    derived: {dname} = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, "
+                   f"Reference Salinity) of {t_str} and {salinity}, kg m-3")
     if seed_grid_line is not None:
         out.append(seed_grid_line)
     if stats.items:

@@ -390,11 +390,10 @@ def test_resident_snapshots_count_against_the_cap(tmp_path, capsys):
 # kelp info lines and import isolation
 # ---------------------------------------------------------------------------
 
-def _full_info_yaml(tmp_path: Path) -> Tuple[Path, object]:
-    """Write a synthetic 3-D config with fields, references, variables, sums,
-    field_events (with holds + stream-only), crossings and horizon_crossings
-    with ``log_properties``."""
-    from kelp.core.config import load_config
+def _write_3d_case(tmp_path: Path, *, theta_units=None) -> Tuple[Path, Path, Path]:
+    """A synthetic 3-D FESOM2 mesh, a dataset with ``thetao`` and ``so`` on the
+    levels (``thetao`` with the ``units`` attribute ``theta_units`` when
+    given) and a two-particle seed file: ``(mesh, data, seeds)``."""
     from tests._fesom2_synth import write_meshdiag
 
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -417,7 +416,8 @@ def _full_info_yaml(tmp_path: Path) -> Tuple[Path, object]:
             "vnod": (("time", "nz1", "nod2"), np.zeros((n_time, n_lev - 1, n_nodes))),
             "w": (("time", "nz", "nod2"), np.zeros((n_time, n_lev, n_nodes))),
             "ssh": (("time", "nod2"), np.zeros((n_time, n_nodes))),
-            "thetao": (("time", "nz1", "nod2"), np.zeros((n_time, n_lev - 1, n_nodes))),
+            "thetao": (("time", "nz1", "nod2"), np.zeros((n_time, n_lev - 1, n_nodes)),
+                       {} if theta_units is None else {"units": theta_units}),
             "so": (("time", "nz1", "nod2"), np.zeros((n_time, n_lev - 1, n_nodes))),
         },
         coords={"time": ("time", times, t_attrs)},
@@ -425,7 +425,33 @@ def _full_info_yaml(tmp_path: Path) -> Tuple[Path, object]:
 
     seeds = tmp_path / "seeds.dat"
     seeds.write_text("5.0 5.0 10.0\n5.2 5.2 20.0\n")
+    return mesh_path, nc, seeds
 
+
+def _info_doc(mesh_path: Path, nc: Path, seeds: Path, stats_doc: dict,
+              out_path: Path) -> dict:
+    """The run configuration of the 3-D case around ``stats_doc``."""
+    return {
+        "mode": {"Fdrift2D": False, "Fdrift3D": True, "time_dir": 1,
+                 "var_u": "unod", "var_v": "vnod", "var_w": "w"},
+        "mesh": {"type": "fesom2", "meshpath": str(mesh_path)},
+        "data": {"ncinput": str(nc), "inicloud": str(seeds),
+                 "output_path": str(out_path),
+                 "time_averaging": "instant"},
+        "numerics": {"dt": 3600.0, "integrator": "euler", "temporal_interp": True,
+                     "uv_interp": "barycentric", "w_interp": "barycentric"},
+        "time": {"start_time_idx": 0, "n_steps": 4},
+        "statistics": stats_doc,
+    }
+
+
+def _full_info_yaml(tmp_path: Path) -> Tuple[Path, object]:
+    """Write a synthetic 3-D config with fields, references, variables, sums,
+    field_events (with holds + stream-only), crossings and horizon_crossings
+    with ``log_properties``."""
+    from kelp.core.config import load_config
+
+    mesh_path, nc, seeds = _write_3d_case(tmp_path)
     fpath = _write_field(tmp_path / "ssh_mean.nc", (3.0, 8.0, 0.25), (3.0, 5.5, 0.25),
                          n_entries=1, dtype=np.float32)       # 1 x 10 x 20 float32 = 800 B
     rpath = _write_reference(tmp_path / "eul_mean.nc", (3.0, 7.0, 0.4), (3.0, 6.2, 0.4),
@@ -475,18 +501,7 @@ def _full_info_yaml(tmp_path: Path) -> Tuple[Path, object]:
             },
         ],
     }
-    doc = {
-        "mode": {"Fdrift2D": False, "Fdrift3D": True, "time_dir": 1,
-                 "var_u": "unod", "var_v": "vnod", "var_w": "w"},
-        "mesh": {"type": "fesom2", "meshpath": str(mesh_path)},
-        "data": {"ncinput": str(nc), "inicloud": str(seeds),
-                 "output_path": str(tmp_path / "out.zarr"),
-                 "time_averaging": "instant"},
-        "numerics": {"dt": 3600.0, "integrator": "euler", "temporal_interp": True,
-                     "uv_interp": "barycentric", "w_interp": "barycentric"},
-        "time": {"start_time_idx": 0, "n_steps": 4},
-        "statistics": stats_doc,
-    }
+    doc = _info_doc(mesh_path, nc, seeds, stats_doc, tmp_path / "out.zarr")
     yml = tmp_path / "cfg.yaml"
     yml.write_text(yaml.safe_dump(doc, sort_keys=False))
     return yml, load_config(str(yml))
@@ -584,3 +599,284 @@ def test_kelp_info_does_not_import_the_run(tmp_path):
     )
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     assert proc.stdout.strip().endswith("[]"), proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# The interval state, change sums, excursions, home holds, derived scalars and
+# drift sums: memory and kelp info
+# ---------------------------------------------------------------------------
+
+#: The quanta of the additions' 3-D case.
+_ADD_QUANTITIES = {
+    "thetao": {"quantum": 0.01, "max": 40.0},
+    "so": {"quantum": 0.01, "max": 45.0},
+    "sigma2": {"quantum": 1e-5, "max": 50.0},
+    "delta_sigma2": {"max": 0.04},
+}
+_ADD_DERIVED = {"sigma2": {"formula": "sigma2_teos10", "theta": "thetao", "salinity": "so"}}
+
+
+def _additions_section(fpath: Path, items) -> dict:
+    return {
+        "grids": {
+            "g": {"lonlat": {"lon": [3.0, 7.0, 0.4], "lat": [3.0, 6.2, 0.4]}},
+            "fg": {"lonlat": {"lon": [3.0, 8.0, 0.25], "lat": [3.0, 5.5, 0.25]}},
+        },
+        "fields": {"ssh_mean": {"grid": "fg", "file": str(fpath), "var": "f"}},
+        "variables": ["thetao", "so"],
+        "derived": _ADD_DERIVED,
+        "quantities": _ADD_QUANTITIES,
+        "items": items,
+    }
+
+
+def _additions_items():
+    holds = [
+        {"offset": 0.1, "days": 7.0, "hold": "side", "log": True},
+        {"offset": 0.1, "days": 7.0, "hold": "home", "log": True},
+    ]
+    return [
+        {"name": "fronts", "type": "field_events", "field": "ssh_mean", "levels": [0.0, 0.5],
+         "holds": holds, "by": ["hold", "level", "direction"], "log": True,
+         "log_properties": ["thetao", "sigma2"], "log_instants": True, "change_sums": True},
+        {"name": "drift", "type": "sums", "grid": "g", "by": ["cell"],
+         "quantities": ["delta_sigma2"], "products": []},
+        {"name": "exc", "type": "field_excursions", "field": "ssh_mean", "levels": [0.0, 0.5],
+         "offsets": [0.1, 0.2], "duration_edges_days": [0, 1, 7, 30], "by": ["level", "side"]},
+    ]
+
+
+def _additions_yaml(tmp_path: Path, items=None, *, theta_units="K") -> Tuple[Path, object]:
+    from kelp.core.config import load_config
+
+    mesh_path, nc, seeds = _write_3d_case(tmp_path, theta_units=theta_units)
+    fpath = _write_field(tmp_path / "ssh_mean.nc", (3.0, 8.0, 0.25), (3.0, 5.5, 0.25))
+    doc = _info_doc(mesh_path, nc, seeds,
+                    _additions_section(fpath, _additions_items() if items is None else items),
+                    tmp_path / "out.zarr")
+    yml = tmp_path / "cfg.yaml"
+    yml.write_text(yaml.safe_dump(doc, sort_keys=False))
+    return yml, load_config(str(yml))
+
+
+def test_info_lines_of_the_additions(tmp_path, capsys):
+    from kelp.cli.main import main
+    from kelp.statistics.config import info_lines
+
+    yml, cfg = _additions_yaml(tmp_path)
+    with xr.open_dataset(cfg.data.ncinput) as ds:
+        lines = info_lines(cfg, ds)
+
+    # field_events: 1 x 2 levels, 2 holds, 6 values, 8 bins; arrays count, failed,
+    # from_start, returned (8 each), unresolved (8 x 3), 5 scalar outsides, the change
+    # arrays (n, invalid, beyond, 3 sums, 3 squares: 9 x 8) and change_outside: 134 x 8 B.
+    # State: bands 6, done bits 2, pending 58 + 2 x 8, interval (48 + 2 x 8) x 2,
+    # home 1 x 2 x 1 = 212 B.  Rows 147 B + 1 (home_change), + 24 per property.
+    (fe,) = [ln for ln in lines if ln.lstrip().startswith("item fronts ")]
+    assert fe == (
+        "    item fronts (field_events, by [hold, level, direction]): 1 field x 2 levels, "
+        "2 holds, 6 distinct values, 8 bins (1.0 KiB), state 212 B per particle (needs the "
+        "particle count), rows 148 B + 24 per property, pending_capacity 1; row properties "
+        "thetao, sigma2 (+16 B per row); interval state 128 B per particle (log_instants, "
+        "change_sums); change sums of thetao, sigma2, z by [hold, level, direction], 8 bins "
+        "(584 B), quanta thetao 0.01, sigma2 1e-05, z 2"), fe
+
+    # sums of a drift quantity: its quantum is the one of sigma2
+    (drift,) = [ln for ln in lines if ln.lstrip().startswith("item drift ")]
+    assert drift.endswith("; quanta delta_sigma2 1e-05"), drift
+
+    # field_excursions: by [level, side] x begin 2 x end 4 x duration 3 x offset 3 =
+    # 288 bins, + intervals_outside: 289 x 8 B; state 2 E + 18 E K = 38 B
+    (exc,) = [ln for ln in lines if ln.lstrip().startswith("item exc ")]
+    assert exc == (
+        "    item exc (field_excursions, by [level, side]): 1 field x 2 levels, 2 offsets "
+        "(3 offset bins), 3 duration bins, 4 end causes, 288 bins (2.3 KiB), state 38 B per "
+        "particle (needs the particle count)"), exc
+
+    derived = ("    derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, "
+               "Reference Salinity) of thetao [K] and so, kg m-3")
+    assert derived in lines, lines
+    assert lines.index(derived) == lines.index(
+        "    variables: thetao, so (resident snapshots: known at run start)") + 1
+
+    # the same lines through kelp info, which opens the dataset
+    capsys.readouterr()
+    assert main(["info", str(yml)]) == 0
+    out = capsys.readouterr().out
+    for want in (fe, drift, exc, derived):
+        assert want.strip() in out, (want, out)
+
+    # without the dataset the units of theta are not known
+    assert ("    derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, "
+            "Reference Salinity) of thetao and so, kg m-3") in info_lines(cfg, None)
+
+
+def test_info_row_bytes_with_a_home_hold(tmp_path):
+    from kelp.statistics.config import info_lines
+
+    def fe_line(**kw):
+        holds = [{"offset": 0.1, "days": 7.0, "hold": "side", "log": True},
+                 {"offset": 0.1, "days": 7.0, "hold": "home", "log": kw.pop("home_log")}]
+        item = {"name": "fronts", "type": "field_events", "field": "ssh_mean",
+                "levels": [0.0], "holds": holds, "by": ["hold"], "log": True,
+                "log_properties": ["thetao"], **kw}
+        sub = tmp_path / f"c{len(list(tmp_path.iterdir()))}"
+        _yml, cfg = _additions_yaml(sub, [item])
+        (ln,) = [x for x in info_lines(cfg, None) if x.lstrip().startswith("item fronts ")]
+        return ln
+
+    # home_change is a column of the holds stream also when the home hold logs nothing
+    assert "rows 76 B + 8 per property" in fe_line(home_log=True)
+    assert "rows 76 B + 8 per property" in fe_line(home_log=False)
+    assert "rows 148 B + 24 per property" in fe_line(home_log=False, log_instants=True)
+    # no holds stream (log: false): no home_change column
+    assert "rows 75 B + 8 per property" in fe_line(home_log=True, log=False,
+                                                    change_sums=True)
+
+
+def test_info_resolves_quantities_for_change_sums(tmp_path):
+    from kelp.statistics.config import info_lines
+
+    # the only user of the quanta is the change_sums of a field_events item
+    item = {"name": "fronts", "type": "field_events", "field": "ssh_mean", "levels": [0.0],
+            "holds": [{"offset": 0.1, "days": 7.0}], "by": ["hold"],
+            "log_properties": ["thetao", "so"], "change_sums": True}
+    _yml, cfg = _additions_yaml(tmp_path, [item])
+    (fe,) = [ln for ln in info_lines(cfg, None) if ln.lstrip().startswith("item fronts ")]
+    assert fe.endswith("; interval state 64 B per particle (change_sums); change sums of "
+                       "thetao, so, z by [hold], 1 bins (80 B), quanta thetao 0.01, so 0.01, "
+                       "z 2"), fe
+
+
+def test_info_field_excursions_with_a_label_file(tmp_path):
+    from kelp.statistics.config import info_lines
+
+    def labels_file(path: Path, n_layers: int) -> Path:
+        lon = 3.0 + 0.25 * (np.arange(20) + 0.5)
+        lat = 3.0 + 0.25 * (np.arange(10) + 0.5)
+        if n_layers == 1:
+            da = xr.DataArray(np.zeros((10, 20), dtype=np.int32), dims=("lat", "lon"),
+                              coords={"lat": lat, "lon": lon})
+        else:
+            da = xr.DataArray(np.zeros((n_layers, 10, 20), dtype=np.int32),
+                              dims=("layer", "lat", "lon"),
+                              coords={"layer": np.arange(n_layers), "lat": lat, "lon": lon})
+        xr.Dataset({"lab": da}).to_netcdf(path)
+        return path
+
+    def cfg_for(sub: str, n_layers: int, **kw):
+        from kelp.core.config import load_config
+        d = tmp_path / sub
+        mesh_path, nc, seeds = _write_3d_case(d, theta_units="K")
+        fpath = _write_field(d / "ssh_mean.nc", (3.0, 8.0, 0.25), (3.0, 5.5, 0.25))
+        item = {"name": "exc", "type": "field_excursions", "field": "ssh_mean",
+                "levels": [0.0, 0.5], "offsets": [0.1], "duration_edges_days": [0, 1, 7],
+                "by": ["label", "side"], "labels": "basins", **kw}
+        sec = _additions_section(fpath, [item])
+        sec["labels"] = {"basins": {"grid": "fg", "file": str(labels_file(d / "lab.nc",
+                                                                          n_layers)),
+                                    "var": "lab"}}
+        yml = d / "cfg.yaml"
+        yml.write_text(yaml.safe_dump(_info_doc(mesh_path, nc, seeds, sec, d / "out.zarr"),
+                                      sort_keys=False))
+        return load_config(str(yml))
+
+    # the label values are not read: the item keeps its own line without bins;
+    # state 2 E + 18 E K + 4 E K with labels = 2 + 36 + 8 = 46 B
+    lines = info_lines(cfg_for("one", 1), None)
+    (exc,) = [ln for ln in lines if ln.lstrip().startswith("item exc ")]
+    assert exc == (
+        "    item exc (field_excursions, by [label, side]): 1 field x 2 levels, 1 offset "
+        "(2 offset bins), 2 duration bins, 4 end causes, bins: known at run start (the "
+        "label values are not read by kelp info), state 46 B per particle (needs the "
+        "particle count)"), exc
+
+    # a two-layer label file without label_per_entry: refused as the run refuses it
+    with pytest.raises(ValueError) as exc_info:
+        info_lines(cfg_for("two", 2), None)
+    msg = str(exc_info.value)
+    assert msg.startswith("statistics.items[0].labels: field_excursions: label set basins "
+                          "has 2 layers; set label_per_entry: true"), msg
+
+
+def test_memory_estimate_counts_the_interval_state_twice(tmp_path):
+    from kelp.core.config import NumericsConfig
+    from kelp.core.particles import ParticleState, ParticleStatus
+
+    fpath = _write_field(tmp_path / "f17.nc", (3.0, 7.0, 0.5), (3.0, 7.0, 0.5), n_entries=17)
+    case = synth.case_2d(n_time=4, scalars=True)
+    num = NumericsConfig(dt=3600.0, integrator="euler", temporal_interp=True)
+    p = 1000
+    init = ParticleState(
+        lon=np.full(p, 5.0), lat=np.full(p, 5.0), z=np.zeros(p),
+        status=np.full(p, int(ParticleStatus.ALIVE), dtype=np.int32),
+        nearest_node=np.zeros(p, dtype=np.int32),
+        u=np.zeros(p), v=np.zeros(p), w=np.zeros(p),
+    )
+
+    def memory(**kw):
+        sec = {
+            "grids": {"g": {"lonlat": {"lon": [3.0, 7.0, 0.5], "lat": [3.0, 7.0, 0.5]}}},
+            "fields": {"eta": {"grid": "g", "file": str(fpath), "var": "f"}},
+            "variables": ["thetao", "so"],
+            "quantities": {"thetao": {"quantum": 0.01, "max": 40.0},
+                           "so": {"quantum": 0.01, "max": 45.0}},
+            "items": [{"name": "xing", "type": "field_events", "field": "eta",
+                       "levels": [0.0], "holds": [{"offset": 0.1, "days": 7.0, "log": True}],
+                       "by": ["hold", "field"], "log": True, "log_properties": ["thetao", "so"],
+                       "pending_capacity": 1.0, **kw}],
+        }
+        st = synth.stats_for(sec, case, tmp_path, n_particles=p, planned_steps=4, numerics=num)
+        st.preflight(state=init, mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                     sim_time_start=None, start_time_idx=0, file_times=case.file_times,
+                     n_time_total=4, on_exhausted="stop", temporal_interp=True, dt=3600.0,
+                     direction=1, start_step_i=0, n_steps=4, particle_offset=0,
+                     realization_id=0)
+        return dict(st.memory), st.item("xing")
+
+    base, item0 = memory()
+    inst, item1 = memory(log_instants=True)
+    assert item0.state_bytes_per_particle() + 1088 == item1.state_bytes_per_particle()
+    # 17 entries x 1 level x (48 + 8 x 2) = 1088 B per particle, in the particle
+    # state and again in its checkpoint copy
+    assert inst["particle state"] - base["particle state"] == 1088 * p
+    assert inst["checkpoint copies"] - base["checkpoint copies"] == 1088 * p
+    # the decision buffers' instant columns: (72 + 16 x 2) B per pending record,
+    # capacity 1.0 x P records
+    assert inst["scratch"] - base["scratch"] == (72 + 16 * 2) * p
+    # rows: 72 B of instant columns and 16 B more per property
+    from kelp.statistics.collection import EVENT_FLUSH_ROWS
+    assert inst["event buffers"] - base["event buffers"] == EVENT_FLUSH_ROWS * (72 + 16 * 2)
+    assert inst["total"] - base["total"] == 2 * 1088 * p + 104 * p + EVENT_FLUSH_ROWS * 104
+
+    # change_sums alone allocates the same state; a home hold adds 1 B per entry and level
+    chg, _ = memory(change_sums=True)
+    assert chg["particle state"] - base["particle state"] == 1088 * p
+    home, item_h = memory(holds=[{"offset": 0.1, "days": 7.0, "log": True},
+                                 {"offset": 0.1, "days": 5.0, "hold": "home", "log": True}])
+    two_side, item_s = memory(holds=[{"offset": 0.1, "days": 7.0, "log": True},
+                                     {"offset": 0.1, "days": 5.0, "log": True}])
+    assert home["particle state"] - two_side["particle state"] == 17 * p
+    assert item_h.state_bytes_per_particle() - item_s.state_bytes_per_particle() == 17
+
+
+def test_info_imports_neither_tracking_nor_eos_kernel_compilation(tmp_path):
+    yml, _ = _additions_yaml(tmp_path)
+    code = (
+        "import sys\n"
+        "from kelp.cli.main import main\n"
+        f"rc = main(['info', {str(yml)!r}])\n"
+        "assert rc == 0, f'rc={rc}'\n"
+        "eos = sys.modules.get('kelp.statistics.eos')\n"
+        "kernel = getattr(eos, '_sigma2_kernel', None)\n"
+        "compiled = list(getattr(kernel, 'signatures', None) or [])\n"
+        "print('HEAVY', [m for m in ('kelp.tracking', 'kelp.statistics.sampler', "
+        "'kelp.numerics.sampling') if m in sys.modules], 'COMPILED', compiled)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    assert proc.stdout.strip().endswith("HEAVY [] COMPILED []"), proc.stdout
+    assert "derived: sigma2 = TEOS-10 sigma2" in proc.stdout, proc.stdout

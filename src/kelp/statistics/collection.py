@@ -2021,8 +2021,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
     ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
     decide whether the mesh has sigma coordinates: ``mesh.vertical_coord ==
     "sigma"``, else ``mesh.type: fesomc`` (the one reader that builds a sigma
-    mesh); with neither the sigma check is skipped.  The refusal of a key of
-    :data:`_UNBUILT_KEYS` comes last, so every other refusal fires on its own.
+    mesh); with neither the sigma check is skipped.
     """
     from ..readers import time_axis_epoch
 
@@ -2148,8 +2147,6 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
             "calendar, or datetime stamps); valid: every_days: N")
     if stats.derived and ds is not None:
         _resolve_derived(stats, ds)
-    # last, so that every refusal above fires on its own for a key not yet built
-    _refuse_unbuilt(stats)
 
 
 #: The ``units`` spellings of a potential temperature in kelvin (the value
@@ -2198,53 +2195,6 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
                 "kelvin or in degrees Celsius)")
         out[str(name)] = (theta, str(spec["salinity"]), float(offset))
     return out
-
-
-#: The keys whose item code is not part of this build: key -> the name the
-#: refusal gives it.  A configuration that uses one is refused before any
-#: output (and by ``kelp info``).
-_UNBUILT_KEYS: Dict[str, str] = {
-}
-
-
-def _unbuilt_uses(stats: StatisticsConfig) -> List[Tuple[str, str]]:
-    """``(key, dotted path)`` of every use of a key of :data:`_UNBUILT_KEYS`
-    in ``stats``, in the order of the section."""
-    from .config import delta_parent
-    scalars = tuple(stats.variables) + tuple(stats.derived)
-    uses: List[Tuple[str, str]] = []
-    for name in stats.quantities:
-        if name.startswith("change_") and name not in scalars:
-            uses.append(("change_sums", f"statistics.quantities.{name}"))
-        elif delta_parent(name, scalars) is not None:
-            uses.append(("delta", f"statistics.quantities.{name}"))
-    if stats.derived:
-        uses.append(("derived", "statistics.derived"))
-    for i, it in enumerate(stats.items):
-        p = f"statistics.items[{i}]"
-        if it.type == "field_excursions":
-            uses.append(("field_excursions", f"{p}.type"))
-        if it.type == "sums" and any(delta_parent(q, scalars) is not None
-                                     for q in it.options["quantities"]):
-            uses.append(("delta", f"{p}.quantities"))
-        if it.type == "field_events":
-            for k, hold in enumerate(it.options.get("holds", ())):
-                if hold["hold"] == "home":
-                    uses.append(("hold_home", f"{p}.holds[{k}].hold"))
-            if it.options.get("log_instants"):
-                uses.append(("log_instants", f"{p}.log_instants"))
-            if it.options.get("change_sums"):
-                uses.append(("change_sums", f"{p}.change_sums"))
-    return uses
-
-
-def _refuse_unbuilt(stats: StatisticsConfig) -> None:
-    """Refuse the first use of a key of :data:`_UNBUILT_KEYS`."""
-    for key, path in _unbuilt_uses(stats):
-        if key in _UNBUILT_KEYS:
-            name = _UNBUILT_KEYS[key]
-            raise ValueError(f"{path}: {name} is not available in this build; valid: a "
-                             f"section without {name}")
 
 
 def _particle_weights(stats: StatisticsConfig,
@@ -2528,8 +2478,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         window on a dataset without calendar epoch; a derived scalar whose
         theta variable has no ``units`` attribute or one that is neither
         kelvin nor degrees Celsius (:data:`THETA_KELVIN`,
-        :data:`THETA_CELSIUS`); a key of ``_UNBUILT_KEYS``; an unknown item type; ``statistics.weights`` without
-        ``particle_weights``, ``particle_weights`` without
+        :data:`THETA_CELSIUS`); an unknown item type; ``statistics.weights``
+        without ``particle_weights``, ``particle_weights`` without
         ``statistics.weights``, weights of another number of particles, a
         ``ParticleWeights`` of another quantum or units, and the refusals of
         ``resolve_weights``; ``statistics.pairs`` without ``particle_pairs``,
