@@ -2468,7 +2468,9 @@ and \conf{prefetch\_background}, which change where and when a run reads its rec
 not used: the sampler reads, in the calling thread, the records of the instant (two, or four for a PCHIP stencil).
 \fn{bed\_depth}\code{(lon, lat, *, release\_sec=0.0)} returns, in three dimensions, the depth that bounds a particle
 of the run: on a z-level mesh the bottom depth of the nearest node, never below the deepest level; on a sigma mesh
-the column height $H=\max(d+\eta,D_{\min})$ of \cref{sec:vert-coord} at the release instant; on the NEMO C-grid path the floor of the
+the deepest interface the run keeps, $z_k=(1-\sigma_k)\,H$ of \cref{eq:sigma} for the last kept $k$, with the column
+height $H$ at the release instant: that is $H$ itself unless \conf{mode.max\_levels} cuts the levels above the bed;
+on the NEMO C-grid path the floor of the
 containing T cell (the partial bottom cell's own thickness), at and below which the run's velocity is zero.
 
 \paragraph{Seeds weighted by transport.} \code{utils/seed\_by\_transport.py job.yaml [--force]} writes a
@@ -2515,7 +2517,8 @@ instant the rows, the sum of the weights and the net transport toward the $+$ si
 its wet part $[z_{\mathrm{lo}},\min(z_{\mathrm{hi}},b)]$ takes the place of the cell in \cref{eq:stats-seed-T}. $N$
 follows from the transport at the centre of the wet part at mid-piece, where the bed is read; each of the $N$
 columns along the piece then reads the bed at its own centre and splits its own wet part into $N$ layers. A column
-whose cell lies wholly below the bed gives no seed. On a uniform flow the weights add up to the transport of the
+whose cell lies wholly below the bed gives no seed. On a FESOM-C sigma mesh the bed is the deepest interface the run
+keeps, so it follows \conf{mode.max\_levels}. On a uniform flow the weights add up to the transport of the
 wet thickness exactly where the bed is constant over each column. What remains is the midpoint error of a flow
 that varies across a cell and the quadrature along the piece where the bed changes along it, since each column
 takes the bed at its centre; and a cell whose mid-piece column lies below the bed is not split, so its wet parts
@@ -2531,8 +2534,12 @@ Refused before any data are read, each naming its key: unknown keys; a missing \
 \conf{thickness} in a three-dimensional one, both or neither; \conf{depth\_edges} that start above 0 (depth is
 positive down) or values out of range; numbers written as text (YAML reads \code{1e4} and \code{1.0e4} as text,
 so \conf{max\_transport} is written \code{1.0e+4} or \code{10000.0}); a section line with a \code{depth\_range};
-an existing output without \code{--force}; and the refusals of \fn{FlowSampler}. After the sampling, a job that
-yields no seed is refused with the reason. The file is an ordinary seed file: a run reads it with
+an existing output without \code{--force}; and the refusals of \fn{FlowSampler}. A three-dimensional NEMO C-grid
+run with \conf{mesh.nemo\_partial\_cells: porous} is refused before any data are opened: there the depth of a partial
+bottom cell spans the full reference layer while the velocity is the physical one, so velocity times layer
+thickness would overstate the bottom cell's transport; \code{shrunk} carries the same fluxes. After the sampling,
+a job that yields no seed is refused with the reason and the counts of the sub-cells without velocity, with zero
+transport and below the bed. The file is an ordinary seed file: a run reads it with
 \conf{statistics.weights} and weighted items, and \code{utils/split\_seeds.py} and \code{utils/sort\_seeds.py}
 keep its rows whole.
 

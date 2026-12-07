@@ -265,12 +265,17 @@ refused):
 - **`config`** (required) — the run configuration; it needs `time.start_date`
   and `numerics.dt`, and is refused with `time.n_pulses` other than 1,
   `time.release_dates` or `time.num_runs` above 1 (the release instants are rows of
-  the file).
+  the file). A 3-D NEMO C-grid run with `mesh.nemo_partial_cells: porous` is refused
+  before any data are opened, because the depth of a partial bottom cell then spans
+  the full reference layer and would overstate its transport; use `shrunk`, which
+  carries the same fluxes.
 - **`section`** (required) — `{file: path.geojson}` or `{inline: [{name, coords}]}`
   as `crossings.lines`; a line with `depth_range` is refused.
 - **`max_piece_km`** (default `5.0`) — the longest piece of the section.
 - **`depth_edges`** (3-D, required there) — at least two depths ≥ 0, strictly
-  increasing; each depth cell is clipped to the run's bed at each column.
+  increasing; each depth cell is clipped to the run's bed at each column. On a
+  FESOM-C sigma mesh that bed is the deepest interface the run keeps, so it follows
+  `mode.max_levels`.
 - **`thickness`** (2-D, required there) — the layer thickness in metres.
 - **`release_sec`** (required) — the release offsets, each a whole number of
   steps of `numerics.dt`, two never on one step, before the run's last step.

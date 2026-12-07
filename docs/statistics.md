@@ -2569,8 +2569,10 @@ start is used (the starts of the others are checked).
 **`bed_depth(lon, lat, *, release_sec=0.0)`** (3-D runs) gives the depth a particle
 of the run is kept above: on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bottom
 depth of the nearest node, never below the deepest level of the mesh; on a sigma
-mesh (FESOM-C) the column height `max(depth + eta, Dmin)` at the release instant,
-interpolated as the run's step interpolates it (`numerics.w_interp`);
+mesh (FESOM-C) the depth of the deepest interface the run keeps, `(1 − sigma[-1])·H`
+with the column height `H = max(depth + eta, Dmin)` at the release instant,
+interpolated as the run's step interpolates it (`numerics.w_interp`): that is `H`
+itself unless `mode.max_levels` cuts the levels above the bed;
 on the NEMO C-grid path the floor of the T cell that holds the point (the partial
 bottom cell's own thickness for shrunk partial cells), at and below which the run's
 velocity is zero (0 in a dry cell, NaN outside every cell).
@@ -2637,7 +2639,8 @@ centre velocity is NaN or zero is not split.
 
 **At the bed** (3-D): each depth cell is clipped to the run's bed
 (`FlowSampler.bed_depth`, §6.18): only its wet part `[z_lo, min(z_hi, bed)]` is
-split. `N` follows from the transport at the centre of the wet part at mid-piece;
+split. On a FESOM-C sigma mesh this bed is the deepest interface the run keeps, so
+it follows `mode.max_levels`. `N` follows from the transport at the centre of the wet part at mid-piece;
 each of the `N` columns along the piece reads the bed at its own centre and splits
 its own wet part into `N` layers. A column wholly below the bed gives no seed, and
 a cell wholly below the bed at mid-piece is not split. On a uniform flow the weights
@@ -2659,8 +2662,13 @@ refuses, naming the key: unknown or missing keys, `depth_edges` in a 2-D run or
 invalid `numerics.dt`, a release step at or past the run's last step, a section
 line with `depth_range`, an existing output without `--force`, the refusals of
 `FlowSampler` (§6.18), and, after the sampling, a job that yields no seed (with the
-reason: no velocity across the section, or the direction filter took every
-sub-cell).
+reason: every sub-cell below the run's bed, no velocity across the section, or the
+direction filter took every sub-cell; the message counts the sub-cells without
+velocity, with zero transport and below the bed). A 3-D NEMO C-grid run with
+`mesh.nemo_partial_cells: porous` is refused as well, before any data are opened:
+there the depth of a partial bottom cell spans the full reference layer while the
+velocity is the physical one, so velocity times layer thickness would overstate the
+bottom cell's transport. Use `shrunk`, which carries the same fluxes.
 
 **Output.** The file is an ordinary five-column seed file `lon lat depth
 release_sec weight`, every number written with 17 significant digits, the rows in

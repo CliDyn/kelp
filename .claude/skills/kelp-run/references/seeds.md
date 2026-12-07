@@ -109,7 +109,13 @@ when particles are released over time, or when they carry weights (a transport t
     the weight `|T|` of its own sub-cell. **Weights are never negative:** the sense in which
     a particle crosses a face or line gives its transport the sign. No seed where the
     velocity is NaN (dry, outside the mesh) or exactly zero; in 3-D each depth cell is
-    clipped to the run's bed.
+    clipped to the run's bed (on a FESOM-C sigma mesh the deepest interface the run
+    keeps, so it follows `mode.max_levels`). When no seed remains, the error message
+    counts the sub-cells without velocity, with zero transport and below the bed.
+  - On the NEMO C-grid path in 3-D the tool refuses `mesh.nemo_partial_cells: porous`
+    before any data are opened, because the depth of a partial bottom cell then spans
+    the full reference layer and would overstate its transport; switch to `shrunk`,
+    which carries the same fluxes.
   - It prints per release instant the rows, the sum of the weights and the net transport
     toward the "+" side, and the largest `N`; check the net against an independent number
     for the section before a campaign, and shrink `max_transport` until the number you
