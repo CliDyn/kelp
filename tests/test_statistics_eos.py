@@ -24,6 +24,13 @@ PINNED_ROWS = [
     (34.9, 0.0, 37.34140252525913),
     (35.0, 20.0, 33.21721223750751),
     (34.5, -1.9, 37.217302768531),
+    # corners of the range SP 0-42, pt -2.5-40, and warm salty water where the
+    # order of the highest temperature terms shows in the last bit
+    (0.0, 0.0, 9.7850051964067),
+    (42.0, 40.0, 31.09028077485982),
+    (0.0, 40.0, 0.5762615039280945),
+    (42.0, -2.5, 43.24528370299549),
+    (40.5, 33.5, 32.65770898827691),
 ]
 
 
@@ -59,6 +66,7 @@ def test_sigma2_pinned_values():
     for i, (s, t, w) in enumerate(PINNED_ROWS):
         assert got[i] == w, (s, t, repr(float(got[i])), repr(w))
     assert np.array_equal(eos._sigma2_numpy(pt, sp), want)
+    assert np.array_equal(_kernel_python(pt, sp), want)
     # Conservative Temperature of Reference Salinity SR(35) at pt = 10 degC.
     assert eos._ct_from_pt(35.0 * eos.UPS, 10.0) == 9.989811727177308
     assert 35.0 * eos.UPS == eos.SSO
@@ -96,9 +104,10 @@ def test_sigma2_equals_gsw():
 
 def test_sigma2_nan_inputs(monkeypatch):
     nan, inf = math.nan, math.inf
-    pt = np.array([nan, 10.0, inf, 10.0, -inf, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
-    sp = np.array([35.0, nan, 35.0, inf, 35.0, -inf, -0.01, -1.0, -30.0, 35.0, 0.0])
-    want_nan = np.array([True] * 9 + [False, False])
+    tiny_negative = float(np.nextafter(0.0, -1.0))
+    pt = np.array([nan, 10.0, inf, 10.0, -inf, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
+    sp = np.array([35.0, nan, 35.0, inf, 35.0, -inf, -0.01, -1.0, -30.0, tiny_negative, 35.0, 0.0])
+    want_nan = np.array([True] * 10 + [False, False])
     results = {
         "public": eos.sigma2_teos10(pt, sp),
         "fallback": eos._sigma2_numpy(pt, sp),
@@ -110,7 +119,32 @@ def test_sigma2_nan_inputs(monkeypatch):
     results["public without Numba"] = eos.sigma2_teos10(pt, sp)
     for path, got in results.items():
         assert np.array_equal(np.isnan(got), want_nan), (path, got)
-        assert got[9] == PINNED_ROWS[0][2], path
+        assert got[10] == PINNED_ROWS[0][2], path
+
+
+def test_sigma2_without_jit_runs_the_numpy_fallback(monkeypatch):
+    if not eos._HAVE_NUMBA:  # pragma: no cover
+        pytest.skip("Numba not installed")
+
+    def element_loop(*args):
+        raise AssertionError("the kernel's loop ran although the JIT is disabled")
+
+    pt, sp = _random_points(n=200)
+    want = eos._sigma2_numpy(pt, sp)
+    monkeypatch.setattr(eos._numba_config, "DISABLE_JIT", True)
+    monkeypatch.setattr(eos, "_sigma2_kernel", element_loop)
+    assert np.array_equal(eos.sigma2_teos10(pt, sp), want)
+
+
+def test_sigma2_float32_inputs_equal_the_promoted_float64_result():
+    pt, sp = _random_points(n=2000, seed=3)
+    pt32 = pt.astype(np.float32)
+    sp32 = sp.astype(np.float32)
+    got = eos.sigma2_teos10(pt32, sp32)
+    assert got.dtype == np.float64
+    want = eos.sigma2_teos10(pt32.astype(np.float64), sp32.astype(np.float64))
+    assert np.array_equal(got, want)
+    assert np.array_equal(eos._sigma2_numpy(pt32, sp32), want)
 
 
 def test_sigma2_kelvin_first_row():

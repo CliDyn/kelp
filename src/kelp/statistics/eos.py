@@ -18,8 +18,10 @@ in C, GSW-C 3.05.0-3 (https://github.com/TEOS-10/GSW-C, functions
 operation for operation in the toolbox's
 evaluation order: no fused multiply-add, no reassociation, no powers.  The
 compiled kernel and the NumPy fallback call the same two polynomial functions,
-so they give the same bits; on one platform the result equals the toolbox's
-bit for bit.
+so they give the same bits.  On one platform the result equals the toolbox's
+bit for bit when the toolbox is built without fused multiply-add contraction;
+a build with contraction differs by a few units in the last place
+(< 1e-12 kg m-3).
 
 Roquet, F., Madec, G., McDougall, T. J., Barker, P. M. (2015): Accurate
 polynomial expressions for the density and specific volume of seawater using
@@ -27,8 +29,12 @@ the TEOS-10 standard.  Ocean Modelling 90, 29-43.
 
 The polynomial is fitted inside the oceanographic funnel and is evaluated
 outside it without a warning.  An element whose potential temperature or
-practical salinity is not finite, or whose practical salinity is negative,
-gives NaN.
+practical salinity is not finite gives NaN, and so does any negative practical
+salinity, also one so small that the toolbox's ``SFAC * SA`` underflows to
+-0.0 and gives a finite value there.
+
+Under ``NUMBA_DISABLE_JIT=1`` the public function runs the NumPy fallback (the
+same bits), not the compiled kernel's loop element by element.
 
 The module imports NumPy and Numba only.
 """
@@ -39,10 +45,12 @@ import math
 import numpy as np
 
 try:
+    from numba import config as _numba_config
     from numba import njit, prange
     _HAVE_NUMBA = True
 except ImportError:  # pragma: no cover
     _HAVE_NUMBA = False
+    _numba_config = None
     prange = range
 
 __all__ = ["sigma2_teos10"]
@@ -233,7 +241,7 @@ def sigma2_teos10(pt: np.ndarray, sp: np.ndarray) -> np.ndarray:
         float64 of the shape of ``pt``: ``1 / v(SR, CT, 2000 dbar) - 1000``
         with ``CT`` Conservative Temperature from ``pt`` and ``v`` the 75-term
         specific volume polynomial.  NaN where an input is not finite or the
-        salinity is negative.
+        salinity is negative (any ``SP < 0``).
 
     Raises
     ------
@@ -245,7 +253,7 @@ def sigma2_teos10(pt: np.ndarray, sp: np.ndarray) -> np.ndarray:
     if pt.shape != sp.shape:
         raise ValueError(
             f"sigma2_teos10: pt and sp must have one shape; got {pt.shape} and {sp.shape}")
-    if not _HAVE_NUMBA:
+    if not _HAVE_NUMBA or _numba_config.DISABLE_JIT:
         return _sigma2_numpy(pt, sp)
     out = np.empty(pt.size, dtype=np.float64)
     if pt.size:
