@@ -40,6 +40,18 @@ steps and particles and the formulas of the design written out again here:
   particle without a cohort goes to ``no_cohort``, a counted post-hook status
   to ``count`` at the post-hook position (``outside`` with a key -1), BEACHED
   and OUTSIDE otherwise to ``ended`` (``end_state`` beached, outside);
+* face transports on a lon-lat grid: the edge counts of both step ends (the
+  number of grid lines at or below each coordinate; unbounded longitude
+  counts, ``nlon`` lines per turn on a full-turn grid and ``nlon + 1`` on a
+  regional one), every line between them crossed once, the lines sorted by
+  ``(frac, family, line)`` and walked from the start cell, so the transverse
+  indices of a face are those of the walk's cell; signs ``+1`` toward larger
+  longitude, latitude and depth in physical time; a crossing without a face
+  (a transverse index or vertical bin outside, a ``by`` key of -1) adds 1
+  (its twin the absolute weight) to ``outside`` of its family;
+* the first line reached (``first_of_set``): the particle's first crossing
+  row of the item in ``(g, ordinal)`` order, binned with that crossing's keys
+  into ``first_hit`` or, with a key -1, ``first_hit_outside``;
 * particle weights: an item with ``weighted`` keeps a twin of each of its
   count arrays (``weight``, ``outside_weight``, ``ended_weight``,
   ``no_cohort_weight``) that adds ``q_p = rint(w_p / quantum)`` (half to
@@ -2464,8 +2476,23 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                 }
             continue
 
+        # ---- face transports ------------------------------------------------
+        if typ == "face_transports":
+            _oracle_face_transports(
+                it, steps=steps, clock=clock, grids=grids, depth_bins=depth_bins,
+                win_list=win_list, window_index=window_index,
+                cohort=cohort, n_cohorts=n_cohorts,
+                group_idx=group_idx, group_values=group_values,
+                hash_class=hash_class, n_classes=n_classes,
+                wq=wq, sample_idx=sample_idx,
+                dense=dense, coords=coords, item_coords=item_coords,
+            )
+            continue
+
         # ---- crossings and horizon crossings ---------------------------------
         log_props = list(it.get("log_properties") or ())
+        first_of_set = typ == "crossings" and bool(it.get("first_of_set", False))
+        first_rows: List[tuple] = []
         if typ == "crossings":
             pieces = _Pieces(it["lines"]["inline"], float(it.get("max_piece_km", 5.0)))
             per_particle = bool(it.get("per_particle", False))
@@ -2483,7 +2510,8 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
             item_coords["line"] = np.array(pieces.names)
             if "line_segment" in by:
                 item_coords["line_segment"] = np.arange(pieces.n_segments)
-            item_coords["direction"] = np.array([0, 1], dtype=np.int8)
+            if "direction" in by:
+                item_coords["direction"] = np.array([0, 1], dtype=np.int8)
         else:
             depth = float(it["depth"])
             area = it.get("area")
@@ -2562,6 +2590,9 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
                     if area_value is not None and area_value < 0:
                         keys.append(-1)                      # the area always restricts
                     acc.add(keys, None, q_of(p))
+                    if first_of_set:
+                        first_rows.append((p, g, e["ordinal"], pieces.line[e["piece"]],
+                                           e["frac"], phys, tuple(keys), q_of(p)))
                     if typ == "horizon_crossings":
                         if log:
                             pvals = tuple(
@@ -2598,6 +2629,33 @@ def oracle(section: dict, steps: dict, *, clock_attrs: dict, planned_steps: int,
         coords[name] = item_coords
         if tab is not None:
             tables[name] = tab
+        if first_of_set:
+            # the first line reached: the particle's first row among the
+            # item's crossing rows (kept: inside the line's depth range) in
+            # (g, ordinal) order, binned with that crossing's keys
+            first: Dict[int, tuple] = {}
+            for row in first_rows:
+                p_r = row[0]
+                if p_r not in first or (row[1], row[2]) < (first[p_r][1], first[p_r][2]):
+                    first[p_r] = row
+            fh_line = np.full(n_part, -1, dtype=np.int32)
+            fh_g = np.full(n_part, -1, dtype=np.int64)
+            fh_frac = np.full(n_part, np.nan, dtype=np.float64)
+            fh_dir = np.full(n_part, -1, dtype=np.int8)
+            fh = _Dense(sizes, None, weighted)
+            for p_r in sorted(first):
+                _p, g_r, _o, li_r, f_r, d_r, keys_r, q_r = first[p_r]
+                fh_line[p_r], fh_g[p_r], fh_frac[p_r], fh_dir[p_r] = li_r, g_r, f_r, d_r
+                fh.add(list(keys_r), None, q_r)
+            fh_arrays = fh.arrays(())
+            dense[name]["first_hit"] = fh_arrays["count"]
+            dense[name]["first_hit_outside"] = fh_arrays["outside"]
+            if weighted:
+                dense[name]["first_hit_weight"] = fh_arrays["weight"]
+                dense[name]["first_hit_outside_weight"] = fh_arrays["outside_weight"]
+            tab_fh = tables.setdefault(name, {})
+            tab_fh.update(first_hit_line=fh_line, first_hit_g=fh_g,
+                          first_hit_frac=fh_frac, first_hit_direction=fh_dir)
         if log:
             if typ == "crossings":
                 row_cols = ROW_COLUMNS + tuple((f"prop_{pq}", np.float64) for pq in log_props)
@@ -4291,3 +4349,362 @@ def _oracle_along_path(
         tab["steps_in_layer"] = in_layer
 
     tables[name] = tab
+
+
+# ---------------------------------------------------------------------------
+# Face transports: edge counts, the crossed lines, the walk
+# ---------------------------------------------------------------------------
+
+#: The face families of a ``face_transports`` item, in their stored order.
+FACE_FAMILY_NAMES = ("east", "north", "down")
+
+
+class FaceGeometry:
+    """The lines of a lon-lat grid (and optionally depth edges) as counts.
+
+    The count of a coordinate is the number of grid lines at or below it.
+    Longitude counts are unbounded: a full-turn grid has ``nlon`` lines per
+    turn (its last edge is the first edge of the next turn), a regional grid
+    its ``nlon + 1`` edges (the stretch from its last edge to its first edge
+    one turn on is one column outside the grid).  Line ``l`` of the
+    longitude family is edge ``l mod M`` of turn ``l div M``.
+    """
+
+    def __init__(self, grid: _LonLatGrid, depth_edges: Optional[Sequence[float]]) -> None:
+        self.lon_edges = [float(x) for x in grid.lon_edges]
+        self.lat_edges = [float(x) for x in grid.lat_edges]
+        self.nlon = int(grid.nlon)
+        self.nlat = int(grid.nlat)
+        self.full_turn = bool(grid.full_turn)
+        self.M = self.nlon if self.full_turn else self.nlon + 1
+        self.depth_edges = (None if depth_edges is None
+                            else [float(x) for x in depth_edges])
+        self.nd = 0 if depth_edges is None else len(self.depth_edges) - 1
+
+    @staticmethod
+    def _count(edges: Sequence[float], x: float) -> int:
+        """The number of edges at or below ``x`` (bisection)."""
+        lo, hi = 0, len(edges)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if edges[mid] <= x:
+                lo = mid + 1
+            else:
+                hi = mid
+        return lo
+
+    def lon_count(self, lon: float) -> int:
+        """The unbounded longitude count of ``lon`` in its own branch."""
+        e0 = self.lon_edges[0]
+        k = math.floor((lon - e0) / 360.0)
+        lon_s = lon - 360.0 * k
+        if lon_s < e0:
+            lon_s = lon_s + 360.0
+            k = k - 1
+        c = self._count(self.lon_edges, lon_s)
+        if self.full_turn and c > self.nlon:
+            c = self.nlon
+        return c + self.M * k
+
+    def lat_count(self, lat: float) -> int:
+        return self._count(self.lat_edges, lat)
+
+    def depth_count(self, z: float) -> int:
+        return self._count(self.depth_edges, z)
+
+    def line_lon(self, line: int) -> float:
+        """The lifted longitude of longitude line ``line``."""
+        return self.lon_edges[line % self.M] + 360.0 * (line // self.M)
+
+    def column(self, count: int) -> int:
+        i = (count - 1) % self.M
+        return i if i < self.nlon else -1
+
+    def row(self, count: int) -> int:
+        return count - 1 if 1 <= count <= self.nlat else -1
+
+    def depth_bin(self, count: int) -> int:
+        if self.depth_edges is None:
+            return 0
+        return count - 1 if 1 <= count <= self.nd else -1
+
+    def end_cell(self, lon: float, lat: float, z: float) -> Tuple[int, int, int]:
+        """``(column, row, depth bin)`` of a point by its counts (-1 outside or
+        not finite; depth bin 0 without depth edges)."""
+        if not (math.isfinite(lon) and math.isfinite(lat)):
+            return -1, -1, -1
+        col = self.column(self.lon_count(lon))
+        row = self.row(self.lat_count(lat))
+        if self.depth_edges is None:
+            return col, row, 0
+        if not math.isfinite(z):
+            return col, row, -1
+        return col, row, self.depth_bin(self.depth_count(z))
+
+
+def _face_frac(num: float, den: float) -> float:
+    """``num / den`` clipped as a crossing fraction: 0 for a zero
+    denominator, a quotient that is not finite or not above 0; 1 above 1."""
+    if den == 0.0:
+        return 0.0
+    q = num / den
+    if not math.isfinite(q) or not q > 0.0:
+        return 0.0
+    return q if q <= 1.0 else 1.0
+
+
+def face_step_events(geom: FaceGeometry, lon0: float, lat0: float, z0: float,
+                     lon1: float, lat1: float, z1: float) -> List[dict]:
+    """The face events of one step, in walk order.
+
+    Every grid line between the counts of the two step ends is crossed once,
+    with sign +1 toward the larger coordinate in step order; the lines are
+    ordered by ``(frac, family, line)`` (family 0 longitude, 1 latitude,
+    2 depth); the walk starts at the counts of the step start and moves the
+    count of a crossed line's family by its sign, so the transverse indices
+    of each face are those of the cell the walk is in.
+
+    Returns
+    -------
+    list of dict
+        ``family`` (0, 1, 2), ``line`` (unbounded for longitude), ``sign``,
+        ``frac``, ``walk_bin`` (the depth bin the walk is in; 0 without depth
+        edges, -1 outside the bins) and ``index``: the face's indices in its
+        family's own dims (east ``(row, edge)``, north ``(edge, column)``,
+        down ``(edge, row, column)``), or None when a transverse index lies
+        outside the grid.  Empty when an input is not finite.
+    """
+    use_depth = geom.depth_edges is not None
+    vals = (lon0, lat0, lon1, lat1) + ((z0, z1) if use_depth else ())
+    if not all(math.isfinite(v) for v in vals):
+        return []
+    dlon = wrap180(lon1 - lon0)
+    n = int(np.rint((dlon - (lon1 - lon0)) / 360.0))
+    c0 = geom.lon_count(lon0)
+    c1 = geom.lon_count(lon1) + geom.M * n
+    r0, r1 = geom.lat_count(lat0), geom.lat_count(lat1)
+    if use_depth:
+        d0, d1 = geom.depth_count(z0), geom.depth_count(z1)
+    else:
+        d0 = d1 = 0
+    lines: List[Tuple[float, int, int, int]] = []
+    for family, a, b in ((0, c0, c1), (1, r0, r1), (2, d0, d1)):
+        if a == b:
+            continue
+        sign = 1 if b > a else -1
+        for line in range(min(a, b), max(a, b)):
+            if family == 0:
+                frac = _face_frac(geom.line_lon(line) - lon0, dlon)
+            elif family == 1:
+                frac = _face_frac(geom.lat_edges[line] - lat0, lat1 - lat0)
+            else:
+                frac = _face_frac(geom.depth_edges[line] - z0, z1 - z0)
+            lines.append((frac, family, line, sign))
+    lines.sort(key=lambda t: (t[0], t[1], t[2]))
+    out: List[dict] = []
+    I, J, D = c0, r0, d0
+    for frac, family, line, sign in lines:
+        j = geom.row(J)
+        i = geom.column(I)
+        dbin = geom.depth_bin(D)
+        if family == 0:
+            index = None if j < 0 else (j, line % geom.M)
+            I += sign
+        elif family == 1:
+            index = None if i < 0 else (line, i)
+            J += sign
+        else:
+            index = None if (i < 0 or j < 0) else (line, j, i)
+            D += sign
+        out.append({"family": family, "line": line, "sign": sign, "frac": frac,
+                    "walk_bin": dbin, "index": index})
+    return out
+
+
+def _face_eligible(steps: dict, g: int, p: int) -> bool:
+    """An event step: a pre-step ALIVE particle that moved and ends ALIVE,
+    BEACHED or EXPIRED."""
+    return (int(steps["status0"][g, p]) == ALIVE
+            and int(steps["status1"][g, p]) in (ALIVE, BEACHED, EXPIRED)
+            and bool(steps["moved"][g, p]))
+
+
+def _scalar_bin(edges: Sequence[float], x: float) -> int:
+    """The half-open bin of ``x`` among ``edges``; -1 outside or not finite."""
+    if not math.isfinite(x) or not (x >= edges[0]) or x >= edges[-1]:
+        return -1
+    k = 0
+    while not (edges[k] <= x < edges[k + 1]):
+        k += 1
+    return k
+
+
+def _oracle_face_transports(
+    it: dict,
+    *,
+    steps: dict,
+    clock: _Clock,
+    grids: Dict[str, Any],
+    depth_bins: Dict[str, _DepthBins],
+    win_list: List[Tuple[int, float, float]],
+    window_index,
+    cohort: Optional[np.ndarray],
+    n_cohorts: int,
+    group_idx: Optional[np.ndarray],
+    group_values: Optional[np.ndarray],
+    hash_class: Optional[np.ndarray],
+    n_classes: int,
+    wq: Optional[np.ndarray],
+    sample_idx: _SampleIndex,
+    dense: dict,
+    coords: dict,
+    item_coords: Dict[str, np.ndarray],
+) -> None:
+    """Every dense array of a ``face_transports`` item from the every-step view.
+
+    The signed count of a face adds ``sign of the walk x run direction`` per
+    crossing (positive toward larger longitude, latitude and depth in
+    physical time); its weight twin the particle's integer weight with that
+    sign.  A crossing of a listed family without a face -- a transverse index
+    outside the grid, a vertical bin of -1 for an east or north face of an
+    item with a vertical axis, or a ``by`` key of -1 -- adds 1 to ``outside``
+    at the family's position among the listed families, and the absolute
+    weight to its twin.  The walk takes depth edges exactly when ``down`` is
+    listed; the vertical bin of a horizontal face is the walk's depth bin
+    with ``down``, the depth bin of the depth interpolated at ``frac``
+    without it, or the bin of the scalar interpolated at ``frac`` between
+    its step-start and step-end samples.
+    """
+    name = it["name"]
+    n_steps, n_part = steps["status1"].shape
+    grid = grids[it["grid"]]
+    if not isinstance(grid, _LonLatGrid):
+        raise ValueError(f"oracle: face_transports item {name!r} needs a lon-lat grid")
+    listed = list(it.get("faces") or ("east", "north"))
+    faces = [f for f in FACE_FAMILY_NAMES if f in listed]
+    vertical = it.get("vertical")
+    by = list(it.get("by") or ())
+    weighted = bool(it.get("weighted", False))
+    with_down = "down" in faces
+    dbins: Optional[_DepthBins] = None
+    var_name: Optional[str] = None
+    var_edges: Optional[List[float]] = None
+    if vertical is not None:
+        if "depth_bins" in vertical:
+            dbins = depth_bins[vertical["depth_bins"]]
+        else:
+            var_name = str(vertical["variable"])
+            var_edges = [float(x) for x in vertical["edges"]]
+    if with_down and dbins is None:
+        raise ValueError(f"oracle: item {name!r}: down needs vertical.depth_bins")
+    geom = FaceGeometry(grid, dbins.edges if with_down else None)
+    n_v = None if vertical is None else (dbins.n if dbins is not None else len(var_edges) - 1)
+
+    by_sizes: List[Tuple[str, int]] = []
+    for key in by:
+        if key == "window":
+            by_sizes.append(("window", len(win_list)))
+        elif key == "cohort":
+            by_sizes.append(("cohort", n_cohorts))
+        elif key == "group":
+            by_sizes.append(("group", int(group_values.size)))
+        elif key == "class":
+            by_sizes.append(("class", n_classes))
+        else:
+            raise NotImplementedError(f"oracle: by key {key!r} of a face_transports item")
+    by_dims = tuple(d for d, _ in by_sizes)
+    by_shape = tuple(n for _, n in by_sizes)
+    v_dims = ("vertical",) if n_v is not None else ()
+    v_shape = (n_v,) if n_v is not None else ()
+    own = {
+        "east": (("lat", "lon_edge"), (geom.nlat, geom.M)),
+        "north": (("lat_edge", "lon"), (geom.nlat + 1, geom.nlon)),
+        "down": (("depth_edge", "lat", "lon"), (geom.nd + 1, geom.nlat, geom.nlon)),
+    }
+    arrays: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]] = {}
+    for f in faces:
+        dims, shape = own[f]
+        if f == "down":
+            full_dims, full_shape = by_dims + dims, by_shape + shape
+        else:
+            full_dims, full_shape = by_dims + v_dims + dims, by_shape + v_shape + shape
+        arrays[f] = (np.zeros(full_shape, dtype=np.int64), full_dims)
+        arrays[f + "_weight"] = (np.zeros(full_shape, dtype=np.int64), full_dims)
+    outside = np.zeros(len(faces), dtype=np.int64)
+    outside_w = np.zeros(len(faces), dtype=np.int64)
+    position = {f: k for k, f in enumerate(faces)}
+    family_name = {0: "east", 1: "north", 2: "down"}
+
+    for g in range(n_steps):
+        for p in range(n_part):
+            if not _face_eligible(steps, g, p):
+                continue
+            lon0, lat0, z0 = (float(steps[k][g, p]) for k in ("lon0", "lat0", "z0"))
+            lon1, lat1, z1 = (float(steps[k][g, p]) for k in ("lon1", "lat1", "z1"))
+            evs = [e for e in face_step_events(geom, lon0, lat0, z0, lon1, lat1, z1)
+                   if family_name[e["family"]] in position]
+            if not evs:
+                continue
+            q = int(wq[p]) if weighted else 0
+            x0 = x1 = math.nan
+            if var_name is not None and any(e["family"] < 2 for e in evs):
+                x0 = sample_idx.get(var_name, "start", g, p)
+                x1 = sample_idx.get(var_name, "end", g, p)
+            for e in evs:
+                fam = family_name[e["family"]]
+                frac = e["frac"]
+                keys: List[int] = []
+                for key in by:
+                    if key == "window":
+                        keys.append(window_index(clock.time(g, frac)))
+                    elif key == "cohort":
+                        keys.append(int(cohort[p]))
+                    elif key == "group":
+                        keys.append(int(group_idx[p]))
+                    elif key == "class":
+                        keys.append(int(hash_class[p]))
+                vbin: Optional[int] = None
+                if fam != "down" and n_v is not None:
+                    if with_down:
+                        vbin = int(e["walk_bin"])
+                    elif dbins is not None:
+                        vbin = dbins.index(_event_property(z0, z1, frac))
+                    else:
+                        vbin = _scalar_bin(var_edges, _event_property(x0, x1, frac))
+                no_face = (any(k < 0 for k in keys) or e["index"] is None
+                           or (vbin is not None and vbin < 0))
+                s = int(e["sign"]) * clock.direction
+                if no_face:
+                    outside[position[fam]] += 1
+                    outside_w[position[fam]] += abs(q)
+                    continue
+                at = tuple(keys) + ((vbin,) if vbin is not None else ()) + tuple(e["index"])
+                arrays[fam][0][at] += s
+                arrays[fam + "_weight"][0][at] += s * q
+
+    out: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]] = {}
+    for f in faces:
+        out[f] = arrays[f]
+        if weighted:
+            out[f + "_weight"] = arrays[f + "_weight"]
+    out["outside"] = (outside, ("face",))
+    if weighted:
+        out["outside_weight"] = (outside_w, ("face",))
+    dense[name] = out
+
+    c = dict(item_coords)
+    lon_e = np.asarray(grid.lon_edges, dtype=np.float64)
+    lat_e = np.asarray(grid.lat_edges, dtype=np.float64)
+    c["lat"] = 0.5 * (lat_e[:-1] + lat_e[1:])
+    c["lon"] = 0.5 * (lon_e[:-1] + lon_e[1:])
+    c["lat_edge"] = lat_e.copy()
+    c["lon_edge"] = lon_e[:geom.M].copy()
+    if with_down:
+        c["depth_edge"] = np.asarray(dbins.edges, dtype=np.float64).copy()
+    if n_v is not None:
+        e_v = (np.asarray(dbins.edges, dtype=np.float64) if dbins is not None
+               else np.asarray(var_edges, dtype=np.float64))
+        c["vertical_lo"] = e_v[:-1].copy()
+        c["vertical_hi"] = e_v[1:].copy()
+    c["face"] = np.array(faces)
+    coords[name] = c
