@@ -467,3 +467,161 @@ def test_home_filter_without_numba_equals_the_compiled_filter(monkeypatch):
     with pytest.raises(AssertionError, match="unknown home"):
         fe_mod._home_filter(np.full((1, 1, 1, 1), -1, dtype=np.int8), np.array([0]),
                             z[:1], z[:1], z[:1], z[:1], z[:1], True)
+
+
+# ---------------------------------------------------------------------------
+# Outside bins of returned events; configured runs cut into shards, legs, jobs
+# ---------------------------------------------------------------------------
+
+def _two_layer_labels(tmp_path: Path) -> Path:
+    """Labels on the exact 0.25-degree grid: layer 0 is label 1 everywhere,
+    layer 1 is label 0 west of lon 4 and outside (-1) elsewhere."""
+    import xarray as xr
+
+    lo, hi, d = _EDGES
+    edges = np.arange(lo, hi + 0.5 * d, d)
+    centres = 0.5 * (edges[:-1] + edges[1:])
+    xx, _yy = np.meshgrid(centres, centres)
+    data = np.empty((2, centres.size, centres.size), dtype=np.int32)
+    data[0] = 1
+    data[1] = np.where(xx < 4.0, 0, -1)
+    path = tmp_path / "labels.nc"
+    xr.Dataset({"label": (("layer", "lat", "lon"), data)},
+               coords={"lon": centres, "lat": centres}).to_netcdf(path)
+    return path
+
+
+def test_returned_outside_decoded_with_dims_and_units(tmp_path, both_paths):
+    """Returned events whose label is outside a layer go to ``returned_outside``
+    (and its weight twin) of that layer, with the dims and units of
+    ``count_outside``."""
+    fpath = _field(tmp_path)
+    lpath = _two_layer_labels(tmp_path)
+    item = _item([HOME, SIDE], by=("hold", "level", "direction", "label"), labels="zones",
+                 weighted=True)
+    sec = _exact_grid_section(fpath, item, weights={"quantum": 0.5, "units": "kg"},
+                              labels={"zones": {"grid": "g", "file": str(lpath),
+                                                "var": "label"}})
+    store, _stats = _run(tmp_path / "run", sec, [HAND], both_paths, weights=[1.5])
+    ds = open_statistics(str(store)).items["fe"]
+    for name in ("returned", "returned_weight"):
+        assert ds[name].dims == ("hold", "level", "direction", "layer", "label")
+    for name in ("returned_outside", "returned_outside_weight", "count_outside"):
+        assert ds[name].dims == ("layer",)
+    for name in ("returned_weight", "returned_outside_weight"):
+        assert ds[name].attrs.get("units") == "kg"
+    # every event is at lon 5: inside layer 0 (label 1), outside layer 1
+    ret = np.asarray(ds["returned"].values)
+    assert int(ret[0, 0, 0, 0, 1]) == 1 and int(ret.sum()) == 1     # home: up, returned
+    assert np.asarray(ds["returned_outside"].values).tolist() == [0, 1]
+    assert np.allclose(ds["returned_outside_weight"].values, [0.0, 1.5])
+    assert np.allclose(ds["returned_weight"].values, 1.5 * ret)
+    # kept home decisions (2) and side decisions (3) are outside layer 1 as well
+    assert np.asarray(ds["count_outside"].values).tolist() == [0, 5]
+    cnt = np.asarray(ds["count"].values)
+    assert np.array_equal(cnt[0, ..., 0, :] + ret[0, ..., 0, :], cnt[1, ..., 0, :])
+
+
+def _home_configured(monkeypatch):
+    """The configured case of ``tests/test_statistics_format2_chain.py`` with a
+    two-entry field (``F`` and ``10 - F``), weights and two home holds on its
+    ``field_events`` item, each the twin of a side hold (holds 0/2 and 1/3)."""
+    import xarray as xr
+
+    from tests import test_statistics_format2_chain as f2
+
+    base_section = f2._section
+
+    def section(*args, **kw):
+        sec = base_section(*args, **kw)
+        for item in sec["items"]:
+            if item["type"] == "field_events":
+                side = [dict(h) for h in item["holds"]]
+                item["holds"] = ([dict(side[0], hold="home"), dict(side[1], hold="home")]
+                                 + side)
+                item["by"] = ["hold", "field", "level", "direction", "window"]
+                item["weighted"] = True
+        return sec
+
+    def field_file(path: Path) -> Path:
+        lon_c = (np.arange(f2.GRID_LON[0], f2.GRID_LON[1], f2.GRID_LON[2])
+                 + 0.5 * f2.GRID_LON[2])
+        lat_c = (np.arange(f2.GRID_LAT[0], f2.GRID_LAT[1], f2.GRID_LAT[2])
+                 + 0.5 * f2.GRID_LAT[2])
+        lon2d, lat2d = np.meshgrid(lon_c, lat_c)
+        f0 = lat2d + 0.2 * np.sin(lon2d)
+        xr.Dataset({"F": (("field", "lat", "lon"), np.stack([f0, 10.0 - f0]),
+                          {"units": "m"})},
+                   coords={"lat": ("lat", lat_c), "lon": ("lon", lon_c)}).to_netcdf(path)
+        return path
+
+    monkeypatch.setattr(f2, "_section", section)
+    monkeypatch.setattr(f2, "_write_field_file", field_file)
+    return f2
+
+
+def _assert_home_twins(store: Path) -> int:
+    """Each home hold plus its returned events equals its side twin, in count
+    and weight; returns the number of returned events."""
+    raw = cs._raw(store, "fronts")
+    for home, side in ((0, 2), (1, 3)):
+        assert np.array_equal(raw["count"][home] + raw["returned"][home], raw["count"][side])
+        assert np.array_equal(raw["weight"][home] + raw["returned_weight"][home],
+                              raw["weight"][side])
+    return int(raw["returned"].sum())
+
+
+def test_home_hold_merges_over_shards_legs_and_jobs(tmp_path, monkeypatch):
+    """A configured run with home holds equals its shards merged, its legs
+    merged (the home state carried by the restart files) and its pulsed jobs
+    merged."""
+    import dataclasses
+
+    from kelp.writers import load_restart
+    from tests import _stats_chain as chain
+
+    f2 = _home_configured(monkeypatch)
+    cfg = f2._load(f2._make_case(tmp_path / "base"))
+    whole = f2._run_cfg(f2._variant(cfg, tmp_path / "whole.nc"))
+    assert _assert_home_twins(whole) > 0
+    rows = _collect_rows(open_statistics(str(whole)), "fronts", "holds")
+    assert [c for c in rows if c != "time"][-1] == "home_change"
+    assert set(np.unique(rows["home_change"]).tolist()) == {-1, 0, 1}
+
+    files = f2._split(Path(cfg.data.inicloud), 2, tmp_path / "sh")
+    shards = [f2._run_cfg(f2._variant(cfg, tmp_path / f"s{i}.nc", inicloud=f))
+              for i, f in enumerate(files)]
+    f2.assert_content_equal(f2._merge(shards[::-1], tmp_path / "m_sh.zarr", "shards"), whole,
+                            label="shards")
+
+    out = chain.run_legs(cfg, tmp_path / "legs", every=f2.LEG_CUT)
+    legs = [Path(s) for s in out["stores"]]
+    assert len(legs) == 2
+    f2.assert_content_equal(f2._merge(legs[::-1], tmp_path / "m_legs.zarr", "legs"), whole,
+                            label="legs")
+    home = np.asarray(load_restart(str(out["restarts"][0]))["statistics"]["arrays"]
+                      ["fronts"]["home"])
+    assert home.dtype == np.int8 and home.shape[1:] == (2, 3, 2)   # entry, level, home hold
+    assert {0, 1} <= set(np.unique(home).tolist())
+
+    # jobs: two pulsed jobs against the run of all their pulses
+    seeds = [(3.60, 4.45, 0, 1.0), (3.80, 4.95, 7200, 1.25), (4.00, 5.45, 0, 0.5),
+             (4.20, 4.65, 3600, 2.0), (4.40, 5.15, 0, 0.75), (4.60, 5.55, 7200, 1.5),
+             (4.10, 4.35, 0, 0.0), (4.50, 4.85, 0, 1.0), (4.80, 5.30, 3600, 0.5),
+             (5.00, 4.75, 0, 1.75), (6.79, 4.39, 0, 1.0), (6.81, 4.89, 0, 0.75),
+             (6.77, 5.39, 0, 0.5)]
+    n_p, rebase, n_total = len(seeds), 24, 44
+    base = f2._load(f2._make_case(tmp_path / "jbase", n_steps=n_total, n_time=n_total + 4,
+                                  diffusion=False, beaching="on_failure", seeds=seeds,
+                                  oscillating_v=True, n_pulses=2,
+                                  pulse_interval=12 * 3600.0))
+    base = dataclasses.replace(base, time=dataclasses.replace(base.time, start_date=None,
+                                                              start_time_idx=0))
+    j0 = f2._run_cfg(f2._variant(base, tmp_path / "j0.nc", job=0))
+    j1 = f2._run_cfg(f2._variant(base, tmp_path / "j1.nc", job=1, start_time_idx=rebase,
+                                 n_steps=n_total - rebase))
+    combined = f2._run_cfg(f2._variant(base, tmp_path / "comb.nc", n_pulses=4))
+    assert _assert_home_twins(combined) > 0
+    f2.assert_content_equal(f2._merge([j1, j0], tmp_path / "m_jobs.zarr", "jobs"), combined,
+                            particle_map=lambda job, p: np.where(job == 0, p, 2 * n_p + p),
+                            label="jobs")
