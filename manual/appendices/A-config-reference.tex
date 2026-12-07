@@ -68,6 +68,7 @@ resume & str & \code{never} & \code{auto} (CLI \code{--resume}): continue from t
 max\_wall\_minutes & float & \code{null} & Wall budget of one job in minutes (CLI \code{--max-wall}): stop at a step boundary with a complete checkpoint and exit status 75. \\
 stop\_every & int & \code{null} & $N\ge 1$ (CLI \code{--stop-every}): stop each job at the first global step after its start that is a multiple of $N$, with a complete checkpoint and exit status 75. \\
 output\_flush\_every & int & \code{0} & NetCDF only: flush every $N$ records so the file is readable mid-run. \\
+output\_float32 & bool & \code{false} & Write the trajectory record variables (\code{lon}, \code{lat}, \code{z}, \code{vel\_*}, sampled fields) in float32, half the bytes; computation, \code{time}, release variables, restarts and statistics stay float64; part of the run record, so a resume cannot flip it (\cref{sec:out-schema}). \\
 uv\_interp & str & \code{leastsq} & \code{leastsq} (element centres), \code{edge\_leastsq} (containing element and edge neighbours) or \code{barycentric} (vertex blend; required for node velocities) (\cref{ch:hvel}); \code{nemo\_cgrid} follows from \conf{mesh.nemo\_grid: cgrid}. \\
 edge\_leastsq\_bc & str & \code{freeslip} & Wall ghost of \code{edge\_leastsq}: \code{freeslip} or \code{noslip}. \\
 elem\_search & str & \code{local} & Containing element: \code{local} (search each step) or \code{walk} (track across edges; \cref{sec:loc-walk}). \\
@@ -226,7 +227,7 @@ items & list & required & The non-empty list of items (below). \\
 \end{longtable}
 
 \noindent Every item has a unique \conf{name}, a \conf{type} and \conf{by} (optional, default \code{[]}, for
-\code{field\_events}, \code{regions}, \code{age\_moments} and \code{pair\_separation}; refused on \code{along\_path}, which has no dense
+\code{field\_events}, \code{regions}, \code{age\_moments}, \code{pair\_separation} and \code{face\_transports}; refused on \code{along\_path}, which has no dense
 arrays), the dimensions of its dense arrays in the listed order. Every dense type but \code{pair\_separation} also takes \code{class}, which
 needs \conf{statistics.classes}. The \conf{by} keys are, per type:
 \code{counts}, \code{failures} and \code{sums} --- \code{cell}, \code{label}, \code{depth}, \code{window},
@@ -239,7 +240,8 @@ needs \conf{statistics.classes}. The \conf{by} keys are, per type:
 \code{cohort}, \code{window}, \code{age}, \code{group}; \code{age\_moments} --- \code{cohort}, \code{group},
 \code{field\_index}; \code{budget} --- \code{window} (required), \code{cohort}, \code{group} (its \code{status} is a
 dimension of its own, last); \code{pair\_separation} --- \code{cohort}, \code{group} (its ages, separation bins, causes and
-scales are dimensions of their own). The references go with their keys (\code{cell} with \conf{grid},
+scales are dimensions of their own); \code{face\_transports} --- \code{window}, \code{cohort}, \code{group} (optional,
+default \code{[]}; its faces and vertical axis are dimensions of their own). The references go with their keys (\code{cell} with \conf{grid},
 \code{label} with \conf{labels}, \code{depth} with \conf{depth\_bins}, \code{window} with \conf{window},
 \code{age} with \conf{age\_bins}; \code{cohort} needs \conf{cohorts}; \code{group} needs \conf{statistics.groups};
 \code{field\_index} needs \conf{across}), \code{regions} requires \conf{labels} independently of \conf{by},
@@ -250,14 +252,17 @@ cannot split one item.
 \toprule
 \normalfont Item key & Types & Default & Description \\
 \midrule \endhead
-grid, labels, depth\_bins, window, age\_bins & as their \conf{by} key (plus \conf{labels} required on \code{regions}; \conf{age\_bins} on \code{age\_moments}) & --- & The named definitions the item uses. On \code{age\_moments}, \conf{age\_bins} supplies the bin upper edges (1 to \num{4096} ages, mutually exclusive with \conf{ages\_days}). \\
+grid, labels, depth\_bins, window, age\_bins & as their \conf{by} key (plus \conf{labels} required on \code{regions}; \conf{age\_bins} on \code{age\_moments}; \conf{grid} required on \code{face\_transports}) & --- & The named definitions the item uses. On \code{age\_moments}, \conf{age\_bins} supplies the bin upper edges (1 to \num{4096} ages, mutually exclusive with \conf{ages\_days}). On \code{face\_transports}, \conf{grid} must be a lon-lat grid (a HEALPix grid is refused) and \conf{depth\_bins} is not a key (the depth bins come with \conf{vertical}). \\
+faces & \code{face\_}\allowbreak\code{transports} & \code{[east, north]} & A non-empty list, each family once, of \code{east} (faces on lines of longitude), \code{north} (lines of latitude) and \code{down} (depth edges; needs \conf{vertical: \{depth\_bins\}} and a 3-D run), stored in this order: the signed arrays \code{east}, \code{north}, \code{down} (\cref{sec:stats-faces}). \\
+vertical & \code{face\_}\allowbreak\code{transports} & none & The vertical axis of the horizontal faces: exactly one of \code{\{depth\_bins: name\}} (3-D only; with \code{down} the walk's depth bin, else the depth at the crossing) and \code{\{variable: name, edges: [\dots]\}} (a scalar of \conf{statistics.variables}, at least two finite, strictly increasing edges; the scalar at the crossing; allowed in 2-D). \\
+first\_of\_set & \code{crossings} & \code{false} & Keep per particle the first crossing of any of the item's lines (inside its depth range): the table columns \code{first\_hit\_line}, \code{first\_hit\_g}, \code{first\_hit\_frac}, \code{first\_hit\_direction} (\SI{21}{B} per particle, checkpointed) and the dense \code{first\_hit} with the dims of \code{count}, plus the scalar \code{first\_hit\_outside}; when set (also \code{false}) the store is format 2 (\cref{sec:stats-first-line}). \\
 status & \code{counts}, \code{snapshots} & \code{alive} & Particles counted as present: \code{alive}, or \code{alive\_and\_beached}; in a \code{snapshots} item every other particle that reaches an age goes to \code{ended}. \\
 ages\_days & \code{snapshots}, \code{age\_moments}, \code{pair\_}\allowbreak\code{separation} & none (req.\ on \code{snapshots}) & Strictly increasing ages in days after release (1 to 256 for \code{snapshots} and \code{pair\_separation}, where it is required with \conf{separation\_bins\_km} or \conf{moments} and refused without both; 1 to \num{4096} for \code{age\_moments}, where it is mutually exclusive with \conf{age\_bins}), each a whole number of steps ($a\cdot86400/\dt$ to $10^{-9}$ relative) on its own step (\cref{sec:stats-snapshots,sec:stats-age-moments}); \conf{age\_bins}, \conf{every\_steps} and \conf{min\_follow\_up\_days} are refused on \code{snapshots}. \\
 separation\_bins\_km & \code{pair\_}\allowbreak\code{separation} & none & 2 to \num{4097} strictly increasing edges in km, $\ge0$: the histogram \code{hist} of the pair separation at each age (half-open bins; outside them \code{hist\_outside}); needs \conf{ages\_days} (\cref{sec:stats-pairs}). \\
 moments & \code{pair\_}\allowbreak\code{separation} & \code{false} & At each age the count \code{n} and the fixed-point sums \code{sum\_d}, \code{sum\_d\_\_d}, \code{sum\_dx\_\_dx}, \code{sum\_dy\_\_dy}, \code{sum\_dx\_\_dy} of the separation and its east and north components (quantity \code{separation}); needs \conf{ages\_days}. \\
 scales\_km & \code{pair\_}\allowbreak\code{separation} & none & 2 to 64 strictly increasing separation scales in km, $>0$: first crossings \code{reached}, completed intervals \code{completed} and their exit times \code{sum\_tau} (whole seconds) for the finite-size Lyapunov exponent. At least one of \conf{separation\_bins\_km}, \conf{moments} and \conf{scales\_km} is required. \\
 tau\_bins\_days & \code{pair\_}\allowbreak\code{separation} & none & 2 to \num{4097} strictly increasing edges in days, $\ge0$: the exit-time histogram \code{hist\_tau} (outside it \code{tau\_outside}); needs \conf{scales\_km}. \\
-weighted & every dense type but \code{pair\_}\allowbreak\code{separation} & \code{false} & Also sum the integer particle weights: an int64 twin of every count array (\code{weight}, \code{outside\_weight}, \code{ended\_weight}, \code{no\_cohort\_weight}, \code{n\_weight}, \code{entries\_weight}, \dots) and \code{wsum\_*} twins of fixed-point sums; needs \conf{statistics.weights} (refused on stream-only \code{field\_events}). \\
+weighted & every dense type but \code{pair\_}\allowbreak\code{separation} & \code{false} & Also sum the integer particle weights: an int64 twin of every count array (\code{weight}, \code{outside\_weight}, \code{ended\_weight}, \code{no\_cohort\_weight}, \code{n\_weight}, \code{entries\_weight}, \code{east\_weight}, \code{first\_hit\_weight}, \dots) and \code{wsum\_*} twins of fixed-point sums; needs \conf{statistics.weights} (refused on stream-only \code{field\_events}). \\
 every\_steps & \code{counts}, \code{sums}, \code{budget} & \code{1} & Count or sum only the step ends on the grid \conf{every\_steps\_origin} $+\,k\,N\,\dt$ (particle-samples); $N>1$ needs a run on that grid (\cref{sec:stats-clock}). \\
 every\_steps\_origin & \code{counts}, \code{sums}, \code{budget} & none & ISO date of the sampling grid; without it time zero of the clock axis, the epoch of its time units (not a calendar epoch). \\
 min\_follow\_up\_days & \code{counts}, \code{sums} & none & Count or sum only the step ends that leave at least this many days to the planned end of the run. \\
@@ -299,8 +304,9 @@ configuration and the dataset's time axis decide): \code{depth} in a \conf{by}, 
 line with \code{depth\_range}, \code{release\_depth} cohorts, \code{w} or \code{z} in \conf{quantities} or
 \conf{log\_properties}, and \conf{depth\_bins} on a \conf{reference} in a two-dimensional run (and a
 \conf{reference} without \conf{depth\_bins} in 3-D); \code{w} on a sigma mesh; a \code{crossings},
-\code{horizon\_crossings}, \code{field\_events}, \code{regions}, \code{age\_moments} or \code{pair\_separation} item with
-\conf{numerics.periodic\_lon} or \conf{periodic\_lat};
+\code{horizon\_crossings}, \code{field\_events}, \code{regions}, \code{age\_moments}, \code{pair\_separation} or
+\code{face\_transports} item with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}; \code{down} or
+\conf{vertical: \{depth\_bins\}} of a \code{face\_transports} item in a two-dimensional run;
 an \code{along\_path} item with a periodic window, with \conf{surface\_contact} or with \code{z} or \code{w} in
 \conf{extrema} in a two-dimensional run, with \code{w} in \conf{extrema} on a sigma mesh, or with an
 \conf{extrema} field of several entries; a \conf{seed\_grid} whose product times \conf{time.n\_pulses} is not the
@@ -323,7 +329,7 @@ with another cluster column; with \conf{weights}, a seed row without the fifth c
 weight of $2^{53}$ quanta or more, non-zero weights that round to zero, and a resume with another weight column;
 with \conf{groups}, a missing or duplicate \code{(job, particle)} row, negative or non-int32 group values, a
 differing \code{trajectory\_key}, missing job entry, mismatched particle count, differing \code{t\_g0\_hex} or
-differing \code{release\_fingerprint}; a resume from a restart lacking a required state array (crossing \code{net},
+differing \code{release\_fingerprint}; a resume from a restart lacking a required state array (crossing \code{net}, a first-line column,
 \code{field\_events} bands, \code{done} or \code{pending\_*} arrays, \code{regions} open-stay, \code{visited} or
 \conf{per\_particle} arrays, \code{age\_moments} \code{turns}, \code{u\_release} or \code{v\_release}, an
 \code{along\_path} column, a positions column of \code{snapshots}, or an end-record column) or
@@ -332,6 +338,27 @@ the trajectory files of every realization must be distinct paths, none inside an
 finite sample beyond \code{max} in \code{sums}, \code{age\_moments} or \code{pair\_separation} moments (including
 release velocity at the release step) under \conf{beyond\_max: refuse}, and a \code{field\_events} pending count exceeding \conf{pending\_capacity}
 (leaving the last generation and standalone restart intact for resume with a larger capacity).
+
+\section*{\texttt{utils/seed\_by\_transport.py} --- the job file}
+The tool writes a seed file weighted by the volume transport through a section (\cref{sec:stats-seeding}); its job
+file is strict (an unknown key is refused), relative paths resolve against the job file, and every refusal names
+its key.
+
+\begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.2\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.075\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.12\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.5\linewidth}@{}}
+\toprule
+\normalfont Key & Type & Default & Description \\
+\midrule \endhead
+config & str & required & The run configuration (YAML) whose velocity is sampled; it needs \conf{time.start\_date} and \conf{numerics.dt}, and is refused with \conf{time.n\_pulses} $\ne 1$, \conf{time.release\_dates} or \conf{time.num\_runs} $>1$. \\
+section & map & required & \code{\{file: path.geojson\}} or \code{\{inline: [\{name, coords\}]\}}, as \conf{lines} of a \code{crossings} item; a line with \code{depth\_range} is refused. The $+$ side is the left of the vertex order. \\
+max\_piece\_km & float & \code{5.0} & The section is cut into pieces of at most this length, as a \code{crossings} item cuts it. \\
+depth\_edges & list (m) & --- & 3-D runs only (then required): strictly increasing depth edges starting at 0 or deeper, positive down; each cell is clipped to the run's bed. \\
+thickness & float (m) & --- & 2-D runs only (then required): the layer thickness that turns a velocity into a transport. \\
+release\_sec & list (s) & required & Release offsets from the run's start, each a whole number of steps of \conf{numerics.dt} (to $10^{-6}$ steps), each step once, before the run's last step; every entry gives its own rows. \\
+max\_transport & float (\si{m^3\,s^{-1}}) & required & The largest transport of one seed where the split is decided (at the cell centre), a finite number above 0; write \code{1.0e+4} or \code{10000.0} (YAML reads \code{1e4} as text). \\
+direction & str & \code{both} & \code{positive}, \code{negative} or \code{both}: keep the sub-cells whose transport goes toward the $+$ side, away from it, or both. \\
+output & str & required & The seed file (\code{lon lat depth release\_sec weight}); its folder must exist, and an existing file is replaced only with \code{--force}. \\
+\bottomrule
+\end{longtable}
 
 \section*{Command line}
 The command \code{kelp run config.yaml} runs a configuration, \code{kelp info config.yaml} prints the mesh and

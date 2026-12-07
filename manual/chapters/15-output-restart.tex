@@ -147,6 +147,25 @@ Zarr store each array is split into chunks of \cref{eq:out-chunks}.}
 \label{fig:output}
 \end{figure}
 
+\paragraph{Single-precision records.} With \conf{numerics.output\_float32: true} the per-record floating-point
+variables --- \code{lon}, \code{lat}, \code{z}, \code{vel\_u}, \code{vel\_v}, \code{vel\_w} and every sampled field ---
+are written as float32, half the bytes of the default float64. The run computes in float64 exactly as without the
+key; only the written values are rounded, to the nearest float32 of the computed value (NaN stays NaN). As rounding
+bounds of the stored value, a longitude beyond $\pm128^\circ$ is off by at most \SI{0.85}{m}, a latitude beyond
+$\pm64^\circ$ by at most \SI{0.42}{m} and a depth between 4 and \SI{8}{km} by at most \SI{0.24}{mm}; velocities and
+sampled fields keep a relative precision of about $6\times10^{-8}$. Trajectories that are to be differenced at the
+sub-metre level, such as the separation of twin runs or a forward--backward round trip in metres, keep float64.
+The record \code{time}, the \code{release\_*} variables, the embedded restart block and the standalone restart file
+stay float64, so a resumed run continues exactly, and the statistics store is unchanged, because the statistics
+read the float64 state in memory; the integer variables are unchanged too. The global attribute
+\code{output\_float32 = 1} is written only with the key, and the Zarr chunk shapes are those of the float64 store
+(\cref{eq:out-chunks}), so a chunk holds about \SI{2}{MB}. The key is independent of \conf{velocity\_float32}, which
+sets the precision in which the forcing snapshots are held in memory and so changes what the run reads. It is part
+of the run record (the \code{outputs} entry \code{trajectory\_dtype}), so a resumed job that adds or removes it is
+refused, and a store is reopened only with the precision it was written with; \code{kelp info} prints the line
+\code{Trajectory output: float32 (\dots)} when the key is set and a trajectory store is written, and
+\fn{load\_trajectories} returns the float32 variables as float32.
+
 \paragraph{Provenance.} Every output carries global attributes that record how it was produced: the
 integrator, the step, the mesh type, the direction, the start index and step count, whether the run is
 three-dimensional and time-interpolated, the temporal reconstruction and time averaging, the engine version,
@@ -345,7 +364,8 @@ pulsed run split through its restart, one seed per shard --- merge on an explici
 order, the pulsed refusal and the seed equality, refuses shards that share any seed of a random feature they
 use over the same particle indices, and records each shard's particle count, offset and seeds in the merged store. Checkpoint
 arrays are not merged. The merge keeps the time attributes and the release variables, and refuses shards that
-differ in the output format, in the name of the record dimension, or in the units or calendar of the time;
+differ in the output format, in the name of the record dimension, in the units or calendar of the time, or in
+the precision of a record variable (\conf{numerics.output\_float32}; the refusal names the variable);
 shards of the earlier format merge as before. Shards thinned by \conf{statistics.trajectories} merge in the same
 way; their statistics stores are merged separately, with \code{utils/concat\_statistics.py --kind shards}
 (\cref{sec:stats-merge}).

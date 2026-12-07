@@ -416,7 +416,8 @@ bit-identical outputs across all four shards.
 particle and record uncompressed (positions, status, velocity diagnostics and two sampled fields, the
 velocity diagnostics some 40\,\%), and about \SI{37}{B} on disk in the one measured compressed store
 (six million particles, one year); \conf{output\_freq} is the
-lever, and sampled variables add their own columns. A pulsed release stores the whole pre-allocated
+lever, and sampled variables add their own columns. \conf{numerics.output\_float32} writes the positions, velocities
+and sampled fields in single precision, which halves their bytes uncompressed (\cref{sec:out-schema}). A pulsed release stores the whole pre-allocated
 array at every record, released, expired or not.
 
 \paragraph{Resumable runs.} A run continued with \code{kelp run --resume} (\cref{sec:out-restart}) pays for its
@@ -497,9 +498,10 @@ rotated frame the conversion of the positions before and after each step to geog
 step for all items together, adds about 5~ns per particle-step at 128 threads and 12~ns at 16 threads (before it
 became a parallel loop it cost about \SI{0.3}{\micro s} on one thread). In these measurements the binning and the
 accumulation ran on one thread, so the phase shrank little with the thread count (by about a fifth from 16 to 128
-threads, while the integrator phase shrank 4.2- to 5.5-fold) and its share of the step grew with the threads; the
-integer accumulation and the scalar endpoint sampling have since become parallel loops (the stored bytes are
-unchanged), and the rows have not been measured again. And a
+threads, while the integrator phase shrank 4.2- to 5.5-fold) and its share of the step grew with the threads. Since
+then the integer accumulation, the per-layer binning of multi-layer \code{counts} items and the scalar endpoint
+sampling have become parallel loops, while the flat bin index of the other items is still formed with whole-array
+NumPy operations on one thread; the stored bytes are unchanged, and the rows have not been measured again. And a
 \code{snapshots} item costs 59--82~ns per particle-step at a step where every particle reaches an age and 8--29~ns
 at the other steps, where it only tests each particle's age, while weights on the first five items add 11--24\,\%
 to their phase. Two items of this workload measure the per-step test rather than

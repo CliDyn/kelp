@@ -6,8 +6,10 @@ particles followed over years the trajectory file becomes the largest cost of th
 holds the positions only at the record steps. The optional sixth section of a configuration,
 \conf{statistics}, moves this counting into the run. After every step, and for every particle, the engine bins
 the particles by position, time, release cohort, age and optional per-particle group, it counts their status
-changes, their entries, exits and stays in labelled regions, and their crossings of section lines, depth horizons
-and level sets of static fields (with optional hold durations decided inside the run), it accumulates fixed-point
+changes, their entries, exits and stays in labelled regions, their crossings of section lines (and the first line
+each particle reaches), depth horizons and level sets of static fields (with optional hold durations decided inside
+the run), and their signed crossings of the faces of a longitude--latitude grid, from which transports, a flux
+divergence and streamfunctions follow; it follows the separation of particle pairs, it accumulates fixed-point
 sums and products of velocities, eddy velocities and sampled scalars, it records positions and fixed-point
 dispersion, cross-field and lagged velocity moments at chosen ages after release, it counts the particles of each
 status at sampled steps, and it keeps per particle the record of its end, its positions at chosen ages, its path
@@ -18,8 +20,10 @@ fixed-point sums, optionally accompanied by one row per event (with properties i
 and end-of-store tables, written into a \emph{statistics store} beside the trajectory output; the trajectory file
 itself may then be thinned or left out. This chapter describes where the statistics sit in the step and which
 particles they see, the clock they use, the grids, labels, static fields, reference velocities, endpoint samples,
-fixed-point quantities, lines and horizons that define their bins and values, the eleven item types, the particle
-weights, per-particle groups and two-pass runs, the end record, the hash classes, the store with its commit
+fixed-point quantities, lines and horizons that define their bins and values, the thirteen item types, the particle
+weights, per-particle groups and two-pass runs, the end record, the hash classes, particle pairs, transports through
+grid faces with their streamfunctions, the velocity a run reads and seeds weighted by their transport, the store
+with its commit
 protocol, checkpoints and merges, the reading of a store and its post-run analysis helpers, the memory and the
 measured cost, and the limits of this version. We
 characterize what the engine computes; the user-level description, with its worked cases, is
@@ -867,21 +871,24 @@ pairs, the exact signs and the shift in the compiled \fn{\_scan}, \fn{\_orient\_
 \fn{find\_horizon\_crossings} in \srcfile{statistics/lines.py}; \code{HORIZON\_ROW\_COLUMNS} and the physical
 direction \fn{\_physical\_direction} in \srcfile{statistics/items.py}.}
 
-\section{The eleven items}\label{sec:stats-items}
+\section{The thirteen items}\label{sec:stats-items}
 
-Ten of the eleven item types keep int64 accumulators with one dimension per \conf{by} key, in the listed order,
-plus their \code{outside} or block validity counters (\cref{tab:stats-items}); with \conf{weighted: true} every
-count array gets a weighted twin (\cref{sec:stats-weights}) and every fixed-point sum gets a weighted sum twin.
-The eleventh, \code{along\_path}, keeps no dense array, only a table with one row per particle
+Twelve of the thirteen item types keep int64 accumulators with one dimension per \conf{by} key, in the listed
+order, plus their \code{outside} or block validity counters (\cref{tab:stats-items}); with \conf{weighted: true}
+every count array gets a weighted twin (\cref{sec:stats-weights}) and every fixed-point sum gets a weighted sum
+twin. The thirteenth, \code{along\_path}, keeps no dense array, only a table with one row per particle
 (\cref{sec:stats-along-path}). Each step builds one flat bin index per contribution and adds the contributions in
 a fixed order, so the result does not depend on the thread count. The key \code{class} of \conf{by}, valid on
-every dense item type once \conf{statistics.classes} is set, splits an item into hash classes
-(\cref{sec:stats-classes}).
+every dense item type but \code{pair\_separation} once \conf{statistics.classes} is set, splits an item into hash
+classes (\cref{sec:stats-classes}). Two item types have sections of their own: \code{pair\_separation}, which
+follows pairs of particles (\cref{sec:stats-pairs}), and \code{face\_transports}, which counts the signed crossings
+of the faces of a longitude--latitude grid (\cref{sec:stats-faces}).
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
-\caption{The eleven item types: their \conf{by} keys, what one contribution is, and the further products and
-attributes they write. Every dense type also takes the key \code{class} (\cref{sec:stats-classes}).}
+\caption{The thirteen item types: their \conf{by} keys, what one contribution is, and the further products and
+attributes they write. Every dense type but \code{pair\_separation} also takes the key \code{class}
+(\cref{sec:stats-classes}).}
 \label{tab:stats-items}
 \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{23mm}>{\raggedright\arraybackslash}p{33mm}>{\raggedright\arraybackslash}p{27mm}>{\raggedright\arraybackslash}X@{}}
 \toprule
@@ -900,7 +907,8 @@ maximum age also \code{alive\_to\_expired}, \code{beached\_to\_expired});
 \code{cohort}, \code{age}, \code{group} & a crossing of a line &
 \conf{per\_particle}: per particle and line \code{count}, \code{net}, \code{first\_g}, \code{first\_frac},
 \code{first\_direction}, \code{first\_segment} and the same for the last crossing (\SI{58}{B} per particle and
-line); \conf{log}: one row per crossing, with optional \conf{log\_properties} \\
+line); \conf{log}: one row per crossing, with optional \conf{log\_properties}; \conf{first\_of\_set}: the
+first line each particle reaches (\SI{21}{B} per particle; \cref{sec:stats-first-line}) \\
 \code{horizon\_}\allowbreak\code{crossings} & \code{label}, \code{direction}, \code{window}, \code{cohort}, \code{age}, \code{group} &
 a crossing of the horizon & \conf{area} restricts the item; \conf{log}: one row per crossing (\SI{53}{B} + properties), with optional \conf{log\_properties} \\
 \code{snapshots} & \code{cell}, \code{label}, \code{depth}, \code{window}, \code{cohort}, \code{group} &
@@ -937,6 +945,14 @@ sampled step end & \code{count} with \code{status} last (\code{not\_released}, \
 \code{path\_vertical\_m}, \code{min\_<q>}, \code{max\_<q>}, \code{min\_n\_<q>}, \code{max\_n\_<q>},
 \code{exposure\_s}, \code{first\_contact\_n}, \code{last\_contact\_n}, \code{contact\_entries},
 \code{steps\_in\_layer} (\cref{sec:stats-along-path}) \\
+\code{pair\_}\allowbreak\code{separation} & \code{cohort}, \code{group} (optional, default \code{[]}) & a pair at a
+listed age, or a pair's passage of a separation scale & \code{hist}, \code{closed} (dim \code{cause}),
+\code{invalid}, the moments \code{n}, \code{sum\_d}, \dots, the scale arrays \code{reached}, \code{completed},
+\code{sum\_tau}; the pair table; optional \conf{log} rows (\SI{39}{B}; \cref{sec:stats-pairs}) \\
+\code{face\_}\allowbreak\code{transports} & \code{window}, \code{cohort}, \code{class}, \code{group} (optional,
+default \code{[]}) & a crossing of a grid line by a step & signed \code{east}, \code{north}, \code{down} (the listed
+families), unsigned \code{outside} (dim \code{face}); attributes \code{measure}, \code{sign\_convention},
+\code{faces}, \code{vertical}, \code{vertical\_from}, \code{lon\_full\_turn} (\cref{sec:stats-faces}) \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -957,9 +973,61 @@ segment and piece, $g$, $f$, the \code{ordinal} (the rank among the particle's c
 step), the direction and the position $(\lonx,\latx,\depx)$ of the crossing, followed by any configured
 \conf{log\_properties}. A \code{horizon\_crossings} item bins every crossing by the area label, direction,
 window, cohort, age and group, and optionally writes crossing rows with \conf{log} and \conf{log\_properties}. The
-remaining seven item types --- \code{snapshots} (with its positions at ages), \code{sums}, \code{field\_events},
-\code{regions}, \code{age\_moments}, \code{budget} and \code{along\_path} --- and the row-property rule are
-developed in the subsections below.
+first line a particle reaches, the row-property rule and seven further item types --- \code{snapshots} (with its
+positions at ages), \code{sums}, \code{field\_events}, \code{regions}, \code{age\_moments}, \code{budget} and
+\code{along\_path} --- are developed in the subsections below.
+
+\subsection{The first line reached}\label{sec:stats-first-line}
+
+Which section a particle reaches first --- the Atlantic or the Indian Ocean gate, the shelf break or the strait
+--- is a question about the whole set of lines of an item, not about one line. A \code{crossings} item with
+\conf{first\_of\_set: true} keeps, for every particle, its first crossing of any of the item's lines that the item
+keeps: inside the line's depth range (\cref{sec:stats-lines}), whatever its bins. ``First'' is the run's order of
+steps and, within a step, the order of the crossings by $f$, then by piece (the item attribute
+\code{first\_hit\_order}); the hit is decided once, and later crossings never change it, while they are still
+counted in \code{count} like every other crossing. Four columns join the item's per-particle table (the summary
+columns of \conf{per\_particle} come first when that key is set too):
+\begin{center}\footnotesize
+\begin{tabular}{@{}llll@{}}
+\toprule
+Column & Type & Meaning & Without a hit \\
+\midrule
+\code{first\_hit\_line} & int32 & the line, an index into the coordinate \code{line} & $-1$ \\
+\code{first\_hit\_g} & int64 & the global step of the crossing & $-1$ \\
+\code{first\_hit\_frac} & float64 & $f$ of the crossing in that step & NaN \\
+\code{first\_hit\_direction} & int8 & 0 from the $-$ to the $+$ side, 1 the reverse, in physical time & $-1$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The coordinate \code{line} is written whenever the key is true, also when \code{line} is not in \conf{by}. The hit
+is binned with the keys of its crossing into the dense array \code{first\_hit}, which has the dimensions of
+\code{count}; a hit with a \conf{by} key of $-1$ --- outside the item's depth bins, windows or age bins, or of a
+particle without a cohort --- adds to the scalar \code{first\_hit\_outside} instead. A hit outside the bins still
+ends the search, so for every store
+\begin{equation}\label{eq:stats-first-hit}
+  \textstyle\sum \code{first\_hit} + \code{first\_hit\_outside} = \#\{p : \code{first\_hit\_line}_p \ge 0\}.
+\end{equation}
+A weighted item adds the twins \code{first\_hit\_weight} and \code{first\_hit\_outside\_weight} ($q_p$ in place of
+1). With \code{by: [cohort, line]}, cohorts by release label and weights, \code{first\_hit\_weight} is the
+section-to-section matrix: the weight released at each section that reaches each line first; the particles that
+reach no line are the rows of the table with \code{first\_hit\_line} $=-1$. In a backward run the direction is
+stated in physical time, while ``first'' follows the run's order of steps, so the hit is the last line the water
+passed before it arrived at the release point.
+
+The four columns are per-particle state, \SI{21}{B} per particle, written into every checkpoint and restart; a
+restart without one of them is refused, naming the column. The headroom of \code{first\_hit} and its twins counts
+one contribution per particle over the whole run ($S_{\text{bound}}=1$, \cref{sec:stats-memory}). Merges add the
+dense arrays; \code{shards} and \code{jobs} concatenate the table and \code{legs} keep the last leg's; a
+\code{jobs} merge moves \code{first\_hit\_g} onto the common step grid where it is $\ge 0$ (the rule
+\code{"nonneg"}), while \code{first\_g} and \code{last\_g} of the summary keep their rule ($\code{count}>0$).
+\code{kelp info} and the run's summary end the item's line with \code{; first line reached: 21 B per particle}.
+\conf{first\_of\_set: false} writes nothing beyond the item without the key, but, being set, it enters the
+configuration text and makes the store format~2.
+
+\codeanchor{\raggedright \fn{Crossings} (\fn{\_first\_hits}, \code{FIRST\_HIT\_COLUMNS}, \code{FIRST\_HIT\_ORDER})
+and \fn{\_EventItem.\_by\_flat} in \srcfile{statistics/items.py}; pinned by
+\code{tests/test\_statistics\_first\_line.py} and against the every-step oracle by
+\code{tests/test\_statistics\_transport\_oracle.py}.}
 
 \subsection{Row properties at events}\label{sec:stats-row-props}
 
@@ -2008,7 +2076,8 @@ members gives $s(s-1)/2$ pairs. \conf{statistics.pairs: \{max\_cluster: m\}} set
 $2\le m\le 8$, default 2 (\conf{pairs: \{\}} is 2). In a pulsed release the column is repeated for every pulse and
 the clusters are formed inside each pulse, so a pair never joins particles of two pulses. Without
 \conf{statistics.pairs} a sixth column is ignored; \conf{statistics.pairs} without a \code{pair\_separation} item
-is accepted. Refused at start, before any output: a row without the sixth column; an id that is not a whole number
+is accepted (the column is then read, checked and recorded); the run's summary and \code{kelp info} print the line
+\code{pairs: 3 pairs in 2 clusters (max\_cluster 3)}. Refused at start, before any output: a row without the sixth column; an id that is not a whole number
 from 0 to $2^{53}-1$; a cluster with a single member in the run (its id, the particle and its seed row are named);
 a cluster with more than \conf{max\_cluster} members; two members with different release steps, cohorts or groups;
 and a particle count that is not a multiple of \conf{time.n\_pulses}. The pair list is formed again from the column
@@ -2050,8 +2119,11 @@ common age of its members reaches it:
 \end{enumerate}
 At every age the histogram total plus \code{hist\_outside}, \code{invalid} and the closed pairs summed over the
 causes (and \code{no\_cohort}) is the number of pairs that reached the age; with moments the same holds for
-$\code{n} + \code{beyond} + \code{invalid} + \sum \code{closed}$. The signed sums of $\Delta x$ and $\Delta y$ are
-not kept, because they would depend on which member the seed file lists first.
+$\code{n} + \code{beyond} + \code{invalid} + \sum \code{closed}$. A pair released too late to reach an age is not counted at that age. The signed sums of $\Delta x$ and
+$\Delta y$ are not kept, because they would depend on which member the seed file lists first. The age arrays have
+the dimension \code{pair\_age} with the coordinate \code{ages\_days}, the histogram the dimension \code{separation}
+with \code{separation\_lo\_km} and \code{separation\_hi\_km}, and the attribute \code{pair\_steps} gives each age in
+steps.
 
 \paragraph{First crossings of separation scales.} With \conf{scales\_km} (2 to 64 scales $\delta_0<\delta_1<\dots$)
 every pair tracks the next scale it has to reach. The scales at or below the separation at release count as passed
@@ -2068,16 +2140,21 @@ step, so one step can pass several scales, and the last scale has no interval. A
 not $\delta_{k+1}$ before its closure or the end of the store is censored: $\code{reached}[k]-\code{completed}[k]$
 pairs. With \conf{log: true} the item writes one row of \SI{39}{B} per passage (\code{particle} and
 \code{partner}, the global indices of the two members, \code{scale}, \code{g}, \code{frac}, \code{ordinal},
-\code{tau\_valid}). At every commit the item also writes the state of every pair as a table with the row dimension
-\code{pair}, sorted by the global indices $(a, b)$ of the members: \code{k}, \code{last\_g}, \code{last\_frac},
-\code{started}, \code{closed\_n} and \code{cause}.
+\code{tau\_valid}). The scale arrays have the dimension \code{scale} with the coordinate \code{scale\_km} (and
+\code{tau\_bin} with \code{tau\_lo\_days} and \code{tau\_hi\_days}); with \code{cohort} in \conf{by} a pair without a
+cohort adds to \code{no\_cohort\_reached} only. At every commit the item also writes the state of every pair as a
+table with the row dimension \code{pair}, sorted by the global indices $a<b$ of the members: \code{a}, \code{b},
+\code{k} (the next scale), \code{last\_g} and \code{last\_frac} (the last passage; $-1$ and 0 while there is none),
+\code{started} (1 from the pair's release step on), \code{closed\_n} (the step end of the closure, $-1$ while open)
+and \code{cause} (an index into \code{cause}, $-1$ while open).
 
 \paragraph{Estimators.} \fn{fsle}\code{(result, item)} gives
 $\lambda(\delta_k) = \ln(\delta_{k+1}/\delta_k)/\langle\tau\rangle_k$ with the mean exit time
 $\langle\tau\rangle_k = \code{sum\_tau}/\code{completed}$ of the dense arrays
 \citep{aurell1997predictability,lacorata2001drifter}; \code{estimator="mean\_inverse\_tau"} gives
 $\ln(\delta_{k+1}/\delta_k)\,\langle 1/\tau\rangle_k$ from the rows \citep{lumpkin2010surface}, which needs
-\conf{log: true}. Both return \code{reached}, \code{completed} and \code{censored}, and both average over completed
+\conf{log: true}, takes every count from the rows and leaves exit times of exactly 0 out of the mean (counted in
+\code{zero\_tau}). Both return \code{reached}, \code{completed} and \code{censored}, and both average over completed
 intervals only, so the rate is biased towards fast separation when \code{censored} is not small against
 \code{completed}. \fn{relative\_dispersion} decodes the moments into the mean separation and the mean squares
 $\langle d^2\rangle$, $\langle\Delta x^2\rangle$, $\langle\Delta y^2\rangle$, $\langle\Delta x\,\Delta y\rangle$ over the
@@ -2097,8 +2174,11 @@ of a diffusive run are best chosen above that range.
 window. A shard must be cut by \code{utils/}\allowbreak\code{split\_seeds.py} \code{--keep-pairs}, which moves every cut to a row where no
 cluster is open and records \code{keep\_pairs} in \code{shards\_}\allowbreak\code{meta.npz}; a shard without that record is refused,
 because a cluster of four or more cut into parts of two would lose pairs without leaving a single member.
+\code{split\_seeds.py} \code{--keep-pairs} refuses a file whose clusters are not runs of consecutive rows, and
 \code{utils/}\allowbreak\code{sort\_seeds.py} \code{--keep-pairs} sorts every cluster as one unit: sort first, then split. Merges add the
-dense arrays and join the pair tables (\cref{sec:stats-merge}); a \code{legs} merge compares the \code{pairs}
+dense arrays, concatenate the pair tables of shards and jobs (in a \code{jobs} merge \code{a} and \code{b} stay the
+indices of their own job, and \code{last\_g} and \code{closed\_n} move onto the common step grid where they are
+$\ge 0$) and keep the last leg's table (\cref{sec:stats-merge}); a \code{legs} merge compares the \code{pairs}
 record whole, a \code{shards} or \code{jobs} merge compares \conf{max\_cluster} and writes a merged record, as for
 the weights. The state takes \SI{28}{B} per pair and is checkpointed, the per-step scratch \SI{17}{B} per pair and
 the pair index \SI{16}{B} per pair; \code{kelp info} prints the pair count when the seed file exists. Each active
@@ -2114,6 +2194,361 @@ cost benchmark (\cref{sec:perf-stats}).]}
 \srcfile{statistics/pair\_separation.py}; \fn{\_parse\_pairs} and \fn{\_pair\_separation\_options} in
 \srcfile{statistics/config.py}; \fn{relative\_dispersion}, \fn{fsle} and \fn{exit\_times} in
 \srcfile{statistics/analysis.py}.}
+
+\section{Transports through the faces of a grid}\label{sec:stats-faces}
+
+The volume transport of a current, a barotropic or an overturning streamfunction and the sources and sinks of a
+release are sums of signed crossings of cell faces. Lagrangian tools that run on the model's own grid count these
+crossings on the model's faces \citep{blanke1999warm,doos2017tracmass}. A \code{face\_transports} item counts
+them on the faces of a regular longitude--latitude grid of the statistics section, whatever the model's mesh: every
+step of every particle is walked from the cell of its start to the cell of its end, one grid line at a time, and
+each crossed line adds the crossing's sign to its face. With particle weights in units of volume transport (a
+seed file by transport, \cref{sec:stats-seeding}) the face values are transports.
+
+\begin{lstlisting}[style=cfg,columns=flexible,keepspaces=true]
+statistics:
+  grids: {g1: {lonlat: {lon: [-180, 180, 1.0], lat: [-90, 90, 1.0]}}}
+  depth_bins: {z: [0, 100, 500, 1000, 6000]}
+  items:
+    - name: flux
+      type: face_transports
+      grid: g1
+      faces: [east, north, down]
+      vertical: {depth_bins: z}
+\end{lstlisting}
+
+\paragraph{Keys.} \conf{grid} is required and must name a longitude--latitude grid: the pixels of a HEALPix grid
+have no faces along coordinate lines, and a HEALPix grid is refused with the list of the longitude--latitude
+grids. \conf{faces} lists the face families, each once, from \code{east} (faces on lines of longitude, crossed
+eastward or westward), \code{north} (faces on lines of latitude) and \code{down} (faces on depth edges); the default
+is \code{[east, north]}, and the families are stored in this order whatever the order of the list.
+\conf{vertical} gives the horizontal faces a vertical axis, by exactly one of \code{\{depth\_bins: name\}} and
+\code{\{variable: name, edges: [e\textsubscript{0}, e\textsubscript{1}, \dots]\}}, the second with a scalar of
+\conf{statistics.variables} and at least two finite, strictly increasing edges; \code{down} needs
+\code{vertical: \{depth\_bins\}}, whose edges are then its faces. \conf{by} is optional (default \code{[]}) and takes
+\code{window}, \code{cohort}, \code{class} and \code{group}, the window being that of the crossing instant
+(\cref{eq:stats-time}); \conf{weighted: true} adds the weight twins. Refused when the run starts: \code{down} and
+\code{vertical: \{depth\_bins\}} in a two-dimensional run (a scalar axis is accepted there), and the item together
+with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}. The item makes the store format~2.
+
+\paragraph{The steps.} A step counts as for a section line: the particle is \code{ALIVE} before it and
+\code{ALIVE}, \code{BEACHED} or \code{EXPIRED} after the beaching hook, and it moved. The step runs from the
+pre-step to the post-hook geographic position (also on a rotated mesh), in the run's order of steps.
+
+\paragraph{Edge counts.} The walk does not intersect segments with lines; it counts lines. The count of a
+coordinate is the number of grid lines at or below it, $\#\{e_k \le x\}$, so the latitude count $r$ runs from 0
+to $n_{\text{lat}}+1$ and gives the row $r-1$, a valid row for $1\le r\le n_{\text{lat}}$; the depth count, with
+\code{down}, is formed in the same way against the depth edges. A longitude grid has $M$ lines per turn:
+$M=n_{\text{lon}}$ on a grid that closes the globe (its edge $n_{\text{lon}}$ is edge 0 of the next turn) and
+$M=n_{\text{lon}}+1$ on a regional grid, where the stretch from the last edge to the first edge one turn later is
+one column outside the grid. With $e_0$ the first longitude edge, the count of a longitude $\lonx$ is
+\begin{equation}\label{eq:stats-lon-count}
+  C(\lonx)=c+M\,k,\qquad k=\Bigl\lfloor\frac{\lonx-e_0}{360}\Bigr\rfloor,\qquad
+  c=\#\{e_m\le\lonx-360\,k\}\ \ (\text{at most }n_{\text{lon}}\text{ on a closed grid}),
+\end{equation}
+with one turn less where rounding leaves $\lonx-360k$ below $e_0$; this is, character for character, the
+arithmetic of the cell of a \code{counts} item, so the cell of a step end by its counts is the cell of that end in
+every other item, and the end of one step and the start of the next --- the same numbers --- lie in the same cell.
+The column of a count is $(C-1)\bmod M$, valid when it is below $n_{\text{lon}}$. A step whose longitude
+difference, wrapped into $(-180^\circ,180^\circ]$, differs from the raw difference by $n$ whole turns has the
+counts $C_0=C(\lonx_0)$ and $C_1=C(\lonx_1)+M\,n$, so a step across the first meridian of a closed grid crosses
+edge 0 once.
+
+\paragraph{The walk.} A family with counts $a\to b$ crosses the lines $\min(a,b),\dots,\max(a,b)-1$, toward the
+larger coordinate when $b>a$ (sign $+1$ in the run's order) and toward the smaller otherwise ($-1$). Each line
+gets the fraction $f=(x_\ell-x_0)/(x_1-x_0)$ of the step at which the coordinate reaches it (0 where the
+coordinate does not change or the quotient is not finite or not positive, 1 above 1), and the lines of the step
+are ordered by $f$, then by family (longitude, latitude, depth), then by line. The walk starts in the cell of the
+start counts and, line by line, moves the count of the line's family by its sign. The face a line adds to takes
+its \emph{transverse} indices --- the row of an \code{east} face, the column of a \code{north} face, row and
+column of a \code{down} face, and the depth bin of a horizontal face when \code{down} is listed --- from the walk's
+current cell, not from the position interpolated at $f$. The fraction decides the order and nothing else: which
+lines are crossed and the cell the walk ends in come from the counts, so no rounding of $f$ can lose or add a
+crossing. A step aimed within rounding of a grid corner may pass the corner on the other side than exact geometry
+would, and so be attributed to the other pair of faces around the corner; the balance below holds for it all the
+same.
+
+\paragraph{Signs and faces.} Each crossing adds $s=\sigma\,\tdir$ to its face, $\sigma$ the sign of the walk and
+$\tdir$ the run direction, so a face counts the crossings toward larger longitude, latitude and depth minus those
+the other way \emph{in physical time}, also in a backward run; a weighted item adds $s\,q_p$ to the twin. A
+crossing has no face when a transverse index lies outside the grid (a regional grid's outside column or a latitude
+beyond its edges), when its vertical bin lies outside the vertical axis, or when a \conf{by} key is $-1$ (a
+crossing instant outside every window, a particle without a cohort); it adds 1 to \code{outside} of its family,
+unsigned (the twin adds $|q_p|$). The boundary faces of the grid are faces: a particle that leaves a regional grid
+crosses its last edge and is counted there.
+
+\paragraph{The vertical bin of a horizontal face.} With \code{down} listed it is the walk's depth bin, so the
+three-dimensional cells keep the balance. With \code{vertical: \{depth\_bins\}} without \code{down} it is the bin
+of the depth interpolated linearly to the crossing, and with \code{vertical: \{variable, edges\}} the half-open
+bin of the scalar interpolated to the crossing between its samples at the step start and the step end
+(\cref{eq:stats-row-prop}; a NaN sample at either end gives no bin for $0<f<1$). The scalar is sampled only for
+the particles with a crossing of a listed horizontal family in that step.
+
+\begin{proposition}[Cell balance]\label{prop:stats-cell-balance}
+Let $S$ be any set of counted steps of a forward run whose crossings all have a face, and let a cell be a cell
+$(\text{row},\text{column})$ of the grid, or a cell $(\text{depth bin},\text{row},\text{column})$ when \code{down}
+is listed. Then for every cell $c$
+\begin{equation}\label{eq:stats-cell-balance}
+  \text{inflow}(c)-\text{outflow}(c)=\#\{s\in S:\ \text{the end of } s \text{ lies in } c\}
+  -\#\{s\in S:\ \text{the start of } s \text{ lies in } c\},
+\end{equation}
+exactly, in integers, where the inflow and outflow are read from the signed faces of $c$ (an \code{east} face on
+its western edge adds to its inflow, one on its eastern edge to its outflow, and likewise for \code{north} and
+\code{down}); with weights each step counts its $q_p$.
+\end{proposition}
+\begin{proof}
+The walk of a step visits cells $c_0,c_1,\dots,c_n$, where $c_0$ and $c_n$ are the cells of its start and end
+counts, because every crossed line moves one count by one. Its $k$-th crossing adds to the face that $c_{k-1}$ and
+$c_k$ share (its transverse indices are those of the walk's current cell), which is an outflow of $c_{k-1}$ and an
+inflow of $c_k$ of the same amount. Summed over $k$ the contributions to a cell $c$ telescope to
+$[c_n=c]-[c_0=c]$, and summed over the steps of $S$ they give \cref{eq:stats-cell-balance}.
+\end{proof}
+
+In a backward run the faces count in physical time, so the balance reads with the two ends exchanged: the end of
+a step in physical time is its start in the run. Without \code{down} but with a vertical axis the balance holds for
+the horizontal cells after the sum over the axis, provided no crossing fell outside the axis. With \code{window}
+in \conf{by} it holds after the sum over the windows, since a step that spans a window edge puts its crossings
+into two windows, and for \code{cohort}, \code{class} and \code{group}, which do not change along a step, slice by
+slice. \fn{face\_divergence} returns \code{outside} beside its result so that the condition can be checked.
+
+\paragraph{The store.} The arrays carry the \conf{by} dimensions first, in the listed order, then their own:
+\begin{center}\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+Array & Own dimensions & Lengths \\
+\midrule
+\code{east} & \code{[vertical,] lat, lon\_edge} & $[V,]\ n_{\text{lat}},\ M$ \\
+\code{north} & \code{[vertical,] lat\_edge, lon} & $[V,]\ n_{\text{lat}}+1,\ n_{\text{lon}}$ \\
+\code{down} & \code{depth\_edge, lat, lon} & $n_d+1,\ n_{\text{lat}},\ n_{\text{lon}}$ \\
+\code{outside} & \code{face} (no \conf{by} dimensions) & the listed families \\
+\bottomrule
+\end{tabular}
+\end{center}
+with the twins \code{east\_weight}, \code{north\_weight}, \code{down\_weight} and \code{outside\_weight}, decoded
+by the reader like every weight twin. Only the listed families are written. The coordinates are \code{lat} and
+\code{lon} (cell centres), \code{lat\_edge} (all latitude edges) and \code{lon\_edge} (the first $M$ longitude
+edges) whatever the listed families, so that the helpers and the merges align on them; \code{depth\_edge} with
+\code{down}; \code{vertical\_lo} and \code{vertical\_hi} on the dimension \code{vertical}, which exists only with the
+key; and \code{face}, the listed families in their stored order, so that the index of a family on \code{face} is its
+position among the listed ones. The attributes are \code{measure} $=$ \code{"signed face crossings"},
+\code{sign\_convention} (the rule above in words), \code{faces}, \code{vertical} (\code{"none"},
+\code{"depth\_bins:<name>"} or \code{"variable:<name>"}), \code{vertical\_from} (\code{"walk"} with \code{down},
+\code{"crossing"} for a vertical axis without it, \code{"none"} without the key), \code{vertical\_units} (only with
+the key: \code{m} for depth bins, else the variable's units where the data have them) and \code{lon\_full\_turn}
+(1 on a grid that closes the globe). The \emph{bins} of the item, in \code{kelp info} and the run's summary, are
+the elements of its listed face arrays together; \code{outside} and the twins are not bins, while its bytes are
+those of every array (with \conf{weighted: true} twice as many). For the item above \code{kelp info} prints
+\begin{lstlisting}[style=cfg,columns=flexible,keepspaces=true]
+item flux (face_transports, by []): grid g1 180 x 360 (full turn), vertical 4 depth bins (walk),
+  faces east north down, 843840 bins (east 259200, north 260640, down 324000), 6.4 MiB (6750744 B)
+\end{lstlisting}
+The item keeps no per-particle state and needs $48\,P$ bytes of scratch per step; its arrays add over legs,
+shards and jobs by coordinate value like every dense array, so merged stores equal the uncut, unsharded or combined
+run. In the headroom check each face array has the multiplicity 1 and, with \code{window} in \conf{by}, the step
+bound of the window; \code{outside} has the multiplicity of the grid lines one step can cross, $M+n_{\text{lat}}+1$
+(plus $n_d+1$ with \code{down}).
+
+\paragraph{Two readings.} No helper divides by a time. With weights in units of transport (\si{m^3\,s^{-1}}, a
+seed file by transport) the face values are transports in the reading of a steady flow: every particle stands for
+a stream tube that carries its weight, and a face adds the tubes that pass it, net of those that pass back. A
+seed file with several release instants carries the whole section transport at each instant, so the mean over the
+instants is the sum divided by their number, or the instants are cohorts and are read one by one. With weights in
+units of volume the face values are volumes, and a transport follows by dividing by the release period.
+
+\paragraph{What this is not.} A tool that moves its particles with the model's own discrete fluxes conserves the
+model's volume on the model's faces exactly \citep{doos2017tracmass}. The particles of KELP move with the
+interpolated velocity of the run, which is not divergence-free on the statistics grid, and their crossings are
+counted on faces that the model does not have. The balance of \cref{prop:stats-cell-balance} is exact for the
+particles --- every particle that enters a cell leaves it or ends there --- but the face values are a
+Monte-Carlo estimate of the transport of the interpolated flow, with a sampling error that the hash classes
+measure (\cref{sec:stats-classes}), and not the model's face transports. Particles that leave the domain, strand
+or expire end their tubes where they stop, and the release and end positions are sources and sinks of the
+divergence.
+
+\subsection{Flux divergence and streamfunctions}\label{sec:stats-psi}
+
+Three helpers of \srcfile{kelp.statistics.analysis} read a \code{face\_transports} item; each takes
+\code{(result, item, *, weighted=None)}, where \code{None} means the weight twins when the item has them, and
+refuses an item that lacks a family it needs, naming it, instead of reading it as zero. Weighted results are
+computed from the stored integers and decoded with the weight quantum once at the end, so a closed set of paths
+gives a residual or a divergence of exactly 0.0; their \code{units} attribute is the item's \code{weight\_units}
+(absent when the item has none), and unweighted results are in \code{"particles"}.
+
+\paragraph{Divergence.} \fn{face\_divergence} needs \code{east} and \code{north} and returns, on
+\code{([by], [vertical,] lat, lon)}, $\text{divergence}=\text{outflow}-\text{inflow}$ of every cell (the east face
+minus the west face of \code{east}, the north face minus the south face of \code{north} and, with \code{down}, the
+lower face minus the upper face), per depth bin with \code{down} and otherwise summed over the vertical axis first,
+together with \code{outside}. By \cref{prop:stats-cell-balance} it equals the step starts minus the step ends in
+the cell in physical-time order: sources are positive, sinks negative. A particle tracked backward from A to B is
+a source at B and a sink at A.
+
+\paragraph{Barotropic streamfunction.} The helper \fn{barotropic\_}\allowbreak\fn{streamfunction} works on the grid
+corners $(J,I)$ of the dimensions \code{lat\_edge} and \code{lon\_corner}, $I=0,\dots,n_{\text{lon}}$, where \code{lon\_corner} holds all
+$n_{\text{lon}}+1$ longitude edges (on a closed grid the last one is the first a turn later). With $E$ and $N$
+the \code{east} and \code{north} arrays summed over the vertical axis,
+\begin{equation}\label{eq:stats-psi}
+\begin{aligned}
+  E_J[J,I] &= \textstyle\sum_{j<J} E[j,\ I\bmod M], & N_I[J,I] &= \textstyle\sum_{i<I} N[J,i],\\
+  \psi_{\mathrm{north}}[J,I] &= -E_J[J,0]+N_I[J,I], & \psi_{\mathrm{east}}[J,I] &= N_I[0,I]-E_J[J,I],
+\end{aligned}
+\end{equation}
+so that the eastward transport through a face is $-\partial\psi/\partial y$ and the northward one
+$\partial\psi/\partial x$, the convention of the streamfunction of a non-divergent flow
+\citep[e.g.][]{vallis2017atmospheric}, and $\psi=0$ at the corner of the grid's first latitude and longitude
+edges. $\psi_{\mathrm{north}}$ goes up the first meridian and then along the parallel, $\psi_{\mathrm{east}}$ along
+the first parallel and then up the meridian. Their difference, the \code{residual}, is identically the horizontal
+divergence ($E$ and $N$ only) summed over the cells south-west of the corner (the discrete form of Green's
+theorem): exactly zero for every divergence-free set of paths, a circumpolar current and a gyre across the grid's
+first meridian or a flow through a regional grid included, and different from zero exactly where tubes start or
+end. With \code{down} listed the residual is not the depth sum of \fn{face\_divergence}, which adds the
+\code{down} faces of the first and last depth edges: a closed overturning cell that crosses an outer depth edge
+has no divergence there but a residual. An item with one horizontal family has one path and no residual:
+$\psi_{\mathrm{north}}=N_I$ alone, the first meridian taken as a streamline, or $\psi_{\mathrm{east}}=-E_J$ alone,
+the first parallel; the attribute \code{anchor} reads \code{"corner"}, \code{"first meridian"} or
+\code{"first parallel"}. A counter-clockwise gyre is a minimum of $\psi$.
+
+\paragraph{Overturning streamfunction.} \fn{overturning\_streamfunction} needs \code{north} and a vertical axis
+and returns $\psi[K,J]=\sum_{k<K}\sum_{\text{lon}}\code{north}[k,J,\text{lon}]$ on
+$(\code{vertical\_edge}\ K,\ \code{lat\_edge}\ J)$, $K=0,\dots,V$: the net northward transport through the
+latitude edge $J$ between the first vertical edge and the edge $K$. $\psi=0$ at the first configured edge ---
+the shallowest depth edge for depth bins, the surface only when that edge is \SI{0}{m}, and the smallest edge for a
+scalar axis --- and crossings outside the axis are not in $\psi$. \code{vertical\_edge} carries the axis's units
+and the attribute \code{vertical} the item's. A northward upper limb over a southward lower one gives a positive
+$\psi$ between them. A streamfunction anchored at the bottom instead differs from this one by the net transport
+through the latitude, where that is not zero.
+
+\codeanchor{\raggedright \fn{end\_cells} and \fn{find\_face\_crossings} (the compiled count and fill passes
+\fn{\_count\_pass} and \fn{\_fill\_pass}, the order \fn{\_less}) in \srcfile{statistics/face\_walk.py};
+\fn{LonLatFaces} and \fn{FaceTransports} in \srcfile{statistics/face\_transports.py}; \fn{\_face\_transports\_options}
+in \srcfile{statistics/config.py}; \fn{face\_divergence}, \fn{barotropic\_streamfunction} and
+\fn{overturning\_streamfunction} with their \code{*\_CONVENTION} attributes in \srcfile{statistics/analysis.py}. The
+balance is pinned on step sets aimed at grid corners and edges and on random tracks by
+\code{tests/test\_statistics\_face\_walk.py} and \code{tests/test\_statistics\_face\_transports.py}, the store
+against the every-step oracle by \code{tests/test\_statistics\_transport\_oracle.py}, the helpers by
+\code{tests/test\_statistics\_streamfunctions.py}.}
+
+% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured cost of a face_transports item
+% from statistics_cost.py.
+\textbf{[The measured cost of a \code{face\_transports} item is not yet in this manual; it will be added from the
+cost benchmark (\cref{sec:perf-stats}).]}
+
+\section{The velocity a run reads, and seeds by transport}\label{sec:stats-seeding}
+
+A transport through a section needs the velocity normal to the section, and a seed file whose particles carry the
+transport needs the same velocity at the release points and instants. Both are the velocity that the run itself
+will read, which depends on the mesh, the interpolation, the time axis, the record times and the run's clock.
+
+\paragraph{The run's velocity at any point.} The function \fn{sample\_velocity}\code{(config,} \code{lon,}
+\code{lat,} \code{z=None,} \code{*,} \code{release\_sec=0.0)} and \fn{FlowSampler}\code{(config)}, which keeps the data open for many calls
+(\fn{velocity}\code{(lon, lat, z=None, *, release\_sec)}, \fn{bed\_depth}, \fn{release\_instant}, \fn{close}; a
+context manager), return the eastward and northward velocity in \si{m\,s^{-1}} that the run of a configuration
+(an object or its YAML file, never changed) sees at the points when a particle is released there
+\code{release\_sec} seconds after the start: the velocity the run's step evaluates first, the field values of the
+two records blended in time and then interpolated in space with the run's \conf{uv\_interp}, its vertical rule
+and, on the NEMO C-grid path, its face fluxes, through the endpoint sampler of the statistics
+(\cref{sec:stats-sampler}). The components are geographic and in the sense of the flow, also in a backward run;
+NaN marks a point where the run has no velocity. \code{z} is required in a three-dimensional run and refused in a
+two-dimensional one. The offset stands for the release step $r=\operatorname{rint}(\code{release\_sec}/\dt)$, the
+rule of the fourth seed column. With temporal interpolation its instant is the run's clock at the start of
+step~$r$, advanced by $\dt$ per step and set onto a record whenever a multistage step reaches it within the
+snapshot band; under \conf{on\_exhausted: cycle} it wraps as the run does. In the discrete mode it is the record
+$\text{start}+r\cdot\text{direction}$. With \conf{temporal\_reconstruction: pchip} the field is still the linear
+blend of the two bracketing records, as for every endpoint sample; on a sigma mesh the layer follows the surface
+at the instant. The sample equals the start velocity of the run's step at the release step bit for bit (with
+PCHIP, on a record). Points are rotated into the frame of a rotated mesh as the run rotates its seeds, and folded
+into a periodic window as the run folds them.
+
+The time axis is opened with the helpers that the run and \code{kelp info} share. Refused, naming the key,
+before any data variable is read: a configuration without \conf{numerics.dt}, without \conf{time.start\_date}
+(a run that starts at \conf{time.start\_time\_idx} or, backward, at \conf{time.end\_time\_idx}) and a time
+coordinate that cannot be decoded into dates. Every other configuration that a run refuses before its first step
+is refused with the run's own checks, messages and order; a record that the run's step at the instant reads is
+read, so a reader's refusal of it comes up here as in the run. \conf{shared\_fields\_dir}, \conf{prefetch\_size}
+and \conf{prefetch\_background}, which change where and when a run reads its records but never their values, are
+not used: the sampler reads, in the calling thread, the records of the instant (two, or four for a PCHIP stencil).
+\fn{bed\_depth}\code{(lon, lat, *, release\_sec=0.0)} returns, in three dimensions, the depth that bounds a particle
+of the run: on a z-level mesh the bottom depth of the nearest node, never below the deepest level; on a sigma mesh
+the column height $H=\max(d+\eta,D_{\min})$ of \cref{sec:vert-coord} at the release instant; on the NEMO C-grid path the floor of the
+containing T cell (the partial bottom cell's own thickness), at and below which the run's velocity is zero.
+
+\paragraph{Seeds weighted by transport.} \code{utils/seed\_by\_transport.py job.yaml [--force]} writes a
+five-column seed file \code{lon lat depth release\_sec weight} along a section whose weights are the volume
+transport, in \si{m^3\,s^{-1}}, that each seed carries, in the way of the quantitative Lagrangian method, where
+every initial position carries a transport no larger than a chosen maximum \citep{blanke1997kinematics}. The job
+file names the run configuration, the section (a GeoJSON file or inline lines, as \conf{lines} of a
+\code{crossings} item, without \code{depth\_range}), \conf{max\_piece\_km}, the depth cells (\conf{depth\_edges} in
+3-D, a layer \conf{thickness} in 2-D), the release offsets \conf{release\_sec}, \conf{max\_transport},
+\conf{direction} and the output (\cref{app:config}). The section is cut into the pieces of a \code{crossings} item
+(\cref{eq:stats-pieces}), and every piece $A\to B$, depth cell $[z_{\mathrm{lo}},z_{\mathrm{hi}})$ and release
+instant is one cell of the quadrature. With $c=\cos\bigl((\latx_A+\latx_B)/2\bigr)$, the piece on its local tangent
+plane,
+\begin{equation}\label{eq:stats-seed-T}
+\begin{gathered}
+  \Delta x=\operatorname{w}(\lonx_B-\lonx_A)\,c\,\Mlat,\qquad \Delta y=(\latx_B-\latx_A)\,\Mlat,\\
+  T(f_s,f_z)=\bigl(v\,\Delta x-u\,\Delta y\bigr)\,(z_{\mathrm{hi}}-z_{\mathrm{lo}}),
+\end{gathered}
+\end{equation}
+with $(u,v)$ the run's velocity at the point $\lonx=\lonx_A+f_s\operatorname{w}(\lonx_B-\lonx_A)$,
+$\latx=\latx_A+f_s(\latx_B-\latx_A)$, $z=z_{\mathrm{lo}}+f_z(z_{\mathrm{hi}}-z_{\mathrm{lo}})$, is the transport
+the velocity at that point carries through the whole cell, positive toward the $+$ side of the section, the left
+of its vertex order (the side of \cref{eq:stats-side}). The velocity at the cell centre fixes the split
+\begin{equation}\label{eq:stats-seed-N}
+  N=\min\bigl\{n\ge1:\ |T(\tfrac12,\tfrac12)|/n^2\le T_{\max}\bigr\},
+\end{equation}
+and each of the $N\times N$ sub-cells $(i,j)$, $i$ along the piece and $j$ down, gives one seed at its centre
+$\bigl((i+\tfrac12)/N,(j+\tfrac12)/N\bigr)$, where the velocity is taken again, with the weight
+\begin{equation}\label{eq:stats-seed-w}
+  w_{ij}=\bigl|T\bigl(\tfrac{i+1/2}{N},\tfrac{j+1/2}{N}\bigr)\bigr|/N^2 .
+\end{equation}
+The weight is a magnitude, never negative: the volume flux the seed carries; the sense in which a particle crosses
+a line or a face gives its transport there a sign. \conf{direction} keeps the sub-cells whose transport goes toward
+the $+$ side (\code{positive}), away from it (\code{negative}) or both (\code{both}, the default), read from the
+physical flow, also for a backward run. A sub-cell gives no seed where its velocity is NaN (dry, outside the mesh)
+or its transport is exactly zero; a cell whose centre velocity is NaN or zero is not split ($N=1$) and so gives
+no seed. In a two-dimensional run the depth is 0, $z_{\mathrm{hi}}-z_{\mathrm{lo}}$ is the \conf{thickness}, and
+the split runs along the piece only: $N=\min\{n:\ |T|/n\le T_{\max}\}$ and $w_i=|T((i+\frac12)/N)|/N$. The rows
+follow the order release instant, piece, depth cell, $i$, $j$, each number with 17 significant digits, after
+comment lines that name the columns, the units, the job and, per release instant, the sums; the tool prints per
+instant the rows, the sum of the weights and the net transport toward the $+$ side, then the largest $N$.
+
+\paragraph{At the bed.} In three dimensions each depth cell is clipped to the run's bed (\fn{bed\_depth}): only
+its wet part $[z_{\mathrm{lo}},\min(z_{\mathrm{hi}},b)]$ takes the place of the cell in \cref{eq:stats-seed-T}. $N$
+follows from the transport at the centre of the wet part at mid-piece, where the bed is read; each of the $N$
+columns along the piece then reads the bed at its own centre and splits its own wet part into $N$ layers. A column
+whose cell lies wholly below the bed gives no seed. On a uniform flow the weights add up to the transport of the
+wet thickness exactly where the bed is constant over each column. What remains is the midpoint error of a flow
+that varies across a cell and the quadrature along the piece where the bed changes along it, since each column
+takes the bed at its centre; and a cell whose mid-piece column lies below the bed is not split, so its wet parts
+elsewhere on that piece are lost.
+
+\paragraph{Release instants and the run.} Every entry of \conf{release\_sec}, a whole number of steps
+($10^{-6}$ steps of tolerance) before the run's last step and each step once, gives its own rows with the
+velocity at that release step. The run that reads the file keeps \conf{time.n\_pulses} at 1, has no
+\conf{time.release\_dates} and one realization, since a pulse, a release date or a later realization would
+release the rows at instants other than those sampled; the tool refuses a run configuration with any of them.
+Refused before any data are read, each naming its key: unknown keys; a missing \conf{config}, \conf{section},
+\conf{release\_sec}, \conf{max\_transport} or \conf{output}; \conf{depth\_edges} in a two-dimensional run or
+\conf{thickness} in a three-dimensional one, both or neither; \conf{depth\_edges} that start above 0 (depth is
+positive down) or values out of range; numbers written as text (YAML reads \code{1e4} and \code{1.0e4} as text,
+so \conf{max\_transport} is written \code{1.0e+4} or \code{10000.0}); a section line with a \code{depth\_range};
+an existing output without \code{--force}; and the refusals of \fn{FlowSampler}. After the sampling, a job that
+yields no seed is refused with the reason. The file is an ordinary seed file: a run reads it with
+\conf{statistics.weights} and weighted items, and \code{utils/split\_seeds.py} and \code{utils/sort\_seeds.py}
+keep its rows whole.
+
+\paragraph{What the weights are.} They are a quadrature of the run's interpolated velocity, and their signed sum
+converges to the transport of that field through the section as \conf{max\_transport} shrinks; they are not the
+model's own face transports, from which they differ by the interpolation of the velocity onto the section. A cell
+whose centre velocity is small is not split even where the flow inside it is not small, so the transport of one
+sign alone converges more slowly than the net transport where the flow changes sign along the section.
+
+\codeanchor{\raggedright \fn{FlowSampler} and \fn{sample\_velocity} in \srcfile{statistics/velocity.py} (reached
+lazily from \code{kelp.statistics}; neither a run nor \code{kelp info} imports it); \fn{n\_split},
+\fn{seeds\_by\_transport} and \fn{write\_seed\_file} in \srcfile{statistics/seeding.py}; the tool
+\code{utils/seed\_by\_transport.py} with its example job \code{utils/seed\_by\_transport\_example.yaml}. Pinned by
+\code{tests/test\_statistics\_velocity.py} (bit for bit against the run's step, the refusals with the run's
+messages) and \code{tests/test\_seed\_by\_transport.py} (the quadrature, the split and the bed on every mesh
+type).}
 
 \section{The statistics store}\label{sec:stats-store}
 
@@ -2147,14 +2582,14 @@ lattice shape \code{seed\_grid} when it is set (\cref{sec:stats-positions}) and,
 generation it continues.
 
 \paragraph{Store formats 1 and 2, and named row streams.} A configuration that uses only \code{counts},
-\code{failures}, \code{crossings} (without \conf{log\_properties}), \code{horizon\_crossings} (without \conf{log}
-or \conf{log\_properties}) and \code{snapshots} (without \conf{per\_particle}), with none of \conf{variables},
-\conf{quantities}, \conf{beyond\_max}, \conf{fields}, \conf{references}, \conf{groups}, \conf{classes},
-\conf{end\_record}, \conf{seed\_grid}, a trajectory hash sample, \code{by: group} or \code{by: class}, writes
-\code{kelp\_statistics\_format} $= 1$ and produces
+\code{failures}, \code{crossings} (without \conf{log\_properties} and \conf{first\_of\_set}), \code{horizon\_crossings}
+(without \conf{log} or \conf{log\_properties}) and \code{snapshots} (without \conf{per\_particle}), with none of
+\conf{variables}, \conf{quantities}, \conf{beyond\_max}, \conf{fields}, \conf{references}, \conf{groups},
+\conf{classes}, \conf{end\_record}, \conf{seed\_grid}, \conf{pairs}, a trajectory hash sample, \code{by: group} or
+\code{by: class}, writes \code{kelp\_statistics\_format} $= 1$ and produces
 byte-identical stores, summaries and row-part layouts to the format-1 schema. Any configuration that sets one of
 those keys or item types (\code{sums}, \code{field\_events}, \code{regions}, \code{age\_moments}, \code{budget},
-\code{along\_path}) writes format~2 (\fn{store\_format}); a key enters the configuration text, the compatibility
+\code{along\_path}, \code{pair\_separation}, \code{face\_transports}) writes format~2 (\fn{store\_format}); a key enters the configuration text, the compatibility
 record, the root attributes and the restart only when it is set, so the stores of an earlier format-2 section
 stay byte-identical. Format~2 keeps the same directory layout while
 admitting named row streams (\code{rows/<item>\_\_<name>/}), list-valued subkeys in the generation record
@@ -2364,8 +2799,10 @@ and per-column step rebase rules (\code{table\_step\_rules}: \code{"count"} reba
 \code{count} $> 0$; \code{"nonneg"} rebases where the step is $\ge 0$, leaving $-1$ untouched --- applied to
 \code{field\_events} pending steps, the five \code{regions} step columns \code{open\_entry\_n},
 \code{first\_entry\_n}, \code{first\_exit\_n}, \code{last\_entry\_n} and \code{last\_exit\_n}, the
-\code{\_set} columns \code{end\_n} and \code{release\_n}, and the \code{along\_path} instants \code{min\_n\_*},
-\code{max\_n\_*}, \code{first\_contact\_n} and \code{last\_contact\_n}, whose names follow from the configuration).
+\code{\_set} columns \code{end\_n} and \code{release\_n}, the \code{along\_path} instants \code{min\_n\_*},
+\code{max\_n\_*}, \code{first\_contact\_n} and \code{last\_contact\_n}, whose names follow from the configuration,
+the first line reached \code{first\_hit\_g} of a \code{crossings} item, and \code{last\_g} and \code{closed\_n} of
+the pair table).
 Under \code{legs} the last leg's table is kept; under \code{shards} and \code{jobs} tables concatenate along their
 row dimension in particle-range (or job-key) order, with \code{jobs} attaching \code{job} and
 \code{last\_covered\_step} per row. The \code{float64} columns of the end record, the positions tables and the
@@ -2712,6 +3149,11 @@ the lattice spacing and on the integration time. A stranded or lost particle has
 so its node and its share of its neighbours' differences are left out rather than filled with the retained
 position. \fn{ftle\_from\_positions} applies the same kernel to arrays given directly.
 
+\paragraph{Pairs, transports and divergence.} The pair estimators \fn{fsle}, \fn{relative\_dispersion} and
+\fn{exit\_times} are described with the \code{pair\_separation} item (\cref{sec:stats-pairs}), and
+\fn{face\_divergence}, \fn{barotropic\_streamfunction} and \fn{overturning\_streamfunction}, with their sign
+conventions, with the \code{face\_transports} item (\cref{sec:stats-psi}).
+
 \paragraph{Comparing forcing variants.} The helper \fn{compare\_statistics} (arguments \code{paths}, optional
 \code{names} and keyword-only \code{items}) opens several statistics stores (formats~1 and~2 may be mixed),
 verifies that they share the same statistical definitions, aligns each item dataset by coordinate value (outer join, filling bins
@@ -2728,8 +3170,9 @@ on an item are refused on coordinate alignment), the run configuration or the fo
 \codeanchor{\raggedright \fn{field\_intervals}, \fn{dt\_crossings}, \fn{excursions}, \fn{survival}, \fn{eke},
 \fn{first\_stay\_survival}, \fn{stays}, \fn{transit\_times}, \fn{connectivity}, \fn{dispersion},
 \fn{diffusivity}, \fn{davis\_diffusivity}, \fn{velocity\_autocovariance}, \fn{write\_groups},
-\fn{class\_spread}, \fn{bin\_table}, \fn{positions\_at\_age}, \fn{ftle}, \fn{ftle\_from\_positions} and
-\fn{compare\_statistics} in \srcfile{statistics/analysis.py}.}
+\fn{class\_spread}, \fn{bin\_table}, \fn{positions\_at\_age}, \fn{ftle}, \fn{ftle\_from\_positions}, \fn{fsle},
+\fn{relative\_dispersion}, \fn{exit\_times}, \fn{face\_divergence}, \fn{barotropic\_streamfunction},
+\fn{overturning\_streamfunction} and \fn{compare\_statistics} in \srcfile{statistics/analysis.py}.}
 
 \section{Trajectories beside the statistics}\label{sec:stats-traj}
 
@@ -2779,9 +3222,11 @@ or \code{z} in \conf{quantities} or \conf{log\_properties}, and \conf{depth\_bin
 two-dimensional run (conversely, a \conf{reference} without \conf{depth\_bins} in three dimensions); \code{w} on
 a sigma mesh; \conf{surface\_contact}, and \code{z} or \code{w} in \conf{extrema}, of an \code{along\_path} item
 in a two-dimensional run, and \code{w} in \conf{extrema} on a sigma mesh; an \conf{extrema} field with several
-entries; a \code{crossings}, \code{horizon\_crossings}, \code{field\_events}, \code{regions}, \code{age\_moments}
-or \code{along\_path} item together with \conf{numerics.periodic\_lon} or \conf{periodic\_lat}, because the
-periodic fold moves a particle without a path between its two positions; a \conf{seed\_grid} whose product times
+entries; a \code{crossings}, \code{horizon\_crossings}, \code{field\_events}, \code{regions}, \code{age\_moments},
+\code{along\_path}, \code{pair\_separation} or \code{face\_transports} item together with
+\conf{numerics.periodic\_lon} or \conf{periodic\_lat}, because the periodic fold moves a particle without a path
+between its two positions; \code{down} or \code{vertical: \{depth\_bins\}} of a \code{face\_transports} item in a
+two-dimensional run; a \conf{seed\_grid} whose product times
 \conf{time.n\_pulses} is not the run's particle count, or that a shard without its manifest declares; a calendar
 window or an ISO origin on a time axis
 without calendar epoch; \conf{every\_steps} $>1$ off the sampling grid; \conf{label\_per\_entry: true} when the
@@ -2806,14 +3251,15 @@ the per-step
 scratch ($P\,(8+4k)$ bytes per item for $P$ particles and $k$ its \conf{by} keys times its label layers, plus
 $48\,P$ on a rotated mesh, $8\,Q\,P$ for a \code{sums} item's $Q$ integer sample arrays,
 $8\,E\,P + 4\,P + 8\,C$ for a \code{field\_events} item's field scratch and pending lookup,
-$4\,P\,(L + L_{\text{source}} + 2)$ for a \code{regions} item's pre-step cells and labels, and $20\,P$ for an
-\code{age\_moments} item with \conf{across} holding $k_0$, $c_r$ and $a_r$), the sampler scratch
+$4\,P\,(L + L_{\text{source}} + 2)$ for a \code{regions} item's pre-step cells and labels, $20\,P$ for an
+\code{age\_moments} item with \conf{across} holding $k_0$, $c_r$ and $a_r$, and $48\,P$ for a
+\code{face\_transports} item), the sampler scratch
 when any item samples forcing quantities ($16\,P$ per distinct quantity in \code{sample\_needs}, for two bracket
 snapshots), the resident snapshots of \conf{statistics.variables} not already read by the run (two snapshots per
 added variable), the pre-step state the loop already holds ($32\,P$), the event buffers (up to one million rows
 per stream, about \SI{62}{MiB} for a crossings item with \conf{log}, \SI{63}{B} + \SI{8}{B} per property for
 \code{regions} with \conf{log}, \SI{75}{B} + \SI{8}{B} per property for \code{field\_events} \code{holds}), the
-per-particle state (the crossing summaries, the \code{field\_events} bands, \code{done} bits and pending buffer at
+per-particle state (the crossing summaries, the first line reached $21\,P$, the \code{field\_events} bands, \code{done} bits and pending buffer at
 capacity $C$, the \code{regions} open stays $16\,P\,L$, visited bits $P\,\lceil R/8 \rceil$ with
 \conf{first\_entries} and per-particle table $50\,P\,R$ with \conf{per\_particle}, the \code{age\_moments} turn
 counter $2\,P$ and release velocities $8\,P$, the \code{along\_path} tables (\SI{16}{B} per particle for the path
@@ -2856,10 +3302,13 @@ holds a whole number of steps; \fn{window\_step\_bound}) --- so every leg passes
 which months it spans; an \code{age} axis bounds similarly by its bin width (\fn{age\_step\_bound}); and
 \conf{every\_steps: N} bounds by $\lceil S_s / N \rceil + 1$ (\fn{every\_steps\_bound}). Every accumulator of an
 \code{age\_moments} item, and \code{first\_entries} and \code{first\_entries\_outside} of a \code{regions} item,
-carries $S_{\text{bound}} = 1$ (at most one contribution per particle per bin over the whole run), while
+carries $S_{\text{bound}} = 1$ (at most one contribution per particle per bin over the whole run), as do
+\code{first\_hit} and \code{first\_hit\_outside} of a \code{crossings} item with \conf{first\_of\_set}, while
 \code{entries}, \code{exits} and \code{stays} of \code{regions} inherit their window or age bounds. The smallest
 applicable bound is used, and arrays without those axes (such as \code{outside}) keep $S_s$. Here $\mu$ is the
-multiplicity per particle and step (the label layers of a label item; the pieces of a crossings item's lines; for
+multiplicity per particle and step (the label layers of a label item; the pieces of a crossings item's lines; the
+grid lines one step can cross for the \code{outside} array of a \code{face\_transports} item, whose face arrays
+have the multiplicity 1; for
 \code{field\_events} hold arrays the product of the sizes of \code{hold}, \code{field}, \code{level} and
 \code{direction} omitted from \conf{by}, times label layers unless \conf{label\_per\_entry: true}, and
 $2 \times H \times E \times K$ for its \code{*\_outside} arrays; otherwise one), and $c_{\max}$ is the largest
@@ -2884,7 +3333,11 @@ metadata, the \code{groups:} line (reporting the number of groups from the \code
 \code{known at run start} without it), a table-only \code{along\_path} item as \code{table, $n$ B per particle
 (needs the particle count)} (with labels from a file, the exposure as \code{+ 8 B per region and decay (needs the
 label values)}), the positions table of a \code{snapshots} item as \code{positions table 25 B per particle and
-age} (\SI{17}{B} in two dimensions), the lines \code{classes: $K_{\mathrm{c}}$ (seed $s$)}, \code{end record: 38 B
+age} (\SI{17}{B} in two dimensions), a \code{face\_transports} item with its grid (rows by columns, full turn or
+regional), its vertical axis (\code{N depth bins (walk)}, \code{N depth bins (at the crossing)},
+\code{<variable> N bins (at the crossing)} or \code{no vertical axis}), its faces and its bins per family
+(\cref{sec:stats-faces}), the tail \code{; first line reached: 21 B per particle} of a \code{crossings} item with
+\conf{first\_of\_set}, the lines \code{classes: $K_{\mathrm{c}}$ (seed $s$)}, \code{end record: 38 B
 per particle} and \code{seed lattice: $R$ x $C$ per pulse} (checked against the seed file, or at run start without
 it), the bins of an item with \code{class} in \conf{by} $K_{\mathrm{c}}$ times larger, and the list of
 \conf{statistics.variables}
@@ -2928,9 +3381,11 @@ an age and 8--29~ns at the other steps, where it only tests each particle's age;
 (\conf{weighted: true}) added 11--24\,\% to their phase.
 
 The integer accumulation of the dense arrays (\fn{scatter\_add}: per-thread partial arrays for small targets,
-disjoint stripes of bins for large ones, exact in integers) and the scalar endpoint sampling are compiled
-parallel loops; the cost rows above were measured while the binning with NumPy and the accumulation still ran on
-one thread and have not been measured again. The HEALPix pixel
+bucket-partitioned or disjoint stripes of bins for large ones, exact in integers), the per-layer binning of
+multi-layer \code{counts} items, the face walk of \code{face\_transports} and the scalar endpoint sampling are
+compiled parallel loops, while the flat bin index of the other items is formed with whole-array NumPy operations;
+the cost rows above were measured while the binning and the accumulation still ran on one thread and have not been
+measured again. The HEALPix pixel
 lookup (\fn{ang2pix\_nest}), the bilinear field kernel (\fn{\_bilinear\_kernel}), the SplitMix64 hash kernel
 (\fn{\_splitmix64\_kernel}), the crossing search of lines and horizons (\fn{\_count\_pass}, \fn{\_fill\_pass},
 \fn{\_horizon\_hits}) and, in a rotated frame, the conversion to geographic positions and vectors
@@ -2965,7 +3420,10 @@ Five groups of tests carry the claims of this chapter:
     two and three dimensions, forward and backward, across record cadences, thread counts (one and eight threads)
     and rotated frames; \code{tests/test\_statistics\_tables\_oracle.py} does the same for the end record, the
     hash classes, \code{budget}, the \code{along\_path} columns (the \code{float64} columns bit for bit in the
-    geographic frame, from the same pinned expressions, and to $10^{-9}$ relative in a rotated frame) and the positions at ages.
+    geographic frame, from the same pinned expressions, and to $10^{-9}$ relative in a rotated frame) and the positions at ages;
+    \code{tests/test\_statistics\_pair\_oracle.py} for the pair separation, and
+    \code{tests/test\_statistics\_transport\_oracle.py} for \code{face\_transports} (the edge counts and the walk
+    written out again, on a lattice of steps through grid corners among others) and the first line reached.
   \item \emph{Byte identity.} Format-1 stores, their printed summaries and the shared-fields cache tag without
     \conf{statistics.variables} are pinned against a committed golden manifest
     (\code{tests/test\_statistics\_golden.py}), and a second golden manifest keeps a format-2 store of the
@@ -2989,14 +3447,23 @@ Five groups of tests carry the claims of this chapter:
     (\code{test\_statistics\_end\_record.py}), \code{budget} (\code{test\_statistics\_budget.py}),
     \code{along\_path} (\code{test\_statistics\_along\_path.py}), positions at ages
     (\code{test\_statistics\_positions.py}), the keys of these features (\code{test\_statistics\_table\_keys.py})
-    and their memory terms and \code{kelp info} lines (\code{test\_statistics\_table\_info.py}), all under
-    \code{tests/}.
+    and their memory terms and \code{kelp info} lines (\code{test\_statistics\_table\_info.py}), the pairs
+    (\code{test\_statistics\_pairs.py}, \code{test\_statistics\_pair\_separation.py},
+    \code{test\_statistics\_pair\_analysis.py}, \code{test\_statistics\_pair\_info.py}), the face walk and the cell
+    balance (\code{test\_statistics\_face\_walk.py}, \code{test\_statistics\_face\_transports.py}), the first line
+    reached (\code{test\_statistics\_first\_line.py}), the streamfunctions and the divergence
+    (\code{test\_statistics\_streamfunctions.py}), the keys, memory terms and \code{kelp info} lines of these two items
+    (\code{test\_statistics\_transport\_keys.py}, \code{test\_statistics\_transport\_info.py}), the velocity a run reads
+    (\code{test\_statistics\_velocity.py}) and the seeding by transport (\code{test\_seed\_by\_transport.py}), all
+    under \code{tests/}.
   \item \emph{Streams, merges and restarts.} Bounded-memory row merges, named streams, tables with non-particle
     row dimensions, two legs, two and three shards, two jobs, multi-realization runs and every kill point of the
     commit protocol are pinned under \code{tests/} by \code{test\_statistics\_streams.py},
     \code{test\_statistics\_merge.py}, \code{test\_statistics\_format2\_chain.py},
     \code{test\_statistics\_regions\_chain.py}, \code{test\_statistics\_tables\_chain.py} (the tables, classes and
-    the end record across shards, legs, jobs and kills), \code{test\_statistics\_store.py} and
+    the end record across shards, legs, jobs and kills), \code{test\_statistics\_pair\_chain.py},
+    \code{test\_statistics\_transport\_chain.py} (\code{face\_transports} and the first line reached across shards,
+    legs, jobs, kills, realizations, a two-pass run and a seeded run), \code{test\_statistics\_store.py} and
     \code{test\_statistics\_restart.py}.
   \item \emph{Exact crossing predicate.} The section-line crossing rule is pinned in
     \code{tests/test\_statistics\_lines.py} against exact rational arithmetic on the displaced positions: every
@@ -3055,4 +3522,19 @@ Five groups of tests carry the claims of this chapter:
     FTLE ridges are an indicator of stretching only.
   \item A positions table costs \SI{25}{B} per particle and age (and its checkpoint copy): five million particles
     at eight ages need about \SI{1}{GB}.
+  \item \code{face\_transports} counts on the faces of a regular longitude--latitude grid, not on the model's faces,
+    and its particles move with the interpolated velocity: the face values estimate the transport of the
+    interpolated flow, with a sampling error, and are not the model's own face transports
+    (\cref{sec:stats-faces}). HEALPix grids have no faces along coordinate lines and are refused.
+  \item The cell balance of \code{face\_transports} holds for the horizontal cells after the sum over a vertical
+    axis without \code{down} only when no crossing fell outside the axis, and with \code{window} in \conf{by}
+    after the sum over the windows.
+  \item An item with one horizontal family gives a streamfunction that takes the first meridian or the first
+    parallel as a streamline; only with both families do the two paths check each other through the residual
+    (\cref{sec:stats-psi}).
+  \item The seeds of \code{utils/seed\_by\_transport.py} are a quadrature of the run's interpolated velocity with
+    the midpoint rule; a cell whose centre has no transport is not split, and where the bed changes along a piece
+    each column takes the bed at its centre (\cref{sec:stats-seeding}).
+  \item \fn{sample\_velocity} needs \conf{time.start\_date} and \conf{numerics.dt} in the configuration, which a run
+    could do without.
 \end{itemize}
