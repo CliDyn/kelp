@@ -94,6 +94,17 @@ choice: balance on #d9d9d9, 0.4 pt`).
     `fsle_per_s` (per day: `× 86400`) against `scale_km` from `fsle`, one marker per scale,
     the last scale left out (no next scale); the caption names the estimator (`mean_tau`
     or `mean_inverse_tau`), the scale ratio and `completed` / `censored` per scale.
+  - *Transports and streamfunctions* (`face_transports`): a barotropic map is
+    `psi_north` (or `psi_east`) from `barotropic_streamfunction` drawn on the grid CORNERS
+    (`lon_corner`, `lat_edge`: `pcolormesh` takes them as the edges of cells centred on the
+    corners, or contour on the corners), a diverging palette centred on 0 when ψ changes
+    sign; an overturning section is `psi` from `overturning_streamfunction` over
+    (`lat_edge`, `vertical_edge`) with depth increasing downward. Draw or quote the
+    `residual` (barotropic) and the `outside` of `face_divergence` beside the map: a
+    non-zero residual marks where open tubes start or end, and the caption names the
+    reading (transport-weighted seeds in m³ s⁻¹, or a volume over the run), the units
+    attribute and the anchor (ψ = 0 at the first corner, or the first meridian or
+    parallel with one family).
   - *Windowed time series from a store:* a store's `window` axis holds only covered
     windows — reindex to the full calendar before plotting and leave uncovered windows
     missing, never zero. A `budget` item gives stacked status curves per window

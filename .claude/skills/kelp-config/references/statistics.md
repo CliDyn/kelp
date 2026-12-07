@@ -24,8 +24,10 @@ or a reference without its key is refused. Item-specific exceptions:
   `duration_bins` independently of `age` in `by`.
 - `age_moments` takes `ages_days` or `age_bins` directly (never `age` in `by`),
   and `field_index` in `by` requires `across`.
-- `by` is optional (default `[]`) on `field_events`, `regions`, `age_moments` and
-  `pair_separation`; `along_path` takes no `by` at all, and `budget` must have
+- `face_transports` requires `grid` (a lon-lat grid, not paired with `cell` in `by`) and
+  takes `by` from `window`, `cohort`, `class` and `group` only.
+- `by` is optional (default `[]`) on `field_events`, `regions`, `age_moments`,
+  `pair_separation` and `face_transports`; `along_path` takes no `by` at all, and `budget` must have
   `window` in its `by`. `by: group` is accepted on every item type that takes
   `by` when `statistics.groups` is set, and `by: class` on the same types
   (except `pair_separation`) when `statistics.classes` is set.
@@ -123,9 +125,10 @@ statistics:
 - **3-D only:** `depth` in a `by`, `horizon_crossings`, a line `depth_range`,
   `release_depth` in `cohorts.by`, `w`/`z` in `sums` or `log_properties`, and
   `depth_bins` on a `references` entry (`references.<n>.depth_bins` is required
-  in 3-D and refused in 2-D; `w` is refused on sigma meshes).
+  in 3-D and refused in 2-D; `w` is refused on sigma meshes), and a
+  `face_transports` item with `down` or `vertical.depth_bins`.
 - **Periodic windows:** `crossings`, `horizon_crossings`, `field_events`,
-  `regions` and `age_moments` are refused with `numerics.periodic_lon` or
+  `regions`, `age_moments` and `face_transports` are refused with `numerics.periodic_lon` or
   `numerics.periodic_lat`.
 
 ## `snapshots`
@@ -479,6 +482,108 @@ statistics:
 - **Reading:** `relative_dispersion`, `fsle` and `exit_times` in
   `kelp.statistics.analysis` (kelp-analysis `references/in-run-statistics.md`).
 
+## Transports through grid faces (`face_transports`)
+
+Every step of every particle is walked from its start cell to its end cell one grid line
+at a time, and each crossed line adds +1 or −1 to its face: the signed crossings of the
+faces of a lon-lat grid. With seeds weighted by their volume transport (`utils/seed_by_transport.py`,
+kelp-run `references/seeds.md`) the weighted faces are the transport through every face;
+the divergence of each cell and the barotropic and overturning streamfunctions follow after
+the run (kelp-analysis `references/in-run-statistics.md`).
+
+```yaml
+statistics:
+  weights: {quantum: 0.01, units: m3 s-1}     # the fifth seed column, m3 s-1 from seed_by_transport
+  grids:
+    flux_grid: {lonlat: {lon: [-180.0, 180.0, 1.0], lat: [-80.0, 80.0, 1.0]}}   # cell EDGES: a full turn
+  depth_bins:
+    layers: [0.0, 100.0, 500.0, 1000.0, 6000.0]
+  windows:
+    month: {every: 1M}
+  items:
+    - name: flux
+      type: face_transports
+      grid: flux_grid                 # required: a lon-lat grid (HEALPix refused)
+      faces: [east, north, down]      # default [east, north]; down needs vertical.depth_bins
+      vertical: {depth_bins: layers}  # optional; or {variable: sigma0, edges: [26.0, 27.0, 27.5, 28.0]}
+      by: [window]                    # optional: window, cohort, class, group
+      window: month
+      weighted: true
+```
+
+- **The grid.** `grid` names a lon-lat grid of `statistics.grids` (a definition or a grid
+  file); a HEALPix grid is refused because its pixels have no faces along coordinate lines.
+  The faces lie on the grid's edges, so by default put an edge on every meridian, parallel or
+  depth the transport is wanted through. A grid whose longitude edges span 360° (within
+  10⁻⁹ of a turn, judged from the built edges) is a **full turn**: its last edge is its first
+  one turn on, so `lon_edge` has `nlon` entries; any other grid is regional, `lon_edge` has
+  `nlon + 1` entries, and a step that leaves it crosses the edge it leaves through.
+- **`faces`**: a non-empty list from `east` (the lines of longitude, positive toward larger
+  longitude), `north` (the lines of latitude, positive northward) and `down` (the depth
+  edges, positive downward), each once; stored in that order whatever the listed order.
+  `down` needs `vertical.depth_bins` and a 3-D run.
+- **`vertical`** (optional) takes exactly one of `depth_bins` (a name of
+  `statistics.depth_bins`; 3-D only) and `variable` with `edges` (a name of
+  `statistics.variables` and at least two finite, strictly increasing numbers; `edges` with
+  `depth_bins` is refused). The vertical bin of an `east` or `north` face is the walk's depth
+  bin with `down`, else the depth interpolated at the crossing, or the scalar interpolated at
+  the crossing between the particle's step-start and step-end samples (a NaN at either end
+  has no bin). A scalar axis needs a scalar the model writes: a density axis needs a density
+  variable in the data.
+- **Signs and `outside`:** a face holds the crossings toward larger longitude, latitude and
+  depth minus those the other way, in physical time, also in a backward run; `weighted: true`
+  adds the twins `east_weight`, `north_weight`, `down_weight` that sum the particle's weight
+  with that sign. A crossing without a face (outside the grid, outside the vertical bins, or a
+  `by` key of −1) adds 1, unsigned, to `outside` of its family (`outside_weight`: the absolute
+  weight). Eligible steps are those of a line crossing: ALIVE before the step, ALIVE, BEACHED
+  or EXPIRED after it, and moved.
+- **Memory and format:** 8 B per element of every array (the `outside` entries and the weight
+  twins included; the twins double it) times the `by` dims, no per-particle state, and 48 B
+  per particle of per-step scratch (not checkpointed). From the tests: a 1° global grid
+  with 50 depth bins and the three families is 9 802 800 bins, 78 422 424 B (twice that
+  weighted). `kelp info` prints the grid (`nlat x nlon`, full turn or regional), the vertical
+  axis (`N depth bins (walk)`, `N depth bins (at the crossing)`, `<variable> N bins (at the
+  crossing)` or `no vertical axis`), the faces, the bins per family and the bytes; the run's
+  summary prints the same bins and bytes. The item makes the store format 2. Shards, legs
+  and jobs add its arrays (the window axis of a jobs merge is the union of the jobs' windows).
+- **What it gives and what not:** the faces are geographic, not the model's: the result is the
+  transport carried by KELP's trajectories, exact as bookkeeping and as free of divergence as
+  the trajectories conserve volume (interpolated node velocities do not conserve volume
+  exactly; the NEMO C-grid path does by its flux scheme). One pass sums every trajectory,
+  also those still under way at the end of the run: by default add a second pass with
+  `statistics.groups` and `group` in `by` when the transport of complete paths or by fate is
+  wanted (kelp-experiment, two-pass campaigns).
+
+## The first line reached (`crossings` with `first_of_set`)
+
+`first_of_set: true` on a `crossings` item keeps, per particle, the first crossing of **any**
+of the item's lines: which of several sections each particle reaches first, and with weights
+the transport from each source to each first section.
+
+```yaml
+    - name: gates
+      type: crossings
+      by: [line, direction]           # the keys of the first hit too (cohort, window, class, group, ...)
+      lines: {file: gates.geojson}
+      first_of_set: true              # default false
+      weighted: true                  # adds first_hit_weight and first_hit_outside_weight
+```
+
+- The first hit is the first crossing the item keeps (inside its line's `depth_range`,
+  whatever the bins), in the run's order of steps and, within a step, by `frac`, then piece
+  (attribute `first_hit_order`); in a backward run the run's order is the reverse of physical time. A
+  later crossing never changes it, but every crossing is still counted in `count`.
+- Table columns along `particle` (`res.table(item)`): `first_hit_line` (int32, index into
+  the item's `line` coordinate, which is always written with the key), `first_hit_g` (int64),
+  `first_hit_frac` (float64), `first_hit_direction` (int8, 0 / 1 in physical time as the
+  rows); "none" is −1 / −1 / NaN / −1. Dense arrays: `first_hit` (the dims of `count`) and the
+  scalar `first_hit_outside` (a hit with a `by` key of −1), so `first_hit.sum() +
+  first_hit_outside` is the number of particles with a hit.
+- Memory: 21 B per particle, checkpointed (plus its checkpoint copy); `kelp info` and the run's
+  summary end the item's line with `; first line reached: 21 B per particle`. A restart
+  without the first-hit columns is refused, naming the column. `first_of_set: false` writes
+  nothing extra but still makes the store format 2.
+
 ## Runs with a maximum age (`time.max_age_days`)
 
 The key needs nothing in the `statistics:` section; the statistics pick it up from the run.
@@ -516,7 +621,10 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   written, 0 allowed). Each weight is rounded to whole quanta: a weight ≥ 2⁵³
   quanta, or a non-zero weight that rounds to 0, is refused — pick the quantum
   from the smallest and largest weight. `weighted` without `weights`, and
-  `weights` without a weighted item, are refused at load.
+  `weights` without a weighted item, are refused at load. Weights for a transport through
+  a section come from `utils/seed_by_transport.py` (kelp-run `references/seeds.md`): each
+  is the volume transport a seed carries (m³ s⁻¹, ≥ 0, the sense of each crossing gives
+  its sign), so set `units: m3 s-1` and a quantum well below the smallest weight.
 - **Trajectory thinning:** `trajectories: {every_nth: N}` keeps global indices
   divisible by N; `trajectories: {sample: p, seed: s}` keeps each particle whose
   hash of `(seed, statistics.job, global index)` falls below the threshold of
@@ -542,7 +650,9 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   resumes the old run (and refuses the missing trajectory store) — change both for a
   separate run. A resumed job continues the SAME store in place (no `--kind legs` merge);
   the resume compares the run record and refuses a changed key by name: the statistics
-  compatibility record, the `trajectories` selection and the trajectory format included.
+  compatibility record, the `trajectories` selection and the trajectory format included
+  (`numerics.output_float32` too: a float64 store is never continued in float32, nor the
+  reverse; the statistics store does not depend on it).
   Free to change between jobs: `pending_capacity`, `max_memory_gb`, and the `numerics` keys
   `resume`, `max_wall_minutes`, `stop_every`, `checkpoint_freq`, `output_flush_every`,
   `prefetch_size`, `prefetch_background`, `shared_fields_dir`, `shared_fields_generation`.
@@ -552,9 +662,9 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   estimate adds twice its dense bytes. Any of `variables`, `quantities`, `beyond_max`,
   `fields`, `references`, `groups`, `classes`, `end_record`, `seed_grid`, `pairs`, a
   `sample` under `trajectories`, `sums`, `field_events`, `regions`, `age_moments`,
-  `budget`, `along_path`, `pair_separation`, `by: group`, `by: class`,
-  `log_properties`, `horizon_crossings` `log` or `snapshots` `per_particle` writes
-  store format 2; a section without them keeps format 1 byte for byte.
+  `budget`, `along_path`, `pair_separation`, `face_transports`, `by: group`, `by: class`,
+  `log_properties`, `first_of_set` on `crossings` (also `false`), `horizon_crossings` `log`
+  or `snapshots` `per_particle` writes store format 2; a section without them keeps format 1 byte for byte.
 
 ## Checking with `kelp info` and memory sizing
 
@@ -572,16 +682,19 @@ per particle of a table-only item (`along_path`: `table, N B per particle`; with
 file-backed labels the exposure bytes need the label values), the positions
 table of a `snapshots` item with `per_particle`, the `pairs:` line and the
 `pair_separation` bins and bytes per pair, each derived label's field, band width and
-combine rule, and `statistics.variables` (with HEALPix store assignments).
+combine rule, the `face_transports` grid, vertical axis, faces and bins per family, the
+`first line reached` bytes of a `crossings` item with `first_of_set`, and
+`statistics.variables` (with HEALPix store assignments).
 
 At start, the run prints the peak memory — dense arrays, per-particle state
 (including `4 B` per particle for `groups`, `1 B` for `classes`,
 `16 B * L + ceil(R / 8) + 50 B * R` for `regions` with `per_particle: true`,
 `2 B` / `8 B` for `age_moments`, 38 B for the end record, the `along_path`
-table bytes and 25 B (17 B in 2-D) per age for `snapshots` positions),
+table bytes, 25 B (17 B in 2-D) per age for `snapshots` positions and 21 B for
+`first_of_set`),
 checkpoint copies (excluding weights, group indices, classes and the 16 B per pair of the
-pair index, which is counted once on its own), item scratch, sampler
-scratch, and resident snapshots (two per added `statistics.variables` scalar, plus
+pair index, which is counted once on its own), item scratch (48 B per particle for each
+`face_transports` item), sampler scratch, and resident snapshots (two per added `statistics.variables` scalar, plus
 `depth × window` more with `numerics.prefetch_background`)
 — and refuses above `statistics.max_memory_gb` (8 GiB by default). The estimate is the
 statistics' own; a `shared_fields_dir` cache on a node-local tmpfs is outside it and counts

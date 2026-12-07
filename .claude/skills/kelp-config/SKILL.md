@@ -16,7 +16,7 @@ cropping), set it up with the **kelp-experiment** skill — it owns the
 campaign order-of-operations and the setup pitfalls.
 
 **Reference files (read the one a section points to):**
-- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums`, `field_events`, `regions`, `age_moments`, `groups` and two-pass checks, hash classes, the end record, `budget`, `along_path`, positions at ages and `seed_grid`, derived band labels, particle pairs and `pair_separation`, runs with a maximum age, the trajectory sample, `log_properties`, particle weights, the restart in resume mode, `kelp info`, memory with background reads and the shared cache).
+- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums`, `field_events`, `regions`, `age_moments`, `groups` and two-pass checks, hash classes, the end record, `budget`, `along_path`, positions at ages and `seed_grid`, derived band labels, particle pairs and `pair_separation`, transports through the faces of a lon-lat grid (`face_transports`), the first line reached (`first_of_set`), runs with a maximum age, the trajectory sample, `log_properties`, particle weights, the restart in resume mode, `kelp info`, memory with background reads and the shared cache).
 - [references/beaching.md](references/beaching.md) — coastal beaching criteria, rim/seed counts, revert-and-retry.
 - [references/continuation.md](references/continuation.md) — continuing a finished run or moving a restart to another mesh (resuming the SAME run across jobs is `kelp run --resume`, below).
 
@@ -221,6 +221,7 @@ numerics:
   # prefetch_background: 1  # read the next record (window) on a helper thread while steps run: for io= spikes on read steps; +1 resident snapshot per depth step; bit-identical
   output_freq: 1           # record every N steps
   # STORAGE = n_steps / output_freq × n_seeds × n_pulses × 66 B = <TBD> GB vs QUOTA <TBD> GB  ← compute it HERE; raise output_freq ONLY if the brief leaves the cadence free — a cadence the brief fixes is never coarsened silently: put both numbers in the launch gate for the owner; no key drops vel_* (strip in post-processing)
+  # output_float32: false  # true: lon/lat/z, vel_* and sampled fields written in float32 (4 B less per variable and record; rounding at most 0.85 m in lon beyond ±128°, 0.42 m in lat beyond ±64°, 0.24 mm in z at 4-8 km); the run, restarts and statistics stay float64
   temporal_interp: false  # false = DISCRETE: one step per file record, dt MUST equal the file step and n_steps counts RECORDS; true → dt may be smaller than the file step
   checkpoint_freq: 100    # > 0 when the run may outlive its job or is costly to repeat (needs data.output_path); a run of minutes may keep 0 = off
   # resume: auto           # with max_wall_minutes (or CLI --resume --max-wall 55m): a run longer than one job, exit 75 = continue
@@ -327,7 +328,10 @@ displacement, cross-field, velocity and Davis moments by age (`age_moments`),
 particle counts by status over time (`budget`), per-particle path length,
 extrema, exposure and surface contact (`along_path`), per-particle positions at
 ages (`snapshots` with `per_particle`), relative dispersion, FSLE and exit
-times of particle pairs (`pair_separation` with `pairs`), plus sampled event
+times of particle pairs (`pair_separation` with `pairs`), signed crossings of the
+faces of a lon-lat grid for transports and streamfunctions (`face_transports`), the
+first of several section lines each particle reaches (`crossings` with
+`first_of_set`), plus sampled event
 properties (`log_properties`), particle `weights`, two-pass particle `groups`
 (`by: group`), hash `classes` for a sampling error (`by: class`), the
 per-particle `end_record`, band or side labels computed from a signed field
@@ -362,6 +366,7 @@ statistics:
   `field_events` holds and `pending_capacity`, `regions`, `age_moments`,
   `groups` and two-pass verification, `classes`, `end_record`, `budget`,
   `along_path`, positions at ages with `seed_grid` and the seed order it needs,
+  `face_transports` (the lon-lat grid, faces, vertical axis) and `first_of_set`,
   the trajectory sample, `log_properties`, particle weights, and
   `kelp info` / memory sizing (authoritative schema: `docs/configuration.md`
   §7; reading guide: `docs/statistics.md`; template:
@@ -389,7 +394,9 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
    `gb = c.time.n_steps / c.numerics.output_freq * n_seeds * c.time.n_pulses * 66 / 1e9;
    assert gb < QUOTA_GB, f"{gb:.0f} GB of trajectory output vs quota {QUOTA_GB} GB — raise output_freq only if the brief leaves the cadence free, else ask the owner"`
    (`c.time.n_pulses` is the number of dates under `time.release_dates`, and expired
-   particles keep their output rows, so the formula holds with both keys).
+   particles keep their output rows, so the formula holds with both keys; with
+   `numerics.output_float32: true` subtract 4 B per float record variable — `lon`, `lat`,
+   `z`, `vel_u`, `vel_v`, `vel_w` and every sampled field — from the 66 B, and say so).
    With `time.max_age_days`, assert the whole-step rule in `validate.py`
    (`from kelp.core.release import resolve_max_age_steps;
    N = resolve_max_age_steps(c.time.max_age_days, c.numerics.dt)`, which raises off

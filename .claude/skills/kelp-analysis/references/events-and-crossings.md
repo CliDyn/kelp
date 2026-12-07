@@ -45,7 +45,9 @@ Read when counting crossings of a section, arrivals or other events, or relating
   the particle's own direction) — and convert instants back with `year(-t)` for the calendar.
 - **A section, depth horizon, labelled region or static-field level fixed before a new run:** by default
   count it in the run — `crossings` (every step, by direction, optional per-particle
-  summary and rows with `log_properties`), `horizon_crossings` (with optional `log` and
+  summary and rows with `log_properties`, the first of several lines each particle reaches
+  with `first_of_set`), `face_transports` (signed crossings of every face of a lon-lat grid:
+  transports and streamfunctions with transport-weighted seeds), `horizon_crossings` (with optional `log` and
   `log_properties`), `regions` (labelled-region entries, exits, stays, per-particle
   summary and rows with `log_properties`), or `field_events` (static-field level sets
   with minimum hold times and optional exploratory streams) — with no excursion missed

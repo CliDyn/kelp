@@ -152,7 +152,9 @@ only queue. The scaling lever is SHARDING (particles are independent):
    for `n_pulses=1` tracking the merged store is DATA-identical to the
    unsharded run (every variable's values bit for bit; container chunk
    layout may differ; pinned by tests/test_sharding.py), stochastic runs
-   included. Zarr only. The merge refuses shards passed out of order.
+   included. Zarr only. The merge refuses shards passed out of order, and shards written
+   with different `numerics.output_float32` (float32 and float64 records), naming the
+   variable: run every shard with the same value.
 4. With a `statistics:` section each shard also writes its own store
    (`<shard output stem>_stats.zarr`, so step 3's `*.zarr` glob would take it: name
    the trajectory files there, e.g. `shards_out/shard_???.zarr`). A shard run as a
@@ -174,6 +176,13 @@ only queue. The scaling lever is SHARDING (particles are independent):
    (`statistics.classes`) and the trajectory sample (`trajectories: {sample, seed}`).
    Thinned trajectory shards (`trajectories: {every_nth: N}` or `{sample: p, seed:
    s}`, also a shard that selected no particle) merge with step 3 as they are.
+   `face_transports` items and `crossings` with `first_of_set` need nothing special in
+   shards, legs and jobs: their dense arrays add, the first-hit columns concatenate (legs
+   take the last), and a jobs merge rebases `first_hit_g` where it is ≥ 0.
+   A seed file from `utils/seed_by_transport.py` (kelp-run `references/seeds.md`) is made
+   ONCE before the campaign, from the run's own configuration, and then sorted and split
+   like any seed file (its release instants are rows and the run keeps `time.n_pulses: 1`,
+   so the seed-file route is open); never regenerate it per shard.
 
 Seeds: keep `diffusion.seed` and `beaching.seed` EQUAL across shards. Each
 shard file starts with a `# kelp particle_offset N` header (written by the

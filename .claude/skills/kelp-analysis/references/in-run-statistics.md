@@ -19,11 +19,15 @@ where it does not. Background: `docs/statistics.md`.
   stays, per-particle tables and rows (`regions`); single-particle displacement,
   cross-field, velocity and Davis moments at listed ages (`age_moments`); particle
   counts by status over time (`budget`); relative dispersion, separation histograms,
-  FSLE and exit times of seeded particle pairs (`pair_separation`); the same per release cohort, age, first-pass
+  FSLE and exit times of seeded particle pairs (`pair_separation`); signed crossings of
+  the faces of a lon-lat grid, with transport-weighted seeds the transport through every
+  face and the streamfunctions from it (`face_transports`); the first of several section
+  lines each particle reaches (`crossings` with `first_of_set`); the same per release cohort, age, first-pass
   particle group (`by: group`) or hash class (`by: class`), and with `weighted: true`
   the same summed over particle weights. Per particle, in end-of-store tables: the
   outcome (`statistics.end_record`), path length, extrema, exposure and surface contact
-  (`along_path`), positions at listed ages (`snapshots` with `per_particle: true`). It
+  (`along_path`), positions at listed ages (`snapshots` with `per_particle: true`), the
+  first line reached (`crossings` with `first_of_set: true`). It
   sees every step of every particle (a crossing between two records is counted, a stay
   shorter than the record interval too); its accumulators are exact int64 integers and
   its per-particle float64 columns are bit-identical on one platform, both equal
@@ -375,6 +379,91 @@ compare it before setting two runs side by side.
   and last crossing and the parity are stable. A gross count from a diffusive run is
   quoted with its `dt` and called a step-dependent number, never a transport.
 
+## The first line reached (`crossings` with `first_of_set`)
+
+- `res.table(item)` holds per particle `first_hit_line` (index into the item's `line`
+  coordinate), `first_hit_g`, `first_hit_frac` and `first_hit_direction` (0 from the − to the
+  + side, 1 the reverse, in physical time); "none" is −1 (NaN for `frac`). The first hit is
+  the first crossing the item keeps (inside its line's depth range) in the run's order of
+  steps (attribute `first_hit_order`): in a backward run the run's order is the reverse of
+  physical time.
+- `first_hit` (the dims of `count`, one count per particle in its whole life) plus the scalar
+  `first_hit_outside` (a hit with a `by` key of −1) is the number of particles with a hit. With
+  `by: [cohort, line]` (cohorts by release label) and weights, `first_hit_weight` is the matrix
+  from each source to the first section reached; sum or select `direction` when it is in `by`,
+  and add `first_hit_outside_weight` before a row total.
+- A particle without a hit (`first_hit_line == -1`) has not crossed any line by the store's last
+  covered step: right-censored, never "never reaches". Count them from the table (never
+  released particles are among them: take the released ones from `_set`) and quote them beside
+  every fraction or matrix row.
+
+## Transports through grid faces (`face_transports`)
+
+`ds = res.items["flux"]` holds, with the `by` dims first and then the item's own:
+`east` over `([vertical,] lat, lon_edge)`, `north` over `([vertical,] lat_edge, lon)`,
+`down` over `(depth_edge, lat, lon)`, `outside` over `face` (no `by` dims), and with
+`weighted: true` the twins `east_weight`, `north_weight`, `down_weight`, `outside_weight`
+(decoded float64 in `weight_units`). Coordinates: always the four horizontal ones, `lat` and
+`lon` (cell centres), `lat_edge` (all edges) and `lon_edge` (`nlon` edges on a full-turn grid,
+`lon_full_turn = 1`, else `nlon + 1`), also when a family that uses them is not listed;
+`depth_edge` with `down`; `vertical_lo` / `vertical_hi` with a vertical axis; `face` (the listed
+families). Attributes: `measure = "signed face crossings"`, `sign_convention`, `faces`,
+`vertical` (`none`, `depth_bins:<name>` or `variable:<name>`), `vertical_from` (`walk` with
+`down`, `crossing` without it, `none`), `vertical_units` when known. The face `east` at
+`lon_edge` i lies between the cells i − 1 and i.
+
+- **Signs:** +1 (or + the weight) per crossing toward larger longitude, latitude and depth, −1
+  the other way, in physical time, also in a backward run. Unweighted values are net particle
+  crossings (int64); exact integer weight sums: `read_generation(path)["dense"][item]`.
+- **Two readings, no division by time** (no helper divides by a time): seeds weighted by
+  their transport (m³ s⁻¹, `utils/seed_by_transport.py`) released at one instant give the
+  transport of the particles' stream tubes through each face, in m³ s⁻¹ (with K release
+  instants the sums hold K transports: divide by K for their mean); particles carrying a
+  volume or a mass released over a period give the volume or mass through each face over the
+  run: divide by the release period for a mean transport. State which reading a number is.
+- **Check `outside` before trusting a divergence or a streamfunction.** For every cell
+  `inflow − outflow = step ends − step starts` holds exactly in integers for the crossings
+  the arrays hold; a crossing outside the grid, outside the vertical bins or with a `by` key
+  of −1 is in `outside` instead. With a vertical axis and without `down`, the vertically
+  summed faces keep the identity only when no crossing fell outside the bins.
+- **Open tubes are sources and sinks.** One pass sums every trajectory, also those still under
+  way at the end and those that stranded or left: their release cells are sources and their
+  end cells sinks. A closed set of paths has zero divergence; expect sources along the release
+  section and sinks where the particles are at the end. Transport of complete paths, or by
+  fate, comes from a second pass with `by: group` (kelp-experiment, two-pass campaigns).
+- **The faces are geographic, not the model's:** the transport is that of KELP's trajectories,
+  exact as bookkeeping and as free of divergence as the trajectories conserve volume
+  (interpolated node velocities do not exactly; the NEMO C-grid path does by its flux scheme).
+
+Helpers (`weighted=None` by default: weighted when the item has weight twins; `True` decodes
+the exact integer sums once by `weight_quantum`; `False` gives signed particle counts; the
+attribute `units` is the item's `weight_units` when it has one and is left out otherwise,
+`"particles"` unweighted; `time_division = "none"`):
+
+- **`face_divergence(res, item)`** (needs `east` and `north`; a missing family is refused by
+  name, never read as zero) — `divergence` over `(<by>..., [vertical,] lat, lon)` = outflow −
+  inflow of every cell = step starts − step ends **in physical-time order** (a particle tracked
+  backward from A to B is a source at B and a sink at A), per depth bin with `down`, else
+  summed over the vertical axis (attribute `vertical_sum`); `outside` over `face` beside it.
+- **`barotropic_streamfunction(res, item)`** — on the corners `(<by>..., lat_edge, lon_corner)`
+  (`lon_corner`: all `nlon + 1` longitude edges, on a full turn the last a turn after the
+  first), the vertical axis summed: eastward transport `= −∂ψ/∂y`, northward `= ∂ψ/∂x`
+  (a counter-clockwise gyre is a minimum), `ψ = 0` at the corner of the first latitude and
+  longitude edges. With `east` and `north`: `psi_north` (up the first meridian, then along the
+  parallel), `psi_east` (along the first parallel, then up the meridian) and `residual =
+  psi_north − psi_east`, the horizontal divergence summed over the cells south-west of each
+  corner — exactly 0 for every set of paths free of divergence (circumpolar flow and a
+  throughflow of a regional grid included), non-zero where open tubes start or end: look at
+  the residual before quoting ψ (with `down` listed it is not `face_divergence` summed over
+  depth). With one horizontal family there is one path: `psi_north` alone (`anchor = "first
+  meridian"`, that meridian taken as a streamline) or `psi_east` alone (`"first parallel"`).
+- **`overturning_streamfunction(res, item)`** (needs `north` and a vertical axis) — `psi`
+  over `(<by>..., vertical_edge, lat_edge)`: the net northward transport through each latitude
+  edge between the first vertical edge and edge K, summed over longitude. `psi = 0` at the
+  first configured edge: for depth bins the shallowest depth edge (the surface only when it is
+  0 m; crossings above it are in `outside`), for a scalar axis its smallest edge. A northward
+  upper flow over a southward deeper one gives a positive `psi` between them.
+
 ## Post-run analysis helpers (`kelp.statistics.analysis`)
 
 Optional post-processing module (never imported by a tracking run); operates on a
@@ -530,7 +619,8 @@ Optional post-processing module (never imported by a tracking run); operates on 
   `_set`, `along_path`, the positions of `snapshots` (`state == 0`: the age not reached
   yet), and the pending passes of `field_events` (row dim `pending`) — hold the state
   at that step: a
-  particle without a crossing or entry there may cross/enter later, an open region stay
+  particle without a crossing, entry or first hit (`first_hit_line == -1`) there may
+  cross/enter later, an open region stay
   has not ended yet, and a pending pass within the last `T` days has not yet confirmed
   or failed (all right-censored, never "never crosses" or "completed"). `table(item)`
   carries `last_covered_step` per row; in a crossings summary an entry is missing
@@ -563,12 +653,14 @@ Optional post-processing module (never imported by a tracking run); operates on 
   table takes the last leg for `--kind legs` and concatenates for `--kind shards` and
   `--kind jobs`. Similarly, `regions` end-of-store tables (open stays and optional
   per-particle summary), the `_set` table with the end record and the release columns,
-  `along_path` tables and `snapshots` positions take the last leg for `--kind legs` and
+  `along_path` tables, `snapshots` positions and the first-hit columns of `crossings` with
+  `first_of_set` take the last leg for `--kind legs` and
   concatenate for `--kind shards` and `--kind jobs` (float columns are concatenated,
   never added), rebasing every non-negative `*_n` step column (`end_n`, `release_n`,
   the contact and extremum steps) onto the common grid while keeping `-1` ("none")
-  unchanged; `budget` and `by: class` arrays add; `age_moments` dense arrays add
-  across legs, shards and jobs. With `statistics.groups`, every input of a merge must
+  unchanged (`first_hit_g` too); `budget` and `by: class` arrays add; `age_moments`,
+  `face_transports` and `first_hit` dense arrays add across legs, shards and jobs (the face
+  arrays of a jobs merge on the union of the jobs' windows). With `statistics.groups`, every input of a merge must
   share the same groups provenance and `group` coordinate.
 - Stores of runs with weights carry a `weights` record: a `legs` merge needs it
   equal, a `shards` / `jobs` merge only the same quantum and units. The shards digest

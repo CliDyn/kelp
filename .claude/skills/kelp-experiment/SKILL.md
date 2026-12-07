@@ -204,9 +204,12 @@ Each step exists because skipping it cost a rerun at least once.
    for `regions` with `per_particle: true`, `2 B` / `8 B` for `age_moments`, `4 B` for
    `statistics.groups`, `1 B` for `statistics.classes`, 38 B for `statistics.end_record`,
    the `along_path` table (16 B path length, 32 B per extremum, `8 * R * D` B exposure,
-   28 B contact), 25 B (17 B in 2-D) per age for `snapshots` positions, or `field_events`
+   28 B contact), 25 B (17 B in 2-D) per age for `snapshots` positions, 21 B for the first
+   line reached of a `crossings` item with `first_of_set`, or `field_events`
    bands, done bits and pending buffer — checkpoint
-   copies of the checkpointed state, item scratch, sampler scratch, and resident snapshots
+   copies of the checkpointed state, item scratch (48 B per particle for each
+   `face_transports` item, whose face arrays are 8 B per bin, twice with weights), sampler
+   scratch, and resident snapshots
    of `statistics.variables`, two per added scalar), and every run — the leg driver's
    `preflight` too — refuses it above `statistics.max_memory_gb` (8 GiB by default): put
    that line in the memory table, and raise the cap in the generator only when the node
@@ -300,15 +303,22 @@ Each step exists because skipping it cost a rerun at least once.
    `output_freq: 20`). At millions of particles a fine `output_freq`
    is **hundreds of GB to terabytes** — choose it against your storage. The `vel_*`
    diagnostics are ≈ 40 % of the volume but there is NO config key to drop
-   them — the levers are `output_freq` and post-processing. When the questions are
+   them — the levers are `output_freq`, post-processing and
+   `numerics.output_float32: true`, which writes every float record variable (positions,
+   `vel_*`, sampled fields) in float32: 4 B less per variable and record, at most 0.85 m of
+   rounding in longitude, 0.42 m in latitude, 0.24 mm in depth at 4–8 km, while the run, its
+   restarts and its statistics stay float64. By default keep float64 when separations or
+   displacements below a few metres are read from the file; a resume keeps the precision the
+   store was started with, and shards of different precision do not merge. When the questions are
    statistics the run can accumulate itself (maps, section or horizon crossings,
    strandings, positions at given ages, binned means/covariances/EKE with `sums`,
    static-field level sets with `field_events`, labelled-region stays/connectivity with
    `regions`, dispersion and diffusivity by age with `age_moments`, relative dispersion,
    FSLE and exit times of particle pairs with `pair_separation`, properties at events
    with `log_properties`, the fate, path length, extrema, exposure, surface contact and
-   positions at ages of each particle in per-particle tables, status budgets, and
-   fate-conditioned splits via two-pass `groups`), a third lever is a `statistics:`
+   positions at ages of each particle in per-particle tables, status budgets, transports
+   through grid faces with `face_transports`, the first section reached with
+   `first_of_set`, and fate-conditioned splits via two-pass `groups`), another lever is a `statistics:`
    section with `trajectories: none`, `{sample: p, seed: s}` or `{every_nth: N}`: the
    statistics see every particle at every step, the file keeps a sample of the particles
    or nothing (`kelp-config` `references/statistics.md`). On gridded or otherwise
@@ -336,6 +346,13 @@ Each step exists because skipping it cost a rerun at least once.
         SHA-256 is verified on resume; keep the file unchanged for the whole chain and
         across all shards). Shards read their own `(job, particle_offset)` slice
         automatically while keeping the whole file's `group` coordinate.
+     5. **Transports by fate** (`face_transports`): one pass sums every trajectory, also
+        those still under way at the end, whose open tubes are sources and sinks of the
+        face divergence; pass 2 with `group` in the item's `by` splits the faces by the
+        pass-1 fate (still under way, stranded, left the domain, or any fate decided from
+        pass 1), and the sum over `group` equals pass 1 in integers: the transport of the
+        particles that left through a boundary is then read apart from that of the
+        particles still under way.
 
 ## Traps we have actually hit (so you don't)
 

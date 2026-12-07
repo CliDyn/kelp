@@ -13,7 +13,7 @@ forcing). Everything here is measured/verified, not guessed.
 - [references/timing-and-cost.md](references/timing-and-cost.md) — ranges, per-event costs, store or re-run.
 - [references/reversibility.md](references/reversibility.md) — forward → backward round trips.
 - [references/dt-ladder.md](references/dt-ladder.md) — convergence of an event statistic over dt.
-- [references/in-run-statistics.md](references/in-run-statistics.md) — a run's statistics store (`statistics:` section): store or trajectories, denominators (incl. particles at an age, weighted sums, `sums` means/EKE, `field_events` and the two hold rules, `regions` open stays, `age_moments` eligibility, `by: group`, `by: class`, `budget`), `rows(item, stream=)`, `table(item)` (the end record, `along_path`, positions at ages), post-run helpers (`kelp.statistics.analysis`: survival, stays, transit times, connectivity incl. at an age from positions, `positions_at_age`, `ftle`, `class_spread`, `bin_table`, dispersion, diffusivity, Davis diffusivity, velocity autocovariance, `write_groups`), particle pairs (`pair_separation`: `relative_dispersion`, `fsle`, `exit_times`, their denominators and censoring), derived band labels (not a raster's numbers), a store continued by `kelp run --resume`, net vs gross crossing counts, censoring (incl. pending passes and open stays), merged stores.
+- [references/in-run-statistics.md](references/in-run-statistics.md) — a run's statistics store (`statistics:` section): store or trajectories, denominators (incl. particles at an age, weighted sums, `sums` means/EKE, `field_events` and the two hold rules, `regions` open stays, `age_moments` eligibility, `by: group`, `by: class`, `budget`), `rows(item, stream=)`, `table(item)` (the end record, `along_path`, positions at ages), post-run helpers (`kelp.statistics.analysis`: survival, stays, transit times, connectivity incl. at an age from positions, `positions_at_age`, `ftle`, `class_spread`, `bin_table`, dispersion, diffusivity, Davis diffusivity, velocity autocovariance, `write_groups`), particle pairs (`pair_separation`: `relative_dispersion`, `fsle`, `exit_times`, their denominators and censoring), transports through grid faces (`face_transports`: signs, the two readings, `outside`, `face_divergence`, `barotropic_streamfunction`, `overturning_streamfunction`), the first line reached (`first_of_set`), derived band labels (not a raster's numbers), a store continued by `kelp run --resume`, net vs gross crossing counts, censoring (incl. pending passes and open stays), merged stores.
 
 ## The one rule: read COLUMN-major (by time), never row-major (by particle)
 
@@ -206,6 +206,14 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   at the step's START position and time (`rk45`: at the end of its last accepted substep); NaN unless the particle was ALIVE through the whole step
   (dying record, dead, beached, not released); no `vel_w` in 2-D. Sampled fields (`sample_vars`)
   are at the record's instant (discrete mode: the forcing record at the end of the step).
+- **Precision:** a store with the global attribute `output_float32 = 1` (run with
+  `numerics.output_float32: true`) holds `lon`, `lat`, `z`, `vel_*` and the sampled fields as
+  float32, each the rounded float64 value of the run (`time`, `release_*` and `restart_*` stay
+  float64). The rounding is at most 0.85 m in longitude beyond ±128°, 0.42 m in latitude beyond
+  ±64° and 0.24 mm in depth at 4–8 km; velocities and fields keep about 7 significant digits.
+  Cast to float64 before long sums or differences, and do not read separations or
+  displacements below about a metre from such a store; the run itself and its statistics
+  store computed in float64.
 - `restart_*` variables exist only after a first checkpoint (`load_restart` raises `ValueError`
   without a valid one) — a generic reader skips them.
 - xarray loads `lat`, `lon`, `z` as COORDINATES of `status` and the sampled fields (their
