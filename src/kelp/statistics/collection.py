@@ -2207,7 +2207,6 @@ _UNBUILT_KEYS: Dict[str, str] = {
     "delta": "delta_<name> quantities",
     "field_excursions": "the item type field_excursions",
     "hold_home": "hold: home",
-    "log_instants": "log_instants",
 }
 
 
