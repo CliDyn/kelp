@@ -32,6 +32,22 @@ With ``weighted: true``, the item also accumulates the int64 count twins
 of ``q_p``) and the int64 weighted sums ``wsum_<q>`` (``q_p * I(q)``) and
 ``wsum_<a>__<b>`` (``q_p * I(a) * I(b)``).
 
+An item of ``delta_<name>`` quantities (``<name>`` a scalar of
+``statistics.variables`` or ``statistics.derived``, or ``z``; such an item
+lists no plain quantity) sums the change of ``<name>`` over each sampled step
+instead: only particles whose pre-step and post-step status are both ALIVE are
+eligible, and each enters ``dI = rint(x1 / q) - rint(x0 / q)`` of its
+step-start and step-end samples ``x0``, ``x1`` with the quantum ``q`` of
+``<name>`` (the difference of the two rounded ends, so the changes over a
+stretch of steps add up to the difference of the rounded end values).  ``dI``
+is handed to the same integer rules with quantum 1 and the bound of
+``delta_<name>``: an end not finite makes the sample invalid; an end whose
+``|rint(x / q)|`` reaches ``2**53`` makes it beyond (the finite sentinel
+``copysign(1e300, x1 - x0)``), as does ``|dI|`` above the bound.  A refusal
+under ``beyond_max: refuse`` reports the physical change ``x1 - x0``.  The
+attribute ``rounding_term`` of a change is ``quantum**2 / 6`` (two rounded
+ends), not the ``quantum**2 / 12`` of a quantity rounded once.
+
 The module imports neither :mod:`kelp.tracking` nor
 :mod:`kelp.statistics.sampler`.
 """
@@ -66,6 +82,13 @@ except ImportError:  # pragma: no cover
 __all__ = ["Sums"]
 
 _ALIVE = int(ParticleStatus.ALIVE)
+#: The prefix of a per-step change quantity.
+_DELTA_PREFIX = "delta_"
+#: ``|rint(x / q)|`` from which an end of a change has no exact integer value.
+_DELTA_HUGE = float(2 ** 53)
+#: The finite value a change with such an end enters the integer rules as
+#: (with its sign): beyond every bound, but finite, so it is never invalid.
+_DELTA_SENTINEL = 1e300
 
 
 if _HAVE_NUMBA:
@@ -504,6 +527,11 @@ def _sums_scatter_striped_kernel(
     )
 
 
+def _unit_quantity(q: Quantity) -> Quantity:
+    """``q`` with quantum 1: the rule of a value already in integer units."""
+    return Quantity(q.name, q.units, 1.0, q.max, q.i_max)
+
+
 @register_item("sums")
 class Sums(Counts):
     """Fixed-point sums and products of sampled quantities per bin.
@@ -511,7 +539,8 @@ class Sums(Counts):
     Inherits the sampling schedule (``every_steps``, ``every_steps_origin``),
     follow-up cutoff (``min_follow_up_days``), binning (:meth:`_index`) and
     coordinates (:meth:`coords`) of :class:`~kelp.statistics.items.Counts`;
-    eligible particles are always those with post-hook status ``ALIVE``.
+    eligible particles are those with post-hook status ``ALIVE`` (for an
+    item of ``delta_<name>`` quantities, also with pre-step status ``ALIVE``).
     """
 
     primary_array: ClassVar[str] = "n"
@@ -521,6 +550,11 @@ class Sums(Counts):
         self._status = "alive"
         opts = spec.options
         self._quantities: Tuple[str, ...] = tuple(str(q) for q in opts["quantities"])
+        # an item of per-step changes lists delta_<name> quantities only (the
+        # parser refuses a mix with plain quantities)
+        self._delta: bool = all(q.startswith(_DELTA_PREFIX) for q in self._quantities)
+        self._delta_base: Tuple[str, ...] = (
+            tuple(q[len(_DELTA_PREFIX):] for q in self._quantities) if self._delta else ())
         self._products: Tuple[Tuple[str, str], ...] = tuple(
             (str(a), str(b)) for a, b in opts.get("products", ()))
         ref_name = opts.get("reference")
@@ -556,12 +590,19 @@ class Sums(Counts):
 
     def sample_needs(self) -> Tuple[FrozenSet[str], bool]:
         """The quantities sampled at the step end (``u_eddy`` maps to ``u``,
-        ``v_eddy`` to ``v``; ``z`` and ``age`` come from the states)."""
+        ``v_eddy`` to ``v``; ``z`` and ``age`` come from the states); for an
+        item of ``delta_<name>`` quantities the names ``<name>``, sampled at
+        both ends of the step."""
+        if self._delta:
+            return frozenset(self._delta_base), True
         return frozenset(EDDY_COMPONENT.get(q, q) for q in self._quantities), False
 
     def scratch_bytes(self, n_particles: int) -> int:
-        """Per-step integer sample scratch (``8 * len(quantities) * P``)."""
-        return 8 * len(self._quantities) * int(n_particles)
+        """Per-step integer sample scratch (``8 * len(quantities) * P``); an
+        item of ``delta_<name>`` quantities adds its float64 changes, integer
+        and physical (``16 * len(quantities) * P``)."""
+        per = 24 if self._delta else 8
+        return per * len(self._quantities) * int(n_particles)
 
     # -- shapes and headroom -----------------------------------------------
 
@@ -666,8 +707,8 @@ class Sums(Counts):
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         """Allocate the dense int64 accumulators of this leg (no per-particle state)."""
-        needed = list(self._quantities) + [EDDY_COMPONENT[q] for q in self._quantities
-                                           if q in EDDY_COMPONENT]
+        needed = (list(self._quantities) + list(self._delta_base)
+                  + [EDDY_COMPONENT[q] for q in self._quantities if q in EDDY_COMPONENT])
         missing = [q for q in needed if q not in ctx.quantities]
         if missing:
             raise ValueError(f"statistics item {self.name!r}: RunContext.quantities lacks "
@@ -711,8 +752,10 @@ class Sums(Counts):
 
         Q = ctx.quantities
         q_to_idx = {q: i for i, q in enumerate(self._quantities)}
+        # a change enters the kernels already in integer units (quantum 1)
         self._q_quantum = np.array(
-            [float(Q[EDDY_COMPONENT.get(q, q)].quantum) for q in self._quantities],
+            [1.0 if self._delta else float(Q[EDDY_COMPONENT.get(q, q)].quantum)
+             for q in self._quantities],
             dtype=np.float64,
         )
         self._q_imax = np.array(
@@ -733,6 +776,32 @@ class Sums(Counts):
             self._wsums_flat = []
             self._wprods_flat = []
 
+    def _delta_changes(self, view: StepView,
+                       keep: np.ndarray) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+        """Per ``delta_<name>`` quantity: the integer change ``dI`` (float64
+        ``(P,)``, integer-valued; NaN where an end is not finite, the finite
+        sentinel ``copysign(1e300, x1 - x0)`` where an end's ``|rint(x / q)|``
+        reaches ``2**53``) and the physical change ``x1 - x0`` (for the
+        refusal message), for the particles of ``keep``."""
+        Q = self._ctx.quantities
+        bases = list(dict.fromkeys(self._delta_base))
+        x0s = view.sample_many(bases, "start", keep)
+        x1s = view.sample_many(bases, "end", keep)
+        out: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+        for q, base in zip(self._quantities, self._delta_base):
+            x0 = np.asarray(x0s[base], dtype=np.float64)
+            x1 = np.asarray(x1s[base], dtype=np.float64)
+            r0 = rounded(x0, Q[base])
+            r1 = rounded(x1, Q[base])
+            fin = np.isfinite(x0) & np.isfinite(x1)
+            with np.errstate(invalid="ignore", over="ignore"):
+                change = x1 - x0
+                huge = fin & ~((np.abs(r0) < _DELTA_HUGE) & (np.abs(r1) < _DELTA_HUGE))
+                d = np.where(fin, r1 - r0, np.nan)
+            d[huge] = np.copysign(_DELTA_SENTINEL, change[huge])
+            out[q] = (d, change)
+        return out
+
     def _update_numpy(self, view: StepView, keep: np.ndarray, sel: np.ndarray) -> None:
         """Pure-NumPy fallback when Numba is unavailable."""
         ctx = self._ctx
@@ -745,8 +814,15 @@ class Sums(Counts):
         beyonds: Dict[str, np.ndarray] = {}
         raw_vals: Dict[str, np.ndarray] = {}
 
+        if self._delta:
+            for q, (d_full, change) in self._delta_changes(view, keep).items():
+                iq, fin, bey = integer_samples(d_full[sel], _unit_quantity(Q[q]))
+                ints[q] = iq
+                finites[q] = fin
+                beyonds[q] = bey
+                raw_vals[q] = change[sel]
         for q in self._quantities:
-            if q in EDDY_COMPONENT:
+            if q in EDDY_COMPONENT or self._delta:
                 continue
             xq = view.sample(q, "end", keep)[sel]
             sampled[q] = xq
@@ -872,6 +948,9 @@ class Sums(Counts):
                 g, ctx.planned_steps, ctx.clock.dt, self._min_days):
             return
         keep = view.status1 == _ALIVE
+        if self._delta:
+            # a change counts over a step from ALIVE to ALIVE only
+            keep = keep & (view.status0 == _ALIVE)
         sel = np.flatnonzero(keep).astype(np.int64, copy=False)
         n = int(sel.size)
         if n == 0:
@@ -881,14 +960,20 @@ class Sums(Counts):
             return
 
         Q = ctx.quantities
-        unique_comps = list(dict.fromkeys(EDDY_COMPONENT.get(q, q) for q in self._quantities))
-        sampled_full = {
-            comp: np.ascontiguousarray(arr, dtype=np.float64)
-            for comp, arr in view.sample_many(unique_comps, "end", keep).items()
-        }
-        raw_list: List[np.ndarray] = [
-            sampled_full[EDDY_COMPONENT.get(q, q)] for q in self._quantities
-        ]
+        changes: Dict[str, np.ndarray] = {}
+        if self._delta:
+            raw_list: List[np.ndarray] = []
+            for q, (d_full, change) in self._delta_changes(view, keep).items():
+                raw_list.append(np.ascontiguousarray(d_full, dtype=np.float64))
+                changes[q] = change
+        else:
+            unique_comps = list(dict.fromkeys(EDDY_COMPONENT.get(q, q)
+                                              for q in self._quantities))
+            sampled_full = {
+                comp: np.ascontiguousarray(arr, dtype=np.float64)
+                for comp, arr in view.sample_many(unique_comps, "end", keep).items()
+            }
+            raw_list = [sampled_full[EDDY_COMPONENT.get(q, q)] for q in self._quantities]
 
         has_ref = self._reference is not None
         if has_ref:
@@ -1004,7 +1089,9 @@ class Sums(Counts):
                     k_first = int(hits.min())
                     p_idx = int(sel[k_first])
                     pid = int(ctx.particle_offset) + p_idx
-                    if self._q_eddy_code[j] == 0:
+                    if self._delta:
+                        val = float(changes[q][p_idx])
+                    elif self._q_eddy_code[j] == 0:
                         val = float(raw_list[j][p_idx])
                     else:
                         ref = self._reference
@@ -1156,7 +1243,12 @@ class Sums(Counts):
     def attrs(self) -> Dict[str, object]:
         """``quantities``, ``rounding_term``, ``beyond_max``, ``reference``,
         ``every_steps``, ``sample_phase`` (N > 1 only),
-        ``min_follow_up_days``, ``last_counted_g`` and ``measure``."""
+        ``min_follow_up_days``, ``last_counted_g`` and ``measure``.
+
+        ``rounding_term`` is the variance the rounding adds to a mean square
+        (recorded, never subtracted): ``quantum**2 / 12`` for a quantity
+        rounded once, ``quantum**2 / 6`` for a ``delta_<name>`` quantity, the
+        difference of two independently rounded ends."""
         ctx = self._require()
         Q = ctx.quantities
         out: Dict[str, object] = {
@@ -1165,7 +1257,8 @@ class Sums(Counts):
                 for q in self._quantities
             },
             "rounding_term": {
-                q: float(Q[q].quantum) ** 2 / 12.0 for q in self._quantities
+                q: float(Q[q].quantum) ** 2 / (6.0 if self._delta else 12.0)
+                for q in self._quantities
             },
             "beyond_max": str(ctx.beyond_max),
             "reference": self._ref_name,

@@ -2205,7 +2205,6 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
 #: output (and by ``kelp info``).
 _UNBUILT_KEYS: Dict[str, str] = {
     "change_sums": "change_sums",
-    "delta": "delta_<name> quantities",
     "hold_home": "hold: home",
 }
 
