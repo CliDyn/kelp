@@ -664,13 +664,16 @@ RESTART_HOLDS = [{"offset": 0.25, "days": 3.0 / 24.0, "hold": "side", "candidate
                   "log": True}]
 
 
-def _uncut_and_legs(tmp_path, lat_field, path, *, cut: int = 2):
-    lats, st = _pad(np.array(RESTART_TRACKS, dtype=np.float64).T, path)
+def _uncut_and_legs(tmp_path, lat_field, path, *, cut: int = 2, tracks=RESTART_TRACKS,
+                    with_payload: bool = False):
+    lats, st = _pad(np.array(tracks, dtype=np.float64).T, path)
     sec = _section(lat_field, RESTART_HOLDS)
     n_steps = lats.shape[0] - 1
     uncut, st_u, _ = _drive_leg(tmp_path, sec, lats, st, start=0, stop=n_steps, name="uncut")
     leg1, _, payload = _drive_leg(tmp_path, sec, lats, st, start=0, stop=cut, name="leg1")
     restart = _restart_of(tmp_path, payload, lats, st, cut)
+    if with_payload:
+        return sec, lats, st, uncut, st_u, leg1, restart, payload
     return sec, lats, st, uncut, st_u, leg1, restart
 
 
@@ -702,6 +705,40 @@ def test_instants_restart_round_trip(tmp_path, lat_field, both_paths):
     for c in tw:
         assert np.array_equal(tg[c], tw[c], equal_nan=True), c
     # the resumed interval state is the state of the uncut run
+    a, b = st_u._items["fe"], st_2._items["fe"]
+    for attr in ("_x_g", "_x_frac", "_x_lon", "_x_lat", "_x_z", "_x_ext", "_x_prop"):
+        assert np.array_equal(getattr(a, attr), getattr(b, attr), equal_nan=True), attr
+
+
+def test_instants_restart_with_an_open_interval_and_no_pending_pass(tmp_path, lat_field,
+                                                                    both_paths):
+    from kelp.statistics.merge import concat_statistics
+
+    # cut after step 1: the particle has crossed 5.0 at (1, 2/3) and not yet reached the
+    # offset 5.25, so the checkpoint holds an open interval and no pending pass
+    sec, lats, st, uncut, st_u, leg1, restart, payload = _uncut_and_legs(
+        tmp_path, lat_field, both_paths, tracks=RESTART_TRACKS[:1], with_payload=True)
+    arrays = payload["arrays"]["fe"]
+    pending = sorted(k for k in arrays if k.startswith("pending_"))
+    assert pending and all(arrays[k].data.size == 0 for k in pending)
+    assert (arrays["x_g"].data[0, 0, 0], arrays["x_frac"].data[0, 0, 0]) == (1, 0.25 / 0.375)
+    assert (restart["arrays"]["fe"]["x_g"] >= 0).sum() == 1
+
+    n_steps = lats.shape[0] - 1
+    leg2, st_2, _ = _drive_leg(tmp_path, sec, lats, st, start=2, stop=n_steps, name="leg2",
+                               restart=restart)
+    merged = tmp_path / "merged_stats.zarr"
+    concat_statistics([str(leg1), str(leg2)], str(merged), kind="legs")
+    want, got = _rows(uncut), _rows(merged)
+    r0 = _row(want, particle=0)
+    assert (r0["x_g"], r0["x_frac"], r0["g"], r0["at_g"]) == (1, 0.25 / 0.375, 3, 6)
+    assert list(got) == list(want)
+    for c in want:
+        assert np.array_equal(got[c], want[c], equal_nan=True), c
+    tw, tg = _table(uncut), _table(merged)
+    assert sorted(tg) == sorted(tw)
+    for c in tw:
+        assert np.array_equal(tg[c], tw[c], equal_nan=True), c
     a, b = st_u._items["fe"], st_2._items["fe"]
     for attr in ("_x_g", "_x_frac", "_x_lon", "_x_lat", "_x_z", "_x_ext", "_x_prop"):
         assert np.array_equal(getattr(a, attr), getattr(b, attr), equal_nan=True), attr
