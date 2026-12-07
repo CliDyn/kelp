@@ -220,9 +220,11 @@ time:
 # --- In-run statistics (optional sixth section) ----------------------------
 # Statistics accumulated at every step for every particle (maps, section and
 # depth-horizon crossings, strandings, positions at given ages, fixed-point
-# sums and products, level-set crossings with holds, labelled-region stays and
-# moments at listed ages, the separation of particle pairs, optionally split
-# by particle groups), written to a
+# sums and products and their per-step changes, level-set crossings with holds
+# (and the changes of the properties across them), intervals on one side of a
+# level by duration and largest offset, labelled-region stays and moments at
+# listed ages, the separation of particle pairs, a derived density (TEOS-10
+# sigma2), optionally split by particle groups), written to a
 # Zarr store beside the trajectories: <trajectory stem>_stats.zarr. Unlike the
 # five sections above it refuses unknown keys, wrong types and explicit nulls
 # at load. Every key: docs/configuration.md §7; what is counted and how to read
@@ -236,9 +238,16 @@ time:
 #   pairs: {max_cluster: 2}   # pairs from the sixth seed column "lon lat depth release_sec weight cluster"
 #                             #   (0 = unpaired; shards: utils/split_seeds.py --keep-pairs)
 #   max_memory_gb: 8.0        # cap on the estimated memory, GiB [default: 8]
-#   variables: [temp]         # extra forcing scalars read for sums / log_properties
+#   variables: [temp, salt]   # extra forcing scalars read for sums / log_properties
+#   derived:                  # computed from two variables, never read; usable like a variable
+#     sigma2: {formula: sigma2_teos10, theta: temp, salinity: salt}  # TEOS-10, 2000 dbar, kg m-3;
+#                             #   theta's units attribute decides K or degC; salt = practical salinity
 #   quantities:
 #     temp:       {quantum: 0.01, max: 50.0}    # required for scalars in sums
+#     salt:       {quantum: 0.001, max: 45.0}
+#     sigma2:     {quantum: 1.0e-5, max: 50.0}
+#     change_temp:  {max: 20.0}                 # bound of a change across a hold [default: 2 x max of temp]
+#     delta_sigma2: {max: 0.04}                 # bound of a change over one step [default: 2 x max of sigma2]
 #     dx:         {quantum: 100.0, max: 5.0e+7} # age_moments displacement (m)
 #     dy:         {quantum: 100.0, max: 5.0e+7}
 #     cross_dist: {quantum: 100.0, max: 5.0e+6} # required for across/along fields
@@ -286,6 +295,12 @@ time:
 #       quantities: [u, v, u_eddy, v_eddy, temp]
 #       products: [[u_eddy, u_eddy], [v_eddy, v_eddy]]
 #       reference: mean_uv
+#     - name: drift           # per-step changes of sigma2 (steps from ALIVE to ALIVE)
+#       type: sums
+#       by: [cell]
+#       grid: map
+#       quantities: [delta_sigma2]  # delta_<name>: never mixed with plain quantities
+#       products: [[delta_sigma2, delta_sigma2]]
 #     - name: fronts          # level-set crossings of a lon-lat field with holds
 #       type: field_events
 #       field: ssh_mean
@@ -293,11 +308,21 @@ time:
 #       holds:
 #         - {offset: 0.10, days: 7.0, hold: side, candidate: first, log: true}
 #         - {offset: 0.10, days: 0.0, log: false}
+#         - {offset: 0.10, days: 7.0, hold: home, log: false}  # counts only changes of the home side
 #       by: [hold, level, direction]
 #       pending_capacity: 4.0
 #       log: true
-#       log_properties: [temp]
+#       log_properties: [temp, sigma2]
+#       log_instants: true    # rows carry the level crossing, the decision position and max_offset
+#       change_sums: {products: [[temp, temp], [sigma2, sigma2]]}  # changes across confirmed events
 #       stream: {sample: 0.02, seed: 7}
+#     - name: excursions      # intervals on one side of a level by duration and largest offset passed
+#       type: field_excursions
+#       field: ssh_mean
+#       levels: [-0.5, 0.0, 0.5]
+#       offsets: [0.05, 0.10, 0.20]
+#       duration_edges_days: [0, 1, 2, 4, 8, 16, 32, 64, 128]
+#       by: [level, side, release_side]
 #     - name: sector_stays    # entries, exits, stays and table for labelled regions
 #       type: regions
 #       labels: sectors

@@ -39,10 +39,20 @@
 #   flow_stats   - fixed-point sums and products of u, v, eddy velocities
 #                  (against a static mean-velocity reference) and temperature
 #                  and salinity, per cell, depth layer and month
+#   drift        - the change of sigma2 over each step (delta_sigma2) and
+#                  its square, per cell and month: the diapycnal drift
 #   fronts       - crossings of three level sets of a static lon-lat field
-#                  with a 7-day hold (logged with temperature and salinity)
-#                  and a 0-day sensitivity hold (not logged), plus a 2 %
-#                  exploratory stream
+#                  with a 7-day hold (logged with temperature, salinity and
+#                  sigma2, and with the level crossing and the decision
+#                  position of every row: log_instants), a 0-day
+#                  sensitivity hold (not logged) and a 7-day home hold that
+#                  counts only the events that change the side a particle
+#                  calls home; the sums of the changes of temperature,
+#                  sigma2 and depth across every confirmed event
+#                  (change_sums); plus a 2 % exploratory stream
+#   excursions   - every interval a particle spends on one side of a level,
+#                  by duration, the largest offset passed, how it began and
+#                  how it ended, per level, side and side at release
 #   strip_stays  - entries, first entries, exits, weekly stay durations, open
 #                  stays, per-particle summary table and entry/exit rows for
 #                  the two strip regions
@@ -102,6 +112,18 @@
 # exact weighted twins of its counts (weight, outside_weight, ...);
 # docs/statistics.md section 6.2.
 #
+# Derived density: statistics.derived computes sigma2 (TEOS-10, 2000 dbar,
+# kg m-3) from avg_thetao and avg_so at every sample; the units attribute
+# of avg_thetao must say K or degC, and avg_so is taken as practical
+# salinity (docs/statistics.md section 6.3).
+#
+# Closing every open interval inside the run: pending passes, open stays
+# and open intervals at the end of the store stay open (right-censored).
+# With one release at step 0, time.max_age_days: 299 (299 steps of 1 day)
+# and n_steps: 300 retire every particle in the last step and close them
+# all; with a release cut by the end of the data, max_age_days = the whole
+# days available - 1 (docs/statistics.md section 4).
+#
 # In runs with diffusion, report net crossing counts (direction 0 minus
 # direction 1): gross counts grow as dt shrinks (docs/statistics.md
 # section 12).
@@ -158,10 +180,17 @@ statistics:
   end_record: true                        # the end record of every particle in tables/_set
   pairs: {max_cluster: 2}                 # pairs from the sixth seed column
   variables: [avg_thetao, avg_so]
+  derived:
+    sigma2: {formula: sigma2_teos10, theta: avg_thetao, salinity: avg_so}
   quantities:
     avg_thetao: {quantum: 0.01, max: 50.0}
     avg_so:     {quantum: 0.01, max: 50.0}
+    sigma2:     {quantum: 1.0e-5, max: 50.0}
     cross_dist: {quantum: 100.0, max: 5.0e+6}
+    change_avg_thetao: {max: 20.0}    # the largest change across a hold
+    change_avg_so:     {max: 5.0}
+    change_sigma2:     {max: 0.5}     # i_max 50000: its square fits a run of millions of particles
+    delta_sigma2:      {max: 0.04}    # the largest change over one step
   beyond_max: count
   grids:
     hp64: {healpix: 64}                                     # global, NEST pixels
@@ -242,6 +271,13 @@ statistics:
       products: [[u_eddy, u_eddy], [v_eddy, v_eddy], [u_eddy, v_eddy]]
       reference: mean_uv
       every_steps: 1
+    - name: drift
+      type: sums
+      by: [cell, window]
+      grid: hp64
+      window: month
+      quantities: [delta_sigma2]
+      products: [[delta_sigma2, delta_sigma2]]
     - name: fronts
       type: field_events
       field: ssh_mean
@@ -249,12 +285,24 @@ statistics:
       holds:
         - {offset: 0.10, days: 7.0, hold: side, candidate: first, log: true}
         - {offset: 0.10, days: 0.0, log: false}
+        - {offset: 0.10, days: 7.0, hold: home, log: false}
       by: [hold, level, direction, window]
       window: day
       pending_capacity: 4.0
       log: true
-      log_properties: [avg_thetao, avg_so]
+      log_properties: [avg_thetao, avg_so, sigma2]
+      log_instants: true
+      change_sums:
+        by: [hold, level, direction]
+        products: [[avg_thetao, avg_thetao], [sigma2, sigma2], [z, z], [avg_thetao, sigma2]]
       stream: {sample: 0.02, seed: 7}
+    - name: excursions
+      type: field_excursions
+      field: ssh_mean
+      levels: [-0.5, 0.0, 0.5]
+      offsets: [0.05, 0.10, 0.20]
+      duration_edges_days: [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 300]
+      by: [level, side, release_side]
     - name: strip_stays
       type: regions
       labels: strips

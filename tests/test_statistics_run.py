@@ -791,7 +791,13 @@ def test_info_runs_on_the_example_config(tmp_path):
     # six columns: the example's statistics.pairs reads the cluster id; one pair
     seeds.write_text("-20.0 55.0 10.0 0 0 1\n-5.0 60.0 300.0 0 0 1\n")
     cfg = dataclasses.replace(cfg, data=dataclasses.replace(cfg.data, inicloud=str(seeds)))
-    lines = info_lines(cfg, synth.case_2d(calendar="proleptic_gregorian").ds)
+    ds = synth.case_2d(calendar="proleptic_gregorian").ds
+    # the derived sigma2 reads the units of its theta variable from the dataset
+    ds = ds.assign(avg_thetao=xr.DataArray(np.zeros(ds.sizes["time"]), dims=("time",),
+                                           attrs={"units": "K"}))
+    lines = info_lines(cfg, ds)
+    assert any(ln.lstrip().startswith("derived: sigma2 = TEOS-10 sigma2") and "avg_thetao [K]" in ln
+               for ln in lines), lines
     names = [it.name for it in cfg.statistics.items]
     for name in names:
         found = [ln for ln in lines if ln.lstrip().startswith(f"item {name} ")]

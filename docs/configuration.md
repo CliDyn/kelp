@@ -457,15 +457,17 @@ spaced records without known windows (§6, `on_exhausted`), come only when a run
 | `n_pulses` | `1` | **Delayed/staggered release.** Re-release the whole seed set this many times (pulses) at the *same* coordinates, `pulse_interval` seconds apart: pulse `p` is released `p·pulse_interval` after the run start. With `release_dates` it is set to the number of dates; leave it out there. Total particles = `n_pulses × (seeds in inicloud)`. `1` (default) = single release. Composes additively with the per-particle `release_sec` seed column (pulse `p` adds `p·pulse_interval` to each seed's own offset). Release time is an offset from the run start (→ step index `round(sec/dt)`), so it behaves identically forward and backward. Frozen particles are written as NaN with status `not_released` until they activate; the output's `release_time` holds each particle's rounded release instant (`io_and_time.md` §5.3). `1` + `pulse_interval=0` + no seed column → byte-identical to no feature. |
 | `pulse_interval` | `0.0` | Seconds between release pulses (see `n_pulses`). Must be `> 0` when `n_pulses > 1`, and 0 (or absent) with `release_dates`. |
 | `release_dates` | `null` | **Release at calendar dates.** A list of ISO dates or date-times (`"2001-01-31"`, `"2001-01-31T06:00"`) on the calendar of the dataset's time axis. The whole seed set is released once at each date, one pulse per date, in place of `n_pulses × pulse_interval`; `n_pulses` becomes the number of dates. Quote the dates: unquoted YAML dates are accepted too, but a quoted string is read exactly as written. Refused at load: an empty list, a value that is not an ISO date, an explicit `n_pulses > 1`, any `pulse_interval` other than 0 and `num_runs > 1`. When the run starts, before any output, each date is placed on the run's step grid: it must equal `T_g0 + k·|dt|` in the run direction, with `k` a whole number (to `1e-5·max(|dt|, 1 s)` seconds) from 0 to `n_steps − 1`. `T_g0` is the start of global step 0: the time of the start record (its window centre under `data.time_averaging: mean`, so daily means start at 12:00 and dates at 00:00 lie off the grid when `dt` is one day), or, with `temporal_interp: true` and `start_date`, the start date itself. Refused: a time axis without a calendar epoch (units and calendar), a date that the calendar does not have (29 February on `noleap`), dates that do not increase in a forward run or decrease in a backward run, two dates on the same step, a date before the run start or after its last step, and a date off the step grid (the message names the two nearest valid instants). Pulse `p` is released at step `k_p`, plus each seed's own 4th-column offset; a single date at `T_g0` releases everything at the start, as a run without the key does. The output attribute `release_dates` holds the dates joined by commas, and `release_time` (`io_and_time.md` §5.3) gives each particle its date. `kelp info` prints the pulse table with the release step of each date (`running.md`). |
-| `max_age_days` | `null` | **Maximum particle age.** Each particle moves for this many days after its own release and then stops for good with status `expired` (code 5). A finite number of days > 0 (checked at load). When the run starts it must be a whole number `N = max_age_days · 86400 / |dt|` of steps (to `1e-5·max(|dt|, 1 s)` seconds) and at least one step; otherwise the run is refused before any output, with the two nearest valid values in days. A particle released at global step `r` (its release step, 0 without a delayed release) moves in the steps `r … r+N−1` and is EXPIRED from the start of step `r+N`, before the integrator call: an ALIVE particle always; a BEACHED one only when `numerics.beaching.resuspension` is not `never` (with `never` it stays BEACHED); an OUTSIDE particle stays OUTSIDE. A stranding or an exit in its last step of motion is therefore recorded as such. The first record written after step `r+N` (with `output_freq > 1`, the first record at or after it) shows the particle at its final position with status 5 and NaN velocities and sampled fields; later records show NaN positions with status 5, as for a particle not yet released. The integrators skip an expired particle, but it keeps its row in memory and in every record (`performance.md` §3). Output attributes `max_age_days` and `max_age_steps`; the `status` flags gain `5 expired` (`io_and_time.md` §5.1). Restarts store `N` (`load_restart(...)["max_age_steps"]`); `kelp run --resume` checks it automatically (and direct API callers check it with `tracking._validate_restart_max_age`), refusing another `max_age_days` or `dt` and the key added or removed, and `run_single_realization` refuses a restart state holding expired particles in a run without the key (`io_and_time.md` §6). The in-run statistics treat `expired` as an end state of its own (`statistics.md` §4). `kelp info` prints the age in days and steps. `null` (default): no maximum age, and the run is byte-identical to one without the key. |
+| `max_age_days` | `null` | **Maximum particle age.** Each particle moves for this many days after its own release and then stops for good with status `expired` (code 5). A finite number of days > 0 (checked at load). When the run starts it must be a whole number `N = max_age_days · 86400 / |dt|` of steps (to `1e-5·max(|dt|, 1 s)` seconds) and at least one step; otherwise the run is refused before any output, with the two nearest valid values in days. A particle released at global step `r` (its release step, 0 without a delayed release) moves in the steps `r … r+N−1` and is EXPIRED from the start of step `r+N`, before the integrator call: an ALIVE particle always; a BEACHED one only when `numerics.beaching.resuspension` is not `never` (with `never` it stays BEACHED); an OUTSIDE particle stays OUTSIDE. A stranding or an exit in its last step of motion is therefore recorded as such. The first record written after step `r+N` (with `output_freq > 1`, the first record at or after it) shows the particle at its final position with status 5 and NaN velocities and sampled fields; later records show NaN positions with status 5, as for a particle not yet released. The integrators skip an expired particle, but it keeps its row in memory and in every record (`performance.md` §3). Output attributes `max_age_days` and `max_age_steps`; the `status` flags gain `5 expired` (`io_and_time.md` §5.1). Restarts store `N` (`load_restart(...)["max_age_steps"]`); `kelp run --resume` checks it automatically (and direct API callers check it with `tracking._validate_restart_max_age`), refusing another `max_age_days` or `dt` and the key added or removed, and `run_single_realization` refuses a restart state holding expired particles in a run without the key (`io_and_time.md` §6). The in-run statistics treat `expired` as an end state of its own (`statistics.md` §4); a particle is retired only when its step `r+N` is a step of the run, so a run of `N + 1` steps with one release at step 0 closes every pending pass, open stay and open interval of the statistics in its last step (`statistics.md` §4, "Closing every open interval inside the run"). `kelp info` prints the age in days and steps. `null` (default): no maximum age, and the run is byte-identical to one without the key. |
 
 ## 7. `statistics` — in-run statistics
 
 An optional sixth section. With it the run accumulates, at every step and for
 every particle, counts, status changes, section and depth-horizon crossings,
 positions at given ages, fixed-point sums and products of sampled quantities,
-level-set crossings with holds, labelled-region entries/exits/stays,
-fixed-point moments at listed ages, a budget of the particles by status and
+level-set crossings with holds (with the instants of each hold row, sums of the
+property changes of the confirmed events and the home rule), intervals on one
+side of a level by duration and largest offset passed, labelled-region
+entries/exits/stays, fixed-point moments at listed ages, a budget of the particles by status and
 the separation of particle pairs, signed transports through the faces of a lon-lat grid (optionally split by particle groups or hash classes, summing particle weights
 and logging interpolated properties on event rows), keeps per-particle tables
 (the end record of every particle, the path length, extremes, exposure and
@@ -521,7 +523,8 @@ the statistics is imported, read or written.
 | `weights` | — | `{quantum: q, units: text}`: particle weights from the fifth seed column, summed in units of quantum (§7.4 `weighted`; `statistics.md` §6.2). `quantum` a finite number > 0; `units` optional text. Refused when no item has `weighted: true`. |
 | `pairs` | — | `{max_cluster: m}`: particle clusters from the sixth seed column (`lon lat depth release_sec weight cluster`; 0 = unpaired, a positive integer = a cluster), every two members of a cluster being a pair, for `pair_separation` items (`statistics.md` §6.14). `max_cluster` an integer from 2 to 8, default 2 (`pairs: {}` is 2). Accepted without a `pair_separation` item (the column is then read, checked and recorded); a `pair_separation` item without it is refused. Without the key a sixth column is ignored. |
 | `variables` | `[]` | List of model scalar variable names (e.g. `[thetao, so]`) appended to the run's internal read set for `sums` and `log_properties` without adding them to trajectory output (`statistics.md` §6.3). Names match `[A-Za-z][A-Za-z0-9_]*` without `__`; built-in quantity names (including `dx`, `dy`, `separation`) and duplicates are refused. |
-| `quantities` | `{}` | Named fixed-point rules `{<name>: {quantum: q, max: m}}` for `sums`, `age_moments` and `pair_separation` (`statistics.md` §6.3, §6.7, §6.14). Built-in defaults exist for `u`, `v`, `w`, `z`, `age`, `u_eddy`, `v_eddy`, `dx` (`100.0`, `5.0e+7` m), `dy` (`100.0`, `5.0e+7` m) and `separation` (`100.0`, `2.1e+7` m; the pair separation `d` and its components `dx`, `dy` in a `pair_separation` item with `moments: true`). `quantum` and `max` are **required** for any scalar of `variables` used in a `sums` item (not required for `log_properties`) and for any `fields` entry used as `across` or `along` in an `age_moments` item (in the field file's units). `u_eddy` / `v_eddy` lock their quantum to `u` / `v` (setting `quantum` on them is refused; `max` may be set). Setting an entry for `age` is refused. `I_max = int(rint(max / quantum))` must be `< 2⁵³` (and `< 2³¹ − 1` for velocity components used by a `reference` or by `age_moments` with `velocity: true`). |
+| `derived` | `{}` | Derived scalars `{<name>: {formula: sigma2_teos10, theta: t, salinity: s}}`, at most 16, computed from the endpoint samples of two different names of `variables` and taken wherever a name of `variables` is (`log_properties`, `sums` quantities and `delta_<name>`, `extrema`, a `face_transports` `vertical.variable`, `quantities`, `change_sums`); never read from the dataset. `formula: sigma2_teos10` (the only formula) is the TEOS-10 potential density anomaly at 2000 dbar from potential temperature `theta` and practical salinity `salinity`, in `kg m-3`. The units of `theta` come from its `units` attribute: `K`, `kelvin`, `Kelvin` or `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`; anything else, or no attribute, is refused (§7.5). The units of `salinity` are not read (a `units` attribute `1e-3`, or none, is read as practical salinity; absolute salinity in g/kg is not detected). A name may not be a built-in quantity, a name of `variables` or of `fields` (`statistics.md` §6.3). |
+| `quantities` | `{}` | Named fixed-point rules `{<name>: {quantum: q, max: m}}` for `sums`, `age_moments`, `pair_separation` and `change_sums` (`statistics.md` §6.3, §6.7, §6.14). Built-in defaults exist for `u`, `v`, `w`, `z`, `age`, `u_eddy`, `v_eddy`, `dx` (`100.0`, `5.0e+7` m), `dy` (`100.0`, `5.0e+7` m) and `separation` (`100.0`, `2.1e+7` m; the pair separation `d` and its components `dx`, `dy` in a `pair_separation` item with `moments: true`). `quantum` and `max` are **required** for any scalar of `variables` used in a `sums` item (not required for `log_properties`) and for any `fields` entry used as `across` or `along` in an `age_moments` item (in the field file's units). `u_eddy` / `v_eddy` lock their quantum to `u` / `v` (setting `quantum` on them is refused; `max` may be set). Setting an entry for `age` is refused. The bounds `change_<p>` (the change of a property `p` of `change_sums`) and `delta_<name>` (the change of `name` over one step in a `sums` item) take `max` only (default: twice the `max` of `p` or `name`); their quantum is that of `p` or `name`, which must be a quantity with `quantum` and `max`. A derived scalar is a quantity when its entry sets both. `I_max = int(rint(max / quantum))` must be `< 2⁵³` (and `< 2³¹ − 1` for velocity components used by a `reference` or by `age_moments` with `velocity: true`). |
 | `beyond_max` | `refuse` | What happens when a finite sample in a `sums`, `age_moments` or `pair_separation` (`moments: true`) item exceeds its quantity's `max`: `refuse` (stop the run at that step, binned or not) or `count` (exclude the sample from every sum of that item or block and increment its `beyond` counter per bin; `statistics.md` §6.3–§6.4, §6.7, §6.14). |
 | `fields` | `{}` | Named static gridded scalar fields `{<name>: {grid, file, var}}` (§7.2; `statistics.md` §5.6). |
 | `references` | `{}` | Named static mean-velocity fields `{<name>: {grid, depth_bins, file, u, v}}` for `u_eddy` / `v_eddy` in `sums` and `age_moments` (§7.2; `statistics.md` §5.6). `depth_bins` is required in 3-D runs and refused in 2-D runs. |
@@ -593,7 +596,7 @@ changes.
 
 Every item has `name` (unique), `type` and `by` (the dimensions of its counts, in
 the listed order; optional with default `[]` for `field_events`, `regions`,
-`age_moments`, `pair_separation` and `face_transports`),
+`age_moments`, `pair_separation`, `face_transports` and `field_excursions`),
 and the options of its type:
 
 | `type` | `by` keys | Options (default) |
@@ -604,13 +607,14 @@ and the options of its type:
 | `horizon_crossings` | `label`, `direction`, `window`, `cohort`, `age`, `class`, `group` | `depth` (required, metres positive down), `area` (none), `window`, `age_bins`; `log` (`false`), `log_properties` (`[]`), `weighted` (`false`) |
 | `snapshots` | `cell`, `label`, `depth`, `window`, `cohort`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`; `ages_days` (required), `status` (`alive`; or `alive_and_beached`), `per_particle` (`false`), `weighted` (`false`) |
 | `sums` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `quantities` (required, 1–16 names), `products` (`[]`), `reference` (required with `u_eddy` / `v_eddy`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none), `weighted` (`false`) |
-| `field_events` | `hold`, `field`, `level`, `direction`, `depth`, `label`, `window`, `cohort`, `age`, `class`, `group` | `field` (required), `levels` (`[0.0]`, 1–1024 strictly increasing), `holds` (none, 1–16 entries), `depth_bins`, `labels`, `window`, `age_bins`, `label_per_entry` (`false`), `log` (`false`), `log_properties` (`[]`), `pending_capacity` (`1.0`), `stream` (`false`), `weighted` (`false`); at least one of `holds` or `stream` required |
+| `field_events` | `hold`, `field`, `level`, `direction`, `depth`, `label`, `window`, `cohort`, `age`, `class`, `group` | `field` (required), `levels` (`[0.0]`, 1–1024 strictly increasing), `holds` (none, 1–16 entries), `depth_bins`, `labels`, `window`, `age_bins`, `label_per_entry` (`false`), `log` (`false`), `log_properties` (`[]`), `pending_capacity` (`1.0`), `stream` (`false`), `weighted` (`false`), `log_instants` (`false`), `change_sums` (none); at least one of `holds` or `stream` required |
 | `regions` | `cohort`, `window`, `age`, `class`, `group` | `labels` (required), `source_labels` (`{labels: <item labels>, layer: 0}`), `window`, `age_bins`, `duration_bins` (none), `first_entries` (`true`), `first_entry_ages_days` (none), `per_particle` (`false`), `log` (`false`), `log_properties` (`[]`), `weighted` (`false`) |
 | `age_moments` | `cohort`, `class`, `group`, `field_index` | `ages_days` or `age_bins` (exactly one required, 1–4096 ages), `displacement` (`false`), `across` (none), `along` (none), `velocity` (`false`), `reference` (none), `davis` (`false`), `weighted` (`false`); at least one of `displacement`, `across`, `velocity` required |
 | `budget` | `window` (required), `cohort`, `class`, `group` | `window` (required), `every_steps` (`1`), `every_steps_origin` (none), `weighted` (`false`) |
 | `along_path` | none (`by` is refused) | `path_length` (`false`), `extrema` (none, 1–16 names), `exposure` (none), `surface_contact` (none); at least one of them required; `weighted` is refused |
 | `pair_separation` | `cohort`, `group` (optional, default `[]`) | `ages_days` (none, 1–256 ages; required with `separation_bins_km` or `moments`), `separation_bins_km` (none), `moments` (`false`), `scales_km` (none), `tau_bins_days` (none), `log` (`false`); at least one of `separation_bins_km`, `moments`, `scales_km` required; needs `statistics.pairs`; `weighted` and `class` are refused |
 | `face_transports` | `window`, `cohort`, `class`, `group` (optional, default `[]`) | `grid` (required, a lon-lat grid), `faces` (`[east, north]`), `vertical` (none), `window`, `weighted` (`false`) |
+| `field_excursions` | `field`, `level`, `side`, `release_side`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` (optional, default `[]`) | `field` (required), `levels` (`[0.0]`), `offsets` (required, 1–64), `duration_edges_days` (required, 2–257), `depth_bins`, `labels`, `window`, `age_bins`, `label_per_entry` (`false`), `weighted` (`false`) |
 
 The references go with their `by` key: `cell` ↔ `grid`, `label` ↔ `labels`
 (except on `regions`, where `labels` is always required and `label` is not a
@@ -716,19 +720,26 @@ and `label` cannot split one item. A stream-only `field_events` item (no
   row per entry and per exit into the unnamed stream with subkey `(layer,
   region)`). Refused on a stream-only `field_events` item (no `holds`).
 - `log_properties` (crossings, horizon_crossings, field_events, regions): list
-  of forcing quantities drawn from `u`, `v`, `w` and `statistics.variables` (no
-  duplicates). Adds float64 columns `prop_<name>` interpolated linearly in
+  of forcing quantities drawn from `u`, `v`, `w`, `statistics.variables` and
+  `statistics.derived` (no duplicates). Adds float64 columns `prop_<name>` interpolated linearly in
   `frac` between the particle's step-start and step-end samples (start sample
   for `regions` entries by release, end sample for `regions` exits and step-end
   entries; `statistics.md` §6.3, §6.6). Refused without `log: true` (on
-  `field_events`: without `log: true` and without `stream`).
+  `field_events`: without `log: true`, `stream` and `change_sums`).
 - `area` (horizon_crossings): `{labels: name, layer: k}` or `{boxes: {name: box}}`;
   a crossing outside the area adds to `outside`, whether or not `label` is in `by`.
   `by: label` needs an `area`.
 - `quantities`, `products`, `reference` (sums): `quantities` is a non-empty list
   (1 to 16 distinct names) drawn from `u`, `v`, `w`, `z`, `age`, `u_eddy`,
-  `v_eddy` and `statistics.variables`; every listed scalar from `variables` must
-  have an entry in `statistics.quantities`. `products` is a list of pairs `[a, b]`
+  `v_eddy`, `statistics.variables` and `statistics.derived`, or of `delta_<name>`
+  changes; every listed scalar from `variables` or `derived` must have an entry in
+  `statistics.quantities`. `delta_<name>` (`<name>` a scalar of `variables` or
+  `derived` with `quantum` and `max`, or `z` in a 3-D run) sums the change
+  `rint(x1/q) − rint(x0/q)` of `<name>` over each sampled step that starts and
+  ends ALIVE; its bound is `statistics.quantities.delta_<name>: {max: m}` (default
+  twice the `max` of `<name>`). Delta and plain quantities in one item are refused
+  (`delta and plain quantities in one sums item`), and so is `delta_z` in a 2-D
+  run. `products` is a list of pairs `[a, b]`
   whose names are in `quantities` (duplicate pairs are refused). `reference` names
   a `statistics.references` entry; required when `u_eddy` or `v_eddy` is listed
   and refused otherwise. `every_steps`, `every_steps_origin` and
@@ -743,8 +754,29 @@ and `label` cannot split one item. A stream-only `field_events` item (no
   offset, candidate: first | any, log: true | false}` (`offset >= 0`, `days >= 0`;
   defaults `hold: side`, `candidate: first`, `log: true`). Refused: two entries
   equal in `(offset, days, hold, candidate)`, `hold: offset` with `offset: 0`, or
-  `candidate: any` with `hold: side`. Set `log: false` on `days: 0` sensitivity
+  `candidate: any` with `hold: side` or `hold: home`. Set `log: false` on `days: 0` sensitivity
   holds to avoid writing several times more rows (`statistics.md` §6.5).
+  `hold: home` decides as `hold: side` and counts a confirmed event only when it
+  changes the side the particle calls home (set at its first start with a finite
+  value, never reset); the others go to `returned` and `returned_outside`, and
+  with the `holds` stream every row carries `home_change` (1 kept, 0 returned or
+  unresolved, −1 other holds).
+- `log_instants` (field_events, default `false`): `true` adds to every `holds` row
+  the level crossing that began its interval (`x_g`, `x_frac`, `x_lon`, `x_lat`,
+  `x_z`), the position at the decision (`at_lon`, `at_lat`, `at_z`), the largest
+  offset reached (`max_offset`) and each property at both instants (`x_prop_<p>`,
+  `at_prop_<p>`); the `pending` table gains the instant columns. Needs `log: true`
+  and a hold with `log: true` (`statistics.md` §6.5).
+- `change_sums` (field_events, default none): `true` or `{by: [...], products:
+  [[a, b], ...]}`: fixed-point sums of the change of each `log_properties` name
+  (and of `z` in 3-D) from the level crossing to the decision of every confirmed
+  event (`change_n`, `change_invalid`, `change_beyond`, `change_sum_<p>`,
+  `change_sum_<a>__<b>`, `change_outside`). `by` (default the item's `by`) is a
+  subset of the item's `by`; `products` (default the square of every property)
+  are pairs of the properties. Every `log_properties` name must be a quantity
+  with `quantum` and `max`; the bound of a change is `change_<p>: {max: m}`.
+  Refused without `holds`, and in a 2-D run without `log_properties` or with `z`
+  in `products` (`statistics.md` §6.5).
 - `label_per_entry` (field_events, default `false`): when `true` (requires
   `by: label` and `labels`), reads the label of each event of field entry `k`
   from layer `k` alone and omits the `layer` dim from the dense arrays. Refused
@@ -824,9 +856,23 @@ and `label` cannot split one item. A stream-only `field_events` item (no
   and the unsigned `outside` on `face`; +1 is toward larger longitude, latitude and
   depth in physical time, also in a backward run (`statistics.md` §6.15; the
   divergence and the streamfunctions after the run: §6.16).
+- `offsets`, `duration_edges_days`, `side`, `release_side` (field_excursions):
+  `field` and `levels` as on `field_events`; `offsets` (required) is 1 to 64
+  numbers > 0, strictly increasing, in field units; `duration_edges_days`
+  (required) is 2 to 257 numbers ≥ 0, strictly increasing, the edges of the
+  duration bins in days. The item writes `intervals` with the dims of `by`, then
+  `begin` (`crossing`, `start`), `end` (`crossing`, `gap`, `beached`, `outside`,
+  and `expired` with `time.max_age_days`), `duration` and `offset` (the largest
+  offset passed, `n_offsets + 1` bins), and `intervals_outside`. `by: side` bins
+  the side of the interval and `by: release_side` the side at the particle's
+  release (`below`, `above`); `label` is read at the interval's begin, `depth`,
+  `window` and `age` at its end. A label set of several layers needs
+  `label_per_entry: true`; intervals still open at the store end are not counted
+  (`statistics.md` §6.20).
 - `weighted` (every type but `along_path` and `pair_separation`): also sum the particle weights. Each count array gets an
   int64 twin with the same dims (`weight` beside `count`, `outside_weight`,
   `ended_weight`, `no_cohort_weight`, `no_field_weight`, `n_weight`,
+  `returned_weight`, `change_n_weight`, `intervals_weight`,
   `invalid_weight`, `beyond_weight`, `failed_weight`, `unresolved_weight`,
   `from_start_weight`, `entries_weight`, `first_entries_weight`, `exits_weight`,
   `stays_weight`, `n_disp_weight`, `n_field_weight`, `n_vel_weight`,
@@ -872,22 +918,28 @@ below) when the seed file exists.
   likewise a `references` entry without `depth_bins` in a 3-D run;
 - `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`,
   where vertical velocity is a dia-sigma flux);
+- `change_sums` without `log_properties` or `z` in `change_sums.products`, and
+  `delta_z` in `sums`, in a 2-D run;
 - a `crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments`,
-  `along_path`, `pair_separation` or `face_transports` item together with `numerics.periodic_lon` or `numerics.periodic_lat`
+  `along_path`, `pair_separation`, `face_transports` or `field_excursions` item together with `numerics.periodic_lon` or `numerics.periodic_lat`
   (the periodic fold moves a particle without a path between its two positions);
 - an `along_path` `extrema` field with several entries, and an `exposure` without
   `layer` on a label definition of several layers;
 - a `seed_grid` whose product times `time.n_pulses` is not the number of particles
   of the whole run, or that a shard without its `shards_meta.npz` manifest declares;
-- a `field_events` or `age_moments` item whose field is bound to a HEALPix grid
-  (regrid to a lon-lat grid first); a `field_events` item whose distinct
+- a `field_events`, `field_excursions` or `age_moments` item whose field is bound to a HEALPix grid
+  (regrid to a lon-lat grid first); a `field_excursions` item whose label set has
+  several layers without `label_per_entry: true`; a `field_events` item whose distinct
   level-set values exceed 32,766 or whose `label_per_entry: true` label layer
   count does not equal the field's entry count; a `regions` item whose
   `source_labels.layer` is missing on a multi-layer definition or out of range;
   an `age_moments` item whose `along` and `across` fields have different entry
   counts;
 - a variable in `statistics.variables` absent from the dataset (probed before any
-  writer opens);
+  writer opens), and the `theta` variable of a `statistics.derived` entry whose
+  `units` attribute is missing or not one of the accepted spellings
+  (`statistics.derived.<name>.theta: variable <v> has units '<u>'`, also by
+  `kelp info` with the dataset);
 - a calendar window (`every: 1D` / `1M`), or any ISO `origin` / `every_steps_origin`, on
   a dataset whose time axis has no calendar epoch;
 - `every_steps > 1` on a run whose steps are off the sampling grid;
@@ -930,7 +982,10 @@ below) when the seed file exists.
   `fields`, `references` or `groups` file (SHA-256 provenance), or a resume from
   a restart missing a required state array (a crossing summary without `net`, a
   `field_events` restart missing `band`, `band_lo`, `band_hi`, `done` or
-  `pending_*`, a `regions` restart missing `open_region`, `open_entry_n`,
+  `pending_*`, or with `log_instants` or `change_sums` one of `x_g`, `x_frac`,
+  `x_lon`, `x_lat`, `x_z`, `x_ext`, `x_prop_<p>`, or with a home hold `home`, a
+  `field_excursions` restart missing `band`, `begin_g`, `begin_frac`,
+  `begin_kind`, `max_pass` or (with `label` in `by`) `begin_label`, a `regions` restart missing `open_region`, `open_entry_n`,
   `open_source`, `visited` or any per-particle column, an `age_moments`
   restart missing `turns`, `u_release` or `v_release`, an `along_path` restart
   missing one of its columns, a `snapshots` item with `per_particle: true` missing
@@ -943,7 +998,8 @@ below) when the seed file exists.
 
 Two refusals can also stop a run **mid-run** (leaving the last checkpoint
 generation and its standalone restart intact): a finite `sums` or `age_moments`
-sample beyond its quantity's `max` under `beyond_max: refuse`, and a
+sample beyond its quantity's `max` under `beyond_max: refuse` (likewise a
+`delta_<name>` change or a `change_sums` change beyond its bound), and a
 `field_events` step whose active pending passes exceed `pending_capacity`
 (raise `pending_capacity` and resume from the restart).
 

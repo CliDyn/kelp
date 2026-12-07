@@ -167,6 +167,8 @@ dev_statistics:
   - src/kelp/statistics/face_transports.py:FaceTransports
   - src/kelp/statistics/velocity.py:FlowSampler
   - src/kelp/statistics/seeding.py:seeds_by_transport
+  - src/kelp/statistics/excursions.py:FieldExcursions
+  - src/kelp/statistics/eos.py:sigma2_teos10
   - utils/seed_by_transport.py
   - src/kelp/tracking.py:_statistics_checkpoint
   - src/kelp/tracking.py:_statistics_bracket
@@ -380,6 +382,8 @@ statistics:
   - src/kelp/statistics/analysis.py:overturning_streamfunction
   - src/kelp/statistics/velocity.py:sample_velocity
   - src/kelp/statistics/seeding.py:seeds_by_transport
+  - src/kelp/statistics/excursions.py:FieldExcursions
+  - src/kelp/statistics/eos.py:sigma2_teos10
   - utils/concat_statistics.py
   - utils/seed_by_transport.py
   doc: docs/statistics.md

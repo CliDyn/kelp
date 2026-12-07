@@ -15,7 +15,13 @@
   columns, attributes and helpers in ``docs/statistics.md``, their modules in
   ``docs/dev/statistics.md`` and ``docs/doc_map.yaml``, every key of the job
   file of ``utils/seed_by_transport.py`` in ``docs/statistics.md`` and
-  ``utils/README.md``, and the example job passes the tool's job check.
+  ``utils/README.md``, and the example job passes the tool's job check;
+- the derived scalars, the per-step changes of ``sums``, the instants, change
+  sums and home rule of ``field_events``, the ``field_excursions`` item and the
+  closing of open intervals by ``time.max_age_days`` are described: their
+  columns, arrays, attributes, coordinates and units spellings in
+  ``docs/statistics.md``, their modules in ``docs/dev/statistics.md`` and
+  ``docs/doc_map.yaml``, and the example and the template show them.
 
 Parse only: no path of an example has to exist.
 """
@@ -31,8 +37,9 @@ import yaml
 
 from kelp.core.config import load_config
 from kelp.statistics.config import (BEYOND_MAX, BY_KEYS, COHORT_KEYS, COUNT_STATUSES,
-                                    HOLD_CANDIDATES, HOLD_RULES, WINDOW_EVERY, _ITEM_KEYS,
-                                    _TOP_KEYS, parse_statistics, store_format)
+                                    DERIVED_FORMULAS, HOLD_CANDIDATES, HOLD_RULES,
+                                    WINDOW_EVERY, _ITEM_KEYS, _TOP_KEYS, parse_statistics,
+                                    store_format)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -50,7 +57,7 @@ SUB_KEYS = ("every_nth", "particles", "steps", "healpix", "box", "lonlat", "lon"
             "bins_days", "edges_m", "labels", "layer", "inline", "coords", "depth_range",
             "segment_ids", "quantum", "units", "max", "u", "v", "offset", "days", "hold",
             "candidate", "offsets", "sample", "seed", "count", "shape", "decay_per_day",
-            "depth", "mld", "max_cluster")
+            "depth", "mld", "max_cluster", "formula", "theta", "salinity")
 
 #: Files whose ``statistics:`` YAML blocks must parse.
 DOCS_WITH_BLOCKS = (
@@ -59,14 +66,6 @@ DOCS_WITH_BLOCKS = (
     ".claude/skills/kelp-analysis/references/in-run-statistics.md",
     ".claude/skills/kelp-config/SKILL.md",
 )
-
-#: Keys and item types the parser knows that the documentation describes in a
-#: later commit of this branch; the docs tests skip them until then.
-_UNDOCUMENTED_TOP_KEYS: frozenset = frozenset({"derived"})
-_UNDOCUMENTED_ITEM_TYPES: frozenset = frozenset({"field_excursions"})
-_UNDOCUMENTED_ITEM_KEYS: frozenset = frozenset({"log_instants", "change_sums"})
-_UNDOCUMENTED_BY_KEYS: frozenset = frozenset()
-_UNDOCUMENTED_VALUES: frozenset = frozenset({"home"})
 
 _FENCE = re.compile(r"^```ya?ml[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
@@ -84,8 +83,7 @@ def test_example_config_parses(tmp_path):
         "examples/config_statistics.yaml has no statistics: section"
     stats = parse_statistics(raw["statistics"], EXAMPLE.parent)
     types = {it.type for it in stats.items}
-    expected_types = set(BY_KEYS) - _UNDOCUMENTED_ITEM_TYPES
-    assert types == expected_types, f"the example shows the item types {sorted(types)}"
+    assert types == set(BY_KEYS), f"the example shows the item types {sorted(types)}"
     assert store_format(stats) == 2, "the example configuration must use store format 2"
     # the whole file loads as a run configuration (paths are resolved, not opened)
     cfg = load_config(str(EXAMPLE))
@@ -96,15 +94,15 @@ def test_example_config_parses(tmp_path):
 def test_configuration_doc_lists_every_key():
     section = _section7((ROOT / "docs" / "configuration.md").read_text())
     assert "statistics" in section.splitlines()[0]
-    top_keys = sorted(set(_TOP_KEYS) - _UNDOCUMENTED_TOP_KEYS)
-    doc_types = sorted(set(BY_KEYS) - _UNDOCUMENTED_ITEM_TYPES)
-    item_options = sorted({k for t in doc_types for k in _ITEM_KEYS[t]} - _UNDOCUMENTED_ITEM_KEYS)
-    by_keys = sorted({k for t in doc_types for k in BY_KEYS[t]} - _UNDOCUMENTED_BY_KEYS)
+    top_keys = sorted(_TOP_KEYS)
+    doc_types = sorted(BY_KEYS)
+    item_options = sorted({k for t in doc_types for k in _ITEM_KEYS[t]})
+    by_keys = sorted({k for t in doc_types for k in BY_KEYS[t]})
     wanted = (top_keys + item_options + list(SUB_KEYS) + by_keys
               + list(COHORT_KEYS) + list(COUNT_STATUSES) + list(WINDOW_EVERY)
               + list(BEYOND_MAX) + list(HOLD_RULES) + list(HOLD_CANDIDATES)
-              + doc_types)
-    missing = sorted({k for k in set(wanted) - _UNDOCUMENTED_VALUES if f"`{k}`" not in section
+              + list(DERIVED_FORMULAS) + doc_types)
+    missing = sorted({k for k in set(wanted) if f"`{k}`" not in section
                       and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", section)})
     assert not missing, f"docs/configuration.md §7 does not name {missing}"
 
@@ -397,3 +395,98 @@ def test_dev_notes_and_doc_map_name_the_transport_modules():
               "src/kelp/statistics/seeding.py:seeds_by_transport",
               "utils/seed_by_transport.py"):
         assert a in user_code, f"the statistics entry has no anchor {a}"
+
+
+def _names_missing(text: str, names) -> list:
+    """The names that ``text`` does not show as code text."""
+    return sorted({k for k in names if f"`{k}`" not in text
+                   and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", text)})
+
+
+def test_statistics_doc_names_the_names_of_the_additions():
+    """Every column, array, attribute, coordinate value and units spelling of the
+    derived scalars, the per-step changes, the instants, change sums and home
+    rule of field_events and the field_excursions item."""
+    from kelp.statistics.collection import THETA_CELSIUS, THETA_KELVIN
+    from kelp.statistics.excursions import BEGIN_KINDS, END_CAUSES, SIDE_CONVENTION
+    from kelp.statistics.field_events import HOLD_INSTANT_COLUMNS
+
+    text = (ROOT / "docs" / "statistics.md").read_text()
+    wanted = ([c for c, _ in HOLD_INSTANT_COLUMNS] + list(BEGIN_KINDS) + list(END_CAUSES)
+              + list(THETA_KELVIN) + list(THETA_CELSIUS) + list(DERIVED_FORMULAS)
+              + ["x_prop_<p>", "at_prop_<p>", "home_change", "returned", "returned_outside",
+                 "returned_weight", "returned_outside_weight", "home", "x_ext",
+                 "change_n", "change_invalid", "change_beyond", "change_outside",
+                 "change_sum_<p>", "change_sum_<a>__<b>", "change_n_weight",
+                 "change_wsum_<p>", "change_quantities", "change_products",
+                 "change_mean_<p>", "change_cov_<a>__<b>", "change_<p>", "delta_<name>",
+                 "log_instants", "change_sums", "derived", "sigma2_teos10", "kg m-3",
+                 "intervals", "intervals_outside", "intervals_weight",
+                 "intervals_outside_weight", "duration_lo_days", "duration_hi_days",
+                 "offset_lo", "offset_hi", "side", "release_side", "duration_edges_days",
+                 "begin_g", "begin_frac", "begin_kind", "max_pass", "begin_label",
+                 "expired", "time.max_age_days", "run.time.max_age_days"])
+    missing = _names_missing(text, wanted)
+    assert not missing, f"docs/statistics.md does not name {missing}"
+    for phrase in ("intervals by duration and largest offset passed", SIDE_CONVENTION,
+                   "open intervals", "GSW-C 3.05.0-3", "Roquet et al. (2015)",
+                   "quantum² / 6", "r + N <= last step"):
+        assert phrase in text, f"docs/statistics.md does not say {phrase!r}"
+
+
+def test_statistics_doc_quotes_the_kelp_info_lines_of_the_additions():
+    """The kelp info lines quoted in the doc are those the tests pin."""
+    text = (ROOT / "docs" / "statistics.md").read_text()
+    info_tests = (ROOT / "tests" / "test_statistics_info_keys.py").read_text()
+    for fragment in ("(field_excursions, by [level, side]): 1 field x 2 levels, 2 offsets "
+                     "(3 offset bins), 3 duration bins, 4 end causes, 288 bins (2.3 KiB)",
+                     "interval state 128 B per particle (log_instants, change_sums)",
+                     "derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, "):
+        assert fragment in text, f"docs/statistics.md does not quote {fragment!r}"
+        flat = re.sub(r'"\s*\n\s*(?:f?")', "", info_tests)
+        assert fragment in flat, f"tests/test_statistics_info_keys.py does not pin {fragment!r}"
+
+
+def test_dev_notes_and_doc_map_name_the_modules_of_the_additions():
+    dev = (ROOT / "docs" / "dev" / "statistics.md").read_text()
+    for module in ("eos.py", "excursions.py"):
+        assert f"statistics/{module}" in dev, f"docs/dev/statistics.md has no entry for {module}"
+    for name in ("_resolve_derived", "_sample_derived", "quantum_parent", "_home_filter",
+                 "delta_parent", "_add_change_derived"):
+        assert f"`{name}" in dev, f"docs/dev/statistics.md does not name {name}"
+    doc_map = cds.load_map(ROOT / "docs" / "doc_map.yaml")
+    header = (ROOT / "docs" / "statistics.md").read_text().split("\n\n", 2)[1]
+    for a in ("src/kelp/statistics/excursions.py:FieldExcursions",
+              "src/kelp/statistics/eos.py:sigma2_teos10"):
+        assert a in set(doc_map["dev_statistics"]["code"]), \
+            f"the dev_statistics entry has no anchor {a}"
+        assert a in set(doc_map["statistics"]["code"]), f"the statistics entry has no anchor {a}"
+        assert a in header, f"the header of docs/statistics.md does not name {a}"
+
+
+def _shows_the_additions(stats, where: str) -> None:
+    """``stats`` has a derived scalar, a sums item of delta quantities, a
+    field_events item with log_instants, change_sums and a home hold, and a
+    field_excursions item."""
+    assert stats.derived, f"{where} defines no derived scalar"
+    items = {it.type: [] for it in stats.items}
+    for it in stats.items:
+        items[it.type].append(it)
+    assert any(q.startswith("delta_") for it in items.get("sums", [])
+               for q in it.options["quantities"]), f"{where} has no sums of delta_<name>"
+    fe = items.get("field_events", [])
+    assert any(it.options.get("log_instants") for it in fe), f"{where} has no log_instants"
+    assert any(it.options.get("change_sums") for it in fe), f"{where} has no change_sums"
+    assert any(h["hold"] == "home" for it in fe for h in it.options.get("holds") or ()), \
+        f"{where} has no hold: home"
+    assert items.get("field_excursions"), f"{where} has no field_excursions item"
+
+
+def test_example_shows_the_additions():
+    raw = yaml.safe_load(EXAMPLE.read_text())
+    _shows_the_additions(parse_statistics(raw["statistics"], EXAMPLE.parent),
+                         "examples/config_statistics.yaml")
+
+
+def test_root_config_template_shows_the_additions(tmp_path):
+    _shows_the_additions(_root_template_statistics(tmp_path), "config.yaml")
