@@ -1330,6 +1330,101 @@ def test_weighted_jobs_equal_one_pulsed_run(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# field_excursions through the merges
+# ---------------------------------------------------------------------------
+
+def _excursion_case(tmp, *, n_steps, n_time, section):
+    """The 2-D case with an oscillating zonal velocity that grows to the north
+    (the particles cross the levels of a sawtooth field in longitude both ways,
+    at their own pace) and a static field of period 0.1 degree in longitude,
+    with no value in bands 0.03 degree wide every 0.25 degree (gaps)."""
+    import xarray as xr
+    tmp = Path(tmp)
+    tmp.mkdir(parents=True, exist_ok=True)
+    lon = np.arange(3.0025, 7.0, 0.005)
+    lat = np.arange(3.0, 7.01, 0.5)
+    f = np.abs(np.mod(lon - 3.0, 0.1) - 0.05)
+    f = np.where((np.mod(lon - 3.0, 0.25) > 0.21) & (np.mod(lon - 3.0, 0.25) < 0.24), np.nan, f)
+    xr.Dataset({"F": (("lat", "lon"), np.repeat(f[None], lat.size, axis=0))},
+               coords={"lon": lon, "lat": lat}).to_netcdf(tmp / "saw.nc")
+    sec = dict(section)
+    sec["grids"] = {"fg": {"lonlat": {"file": str(tmp / "saw.nc")}}}
+    sec["fields"] = {"saw": {"grid": "fg", "file": str(tmp / "saw.nc"), "var": "F"}}
+    base = synth.case_2d_yaml(tmp, n_steps=n_steps, n_time=n_time, statistics=sec,
+                              n_particles=12)
+    nc = tmp / "vel.nc"
+    with xr.open_dataset(nc, decode_times=False) as ds:
+        data = ds.load()
+    nx = synth.GRID_AXIS.size
+    tri = synth._grid_triangles(nx, nx)
+    _gx, gy = np.meshgrid(synth.GRID_AXIS, synth.GRID_AXIS)
+    lat_e = gy.ravel()[tri].mean(axis=1)
+    t_h = np.arange(int(data.sizes["time"]), dtype=np.float64)
+    u_t = 0.3 + 1.2 * np.cos(2.0 * np.pi * t_h / 6.0)
+    data["u"] = (("time", "elem"), u_t[:, None] * (0.6 + 0.2 * (lat_e[None, :] - 3.0)))
+    data.to_netcdf(nc)
+    return base
+
+
+@pytest.mark.parametrize("path", ["compiled", "python"])
+def test_excursions_merge_over_legs_shards_and_jobs(tmp_path, monkeypatch, path):
+    """Two jobs, each in two shards, each shard in two legs cut inside open
+    intervals: the shards of legs equal each job's whole run, the jobs merge
+    of the composed stores equals the jobs merge of the whole runs and holds
+    the intervals of both jobs."""
+    import yaml
+
+    from kelp.statistics import excursions
+    from kelp.statistics.read import open_statistics
+    from kelp.writers import load_restart
+    if path == "compiled" and not excursions.HAS_NUMBA:
+        pytest.skip("no numba")
+    monkeypatch.setattr(excursions, "FAST_MIN_PARTICLES", 0 if path == "compiled" else 10 ** 12)
+    section = {
+        "headroom": {"particles": 24, "steps": 24},
+        "windows": {"w": {"every_days": 0.25, "origin": "2001-01-31T00:00"}},
+        "items": [{"name": "fx", "type": "field_excursions", "field": "saw",
+                   "levels": [0.025], "offsets": [0.006, 0.012, 0.018],
+                   "duration_edges_days": [0.0, 1 / 24, 2 / 24, 4 / 24, 8 / 24, 1.0],
+                   "by": ["side", "release_side", "window"], "window": "w"}],
+    }
+    base = _excursion_case(tmp_path, n_steps=12, n_time=20, section=section)
+    files = _split(Path(_load(base).data.inicloud), 2, tmp_path / "sh")
+    st_doc = yaml.safe_load(Path(base).read_text())["statistics"]
+    whole, merged, totals = [], [], []
+    for job, start in ((0, "2001-01-31T00:00"), (1, "2001-01-31T04:00")):
+        st = dict(st_doc, job=job)
+        y = _yaml_variant(base, f"j{job}.yaml", statistics=st, time={"start_date": start},
+                          data={"output_path": str(tmp_path / f"j{job}.nc")})
+        whole.append(_uncut(y))
+        legs = []
+        for k, f in enumerate(files):
+            ys = _yaml_variant(base, f"j{job}s{k}.yaml", statistics=st,
+                               time={"start_date": start}, data={"inicloud": str(f)})
+            out = chain.run_legs(_load(ys), tmp_path / f"w{job}{k}", every=6)
+            assert len(out["stores"]) == 2
+            arrs = load_restart(str(out["restarts"][0]))["statistics"]["arrays"]["fx"]
+            assert (arrs["begin_kind"] >= 0).sum() > 0          # cut inside open intervals
+            legs.append(_merge(out["stores"], tmp_path / f"l{job}{k}.zarr", "legs"))
+        merged.append(_merge(legs, tmp_path / f"s{job}.zarr", "shards"))
+        assert_stores_equal(merged[-1], whole[-1])
+        ds = open_statistics(str(whole[-1])).items["fx"]
+        totals.append(int(ds["intervals"].values.sum()) + int(ds["intervals_outside"].values))
+        a = ds["intervals"]
+        assert int(a.sum()) > 10
+        assert (a.sum([d for d in a.dims if d != "begin"]).values > 0).all()
+        assert (a.sel(end=["crossing", "gap"]).sum([d for d in a.dims if d != "end"]).values
+                > 0).all()
+        assert (a.sum([d for d in a.dims if d != "offset"]).values > 0).sum() >= 3
+    final = _merge(merged, tmp_path / "final.zarr", "jobs")
+    ref = _merge(whole, tmp_path / "ref.zarr", "jobs")
+    assert_stores_equal(final, ref)
+    dsf = open_statistics(str(final)).items["fx"]
+    assert int(dsf["intervals"].values.sum()) + int(dsf["intervals_outside"].values) == sum(totals)
+    assert [j["rebase"] for j in _root(final)["jobs"]] == [0, 4]
+
+
+# ---------------------------------------------------------------------------
 # The command line
 # ---------------------------------------------------------------------------
 

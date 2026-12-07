@@ -628,3 +628,264 @@ def test_horizon_refusal_in_2d_names_field_excursions(tmp_path):
     msg = str(exc.value)
     assert "horizon_crossings needs a 3-D run" in msg
     assert msg.endswith("pair_separation, face_transports, field_excursions"), msg
+
+
+# ---------------------------------------------------------------------------
+# Restart, merges, registration
+# ---------------------------------------------------------------------------
+
+def _states(lons, lats, statuses, zs, rel):
+    """One ``ParticleState`` per row of the explicit tracks (as :func:`_run`),
+    each carrying the release positions (row 0), as a tracker's state and its
+    restart do."""
+    out = []
+    for t in range(lats.shape[0]):
+        st = make_state(lons[t].copy(), lats[t].copy(), zs[t].copy())
+        out.append(st.replace(status=statuses[t].astype(st.status.dtype),
+                              release_step=rel, failure_reason=None,
+                              release_lon=lons[0].copy(), release_lat=lats[0].copy(),
+                              release_z=zs[0].copy()))
+    return out
+
+
+def _drive(stats, states, rel, g0: int, g1: int) -> None:
+    """``stats.update`` of the steps ``g0 ... g1 - 1`` (``NOT_RELEASED`` turns
+    ``ALIVE`` before the step ``g >= release``, as :func:`_run`)."""
+    for g in range(g0, g1):
+        prev = states[g]
+        act = (prev.status == NOT_RELEASED) & (g >= rel)
+        if act.any():
+            prev = prev.replace(status=np.where(act, ALIVE, prev.status).astype(
+                prev.status.dtype))
+        stats.update(prev, states[g + 1], g)
+
+
+def _leg1_restart(tmp_path: Path, section: dict, states, rel, cut: int, n_steps: int):
+    """Run the steps ``0 ... cut - 1`` into ``leg1.zarr``, write the standalone
+    restart of step ``cut - 1`` and load it; ``(leg1 store, loaded statistics
+    restart, case, numerics)``."""
+    from kelp.writers import load_restart, write_restart_file
+
+    n_p = int(rel.size)
+    case = synth.case_2d(n_time=4)
+    num = NumericsConfig(dt=DT, integrator="euler", temporal_interp=True)
+    leg1 = tmp_path / "leg1.zarr"
+    st1 = synth.stats_for(dict(section, output_path=str(leg1)), case, tmp_path, n_particles=n_p,
+                          planned_steps=n_steps, numerics=num)
+    st1.begin(mesh=case.mesh, state=states[0], mode=case.mode, numerics=num, t_g0=0.0,
+              on_axis=True, epoch=None, dt=DT, direction=1, start_step_i=0, n_steps=cut,
+              particle_offset=0, realization_id=0)
+    _drive(st1, states, rel, 0, cut)
+    payload = st1.commit(cut - 1)
+    rpath = tmp_path / "leg1_restart.nc"
+    write_restart_file(str(rpath), states[cut], cut - 1, 0, statistics=payload)
+    return leg1, load_restart(str(rpath))["statistics"], case, num
+
+
+def _leg2(tmp_path: Path, section: dict, states, rel, cut: int, n_steps: int, restart,
+          case, num):
+    """Resume from ``restart`` at step ``cut`` and run to the end into
+    ``leg2.zarr``; ``(leg2 store, the set)``."""
+    n_p = int(rel.size)
+    leg2 = tmp_path / "leg2.zarr"
+    st2 = synth.stats_for(dict(section, output_path=str(leg2)), case, tmp_path, n_particles=n_p,
+                          planned_steps=n_steps, numerics=num, start_step_i=cut,
+                          restart=restart)
+    st2.preflight(state=states[cut], mesh=case.mesh, mode=case.mode, numerics=num, ds=case.ds,
+                  sim_time_start=cut * DT, start_time_idx=0, file_times=case.file_times,
+                  n_time_total=int(case.ds.sizes["time"]), on_exhausted="cycle",
+                  temporal_interp=True, dt=DT, direction=1, start_step_i=cut,
+                  n_steps=n_steps - cut, particle_offset=0, realization_id=0)
+    st2.begin(mesh=case.mesh, state=states[cut], mode=case.mode, numerics=num, t_g0=0.0,
+              on_axis=True, epoch=None, dt=DT, direction=1, start_step_i=cut,
+              n_steps=n_steps - cut, particle_offset=0, realization_id=0)
+    _drive(st2, states, rel, cut, n_steps)
+    st2.commit(n_steps - 1)
+    return leg2, st2
+
+
+#: The section of the restart and merge tests: two entries, three levels, by
+#: field, level, side, release side and label.
+_RESTART_LEVELS = [4.8, 5.0, 5.3]
+
+
+def _restart_section(tmp_path: Path) -> dict:
+    fx = _fx(levels=_RESTART_LEVELS, labels="zones",
+             by=["field", "level", "side", "release_side", "label"],
+             duration_edges_days=[0.0, 0.25, 0.5, 1.0, 2.0, 3.0])
+    return _section(tmp_path, [fx], n_entries=2, nan_east_of=6.1)
+
+
+def _restart_tracks():
+    lon, lat, z, st, rel = _random_tracks(31, 40, 30)
+    return lon, lat, z, st, rel, _states(lon, lat, st, z, rel)
+
+
+def test_excursions_restart_round_trip(tmp_path, path):
+    from kelp.statistics.merge import concat_statistics
+
+    cut, n_steps = 13, 30
+    lon, lat, z, st, rel, states = _restart_tracks()
+    sec = _restart_section(tmp_path)
+    uncut, st_u = _run(tmp_path, sec, lon, lat, st, zs=z, release=rel, store="uncut.zarr")
+    leg1, restart, case, num = _leg1_restart(tmp_path, sec, states, rel, cut, n_steps)
+    leg2, st2 = _leg2(tmp_path, sec, states, rel, cut, n_steps, restart, case, num)
+    merged = concat_statistics([str(leg2), str(leg1)], str(tmp_path / "merged.zarr"),
+                               kind="legs")
+    want, want_out, _ = _dense(uncut)
+    got, got_out, _ = _dense(merged)
+    assert want.sum() > 100
+    np.testing.assert_array_equal(got, want)
+    assert got_out == want_out
+    # the resumed leg holds intervals ended after the cut, and ends in the
+    # state of the uncut run
+    assert _dense(leg2)[0].sum() > 20
+    end_u = st_u.item("fx").state_out()
+    end_2 = st2.item("fx").state_out()
+    assert sorted(end_2) == sorted(end_u)
+    for key in end_u:
+        np.testing.assert_array_equal(end_2[key].data, end_u[key].data, err_msg=key)
+
+    # the cut falls inside intervals that have passed an offset
+    arrs = restart["arrays"]["fx"]
+    assert sorted(arrs) == ["band", "begin_frac", "begin_g", "begin_kind", "begin_label",
+                            "max_pass"]
+    open_ = arrs["begin_kind"] >= 0
+    assert open_.sum() > 20
+    assert (arrs["max_pass"][open_] > 0).sum() > 5
+    assert (arrs["begin_label"][open_] >= 0).all()
+    assert arrs["band"].shape == (40, 2) and arrs["max_pass"].shape == (40, 2, 3)
+
+
+@pytest.mark.parametrize("key", ["band", "begin_g", "begin_frac", "begin_kind", "max_pass",
+                                 "begin_label"])
+@pytest.mark.parametrize("defect", ["missing", "shape"])
+def test_resume_without_an_excursion_state_array_is_refused(tmp_path, key, defect):
+    import copy
+
+    cut, n_steps = 13, 30
+    lon, lat, z, st, rel, states = _restart_tracks()
+    sec = _restart_section(tmp_path)
+    leg1, restart, case, num = _leg1_restart(tmp_path, sec, states, rel, cut, n_steps)
+    broken = copy.deepcopy(restart)
+    arrs = broken["arrays"]["fx"]
+    if defect == "missing":
+        del arrs[key]
+        match = (rf"statistics item 'fx': the restart state has no '{key}'; valid: band, "
+                 r"begin_g, begin_frac, begin_kind, max_pass, begin_label")
+    else:
+        arrs[key] = arrs[key][:, :1]
+        if key == "band":
+            match = (r"statistics item 'fx': the restart state's 'band' has the shape "
+                     r"\(40, 1\); valid: \(40, 2\) \(particles, entries\)")
+        else:
+            match = (rf"statistics item 'fx': the restart state's '{key}' has the shape "
+                     r"\(40, 1, 3\); valid: \(40, 2, 3\) \(particles, entries, levels\)")
+    with pytest.raises(ValueError, match=match):
+        _leg2(tmp_path, sec, states, rel, cut, n_steps, broken, case, num)
+    assert not (tmp_path / "leg2.zarr").exists()
+
+
+def test_concat_statistics_knows_field_excursions_in_a_fresh_process(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    import kelp
+    from kelp.statistics.merge import concat_statistics
+    from tests._gen_statistics_golden import manifest_of
+
+    cut, n_steps = 13, 30
+    lon, lat, z, st, rel, states = _restart_tracks()
+    sec = _restart_section(tmp_path)
+    leg1, restart, case, num = _leg1_restart(tmp_path, sec, states, rel, cut, n_steps)
+    leg2, _ = _leg2(tmp_path, sec, states, rel, cut, n_steps, restart, case, num)
+    inproc = concat_statistics([str(leg1), str(leg2)], str(tmp_path / "inproc.zarr"),
+                               kind="legs")
+
+    repo = Path(__file__).resolve().parents[1]
+    tool = repo / "utils" / "concat_statistics.py"
+    cli_out = tmp_path / "cli.zarr"
+    env = dict(os.environ)
+    src = str(Path(kelp.__file__).resolve().parents[1])
+    env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        env.setdefault(k, "1")
+    # the tool run as a script in a new interpreter; then that interpreter
+    # knows the item type through the tool's own imports
+    code = (
+        "import runpy, sys\n"
+        f"sys.argv = [{str(tool)!r}, '--kind', 'legs', {str(cli_out)!r}, "
+        f"{str(leg2)!r}, {str(leg1)!r}]\n"
+        "try:\n"
+        f"    runpy.run_path({str(tool)!r}, run_name='__main__')\n"
+        "except SystemExit as exc:\n"
+        "    assert exc.code in (0, None), exc.code\n"
+        "from kelp.statistics.base import ITEM_TYPES\n"
+        "cls = ITEM_TYPES.get('field_excursions')\n"
+        "assert cls is not None, 'unknown item type field_excursions; known: ' + "
+        "', '.join(sorted(ITEM_TYPES))\n"
+        "assert cls.__name__ == 'FieldExcursions', cls\n"
+        "assert 'kelp.statistics.collection' not in sys.modules\n"
+    )
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
+                         cwd=str(tmp_path))
+    assert res.returncode == 0, f"fresh process failed ({res.returncode}):\n{res.stderr}"
+    assert manifest_of(cli_out) == manifest_of(inproc)
+    got, _, _ = _dense(cli_out)
+    assert got.sum() > 100
+
+
+@pytest.mark.filterwarnings("ignore:statistics.groups:RuntimeWarning")
+def test_excursions_with_class_group_and_cohort(tmp_path, path):
+    from kelp.statistics.hashing import hash_classes
+
+    levels = [4.8, 5.0]
+    edges = [0.0, 0.25, 0.5, 1.0, 2.0, 3.0]
+    n_p, seed, k = 40, 20261207, 3
+    lon, lat, z, st, rel = _random_tracks(41, n_p, 30)
+    grp_vals = np.array([3, 7], dtype=np.int32)
+    grp = np.where(np.arange(n_p) % 3 == 0, 3, 7).astype(np.int32)
+    gpath = tmp_path / "groups.nc"
+    xr.Dataset({"particle": ("row", np.arange(n_p, dtype=np.int64)),
+                "job": ("row", np.zeros(n_p, dtype=np.int64)), "group": ("row", grp)},
+               attrs={"group_values": grp_vals}).to_netcdf(gpath)
+    by = ["cohort", "class", "group", "side"]
+    fx = _fx(levels=levels, by=by, duration_edges_days=edges)
+    sec = _section(tmp_path, [_fe(levels), fx], nan_east_of=6.1,
+                   classes={"count": k, "seed": seed},
+                   groups={"file": str(gpath), "var": "group"},
+                   cohorts={"by": ["release_time"]})
+    store, _ = _run(tmp_path, sec, lon, lat, st, release=rel)
+    got, got_out, ds = _dense(store)
+    assert ds["intervals"].dims == ("cohort", "class", "group", "side", "begin", "end",
+                                    "duration", "offset")
+    res = open_statistics(str(store))
+    cohort = res.table("_set")["cohort"].values.astype(np.int64)
+    n_coh = int(ds.sizes["cohort"])
+    assert n_coh == np.unique(rel).size >= 3 and (cohort >= 0).all()
+    cls = hash_classes(seed, 0, np.arange(n_p, dtype=np.int64), k)
+    assert ds["class"].values.tolist() == list(range(k))
+    assert ds["group"].values.tolist() == grp_vals.tolist()
+    gidx = np.where(grp == grp_vals[0], 0, 1)
+
+    ends = list(ds.coords["end"].values)
+    edges_s = np.asarray(edges) * 86400.0
+    want = np.zeros(got.shape, dtype=np.int64)
+    want_out = 0
+    for kk in range(len(levels)):
+        r = excursion_rows_with_positions(res, "fe", kk, 0)
+        for j in range(r["particle"].size):
+            p = int(r["particle"][j])
+            jd = int(np.searchsorted(edges_s, r["duration_s"][j], side="right")) - 1
+            if not 0 <= jd < len(edges) - 1:
+                want_out += 1
+                continue
+            want[cohort[p], cls[p], gidx[p], int(r["side"][j]), int(r["begin"][j]),
+                 ends.index(str(r["end_kind"][j])), jd, int(r["offset_bin"][j])] += 1
+    assert want.sum() > 100
+    for ax in range(4):                 # every cohort, class, group and side occurs
+        assert want.sum(axis=tuple(i for i in range(want.ndim) if i != ax)).min() > 0
+    np.testing.assert_array_equal(got, want)
+    assert got_out == want_out
