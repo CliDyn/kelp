@@ -306,6 +306,12 @@ class RunContext:
     hash_class : numpy.ndarray or None
         uint8 ``(P,)``, read-only: hash-assigned particle class in
         ``0 .. n_classes - 1`` when ``statistics.classes`` is set, else None.
+    derived : mapping
+        Derived scalar of ``statistics.derived`` -> ``(theta, salinity,
+        theta_offset)``: :meth:`StepView.sample` answers the name with
+        ``sigma2_teos10(theta - theta_offset, salinity)`` of the samples of
+        its two inputs (``theta_offset`` 273.15 for theta in kelvin, 0.0 in
+        degrees Celsius); empty without ``statistics.derived``.
     """
     clock: StatsClock
     n_particles: int
@@ -330,6 +336,7 @@ class RunContext:
     release_z: Optional[np.ndarray] = None
     group: Optional[np.ndarray] = None
     hash_class: Optional[np.ndarray] = None
+    derived: Mapping[str, Tuple[str, str, float]] = field(default_factory=_empty_mapping)
 
 
 # ---------------------------------------------------------------------------
@@ -605,7 +612,10 @@ class StepView:
         samples are kept for the step: a later call computes only the
         particles of its ``mask`` not taken yet (``u`` and ``v`` are always
         taken together), so the items of a set share one sample per
-        particle and quantity.
+        particle and quantity.  A derived scalar of ``RunContext.derived``
+        is computed from the samples of its two inputs (taken and kept
+        through this method) for the particles not taken yet, and kept like
+        any quantity.
 
         Parameters
         ----------
@@ -644,6 +654,9 @@ class StepView:
         if quantity == "age":
             age = self.g - self.ctx.release_step + (0 if start else 1)
             return np.where(mask, age.astype(np.float64), np.nan)
+        spec = (getattr(self.ctx, "derived", None) or {}).get(quantity)
+        if spec is not None:
+            return self._sample_derived(quantity, spec, where, mask)
         sampler = self._sampler
         if sampler is None:
             raise RuntimeError(
@@ -668,13 +681,37 @@ class StepView:
             covered |= need
         return np.where(mask, held[1 + names.index(quantity)], np.nan)
 
+    def _sample_derived(self, quantity: str, spec: Tuple[str, str, float], where: str,
+                        mask: np.ndarray) -> np.ndarray:
+        """A derived scalar at ``where`` for ``mask``: sigma2 (TEOS-10) of the
+        samples of its inputs, computed once per particle and end."""
+        from .eos import sigma2_teos10
+
+        n = self.status0.shape[0]
+        held = self._samples.get((quantity, where))
+        if held is None:
+            held = [np.zeros(n, dtype=bool), np.full(n, np.nan)]
+            self._samples[(quantity, where)] = held
+        covered = held[0]
+        need = mask & ~covered
+        if need.any():
+            theta, salinity, offset = spec
+            t = self.sample(theta, where, need)
+            s = self.sample(salinity, where, need)
+            idx = np.flatnonzero(need)
+            held[1][idx] = sigma2_teos10(t[idx] - float(offset), s[idx])
+            covered |= need
+        return np.where(mask, held[1], np.nan)
+
     def sample_many(self, quantities: Sequence[str], where: str,
                     mask: np.ndarray) -> Dict[str, np.ndarray]:
         """Sample multiple quantities at ``where`` for ``mask``, batching scalars.
 
         Bit-identical to calling :meth:`sample` for each quantity, but evaluates
         any uncached forcing scalars sharing the same needed particle mask in
-        one fused :meth:`EndpointSampler.sample_scalars` call.
+        one fused :meth:`EndpointSampler.sample_scalars` call.  A derived
+        scalar leaves the batch and its two inputs join it; it is then
+        computed by :meth:`sample` from their kept samples.
         """
         if where not in SAMPLE_ENDS:
             raise ValueError(f"StepView.sample: where={where!r}; valid: start, end")
@@ -687,7 +724,14 @@ class StepView:
         sampler = self._sampler
         # Group uncached forcing scalars that can share one sample_scalars call
         if sampler is not None and hasattr(sampler, "sample_scalars"):
-            scalar_names = [q for q in unique if q not in ("z", "age", "u", "v", "w")]
+            derived = getattr(self.ctx, "derived", None) or {}
+            scalar_names = []
+            for q in unique:
+                if q in ("z", "age", "u", "v", "w"):
+                    continue
+                spec = derived.get(q)
+                scalar_names.extend((q,) if spec is None else spec[:2])
+            scalar_names = list(dict.fromkeys(scalar_names))
             if len(scalar_names) > 1:
                 by_need: Dict[bytes, Tuple[np.ndarray, List[str]]] = {}
                 for q in scalar_names:

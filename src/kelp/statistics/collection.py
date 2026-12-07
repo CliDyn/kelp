@@ -47,7 +47,7 @@ from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
 from .lines import build_line_set, load_lines
-from .quantities import resolve_quantities
+from .quantities import DERIVED_UNITS, resolve_quantities
 from .records import SetRecords, release_columns
 from .store import EVENT_FLUSH_ROWS, EventStream, StatisticsStore
 from .pairs import ParticlePairs, check_members, resolve_pairs
@@ -493,6 +493,10 @@ class StatisticsSet:
         Scalar ``statistics.variables`` adds to the run's read set -> the
         bytes of one snapshot of it (the startup probe of ``run_tracking``;
         empty when not given).
+    derived : mapping
+        Derived scalar of ``statistics.derived`` -> ``(theta, salinity,
+        theta_offset)``, the offset resolved from the theta variable's units
+        by :func:`build_statistics_set` (``RunContext.derived``).
     resident_records : int
         Number of decoded snapshots per scalar included in the memory estimate.
     sample_dump : list or None
@@ -524,8 +528,11 @@ class StatisticsSet:
                  variable_bytes: Optional[Mapping[str, int]] = None,
                  resident_records: int = 2,
                  sample_dump: Optional[list] = None, expiry: bool = False,
-                 continue_store: bool = False) -> None:
+                 continue_store: bool = False,
+                 derived: Optional[Mapping[str, Tuple[str, str, float]]] = None) -> None:
         self.cfg = cfg
+        self.derived: Mapping[str, Tuple[str, str, float]] = MappingProxyType(
+            {str(k): (str(v[0]), str(v[1]), float(v[2])) for k, v in (derived or {}).items()})
         self.continue_store = bool(continue_store)
         #: The generation of the reopened store a continued call started from
         #: (set by ``begin``; None for a created store, or once retired).
@@ -590,7 +597,9 @@ class StatisticsSet:
     @property
     def sample_needs(self) -> FrozenSet[str]:
         """The forcing quantities the items sample (``u``, ``v``, ``w``,
-        scalars of ``statistics.variables``): the union of every item's
+        scalars of ``statistics.variables``, derived scalars of
+        ``statistics.derived``, which ``StepView.sample`` computes from the
+        samples of their inputs): the union of every item's
         :meth:`~kelp.statistics.base.Statistic.sample_needs`, without ``z``
         and ``age`` (answered from the states).  Empty for every section of
         store format 1: the step loop then builds no forcing record for the
@@ -913,7 +922,11 @@ class StatisticsSet:
             if specs:
                 row_bytes[name] = sum(np.dtype(dt).itemsize for spec in specs.values()
                                       for dt in spec.columns.values())
-        sampler_bytes = 16 * (len(self.sample_needs) + len(self._shared_picks)) * p
+        sampled = set(self.sample_needs)
+        for name in self.sample_needs:            # a derived name samples its inputs too
+            if name in self.derived:
+                sampled.update(self.derived[name][:2])
+        sampler_bytes = 16 * (len(sampled) + len(self._shared_picks)) * p
         band_fields: Dict[Tuple[str, str], int] = {}
         band_labels: Dict[Tuple[str, str], int] = {}
         for item, endpoints in self._band_endpoints.items():
@@ -1360,7 +1373,7 @@ class StatisticsSet:
             variable_units=plan.variable_units, job=int(self.cfg.job),
             release_lon=rlon, release_lat=rlat, release_z=rz,
             group=None if self.groups is None else self.groups.index,
-            hash_class=hcls)
+            hash_class=hcls, derived=self.derived)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         if self._records is not None:
             self._records.start(self.ctx, (restart_arrays.get("_set") or {}) if resumed else None)
@@ -2132,8 +2145,58 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
             f"statistics.windows.{n}: every: {stats.windows[n].every} needs a calendar axis; "
             "the dataset's time axis has no calendar epoch (no 'seconds since' units with a "
             "calendar, or datetime stamps); valid: every_days: N")
+    if stats.derived and ds is not None:
+        _resolve_derived(stats, ds)
     # last, so that every refusal above fires on its own for a key not yet built
     _refuse_unbuilt(stats)
+
+
+#: The ``units`` spellings of a potential temperature in kelvin (the value
+#: minus 273.15 is the temperature in degrees Celsius) ...
+THETA_KELVIN: Tuple[str, ...] = ("K", "kelvin", "Kelvin")
+#: ... and in degrees Celsius (taken as is).
+THETA_CELSIUS: Tuple[str, ...] = ("degC", "deg_C", "degree_C", "degree_Celsius",
+                                  "degrees_Celsius", "celsius", "Celsius")
+#: The offset subtracted from a theta of each accepted ``units`` spelling.
+_THETA_OFFSETS: Dict[str, float] = {**{u: 273.15 for u in THETA_KELVIN},
+                                    **{u: 0.0 for u in THETA_CELSIUS}}
+
+
+def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, float]]:
+    """``statistics.derived`` resolved against the dataset: name ->
+    ``(theta, salinity, theta_offset)``.
+
+    ``theta_offset`` is 273.15 when the theta variable's ``units`` attribute
+    is one of :data:`THETA_KELVIN` and 0.0 when it is one of
+    :data:`THETA_CELSIUS`; any other spelling, or no attribute, is refused.
+    The salinity's units are not read: practical salinity is assumed.
+
+    Raises
+    ------
+    ValueError
+        ``statistics.derived.<name>.theta: variable <v> has units '<u>'``
+        (or ``has no units attribute``), with the valid spellings.
+    """
+    out: Dict[str, Tuple[str, str, float]] = {}
+    for name, spec in stats.derived.items():
+        theta = str(spec["theta"])
+        units: Optional[str] = None
+        if ds is not None:
+            try:
+                attrs = getattr(ds[theta], "attrs", None) or {}
+            except (KeyError, TypeError, ValueError):
+                attrs = {}
+            if "units" in attrs:
+                units = str(attrs["units"])
+        offset = _THETA_OFFSETS.get(units) if units is not None else None
+        if offset is None:
+            found = "has no units attribute" if units is None else f"has units {units!r}"
+            raise ValueError(
+                f"statistics.derived.{name}.theta: variable {theta} {found}; valid: "
+                f"{', '.join(THETA_KELVIN + THETA_CELSIUS)} (potential temperature in "
+                "kelvin or in degrees Celsius)")
+        out[str(name)] = (theta, str(spec["salinity"]), float(offset))
+    return out
 
 
 #: The keys whose item code is not part of this build: key -> the name the
@@ -2142,7 +2205,6 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
 _UNBUILT_KEYS: Dict[str, str] = {
     "change_sums": "change_sums",
     "delta": "delta_<name> quantities",
-    "derived": "statistics.derived",
     "field_excursions": "the item type field_excursions",
     "hold_home": "hold: home",
     "log_instants": "log_instants",
@@ -2266,7 +2328,9 @@ def _particle_pairs(stats: StatisticsConfig,
 
 def _variable_units(stats: StatisticsConfig, ds) -> Dict[str, str]:
     """Scalar of ``statistics.variables`` -> ``str(ds[name].attrs["units"])``
-    for every scalar the dataset holds with a ``units`` attribute."""
+    for every scalar the dataset holds with a ``units`` attribute, and every
+    derived scalar of ``statistics.derived`` -> the units of its formula
+    (``kg m-3`` for ``sigma2_teos10``)."""
     out: Dict[str, str] = {}
     if ds is None:
         return out
@@ -2278,6 +2342,10 @@ def _variable_units(stats: StatisticsConfig, ds) -> Dict[str, str]:
         attrs = getattr(var, "attrs", None) or {}
         if "units" in attrs:
             out[name] = str(attrs["units"])
+    for name, spec in stats.derived.items():
+        unit = DERIVED_UNITS.get(str(spec.get("formula")))
+        if unit is not None:
+            out[str(name)] = unit
     return out
 
 
@@ -2461,8 +2529,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         face_transports or field_excursions item with a periodic window;
         ``change_sums`` without ``log_properties``, ``z`` in
         ``change_sums.products`` or ``delta_z`` in a 2-D run; a calendar
-        window on a dataset without calendar epoch; a key of
-        ``_UNBUILT_KEYS``; an unknown item type; ``statistics.weights`` without
+        window on a dataset without calendar epoch; a derived scalar whose
+        theta variable has no ``units`` attribute or one that is neither
+        kelvin nor degrees Celsius (:data:`THETA_KELVIN`,
+        :data:`THETA_CELSIUS`); a key of ``_UNBUILT_KEYS``; an unknown item type; ``statistics.weights`` without
         ``particle_weights``, ``particle_weights`` without
         ``statistics.weights``, weights of another number of particles, a
         ``ParticleWeights`` of another quantum or units, and the refusals of
@@ -2485,6 +2555,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
             "creates its store")
     mode, numerics = config.mode, config.numerics
     _config_refusals(stats, mode, numerics, ds, mesh=mesh)
+    derived = _resolve_derived(stats, ds) if stats.derived else {}
     expected = _expected_particles(config, particle_offset, n_particles)
     _check_seed_grid(stats.seed_grid, expected, int(config.time.n_pulses))
     weights = _particle_weights(stats, particle_weights, n_particles)
@@ -2546,7 +2617,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          read_vars=added_read_vars(config), variable_bytes=variable_bytes,
                          resident_records=resident_records,
                          sample_dump=sample_dump, expiry=expiry,
-                         continue_store=continue_store)
+                         continue_store=continue_store, derived=derived)
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.
