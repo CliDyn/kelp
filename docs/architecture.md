@@ -115,7 +115,11 @@ strictly by `kelp.statistics.config.parse_statistics`. (Every key is documented 
    statistics of every realization are built and checked first
    (`_build_run_statistics`: destinations, memory, the resume rules), before
    the first writer of any realization exists, so a refusal leaves no output
-   (`statistics.md`).
+   (`statistics.md`). Outside the run, `kelp.statistics.sample_velocity` /
+   `FlowSampler` read the velocity a configuration's run would read at given
+   points and release offsets through the same reader, clock and refusals,
+   without stepping (`statistics.md` §6.18); `utils/seed_by_transport.py` uses it
+   to weight seeds by transport.
 
    In **resume mode** (`numerics.resume: auto` or `numerics.max_wall_minutes`
    set, `src/kelp/resume.py`), `run_tracking` enforces `time.num_runs == 1`,

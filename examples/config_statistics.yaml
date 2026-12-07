@@ -26,7 +26,9 @@
 #   strandings   - status changes (beached, left the domain, resuspended)
 #                  per cell and month
 #   section      - crossings of one section line, per direction and depth
-#                  layer, with a first/last crossing summary per particle
+#                  layer, with a first/last crossing summary per particle and
+#                  the first crossing of each particle (first_of_set: true;
+#                  with several lines, the first line reached)
 #   thermocline  - crossings of the 200 m horizon, per direction and month,
 #                  with logged crossing rows carrying temperature and salinity
 #   where_after  - particles per HEALPix cell and release cohort at three
@@ -58,6 +60,15 @@
 #                  of seven separation scales with their exit times, for
 #                  relative dispersion and the finite-size Lyapunov exponent
 #                  (kelp.statistics.analysis.relative_dispersion, fsle)
+#   transports   - signed crossings of the faces of the 0.25-degree lon-lat
+#                  grid per month: east and north faces per depth layer and
+#                  the depth faces between the layers (+1 toward east, north
+#                  and deeper, in physical time); with seeds weighted by
+#                  transport (utils/seed_by_transport.py, weighted: true and
+#                  statistics.weights) these are volume transports, from which
+#                  kelp.statistics.analysis.face_divergence,
+#                  barotropic_streamfunction and overturning_streamfunction
+#                  follow after the run
 #
 # Particle pairs: statistics.pairs forms clusters from a sixth column of
 # the seed file, "lon lat depth release_sec weight cluster" (write depth,
@@ -207,6 +218,7 @@ statistics:
           - name: ridge
             coords: [[-25.0, 60.0], [-15.0, 61.0], [-5.0, 62.0]]
       per_particle: true
+      first_of_set: true      # first_hit_* columns and first_hit (21 B per particle)
     - name: thermocline
       type: horizon_crossings
       by: [direction, window]
@@ -282,3 +294,10 @@ statistics:
       scales_km: [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0]
       tau_bins_days: [0.0, 1.0, 2.0, 5.0, 10.0, 30.0, 100.0]
       log: true                                 # one row per scale passage
+    - name: transports        # signed crossings of the faces of a lon-lat grid
+      type: face_transports
+      by: [window]
+      window: month
+      grid: ll25                                # a lon-lat grid; HEALPix grids are refused
+      faces: [east, north, down]                # down needs vertical: {depth_bins: ...}
+      vertical: {depth_bins: layers}            # the depth faces are the edges of layers

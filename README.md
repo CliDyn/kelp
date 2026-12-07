@@ -262,6 +262,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `w_interp` | `leastsq` | 3D W: `nearest` / `leastsq` / `barycentric` / `idw` |
 | `sample_interp` | `leastsq` | `sample_vars`: `nearest` / `leastsq` / `barycentric` / `idw` |
 | `velocity_float32` | `false` | keep u/v/w in float32 to halve snapshot memory / I/O |
+| `output_float32` | `false` | write the trajectory positions, velocities and sampled fields in float32 (half the bytes; rounding up to 0.85 m in longitude, 0.42 m in latitude); time, release and restart stay float64; cannot change between the jobs of a resumed run |
 | `prefetch_size` | `1` | bulk-read N velocity snapshots per disk read (≥ 4 recommended with `pchip`) |
 | `prefetch_background` | `false` | read the next record (`true`/`1`) or the next two (`2`) in the background while the run steps; bit-identical, one resident snapshot more per record read ahead |
 | `shared_fields_dir` | `null` | node-shared snapshot cache for sharded runs (one read per node; also the decoded static statistics inputs; see docs/configuration.md) |
@@ -372,7 +373,7 @@ Unknown keys, wrong types and an explicit `null` are refused at load.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `items` | required | the items: `counts`, `failures`, `crossings`, `horizon_crossings`, `snapshots`, `sums`, `field_events`, `regions`, `age_moments`, `budget`, `along_path`, `pair_separation`, each with `name`, `type`, `by` and the definitions it uses |
+| `items` | required | the items: `counts`, `failures`, `crossings`, `horizon_crossings`, `snapshots`, `sums`, `field_events`, `regions`, `age_moments`, `budget`, `along_path`, `pair_separation`, `face_transports`, each with `name`, `type`, `by` and the definitions it uses |
 | `output_path` | `<trajectory stem>_stats.zarr` | the statistics store (`.zarr`); required when the run has no trajectory output path |
 | `trajectories` | `all` | which trajectories are still written: `all` / `none` / `{every_nth: N}` / `{sample: p, seed: s}` (a hash sample that does not depend on the order of the seed file) |
 | `max_memory_gb` | `8` | cap on the estimated memory of the statistics (GiB) |
@@ -406,7 +407,8 @@ are measured see [`docs/validation_and_performance.md`](docs/validation_and_perf
 
 Preprocessing tools live in [`utils/`](utils/README.md): regional subsetting
 (`extract_fesom_region.py`) and offline vertical-velocity reconstruction
-(`reconstruct_w.py` for FESOM2, `reconstruct_w_healpix.py` for HEALPix stores in the DestinE layout). Plotting and animation helpers are in
+(`reconstruct_w.py` for FESOM2, `reconstruct_w_healpix.py` for HEALPix stores in the DestinE layout), and seed files weighted by
+transport for weighted statistics (`seed_by_transport.py`). Plotting and animation helpers are in
 [`src/kelp/visualization/`](src/kelp/visualization/README.md).
 
 ## Tests
@@ -487,7 +489,11 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   the finite-time Lyapunov exponent on a seed lattice), hash classes for the
   sampling error (`by: class`), the separation of particle pairs (histograms and
   moments at listed ages, first crossings of separation scales for the
-  finite-size Lyapunov exponent: `pair_separation`), and
+  finite-size Lyapunov exponent: `pair_separation`), signed transports through
+  the faces of a lon-lat grid with the divergence and the barotropic and
+  overturning streamfunctions after the run (`face_transports`), the first line a
+  particle reaches (`first_of_set`), seeds weighted by their share of a section
+  transport (`utils/seed_by_transport.py`), and
   two-pass particle grouping (`groups`, `by: group`) accumulated at every step
   for every particle into a Zarr store, optionally with exact sums of particle
   weights, bounded-memory merges across shards, legs and jobs, and post-run

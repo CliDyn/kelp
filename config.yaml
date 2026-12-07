@@ -84,6 +84,9 @@ numerics:
   # Dch: 1.0                  # nearest-node search radius, deg (reserved, currently unused)
   # --- big-mesh I/O (TODO 5.2/5.3; default off = byte-identical) ---
   # velocity_float32: true    # keep u/v/w float32 -> halve each processed snapshot's memory
+  # output_float32: false     # true: trajectory lon/lat/z, velocities, sampled fields in float32
+  #                           #   (half the trajectory bytes; time, release, restart stay float64;
+  #                           #   rounding up to 0.85 m in lon, 0.42 m in lat; not flippable on resume)
   # prefetch_size: 8          # read N snapshots per disk read (>=4 recommended with pchip);
   #                           #   the window holds every dataset variable at full depth,
   #                           #   in the on-disk dtype, for N records
@@ -274,6 +277,8 @@ time:
 #             coords: [[-30.0, 60.0], [-10.0, 62.0]]
 #       log: true
 #       log_properties: [temp]
+#       first_of_set: true    # the first line each particle reaches: first_hit_* columns + first_hit
+#                             #   (21 B per particle; with several lines, the line-to-line matrix)
 #     - name: flow_sums       # fixed-point means and eddy velocity products
 #       type: sums
 #       by: [cell]
@@ -330,3 +335,11 @@ time:
 #       scales_km: [1.0, 2.0, 4.0, 8.0, 16.0]
 #       tau_bins_days: [0.0, 1.0, 5.0, 30.0]
 #       log: true             # one row per scale passage
+#     - name: transport       # signed crossings of the grid faces (+ toward east / north / deeper);
+#       type: face_transports #   with weights from utils/seed_by_transport.py: volume transports
+#       by: []
+#       grid: map             # a lon-lat grid (HEALPix refused)
+#       faces: [east, north]  # [default]; down needs vertical: {depth_bins: name} (3-D only)
+#       vertical: {variable: temp, edges: [0.0, 4.0, 8.0, 30.0]}  # optional axis: depth_bins or a scalar
+#       # weighted: true      # needs statistics.weights; helpers: face_divergence,
+#       #                     #   barotropic_streamfunction, overturning_streamfunction

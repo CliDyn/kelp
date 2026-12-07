@@ -518,6 +518,33 @@ The global attributes are
 (an int32 in NetCDF, a JSON integer in Zarr), `history`, and the provenance
 attributes of §5.8. Both back ends write the same attributes.
 
+**float32 records (`numerics.output_float32: true`).** The types in the table are
+those of the default. With the key the writer stores `lon`, `lat`, `z`, `vel_u`,
+`vel_v`, `vel_w` and every sampled field as float32: each value is the float32
+rounding of the float64 value the run computed, and the run itself computes in
+float64, so the particles move exactly as in the run without the key. `time`, the
+`release_*` variables, the restart block, the standalone restart file (§6) and the
+statistics store stay float64; integer variables (`status`, `failure_reason`,
+`trajectory`) are unchanged. The file carries the global attribute
+`output_float32 = 1`; the fill value stays NaN, and Zarr chunks keep the shapes of
+the float64 file (half the bytes per chunk). The record variables take half the
+space on disk, uncompressed, and half the memory when they are read back. The rounding bounds of
+a stored value (half the float32 spacing) are: longitude at most 0.85 m beyond
+±128°, latitude at most 0.42 m beyond ±64°, depth at most 0.24 mm at 4–8 km, and a
+relative 6e-8 for velocities and sampled fields; so a float32 file does not serve
+differences of positions below a metre (separations of close pairs, dt
+convergence tests), for which the default stays float64. `load_trajectories`
+returns float32 arrays from such a file. A store is continued only with the
+precision it was written with: `TrajectoryWriter.reopen` refuses a store of the
+other precision; in resume mode the key is part of the run record (`outputs`
+section, `trajectory_dtype: float32`, present only when the key is set, so the
+record of a run without it is unchanged), and a job that flips it is refused
+while `kelp info --resume` reports the run as not resumable; `--stop-every` legs
+and wall-clock resumes continue a float32 store bit for bit.
+`utils/concat_trajectories.py` refuses shards written with different precisions
+and names the variable. The key is not the same as `numerics.velocity_float32`,
+which concerns the velocities read from the forcing.
+
 **Fill values.** A **fill value** is the number a variable holds where nothing
 was written. It is NaN for `lon/lat/z`, the velocities, the sampled fields and
 the release variables, and 0 (none) for `failure_reason`. The positions of a

@@ -92,6 +92,60 @@ the tracker was developed privately from 2026-06.
   - `utils/split_seeds.py --keep-pairs` moves the cuts to cluster boundaries and
     records `keep_pairs` in `shards_meta.npz`; `utils/sort_seeds.py --keep-pairs`
     sorts each cluster as one unit.
+- **Transports through the faces of a lon-lat grid (`face_transports`)**:
+  - The item counts, with a sign, every crossing of the faces of a lon-lat grid of
+    `statistics.grids`: `east` (faces on lines of longitude), `north` (faces on
+    lines of latitude) and `down` (the edges of a depth-bin definition); +1 toward
+    larger longitude, latitude and depth in physical time, also in a backward run.
+    Keys `grid` (required; HEALPix grids refused), `faces` (default `[east,
+    north]`), `vertical` (`{depth_bins: name}` or `{variable: name, edges: [...]}`
+    for an axis of a sampled scalar; `down` needs `vertical.depth_bins`), `window`,
+    `weighted`, `by` from `window`, `cohort`, `class`, `group`. Refused in a 2-D run
+    with `down` or `vertical.depth_bins`, and next to a periodic window.
+  - The steps of the line crossings are walked from cell to cell through the grid
+    lines between the edge counts of their two ends, so for every cell the inflow
+    minus the outflow equals the step ends minus the step starts in it, exactly in
+    integers. Crossings without a face (outside the grid or the vertical axis, or
+    with a `by` key of −1) go to the unsigned `outside` on the dim `face`. With
+    weights the twins `east_weight`, `north_weight`, `down_weight` and
+    `outside_weight` hold the weight sums. The arrays add in every merge; the item
+    keeps no per-particle state. `kelp info` and the run summary name the grid, the
+    vertical axis, the faces and the bins per family.
+  - `kelp.statistics.analysis.face_divergence`, `barotropic_streamfunction` (on the
+    grid corners, eastward transport `−∂ψ/∂y`, zero at the first corner, with a
+    `residual` that marks the open stream tubes) and `overturning_streamfunction`
+    (zero at the first vertical edge), in exact integer arithmetic and never divided
+    by a time.
+- **The first line reached (`first_of_set` on `crossings`)**: per particle the first
+  crossing of any of the item's lines, as the table columns `first_hit_line`,
+  `first_hit_g`, `first_hit_frac` and `first_hit_direction` (−1, −1, NaN and −1 for
+  no hit; 21 bytes per particle, checkpointed) and the dense `first_hit` with
+  `first_hit_outside` and their weight twins; with seeds weighted by transport, the
+  transport from the release section to each final section. Jobs merges rebase
+  `first_hit_g` where it is ≥ 0.
+- **The velocity a run reads (`kelp.statistics.sample_velocity`, `FlowSampler`)**:
+  the eastward and northward velocity a configured run reads at given points for
+  particles released at given offsets, through the run's own reader, time axis,
+  clock and refusals, equal bit for bit to the start velocity of the run's step at
+  the release step; `FlowSampler.bed_depth` gives the depth a particle is kept above
+  (z-level, sigma and NEMO C-grid meshes). Refused without `numerics.dt` or
+  `time.start_date`. Neither a run nor `kelp info` imports it.
+- **Seeds weighted by transport (`utils/seed_by_transport.py`)**: a YAML job
+  (`config`, `section`, `max_piece_km`, `depth_edges` or `thickness`, `release_sec`,
+  `max_transport`, `direction`, `output`) writes a five-column seed file along a
+  section whose weight is the magnitude of the transport each seed carries
+  (m³ s⁻¹), split so that no seed carries more than `max_transport` and clipped to
+  the run's bed, from the velocity the run reads; the run that reads it keeps
+  `time.n_pulses: 1`. Library: `kelp.statistics.seeding`.
+- **Trajectory output in float32 (`numerics.output_float32`)**: `true` writes `lon`,
+  `lat`, `z`, the velocities and the sampled fields of the trajectory file as
+  float32 (half the bytes; rounding bounds 0.85 m in longitude beyond ±128°, 0.42 m
+  in latitude beyond ±64°, 0.24 mm in depth at 4–8 km), with the global attribute
+  `output_float32 = 1`; `time`, the release variables, the restart block, the
+  standalone restart and the statistics store stay float64 and the run computes in
+  float64. Default `false` (files unchanged). A resumed run cannot change the key
+  between jobs, and `utils/concat_trajectories.py` refuses shards of different
+  precisions.
 
 - In-run statistics: an optional `statistics:` section makes a run count, at
   every step and for every particle, where the particles are, which status

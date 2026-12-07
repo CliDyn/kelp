@@ -9,7 +9,13 @@
 - every YAML block with a ``statistics:`` key in the documentation and in the
   skill references loads through the real parser;
 - the run labels listed in ``benchmarks/single_node/statistics_cost.md`` exist
-  in ``statistics_cost.RUNS`` and every run's section parses.
+  in ``statistics_cost.RUNS`` and every run's section parses;
+- the face transports, the first line reached, the transport helpers, the
+  velocity sampler and seeding by transport are described: their arrays,
+  columns, attributes and helpers in ``docs/statistics.md``, their modules in
+  ``docs/dev/statistics.md`` and ``docs/doc_map.yaml``, every key of the job
+  file of ``utils/seed_by_transport.py`` in ``docs/statistics.md`` and
+  ``utils/README.md``, and the example job passes the tool's job check.
 
 Parse only: no path of an example has to exist.
 """
@@ -18,6 +24,7 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import re
+import sys
 
 import pytest
 import yaml
@@ -56,8 +63,8 @@ DOCS_WITH_BLOCKS = (
 #: Keys and item types the parser knows that the documentation describes in a
 #: later commit of this branch; the docs tests skip them until then.
 _UNDOCUMENTED_TOP_KEYS: frozenset = frozenset()
-_UNDOCUMENTED_ITEM_TYPES = frozenset({"face_transports"})
-_UNDOCUMENTED_ITEM_KEYS = frozenset({"first_of_set"})
+_UNDOCUMENTED_ITEM_TYPES: frozenset = frozenset()
+_UNDOCUMENTED_ITEM_KEYS: frozenset = frozenset()
 _UNDOCUMENTED_BY_KEYS: frozenset = frozenset()
 
 _FENCE = re.compile(r"^```ya?ml[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
@@ -291,3 +298,101 @@ def test_cost_benchmark_sections_parse(tmp_path):
     # u holds the items of k6, l, m, n and o in one section
     want_u = set(sc.RUNS["k6"] + sc.RUNS["l"] + sc.RUNS["m"] + sc.RUNS["n"] + sc.RUNS["o"])
     assert set(sc.RUNS["u"]) == want_u
+
+
+#: Names of the face transports, the first line reached, the transport helpers,
+#: the velocity sampler and seeding by transport that ``docs/statistics.md``
+#: must mention as code text.
+_TRANSPORT_NAMES = (
+    "east", "north", "down", "outside", "lat_edge", "lon_edge", "depth_edge",
+    "vertical_lo", "vertical_hi", "face", "east_weight", "north_weight", "down_weight",
+    "outside_weight", "sign_convention", "vertical_from", "vertical_units", "lon_full_turn",
+    "first_hit", "first_hit_outside", "first_hit_weight", "first_hit_outside_weight",
+    "first_hit_order", "psi_north", "psi_east", "residual", "anchor", "lon_corner",
+    "vertical_edge", "divergence", "time_division",
+)
+_TRANSPORT_HELPERS = ("face_divergence", "barotropic_streamfunction",
+                      "overturning_streamfunction")
+
+
+def test_statistics_doc_names_the_transport_names():
+    from kelp.statistics import analysis
+    from kelp.statistics.config import FACE_FAMILIES
+    from kelp.statistics.items import FIRST_HIT_COLUMNS
+
+    text = (ROOT / "docs" / "statistics.md").read_text()
+    wanted = (list(FACE_FAMILIES) + [c for c, _, _ in FIRST_HIT_COLUMNS]
+              + list(_TRANSPORT_NAMES) + list(_TRANSPORT_HELPERS)
+              + ["sample_velocity", "FlowSampler", "bed_depth", "release_instant",
+                 "seed_by_transport.py", "n_pulses"])
+    missing = sorted({k for k in wanted if f"`{k}`" not in text
+                      and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", text)})
+    assert not missing, f"docs/statistics.md does not name {missing}"
+    for name in _TRANSPORT_HELPERS:
+        assert callable(getattr(analysis, name, None)), f"kelp.statistics.analysis has no {name}"
+
+
+def _seed_tool():
+    path = ROOT / "utils" / "seed_by_transport.py"
+    spec = importlib.util.spec_from_file_location("seed_by_transport_docs", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod        # the tool's dataclass looks up its module
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_seed_tool_job_keys_are_documented():
+    tool = _seed_tool()
+    for rel in ("docs/statistics.md", "utils/README.md"):
+        text = (ROOT / rel).read_text()
+        missing = [k for k in tool.JOB_KEYS if f"`{k}`" not in text
+                   and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", text)]
+        assert not missing, f"{rel} does not name the job keys {missing}"
+        assert "seed_by_transport.py" in text, f"{rel} does not name seed_by_transport.py"
+
+
+def test_seed_tool_example_job_passes_the_job_check(tmp_path):
+    """The shipped example job, beside a minimal 3-D run configuration and a
+    section file (neither is opened for data), passes ``load_job``."""
+    import json
+
+    tool = _seed_tool()
+    (tmp_path / "section.geojson").write_text(json.dumps({
+        "type": "FeatureCollection", "features": [{
+            "type": "Feature", "properties": {"name": "gate"},
+            "geometry": {"type": "LineString", "coordinates": [[5.0, 4.0], [5.0, 6.0]]}}]}))
+    run = {
+        "mode": {"Fdrift3D": True},
+        "numerics": {"dt": 86400.0, "integrator": "euler"},
+        "mesh": {"type": "fesom2", "path": "mesh.nc"},
+        "data": {"ncinput": "data.nc", "inicloud": "seeds.dat", "output_path": "out.zarr"},
+        "time": {"start_date": "2000-01-01", "n_steps": 3},
+    }
+    (tmp_path / "run.yaml").write_text(yaml.safe_dump(run))
+    job = tmp_path / "job.yaml"
+    job.write_text((ROOT / "utils" / "seed_by_transport_example.yaml").read_text())
+    j = tool.load_job(job)
+    assert j.depth_edges is not None and j.max_transport > 0.0
+    assert set(yaml.safe_load(job.read_text())) <= set(tool.JOB_KEYS)
+
+
+def test_dev_notes_and_doc_map_name_the_transport_modules():
+    dev = (ROOT / "docs" / "dev" / "statistics.md").read_text()
+    for module in ("face_walk.py", "face_transports.py", "velocity.py", "seeding.py"):
+        assert f"statistics/{module}" in dev, f"docs/dev/statistics.md has no entry for {module}"
+    doc_map = cds.load_map(ROOT / "docs" / "doc_map.yaml")
+    dev_code = set(doc_map["dev_statistics"]["code"])
+    for a in ("src/kelp/statistics/face_walk.py:find_face_crossings",
+              "src/kelp/statistics/face_transports.py:FaceTransports",
+              "src/kelp/statistics/velocity.py:FlowSampler",
+              "src/kelp/statistics/seeding.py:seeds_by_transport"):
+        assert a in dev_code, f"the dev_statistics entry has no anchor {a}"
+    user_code = set(doc_map["statistics"]["code"])
+    for a in ("src/kelp/statistics/face_transports.py:FaceTransports",
+              "src/kelp/statistics/analysis.py:face_divergence",
+              "src/kelp/statistics/analysis.py:barotropic_streamfunction",
+              "src/kelp/statistics/analysis.py:overturning_streamfunction",
+              "src/kelp/statistics/velocity.py:sample_velocity",
+              "src/kelp/statistics/seeding.py:seeds_by_transport",
+              "utils/seed_by_transport.py"):
+        assert a in user_code, f"the statistics entry has no anchor {a}"

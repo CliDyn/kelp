@@ -153,6 +153,11 @@ accumulation of the dense arrays and the scalar endpoint sampling also run as
 parallel loops (the stored bytes are unchanged); the rows have not been measured
 again since.
 
+**[The cost of a `face_transports` item and of `first_of_set` on a `crossings` item
+is not yet measured; it will be added here from the cost benchmark.]** What their
+memory is follows from the item shapes and is printed by `kelp info` and the run
+(`statistics.md` §6.15, §6.17, §11).
+
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
   256 GB; nextGEMS ng5 HEALPix ocean stores — zooms 7 and 9 from the archive, the other zooms
@@ -400,6 +405,16 @@ again since.
 - **Output size ∝ tracers × records.** e.g. 1.5 M particles × 730 records (`output_freq 5`, 10 yr)
   ≈ 17 GB. Choose `output_freq` for the cadence you need; `checkpoint_freq` ≈ yearly is plenty for
   restart safety on multi-hour runs.
+- **float32 records (`numerics.output_float32: true`).** The record variables (`lon`, `lat`, `z`,
+  the velocities and the sampled fields) are written as float32: 4 bytes per value instead of 8,
+  so these variables take half the space on disk before compression and half the memory when read
+  back; `time`, the release variables, the restart block and the statistics store stay float64.
+  The Zarr chunk shapes are those of the float64 store, so each chunk holds half the bytes (about
+  2 MB instead of 4 MB). How much a compressed store shrinks depends on the data and has not been
+  measured. The tracking itself is unchanged (it computes in float64). The rounding bounds of a
+  stored position (0.85 m in longitude beyond ±128°, 0.42 m in latitude beyond ±64°, 0.24 mm in
+  depth at 4–8 km) rule the key out for analyses of sub-metre position differences
+  (`io_and_time.md` §5.1).
 - **Resumable runs (`--resume` / `--max-wall` / `--stop-every`):**
   - **Fixed-length legs.** `--stop-every N` stops every job at the first global step after its
     start that is a multiple of `N`, so the shards of a run stop at the same step and their next

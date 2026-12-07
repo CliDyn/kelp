@@ -163,6 +163,11 @@ dev_statistics:
   - src/kelp/statistics/weights.py:resolve_weights
   - src/kelp/statistics/pairs.py:resolve_pairs
   - src/kelp/statistics/pair_separation.py:PairSeparation
+  - src/kelp/statistics/face_walk.py:find_face_crossings
+  - src/kelp/statistics/face_transports.py:FaceTransports
+  - src/kelp/statistics/velocity.py:FlowSampler
+  - src/kelp/statistics/seeding.py:seeds_by_transport
+  - utils/seed_by_transport.py
   - src/kelp/tracking.py:_statistics_checkpoint
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:_scalar_names
@@ -369,7 +374,14 @@ statistics:
   - src/kelp/statistics/pair_separation.py:PairSeparation
   - src/kelp/statistics/analysis.py:fsle
   - src/kelp/statistics/analysis.py:relative_dispersion
+  - src/kelp/statistics/face_transports.py:FaceTransports
+  - src/kelp/statistics/analysis.py:face_divergence
+  - src/kelp/statistics/analysis.py:barotropic_streamfunction
+  - src/kelp/statistics/analysis.py:overturning_streamfunction
+  - src/kelp/statistics/velocity.py:sample_velocity
+  - src/kelp/statistics/seeding.py:seeds_by_transport
   - utils/concat_statistics.py
+  - utils/seed_by_transport.py
   doc: docs/statistics.md
   verified_at: 62ce7f7
 time_integration:

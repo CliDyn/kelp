@@ -108,6 +108,7 @@ Rules enforced by `load_config` (verified against the code):
 | `temporal_interp` | `false` | `true` = linearly interpolate velocity between the two bracketing file snapshots at every step; allows `dt < file_dt`. `false` = discrete mode, one file snapshot per step. CLI flag `--temporal-interp` overrides. |
 | `temporal_reconstruction` | `linear` | How velocity is blended in time between file snapshots. `linear` = the 2-snapshot lerp (default, byte-identical to prior behaviour). `pchip` = a 4-snapshot monotone-cubic (Fritsch–Carlson) reconstruction so RK4 separates from RK2 at coarse `file_dt` (otherwise both collapse to the O(file_dt²) linear floor). Active **only** with `temporal_interp: true` (else a one-time warning that it is inert). 2D least-squares uses fused Numba kernels (the 4-snapshot cubic is blended inline per element), and so does 3-D RK2 on node-layout `barycentric` z-level meshes (`w_interp` nearest/barycentric); the other 3D, node-layout and `barycentric` cases use the unfused RK path. Falls back to linear (one-time warning) at the first/last interval where fewer than 4 snapshots exist. No overshoot; works in 3D. |
 | `velocity_float32` | `false` | Keep velocity `u`/`v`/`w` in **float32** (their native FESOM2 on-disk dtype) instead of upcasting to float64 — **halves velocity-snapshot memory and read/decode cost** on big meshes. Bit-identical to the default float64 when the store holds float32 (all per-particle arithmetic runs in float64 accumulators; a float32 value is its exact float64 upcast); a float64 store is rounded to float32 on read. TODO 5.3. (Caveats: rotated FESOM2 rounds the rotated u/v at ~float32 eps; FESOM-C 2D `sigma_mean`/`Vpuls` reduce in float64 then downcast — both negligible, default path unaffected.) |
+| `output_float32` | `false` | Write the trajectory record variables in **float32**: `lon`, `lat`, `z`, `vel_u`, `vel_v`, `vel_w` and every sampled field, each value the float32 rounding of the float64 value the run computed. `time`, the `release_*` variables, the restart block of the trajectory file, the standalone restart file and the statistics store stay float64, integer variables are unchanged; the run itself computes in float64, so particles move exactly as without the key. The file gets the global attribute `output_float32 = 1`; Zarr chunks keep the float64 chunk shapes (half the bytes per chunk); the fill value stays NaN. Rounding bounds of a stored value: longitude at most 0.85 m beyond ±128°, latitude at most 0.42 m beyond ±64°, depth at most 0.24 mm at 4–8 km, velocities and sampled fields about 6e-8 relative — not for differences of positions below a metre. Not the same as `velocity_float32` (the velocities read from the forcing). A store is continued only with the precision it was written with: the key is recorded in the run record as `trajectory_dtype: float32`, so `kelp run --resume` (and `kelp info --resume`) refuses a job that flips it, and `--stop-every` legs and wall-clock resumes continue a float32 store exactly. `utils/concat_trajectories.py` refuses shards of different precisions and names the variable; `load_trajectories` returns float32 arrays. Accepts only `true` or `false`. `kelp info` prints `Trajectory output: float32 (...)` when a trajectory store is written. The key is outside the statistics compatibility record (`io_and_time.md` §5). |
 | `prefetch_size` | `1` | **Batch read-ahead**: read this many consecutive velocity snapshots per disk read (one `isel(time=slice).load()`) instead of one-per-step. The main I/O lever on big meshes where reading a snapshot (~seconds) dwarfs a tracking step (~ms). `1` = per-timestep, byte-identical. The window load reads EVERY variable of the opened dataset at full depth and in the on-disk dtype for `prefetch_size` records (the level pick, `max_levels` and the float32 cast happen afterwards, per record), so peak RAM ≈ `prefetch_size` × that raw window plus the processed snapshots — size so that fits. With `temporal_reconstruction: pchip`, `>= 4` is recommended (one window covers the 4-snapshot stencil); smaller values are correct, just more reads. Disabled (per-timestep reads) under `time.on_exhausted: cycle` and under `shared_fields_dir`. TODO 5.2. |
 | `prefetch_background` | `false` (`0`) | **Background read-ahead** (`false`/`0` off, `true`/`1` one record or prefetch window ahead, `2` two ahead; validated at load). Queued helper reads are **serialized** (each queued read waits for the previous one to finish so reader calls never overlap) and read velocities plus every sampled scalar, including resident `statistics.variables`, while tracking steps run; outputs are bit-identical. Each additional **record** read ahead holds one extra resident snapshot in memory, and each prefetch window contributes up to `prefetch_size` records (accounted for in the statistics preflight memory check as `+ depth × window`). At startup the run prints `prefetch_background: <depth> record(s)|window(s) read ahead` (appending `; NetCDF writes wait for input reads` unless the input dataset is recognized as HDF5-free) or `prefetch_background: off (Numba threading layer)`. Because NetCDF/HDF5 is not thread-safe, periodic NetCDF trajectory appends and checkpoints fence (`settle`) reads in flight unless the dataset is recognized as HDF5-free (`_hdf5_free`, which treats unrecognized backends and dask wrappers conservatively); final cleanup (`vel_cache.close`) joins the active helper for every backend. Stays active under `--max-wall`: the longest background read measured in the job is added to `WallBudget.margin()`, no new read is queued after a stop is requested, and any active read is joined on stop. Under Numba's `workqueue` threading layer, falls back to synchronous reads with a warning (set `NUMBA_THREADING_LAYER=omp` or `tbb`). If an active `shared_fields_dir` snapshot cache fails and disables at runtime while depth is `2`, depth drops to `1` with a warning noting that resident records are now private copies. Operational key excluded from the run record and statistics compatibility record (`performance.md`). |
 | `shared_fields_dir` | `null` | **Node-shared snapshot cache** (the memory lever for SHARDED runs): when the cache opens with a valid generation (`shared_fields_generation`), one co-resident process wins an `flock` writer election, builds each processed velocity snapshot (and every resident `statistics.variables` scalar), and publishes it atomically (`<key>.tmp.<pid>` → `os.rename`); sibling processes attach the SAME bytes as read-only memory maps (`mmap_mode="r"`) — one physical copy per node instead of one per process, one store read instead of S, and no aligned read spikes at model-day boundaries. When active, it also shares the decoded static statistics inputs (labels, fields and references, via `_SharedInputs`; kept across record `gc`) and the start-up statistics variable-size probe (`probe<index>`). Point it at a directory on a node-local tmpfs (one publisher per node) or a run directory on the shared filesystem (one publisher across nodes; each node still shares mapped pages via its page cache). **tmpfs memory accounting:** files in a node-local tmpfs count against the job's cgroup memory limit, mapped pages can also appear in each process's RSS, and the cache imposes no size cap — shards of one run that drift apart (for example, each stopping on its own wall budget) map separate record windows and lose the sharing. Matching root, namespace tag and generation permit reuse across processes or jobs; set a fresh generation for a separate run or after an in-place input rewrite. The namespace tag hashes `mesh`, `mode`, the `ncinput*` paths, `velocity_float32`, diffusion field names, beaching dry-mask variable, the added `statistics.variables` read set (when non-empty), file/entry size and mtime fingerprints, and engine version. Off by default (byte-identical); startup fallback (e.g. missing generation) and static-input fallback (`_SharedInputs.get`) fall back independently to local reads/decoding with a warning, whereas an active snapshot-cache failure during tracking falls back to local reads and drops `prefetch_background: 2` to `1`; forces `prefetch_size: 1`. Outputs are bitwise identical with the cache on or off. A snapshot carries its `uv_vertical` placement (checked in each attaching process); `mode.uv_vertical` is part of `mode`. |
@@ -465,10 +466,10 @@ every particle, counts, status changes, section and depth-horizon crossings,
 positions at given ages, fixed-point sums and products of sampled quantities,
 level-set crossings with holds, labelled-region entries/exits/stays,
 fixed-point moments at listed ages, a budget of the particles by status and
-the separation of particle pairs (optionally split by particle groups or hash classes, summing particle weights
+the separation of particle pairs, signed transports through the faces of a lon-lat grid (optionally split by particle groups or hash classes, summing particle weights
 and logging interpolated properties on event rows), keeps per-particle tables
 (the end record of every particle, the path length, extremes, exposure and
-surface contact of each path, the position of each particle at given ages),
+surface contact of each path, the position of each particle at given ages, the first line of a `crossings` item each particle reaches),
 and writes the result into a statistics store (a Zarr directory) beside the
 trajectory output. What each item computes, the store, the checkpoints,
 merging, reading and post-run analysis helpers are described in
@@ -591,15 +592,15 @@ changes.
 ### 7.4 Items
 
 Every item has `name` (unique), `type` and `by` (the dimensions of its counts, in
-the listed order; optional with default `[]` for `regions`, `age_moments` and
-`pair_separation`),
+the listed order; optional with default `[]` for `field_events`, `regions`,
+`age_moments`, `pair_separation` and `face_transports`),
 and the options of its type:
 
 | `type` | `by` keys | Options (default) |
 |---|---|---|
 | `counts` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `status` (`alive`; or `alive_and_beached`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none), `weighted` (`false`) |
 | `failures` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `weighted` (`false`) |
-| `crossings` | `line`, `line_segment`, `direction`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `lines` (required), `depth_bins`, `window`, `age_bins`; `max_piece_km` (`5.0`), `per_particle` (`false`), `log` (`false`), `log_properties` (`[]`), `weighted` (`false`) |
+| `crossings` | `line`, `line_segment`, `direction`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `lines` (required), `depth_bins`, `window`, `age_bins`; `max_piece_km` (`5.0`), `per_particle` (`false`), `log` (`false`), `log_properties` (`[]`), `first_of_set` (`false`), `weighted` (`false`) |
 | `horizon_crossings` | `label`, `direction`, `window`, `cohort`, `age`, `class`, `group` | `depth` (required, metres positive down), `area` (none), `window`, `age_bins`; `log` (`false`), `log_properties` (`[]`), `weighted` (`false`) |
 | `snapshots` | `cell`, `label`, `depth`, `window`, `cohort`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`; `ages_days` (required), `status` (`alive`; or `alive_and_beached`), `per_particle` (`false`), `weighted` (`false`) |
 | `sums` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `quantities` (required, 1–16 names), `products` (`[]`), `reference` (required with `u_eddy` / `v_eddy`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none), `weighted` (`false`) |
@@ -609,6 +610,7 @@ and the options of its type:
 | `budget` | `window` (required), `cohort`, `class`, `group` | `window` (required), `every_steps` (`1`), `every_steps_origin` (none), `weighted` (`false`) |
 | `along_path` | none (`by` is refused) | `path_length` (`false`), `extrema` (none, 1–16 names), `exposure` (none), `surface_contact` (none); at least one of them required; `weighted` is refused |
 | `pair_separation` | `cohort`, `group` (optional, default `[]`) | `ages_days` (none, 1–256 ages; required with `separation_bins_km` or `moments`), `separation_bins_km` (none), `moments` (`false`), `scales_km` (none), `tau_bins_days` (none), `log` (`false`); at least one of `separation_bins_km`, `moments`, `scales_km` required; needs `statistics.pairs`; `weighted` and `class` are refused |
+| `face_transports` | `window`, `cohort`, `class`, `group` (optional, default `[]`) | `grid` (required, a lon-lat grid), `faces` (`[east, north]`), `vertical` (none), `window`, `weighted` (`false`) |
 
 The references go with their `by` key: `cell` ↔ `grid`, `label` ↔ `labels`
 (except on `regions`, where `labels` is always required and `label` is not a
@@ -696,6 +698,18 @@ and `label` cannot split one item. A stream-only `field_events` item (no
   (`count`), the net count (`net`: +1 per crossing in direction 0, −1 per crossing in
   direction 1) and the first and last crossing (time, direction, segment), as a
   table in the store (58 bytes per particle and line).
+- `first_of_set` (crossings, default `false`): `true` keeps, for every particle, the
+  first crossing of any of the item's lines that the item keeps (inside the line's
+  `depth_range`), in the run's order of steps and, within a step, by `frac` and
+  then piece: the table columns `first_hit_line` (int32, an index into the item's
+  `line` coordinate, −1 for none), `first_hit_g` (int64, the step, −1),
+  `first_hit_frac` (float64, NaN) and `first_hit_direction` (int8, 0 or 1 in
+  physical time, −1), and the dense array `first_hit` (the dims of `count`) with the
+  scalar `first_hit_outside` for a hit with a `by` key of −1; with `weighted: true`
+  also `first_hit_weight` and `first_hit_outside_weight`. 21 bytes per particle,
+  checkpointed; a restart without the columns is refused. `false` writes nothing
+  more but makes the store format 2. Combines with `per_particle` and `log`
+  (`statistics.md` §6.17).
 - `log` (crossings, horizon_crossings, field_events, regions): write one row per
   crossing (or, on `field_events`, one row per confirmed or unresolved pass of
   every hold with `log: true` into the named stream `holds`; on `regions`, one
@@ -795,6 +809,21 @@ and `label` cannot split one item. A stream-only `field_events` item (no
   `scales_km`). At each age the closed pairs are counted in `closed` by `cause`
   (`beached`, `outside`, and `expired` in a run with `time.max_age_days`)
   (`statistics.md` §6.14).
+- `grid`, `faces`, `vertical` (face_transports): `grid` names a lon-lat grid of
+  `statistics.grids` (required; a HEALPix grid is refused: `face_transports needs a
+  lon-lat grid`). `faces` is a non-empty list of the face families `east` (faces on
+  lines of longitude), `north` (faces on lines of latitude) and `down` (the edges of
+  a depth-bin definition), each at most once, stored in that order; default `[east,
+  north]`. `vertical` is absent, `{depth_bins: name}` (a name of
+  `statistics.depth_bins`) or `{variable: name, edges: [e0, e1, ...]}` (a name of
+  `statistics.variables` with at least two finite, strictly increasing edges);
+  exactly one of `depth_bins` and `variable`, and `edges` only with `variable`.
+  `down` needs `vertical: {depth_bins: ...}`, whose edges are its faces. The item
+  writes signed int64 arrays `east` `([vertical,] lat, lon_edge)`, `north`
+  `([vertical,] lat_edge, lon)`, `down` `(depth_edge, lat, lon)` after the `by` dims,
+  and the unsigned `outside` on `face`; +1 is toward larger longitude, latitude and
+  depth in physical time, also in a backward run (`statistics.md` §6.15; the
+  divergence and the streamfunctions after the run: §6.16).
 - `weighted` (every type but `along_path` and `pair_separation`): also sum the particle weights. Each count array gets an
   int64 twin with the same dims (`weight` beside `count`, `outside_weight`,
   `ended_weight`, `no_cohort_weight`, `no_field_weight`, `n_weight`,
@@ -837,13 +866,14 @@ below) when the seed file exists.
 
 - `depth` in a `by`, a `horizon_crossings` item, a line with `depth_range`,
   `release_depth` in `cohorts.by`, `w` or `z` in `sums` or `log_properties`,
-  `surface_contact` or `z` or `w` in `extrema` of an `along_path` item, or
-  `depth_bins` on a `references` entry in a 2-D run (`mode.Fdrift3D: false`);
+  `surface_contact` or `z` or `w` in `extrema` of an `along_path` item,
+  `depth_bins` on a `references` entry, or `down` or `vertical.depth_bins` on a
+  `face_transports` item in a 2-D run (`mode.Fdrift3D: false`);
   likewise a `references` entry without `depth_bins` in a 3-D run;
 - `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`,
   where vertical velocity is a dia-sigma flux);
 - a `crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments`,
-  `along_path` or `pair_separation` item together with `numerics.periodic_lon` or `numerics.periodic_lat`
+  `along_path`, `pair_separation` or `face_transports` item together with `numerics.periodic_lon` or `numerics.periodic_lat`
   (the periodic fold moves a particle without a path between its two positions);
 - an `along_path` `extrema` field with several entries, and an `exposure` without
   `layer` on a label definition of several layers;

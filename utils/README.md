@@ -16,6 +16,7 @@ arguments (`--help`).
 | `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. Rows are copied whole, so every shard keeps the extra columns (the weight column of `statistics.weights` included). `--keep-pairs` (needed for the shards of a run with `statistics.pairs`) moves every cut forward to a row where no cluster of the sixth column is open, refuses a file whose clusters are not runs of consecutive rows (sort it first with `sort_seeds.py --keep-pairs`), and records `keep_pairs` in the `shards_meta.npz` manifest; every check is made before a file is written or removed. Without the flag the output is unchanged. Sort first, then split. |
 | `concat_trajectories.py` | arguments | Merge shard Zarr outputs in shard order; equals the unsharded run bit for bit. Reads output format 2 and format 1; refuses mixed formats (see below). |
 | `concat_statistics.py` | arguments | Merge in-run statistics stores: the shards of one run, the legs of one particle set (a killed store and its resumed store included) or independent jobs on a common step grid; the result equals the store of the one run it stands for (see below). |
+| `seed_by_transport.py` | YAML job (positional) | Write a seed file along a section whose fifth column is the volume transport each seed carries (m³ s⁻¹), from the velocity the run of a configuration reads; for weighted crossings and `face_transports` items (see below). |
 | `fetch_nemo_test_data.py` | arguments | Download the public ORCA05 / eORCA025 / ORCA2 sources and write the crops of the data-gated NEMO tests (`KELP_TEST_NEMO_DATA`), idempotent, `--verify`. |
 
 ---
@@ -237,6 +238,56 @@ trajectory output formats (`docs/io_and_time.md` §5):
   which identifies the resumable run of one shard (its particle offset and seed
   file), differs between the shards; the merge leaves it out of the comparison
   and does not copy it into the merged store, which is not itself a resumable run.
+- **Precision** (`numerics.output_float32`): every per-record variable must have
+  one dtype in all shards; shards written with and without the key are refused,
+  and the message names the variable. A merge of float32 shards is float32 and
+  keeps the attribute `output_float32 = 1`.
+
+---
+
+## `seed_by_transport.py` — seeds weighted by transport
+
+```bash
+python utils/seed_by_transport.py job.yaml [--force]
+```
+
+Cuts a section into pieces and depth cells, splits each cell into `N × N` sub-cells
+(along the piece only in 2-D) so that no seed carries more than `max_transport`,
+and writes one seed per sub-cell centre with the weight `|T|`, the magnitude of
+the transport through the sub-cell computed from the velocity the run of `config`
+reads there at each release instant (`kelp.statistics.sample_velocity`). The sign
+of the transport is never in the weight: a run that reads the file with
+`statistics.weights` gets it from the direction in which each particle crosses a
+line or a face. The job file (example with comments:
+`seed_by_transport_example.yaml`; paths relative to the job file; unknown keys
+refused):
+
+- **`config`** (required) — the run configuration; it needs `time.start_date`
+  and `numerics.dt`, and is refused with `time.n_pulses` other than 1,
+  `time.release_dates` or `time.num_runs` above 1 (the release instants are rows of
+  the file).
+- **`section`** (required) — `{file: path.geojson}` or `{inline: [{name, coords}]}`
+  as `crossings.lines`; a line with `depth_range` is refused.
+- **`max_piece_km`** (default `5.0`) — the longest piece of the section.
+- **`depth_edges`** (3-D, required there) — at least two depths ≥ 0, strictly
+  increasing; each depth cell is clipped to the run's bed at each column.
+- **`thickness`** (2-D, required there) — the layer thickness in metres.
+- **`release_sec`** (required) — the release offsets, each a whole number of
+  steps of `numerics.dt`, two never on one step, before the run's last step.
+- **`max_transport`** (required) — the largest transport of one seed, m³ s⁻¹
+  (write `10000.0` or `1.0e+4`: YAML reads `1e4` as text).
+- **`direction`** (default `both`) — `positive`, `negative` or `both`: keep the
+  sub-cells whose transport goes toward the `+` side of the section (the left of
+  its vertex order), away from it, or both.
+- **`output`** (required) — the seed file (five columns `lon lat depth
+  release_sec weight`, comment lines with the job keys and, per release instant,
+  the rows, the sum of the weights and the net transport toward the `+` side); an
+  existing file needs `--force`.
+
+The file can be sorted with `sort_seeds.py` and sharded with `split_seeds.py`.
+The weights are a quadrature of the run's interpolated velocity, not the model's
+own face transports. The quadrature, the bed clipping, what remains of the
+quadrature error and the refusals are described in `docs/statistics.md` §6.19.
 
 ---
 

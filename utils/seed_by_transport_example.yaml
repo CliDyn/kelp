@@ -6,7 +6,9 @@
 # Usage:
 #   python utils/seed_by_transport.py utils/seed_by_transport_example.yaml [--force]
 #
-# The seed file has the columns lon lat depth release_sec weight. Read it with
+# The seed file has the columns lon lat depth release_sec weight; each weight is
+# the magnitude of the transport the seed carries (never negative): the sign of a
+# transport comes from the direction in which the particle crosses. Read it with
 # data.inicloud and statistics.weights (weighted items); keep time.n_pulses at 1
 # (the release instants are rows), without time.release_dates and with one
 # realization.
