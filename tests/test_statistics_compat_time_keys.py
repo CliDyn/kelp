@@ -145,13 +145,16 @@ def test_merge_pairs_agreeing_on_the_keys_merge(tmp_path, kind):
     assert out.exists()
 
 
-@pytest.mark.parametrize("kind", ["shards", "legs", "jobs"])
-@pytest.mark.parametrize("other", [3.0, None], ids=["differing", "unset"])
+@pytest.mark.parametrize("kind,other", [
+    ("shards", 3.0), ("legs", 3.0),
+    ("shards", None), ("legs", None), ("jobs", None),
+], ids=["differing-shards", "differing-legs", "unset-shards", "unset-legs", "unset-jobs"])
 def test_merge_refuses_differing_max_age(tmp_path, kind, other):
-    """Stores with different time.max_age_days, or with it set in one and
-    unset in the other, are refused by every merge kind, naming the key.
-    Killed by adding max_age_days to JOB_TIME_KEYS (the jobs cases) and by
-    always dropping it from the compatibility record (every case)."""
+    """Shards and legs with different time.max_age_days, and stores with it
+    set in one and unset in the other, are refused, naming the key (jobs
+    that all set it may differ in its value).  Killed by adding max_age_days
+    to JOB_TIME_KEYS (the jobs case) and by always dropping it from the
+    compatibility record (every case)."""
     time_b = TimeConfig(max_age_days=other) if other is not None else None
     ins, kw = _pair(tmp_path, kind, TimeConfig(max_age_days=2.0), time_b)
     out = tmp_path / "m.zarr"

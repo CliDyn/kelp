@@ -236,10 +236,13 @@ def _difference(a: Any, b: Any, path: str) -> Tuple[str, Any, Any]:
 
 def _compat(inp: _Input, kind: str) -> Dict[str, Any]:
     """The compatibility record of an input as JSON values per section; a
-    jobs merge leaves out the ``run.time`` keys of its time window, a shards
-    or jobs merge keeps of the ``weights`` record only the quantum and the
-    units and of the ``pairs`` record only ``max_cluster`` (the pair count
-    and the digest differ between shards and jobs)."""
+    jobs merge leaves out the ``run.time`` keys of its time window and
+    compares a set ``run.time.max_age_days`` only as set (each job may retire
+    its particles at its own age; the expiry layout depends only on whether
+    the key is set, so a job with it and one without it still differ), a
+    shards or jobs merge keeps of the ``weights`` record only the quantum and
+    the units and of the ``pairs`` record only ``max_cluster`` (the pair
+    count and the digest differ between shards and jobs)."""
     compat = inp.attrs.get("compat")
     if not isinstance(compat, dict):
         raise _refusal(kind, f"the input {inp.path} has no compatibility record (root "
@@ -251,8 +254,10 @@ def _compat(inp: _Input, kind: str) -> Dict[str, Any]:
         value = None if text is None else json.loads(text)
         if kind == "jobs" and sec == "run" and isinstance(value, dict) \
                 and isinstance(value.get("time"), dict):
-            value = dict(value, time={k: v for k, v in value["time"].items()
-                                      if k not in JOB_TIME_KEYS})
+            time_d = {k: v for k, v in value["time"].items() if k not in JOB_TIME_KEYS}
+            if time_d.get("max_age_days") is not None:
+                time_d["max_age_days"] = "set"
+            value = dict(value, time=time_d)
         if kind in ("shards", "jobs") and sec == "weights" and isinstance(value, dict):
             value = {k: value.get(k) for k in _WEIGHTS_COMPARED}
         if kind in ("shards", "jobs") and sec == "pairs" and isinstance(value, dict):

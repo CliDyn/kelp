@@ -320,7 +320,10 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
     compatibility record:
 
     - ``run`` without the ``time`` keys of
-      :data:`~kelp.statistics.merge.JOB_TIME_KEYS`, without
+      :data:`~kelp.statistics.merge.JOB_TIME_KEYS`, with a set
+      ``time.max_age_days`` counted only as set (jobs of one experiment may
+      retire their particles at different ages; set and unset still
+      differ), without
       ``mode.sample_vars``, without ``numerics.sample_interp``, and without
       ``data.ncinput_scalars`` unless ``numerics.beaching.enabled`` is true
       and ``numerics.beaching.dry_mask_var`` is set;
@@ -348,6 +351,8 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
     if isinstance(time_d, dict):
         for k in JOB_TIME_KEYS:
             time_d.pop(k, None)
+        if time_d.get("max_age_days") is not None:
+            time_d["max_age_days"] = "set"
 
     mode_d = run.get("mode")
     if isinstance(mode_d, dict):

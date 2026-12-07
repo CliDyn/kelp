@@ -480,7 +480,7 @@ def test_open_stays_censored_at_each_jobs_last_step(tmp_path):
 
 def test_jobs_merge_refusals(tmp_path):
     """Refused before any output, each with the merge's message: another
-    forcing file, another ``dt``, another or a missing ``time.max_age_days``,
+    forcing file, another ``dt``, a missing ``time.max_age_days``,
     another ``data.time_averaging``, a half-second ``t_g0`` (``mean`` on
     15-second records), a duplicate ``statistics.job``, merged particles above
     the inputs' headroom, a jobs-merged store as input; with hand-written
@@ -520,8 +520,6 @@ def test_jobs_merge_refusals(tmp_path):
             r"differ in run\.data\.ncinput", "file")
     refused([j0, job("j1_dt", 1, PULSE_DATES[1], numerics={"dt": 1800.0})],
             r"differ in run\.numerics\.dt", "dt")
-    refused([j0, job("j1_age", 1, PULSE_DATES[1], time={"max_age_days": 2.0})],
-            r"differ in run\.time\.max_age_days", "max_age")
     refused([j0, job("j1_noage", 1, PULSE_DATES[1], time_drop=("max_age_days",))],
             r"differ in run\.time\.max_age_days", "no_max_age")
     m0 = job("m0", 0, None, time={"start_time_idx": 0}, time_drop=("start_date",),
