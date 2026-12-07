@@ -11,6 +11,12 @@ outside, end-of-run ``pending`` records, ``holds`` / ``values`` / ``status``
 streams with hash sampling, weighted twins, multi-entry fields and
 ``label_per_entry``).
 
+Four more cases run the 3-D node case (potential temperature in kelvin, a
+derived sigma2) with a maximum particle age: ``field_events`` with the three
+instants of a hold row, the pending table, change sums and a home hold beside
+its side twin, on the general path and with 2500 particles on the fast
+kernels; ``sums`` of ``delta_<name>`` quantities; and ``field_excursions``.
+
 The oracle in ``tests/_stats_oracle.py`` recomputes every dense array,
 coordinate, table and row stream from the trajectory records, the field and
 reference files and the sampler's dump alone, with plain loops and an
@@ -936,3 +942,417 @@ def test_oracle_rejects_a_wrong_store(tmp_path):
     bad_view = _store_view(bad_store, verify=False)
     with pytest.raises(AssertionError, match=r"sums_cell\.n"):
         assert_store_equals_oracle(bad_view, res["oracle"])
+
+
+# ---------------------------------------------------------------------------
+# The additions: the three instants of a hold row, change sums, the home rule,
+# delta sums of sums items, field_excursions and the derived sigma2
+# ---------------------------------------------------------------------------
+
+#: The derived potential density of the additions' cases.
+ADD_DERIVED = {"sigma2": {"formula": "sigma2_teos10", "theta": "thetao", "salinity": "so"}}
+#: Steps of the additions' runs and the maximum age (steps) of their particles.
+ADD_STEPS = 24
+ADD_MAX_AGE = 20
+
+
+def _write_saw_field(path: Path, x0: float, x1: float) -> str:
+    """The two entries of :func:`_write_two_entry_field` (with its NaN patch)
+    and a third: a sawtooth in longitude (period 0.2 deg, a slow rise of 0.4
+    over 0.17 deg, a fall of 0.4 over 0.03 deg) plus ``0.08 (lat - 5)``, on a
+    0.01-degree grid.  Over its crests a step may pass an offset late, and
+    the next step cross the level and pass the opposite offset early."""
+    step = 0.01
+    _p, _lon, _lat, two = _write_two_entry_field(path.with_suffix(".two.nc"), x0, x1,
+                                                 step=0.05, with_gap=True)
+    n = int(round((x1 - x0) / step))
+    lon_c = x0 + 0.5 * step + step * np.arange(n, dtype=np.float64)
+    lat_c = x0 + 0.5 * step + step * np.arange(n, dtype=np.float64)
+    gx, gy = np.meshgrid(lon_c, lat_c)
+    src = xr.open_dataset(path.with_suffix(".two.nc"))
+    try:
+        e01 = src["val"].interp(lon=lon_c, lat=lat_c).values
+    finally:
+        src.close()
+    u = np.mod(gx - x0, 0.2) / 0.2
+    saw = np.where(u < 0.85, -0.2 + 0.4 * u / 0.85, 0.2 - 0.4 * (u - 0.85) / 0.15)
+    saw = saw + 0.08 * (gy - 5.0)
+    data = np.concatenate([e01, saw[None]], axis=0).astype(np.float64)
+    xr.Dataset({"val": (("field", "lat", "lon"), data)},
+               coords={"lon": lon_c, "lat": lat_c}).to_netcdf(path)
+    return str(path)
+
+
+def _additions_case(tmp: Path, *, large: bool, beaching: bool = False,
+                    saw: bool = False) -> dict:
+    """The 3-D node case with the two-entry field and potential temperature in
+    kelvin, NaN at one node and for two records in the west column.
+
+    ``large``: 2500 particles released at step 0 and at step 18 (the steps
+    without a release take the fast kernels of ``field_events``); else 16
+    particles released at steps 0, 3 and 6 (the general path)."""
+    x0, x1 = 4.0, 6.0
+    eta = [0.0, -0.45, -0.85, -0.85, -0.45, 0.0, 0.3, 0.0] * 3
+
+    def depth_fn(lon, lat):
+        d = np.full(np.shape(lon), 90.0)
+        if beaching:
+            d[(lon == 5.5) & (lat >= 4.5) & (lat <= 5.5)] = 1.0
+        return d
+
+    case = synth.case_3d(n_time=len(eta), eta=eta, depth=depth_fn,
+                         calendar="proleptic_gregorian", scalars=True, node_velocity=True)
+    ds = case.ds.copy(deep=True)
+    w_rec = 2.5e-3 * np.cos(2.0 * np.pi * np.arange(len(eta)) / 10.0)
+    ds["w"][:] = w_rec[:, None, None]
+    # three times the speed: a step often crosses a level and passes an offset
+    ds["unod"][:] = 3.0 * ds["unod"].values
+    ds["vnod"][:] = 3.0 * ds["vnod"].values
+    theta_k = ds["thetao"].values + 273.15
+    nan_idx = int(np.argmin((case.mesh.nodes_lon - 4.5) ** 2 + (case.mesh.nodes_lat - 5.5) ** 2))
+    theta_k[:, :, nan_idx] = np.nan
+    # two records without potential temperature in the west column: samples
+    # there are NaN for a few steps (invalid changes and drifts)
+    theta_k[8:10, :, np.asarray(case.mesh.nodes_lon) <= 4.5] = np.nan
+    ds["thetao"] = (ds["thetao"].dims, theta_k, {"units": "K"})
+    case = dataclasses.replace(case, ds=ds)
+
+    if large:
+        n_side = 50
+        g = np.linspace(4.06, 5.94, n_side)
+        lon, lat = (a.ravel() for a in np.meshgrid(g, g))
+        z = 6.0 + 78.0 * ((np.arange(lon.size) * 37) % 101) / 100.0
+        rel = np.where(np.arange(lon.size) % 10 == 3, 18, 0).astype(np.int32)
+    else:
+        seeds = [
+            (4.75, 4.55, 32.0, 0), (4.85, 4.85, 38.0, 3), (4.95, 5.15, 34.0, 6),
+            (5.10, 5.35, 36.0, 0), (5.20, 4.70, 28.0, 3), (5.30, 5.00, 40.0, 0),
+            (5.45, 4.65, 0.4, 0), (5.45, 5.35, 0.5, 3), (4.25, 4.25, 25.0, 0),
+            (4.52, 5.48, 25.0, 0), (5.75, 4.25, 20.0, 0), (5.96, 4.40, 15.0, 0),
+            (4.04, 4.40, 15.0, 0), (5.05, 5.65, 72.0, 6),
+            (4.90, 5.02, 30.0, 0),   # runs into the field's NaN patch (a gap)
+            (5.08, 5.03, 26.0, 3),   # released in the patch, leaves it (after_gap)
+        ]
+        lon, lat, z, rel_d = (np.array(c, dtype=np.float64) for c in zip(*seeds))
+        rel = rel_d.astype(np.int32)
+    lon, lat, z = (np.asarray(a, dtype=np.float64) for a in (lon, lat, z))
+    from tests._gen_golden_3d import _init_state
+    init = _init_state(case.mesh, lon, lat, z).replace(
+        release_step=rel,
+        status=np.where(rel > 0, NOT_RELEASED, ALIVE).astype(np.int32),
+        failure_reason=np.zeros(lon.size, dtype=np.int8),
+    )
+    beach_cfg = (
+        BeachingConfig(enabled=True, criteria=["depth", "stochastic"], depth_min=0.3,
+                       use_eta=True, t_beach=7200.0, resuspension="auto_or_stochastic",
+                       t_resuspend=5400.0, min_wet_steps=1, seed=4242)
+        if beaching else BeachingConfig(enabled=False)
+    )
+    numerics = NumericsConfig(
+        dt=1800.0, integrator="rk2", uv_interp="barycentric", w_interp="barycentric",
+        temporal_interp=True, beaching=beach_cfg, output_freq=1,
+    )
+    if saw:
+        field_path = _write_saw_field(tmp / "field.nc", x0 - 0.1, x1 + 0.1)
+        f_step = 0.01
+    else:
+        field_path, _l, _a, _d = _write_two_entry_field(tmp / "field.nc", x0 - 0.1, x1 + 0.1,
+                                                        step=0.05, with_gap=True)
+        f_step = 0.05
+    lab_path = _write_two_layer_labels(tmp / "labels.nc", x0, x1, step=0.5)
+    section: Dict[str, Any] = {
+        "variables": ["thetao", "so"],
+        "derived": copy.deepcopy(ADD_DERIVED),
+        "quantities": {
+            "thetao": {"quantum": 0.01, "max": 400.0},
+            "so": {"quantum": 0.01, "max": 50.0},
+            "sigma2": {"quantum": 1.0e-5, "max": 50.0},
+            "change_sigma2": {"max": 0.2},
+            "change_thetao": {"max": 0.1},
+            "delta_sigma2": {"max": 0.01},
+        },
+        "beyond_max": "count",
+        "weights": {"quantum": 0.25},
+        "grids": {
+            "lab": {"lonlat": {"lon": [x0, x1, 0.5], "lat": [x0, x1, 0.5]}},
+            "fgrid": {"lonlat": {"lon": [x0 - 0.1, x1 + 0.1, f_step],
+                                 "lat": [x0 - 0.1, x1 + 0.1, f_step]}},
+        },
+        "labels": {"layered": {"grid": "lab", "var": "label", "file": lab_path}},
+        "fields": {"f2": {"grid": "fgrid", "file": field_path, "var": "val"}},
+        "windows": {"d": {"every": "1D"}},
+        "age_bins": {"a": {"every_days": 0.125, "max_days": 0.5}},
+        "depth_bins": {"layers": [0.0, 20.0, 45.0, 80.0]},
+        "cohorts": {"by": ["release_time", "release_depth"],
+                    "release_depth": {"edges_m": [0.0, 35.0, 70.0]}},
+        "items": [],
+    }
+    return dict(case=case, init=init, numerics=numerics, n_steps=ADD_STEPS, direction=1,
+                three_d=True, rotated=False, section=section, x0=x0, x1=x1,
+                large=large)
+
+
+def _run_additions(cfg: dict, tmp: Path, *, max_age_steps: Optional[int] = ADD_MAX_AGE,
+                   name: str = "run") -> dict:
+    """Run a case with the trajectory at every step and the sampler dump,
+    and the oracle of its section."""
+    import warnings
+
+    from kelp.core.config import TimeConfig
+    from kelp.tracking import run_single_realization
+    from kelp.writers import TrajectoryWriter, load_trajectories
+
+    traj = tmp / f"{name}.nc"
+    store = tmp / f"{name}_stats.zarr"
+    dump: List[dict] = []
+    n_part = cfg["init"].n_particles
+    weights = _weights(n_part)
+    case = cfg["case"]
+    numerics = cfg["numerics"]
+    direction = int(cfg["direction"])
+    mode = dataclasses.replace(case.mode, time_dir=float(direction))
+    n_time = int(case.ds.sizes["time"])
+    start_time_idx = 0 if direction > 0 else n_time - 1
+    kw: Dict[str, Any] = {}
+    if max_age_steps is not None:
+        kw["time"] = TimeConfig(max_age_days=max_age_steps * float(numerics.dt) / 86400.0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        stats = synth.stats_for(cfg["section"], case, tmp, n_particles=n_part,
+                                planned_steps=cfg["n_steps"], numerics=numerics,
+                                output_path=str(store), particle_weights=weights,
+                                sample_dump=dump, **kw)
+    stats.preflight(
+        state=cfg["init"], mesh=case.mesh, mode=mode, numerics=numerics, ds=case.ds,
+        sim_time_start=None, start_time_idx=start_time_idx,
+        file_times=case.file_times, n_time_total=n_time, on_exhausted="stop",
+        temporal_interp=True, dt=float(numerics.dt), direction=direction,
+        start_step_i=0, n_steps=cfg["n_steps"], particle_offset=0, realization_id=0,
+    )
+    writer = TrajectoryWriter(str(traj), n_part)
+    writer.open()
+    try:
+        run_single_realization(
+            case.mesh, case.ds, case.reader, cfg["init"], mode, numerics,
+            writer=writer, start_time_idx=start_time_idx, n_steps=cfg["n_steps"],
+            n_time_total=n_time, verbose=False, checkpoint_freq=0,
+            temporal_interp=True, file_times=case.file_times, file_dt=case.file_dt,
+            sim_time_start=None, start_step_i=0, particle_offset=0,
+            realization_id=0, stats=stats, sample_vars=list(stats.read_vars()) or None,
+            max_age_steps=max_age_steps,
+        )
+    finally:
+        writer.close()
+    view = _store_view(store)
+    attrs = view["gen"]["root_attrs"]
+    steps = O.steps_from_records(load_trajectories(str(traj)),
+                                 t_g0=float.fromhex(attrs["t_g0_hex"]),
+                                 dt=float(attrs["dt"]), direction=int(attrs["direction"]))
+    store_values = {
+        it["name"]: view["gen"]["coords"][it["name"]]["value"][0]
+        for it in cfg["section"]["items"]
+        if it["type"] in ("field_events", "field_excursions")
+        and "value" in view["gen"]["coords"][it["name"]]
+    }
+    units = {v: str(case.ds[v].attrs.get("units")) for v in cfg["section"]["variables"]}
+    orc = O.oracle(
+        cfg["section"], steps, clock_attrs=attrs, planned_steps=cfg["n_steps"],
+        particle_offset=0, three_d=True, reason=steps.get("reason1"),
+        particle_weights=weights, samples=dump, store_values=store_values,
+        expiry=max_age_steps is not None, variable_units=units,
+    )
+    return dict(store=store, dump=dump, weights=weights, view=view, steps=steps,
+                oracle=orc, attrs=attrs)
+
+
+#: The holds of the instants case: a side hold and its home twin (shorter
+#: than one step), an offset hold of any candidate, an immediate side hold
+#: and a hold at the level crossing itself.
+ADD_HOLDS = [
+    {"offset": 0.03, "days": 0.01, "hold": "side", "candidate": "first", "log": True},
+    {"offset": 0.03, "days": 0.01, "hold": "home", "candidate": "first", "log": True},
+    {"offset": 0.05, "days": 0.0625, "hold": "offset", "candidate": "any", "log": True},
+    {"offset": 0.10, "days": 0.0, "hold": "side", "candidate": "first", "log": True},
+    {"offset": 0.0, "days": 0.0625, "hold": "side", "candidate": "first", "log": False},
+]
+
+
+def _instants_items() -> List[dict]:
+    """A logged item with the three instants and default change sums, labels
+    with two layers in its keys, and an unlogged weighted item whose change
+    sums have keys and products of their own (it samples for them alone)."""
+    return [
+        {"name": "fe_x", "type": "field_events", "field": "f2",
+         "levels": [-0.10, 0.0, 0.10], "holds": copy.deepcopy(ADD_HOLDS),
+         "labels": "layered", "window": "d",
+         "by": ["hold", "field", "level", "direction", "label", "window"],
+         "log": True, "log_instants": True, "log_properties": ["sigma2", "thetao"],
+         "change_sums": True, "pending_capacity": 16.0},
+        {"name": "fe_c", "type": "field_events", "field": "f2",
+         "levels": [0.0], "holds": copy.deepcopy(ADD_HOLDS[:3]),
+         "depth_bins": "layers", "age_bins": "a",
+         "by": ["hold", "field", "direction", "depth", "cohort", "age"],
+         "log": False, "log_properties": ["so", "sigma2"], "weighted": True,
+         "change_sums": {"by": ["hold", "depth", "cohort"],
+                         "products": [["sigma2", "z"], ["so", "so"]]},
+         "pending_capacity": 16.0},
+    ]
+
+
+def _delta_items() -> List[dict]:
+    """Drift sums: per cell, depth, window and cohort every second step with a
+    follow-up cutoff (weighted), and per label layer every step."""
+    return [
+        {"name": "dsum_cell", "type": "sums", "grid": "lab", "window": "d",
+         "depth_bins": "layers",
+         "by": ["cell", "depth", "window", "cohort"],
+         "quantities": ["delta_sigma2", "delta_thetao", "delta_z"],
+         "products": [["delta_sigma2", "delta_sigma2"], ["delta_sigma2", "delta_z"]],
+         "weighted": True, "every_steps": 2, "min_follow_up_days": 0.04},
+        {"name": "dsum_lab", "type": "sums", "labels": "layered", "by": ["label"],
+         "quantities": ["delta_so", "delta_sigma2"],
+         "products": [["delta_so", "delta_sigma2"]]},
+    ]
+
+
+def _excursion_items() -> List[dict]:
+    """Excursions by field, level, side, the release side, the label at the
+    begin (one layer per entry) and the depth at the end (weighted); and by
+    side, window, cohort and age at the end."""
+    return [
+        {"name": "fx_a", "type": "field_excursions", "field": "f2",
+         "levels": [-0.10, 0.0, 0.10], "offsets": [0.05, 0.10, 0.15],
+         "duration_edges_days": [0.0, 0.01, 0.03, 0.0625, 0.1, 0.3],
+         "labels": "layered", "label_per_entry": True, "depth_bins": "layers",
+         "by": ["field", "level", "side", "release_side", "label", "depth"],
+         "weighted": True},
+        {"name": "fx_b", "type": "field_excursions", "field": "f2",
+         "levels": [0.0], "offsets": [0.02, 0.05],
+         "duration_edges_days": [0.0, 0.02, 0.05, 0.1, 0.125, 0.2, 0.5],
+         "window": "d", "age_bins": "a",
+         "by": ["side", "window", "cohort", "age"]},
+    ]
+
+
+ADD_CASES = [pytest.param(False, id="general_path"), pytest.param(True, id="fast_path")]
+
+
+@pytest.mark.parametrize("large", ADD_CASES)
+def test_oracle_instants_change_and_home(large, tmp_path):
+    """Hold rows with the three instants, the pending table, change sums and
+    a home hold beside its side twin, with expiry, equal the every-step oracle.
+
+    The oracle takes the level crossing of each decided candidate from its
+    interval, the decision samples from the dump (sigma2 from the dumped
+    potential temperature in kelvin and salinity), ``max_offset`` from the
+    field at every crossing-eligible step end, the change sums in Python
+    integers from the two rounded endpoints, and the home filter as a
+    sequential pass over the side decisions of each (particle, entry, level).
+    """
+    cfg = _additions_case(tmp_path, large=large, beaching=not large, saw=True)
+    cfg["section"]["items"] = _instants_items()
+    res = _run_additions(cfg, tmp_path)
+    assert_store_equals_oracle(res["view"], res["oracle"])
+
+    gen, rows = res["view"]["gen"], res["view"]["rows"]
+    steps = res["steps"]
+    hrows = rows["fe_x__holds"]
+    fx, fc = gen["dense"]["fe_x"], gen["dense"]["fe_c"]
+    # preconditions: every rule had something to do
+    assert int(fx["count"][0].sum()) > 0 and int(fc["count"][0].sum()) > 0
+    assert int(fx["returned"][0].sum()) + int(fx["returned_outside"][0].sum()) > 0
+    assert int(fx["change_n"][0].sum()) > 0 and int(fc["change_n"][0].sum()) > 0
+    assert int(fx["change_invalid"][0].sum()) + int(fc["change_invalid"][0].sum()) > 0
+    assert int(np.sum(hrows["home_change"] == 1)) > 0 and int(np.sum(hrows["home_change"] == 0)) > 0
+    assert int(np.sum(hrows["kind"] == O.HOLD_KIND_EXPIRED)) > 0
+    assert int(np.sum(hrows["at_g"] > hrows["x_g"])) > 0
+    assert int(np.sum(np.isnan(hrows["at_prop_sigma2"]))) > 0
+    assert int(np.sum(np.isfinite(hrows["at_prop_sigma2"]))) > 0
+    assert int(gen["tables"]["fe_x"]["particle"][0].size) > 0
+    s0, s1 = steps["status0"], steps["status1"]
+    assert int(np.sum((s0 == ALIVE) & (s1 == O.EXPIRED))) > 0
+    if large:
+        assert steps["status1"].shape[1] >= 2048
+        # a home decision at a level crossing and the scan's in the same step
+        home = (hrows["hold"] == 1) & (hrows["kind"] == O.HOLD_KIND_CONFIRMED)
+        keys = list(zip(hrows["particle"][home].tolist(), hrows["field"][home].tolist(),
+                        hrows["level"][home].tolist(), hrows["at_g"][home].tolist()))
+        assert len(keys) > len(set(keys)), "no step with two decisions of the home hold"
+    else:
+        assert int(np.sum((s0 == BEACHED) & (s1 == O.EXPIRED))) > 0
+        assert int(fx["unresolved"][0][..., O.CAUSE_BEACHED].sum()) > 0
+
+    # the home twin balances with its side twin; max_offset reaches the offset
+    for item in ("fe_x", "fe_c"):
+        d = gen["dense"][item]
+        for arr in ("count", "returned", "failed", "unresolved", "from_start"):
+            dims = d[arr][1]
+            assert dims[0] == "hold"
+        np.testing.assert_array_equal(d["count"][0][1] + d["returned"][0][1], d["count"][0][0])
+        for arr in ("failed", "unresolved", "from_start"):
+            np.testing.assert_array_equal(d[arr][0][1], d[arr][0][0])
+    conf = hrows["kind"] == O.HOLD_KIND_CONFIRMED
+    offs = np.array([h["offset"] for h in ADD_HOLDS])[hrows["hold"]]
+    assert np.all(hrows["max_offset"][conf] >= offs[conf])
+    # change sums with the item's keys balance with count
+    np.testing.assert_array_equal(
+        fx["change_n"][0] + fx["change_invalid"][0] + fx["change_beyond"][0], fx["count"][0])
+
+
+def test_oracle_delta_sums(tmp_path):
+    """Drift sums of sigma2, potential temperature, salinity and depth equal
+    the every-step oracle: ``rint(x1 / q) - rint(x0 / q)`` of the start and end
+    samples of each step from ALIVE to ALIVE (the release step counts; the
+    stranding, resting, resuspension, leaving and expiry steps do not), binned
+    at the step end, invalid on a NaN endpoint, beyond its bound."""
+    cfg = _additions_case(tmp_path, large=False, beaching=True)
+    cfg["section"]["items"] = _delta_items()
+    res = _run_additions(cfg, tmp_path)
+    assert_store_equals_oracle(res["view"], res["oracle"])
+
+    gen, steps = res["view"]["gen"], res["steps"]
+    s0, s1 = steps["status0"], steps["status1"]
+    cell, lab = gen["dense"]["dsum_cell"], gen["dense"]["dsum_lab"]
+    # preconditions: strandings, resuspensions, expiry, invalid and beyond samples
+    for a, b in ((ALIVE, BEACHED), (BEACHED, ALIVE), (ALIVE, O.EXPIRED), (BEACHED, O.EXPIRED)):
+        assert int(np.sum((s0 == a) & (s1 == b))) > 0, (a, b)
+    assert int(cell["n"][0].sum()) > 0 and int(lab["n"][0].sum()) > 0
+    assert int(cell["invalid"][0].sum()) > 0 and int(lab["invalid"][0].sum()) > 0
+    assert int(cell["beyond"][0].sum()) + int(lab["beyond"][0].sum()) > 0
+    assert int(cell["outside"][0].sum()) > 0
+    # every ALIVE -> ALIVE step of the label item is counted once per layer
+    n_alive = int(np.sum((s0 == ALIVE) & (s1 == ALIVE)))
+    for layer in range(2):
+        got = sum(int(lab[a][0][layer].sum()) for a in ("n", "invalid", "beyond"))
+        assert got + int(lab["outside"][0][layer]) == n_alive, layer
+
+
+def test_oracle_field_excursions(tmp_path):
+    """field_excursions with labels at the begin (one layer per entry), the
+    release side, the depth, window and age at the end, cohorts, weights,
+    strandings, resuspensions and expiry equal the every-step oracle's
+    intervals (built from the trajectory, the field and the five rules of a
+    step, independently of the ``field_events`` streams)."""
+    cfg = _additions_case(tmp_path, large=False, beaching=True)
+    cfg["section"]["items"] = _excursion_items()
+    res = _run_additions(cfg, tmp_path)
+    assert_store_equals_oracle(res["view"], res["oracle"])
+
+    gen = res["view"]["gen"]
+    a, a_dims = gen["dense"]["fx_a"]["intervals"]
+    b, b_dims = gen["dense"]["fx_b"]["intervals"]
+    ends = [str(x) for x in gen["coords"]["fx_a"]["end"][0]]
+
+    def total(arr, dims, dim, idx):
+        return int(np.take(arr, idx, axis=list(dims).index(dim)).sum())
+
+    # preconditions: every end cause, both begin kinds, offsets passed, open intervals
+    for cause in ("crossing", "gap", "beached", "outside", "expired"):
+        assert total(a, a_dims, "end", ends.index(cause)) + total(
+            b, b_dims, "end", ends.index(cause)) > 0, cause
+    for k in range(2):
+        assert total(a, a_dims, "begin", k) > 0, k
+    assert total(a, a_dims, "offset", 0) > 0
+    assert int(a.sum()) > total(a, a_dims, "offset", 0)
+    assert int(gen["dense"]["fx_a"]["intervals_outside"][0]) > 0
+    assert int(b.sum()) > 0
