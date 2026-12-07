@@ -420,7 +420,7 @@ def test_tool_weights_equal_the_library_on_the_sampled_velocity(tmp_path):
         lib = seeds_by_transport(tool.sampler_velocity(fs), lon_a=j.lon_a, lat_a=j.lat_a,
                                  lon_b=j.lon_b, lat_b=j.lat_b, depth_edges=[0.0, 20.0, 60.0],
                                  thickness=None, release_sec=[0.0, 3600.0],
-                                 max_transport=1.0e4)
+                                 max_transport=1.0e4, bed=tool.sampler_bed(fs))
     for name, col in (("lon", lon), ("lat", lat), ("depth", z), ("release_sec", rs),
                       ("weight", w)):
         np.testing.assert_array_equal(col, lib[name], err_msg=name)
@@ -449,7 +449,7 @@ def _refusals_2d(tmp_path, yml):
         (dict(thickness="50"), "thickness", "is text"),
         (dict(max_piece_km=0.0), "max_piece_km", "got 0.0"),
         (dict(max_transport=-1.0), "max_transport", "got -1.0"),
-        (dict(max_transport="1e4"), "max_transport", "YAML reads 1e4 as text"),
+        (dict(max_transport="1e4"), "max_transport", "write 10000.0 or 1.0e+4"),
         (dict(max_transport=float("nan")), "max_transport", "got nan"),
         (dict(direction="up"), "direction", "positive, negative, both"),
         (dict(release_sec=[]), "release_sec", "got []"),
@@ -587,3 +587,383 @@ def test_header_does_not_disturb_the_seed_header_parser(tmp_path):
     with pytest.raises(ValueError, match="particle-offset header"):
         write_seed_file(tmp_path / "x.dat", rows, ["see particle_offset below"])
     assert not (tmp_path / "x.dat").exists()
+
+
+# ---------------------------------------------------------------------------
+# Fixes of the job checks, the shipped example, a backward run, two lines
+# ---------------------------------------------------------------------------
+
+def test_n_split_refuses_a_ratio_it_cannot_count():
+    assert n_split(2.0 ** 52, 1.0) == 2 ** 26
+    with pytest.raises(ValueError, match=r"^max_transport: .*above 2\*\*52"):
+        n_split(2.0 ** 53, 1.0)
+    with pytest.raises(ValueError, match=r"^max_transport: "):
+        n_split(1.0e6, 1.0e-12, power=1)
+
+
+def test_library_refuses_depth_edges_above_the_surface():
+    with pytest.raises(ValueError, match=r"^depth_edges: .*positive down"):
+        seeds_by_transport(_uniform(-0.2, 0.0), **MERIDIONAL, depth_edges=[-10.0, 0.0, 50.0],
+                           release_sec=[0.0], max_transport=1.0e6)
+
+
+def test_tool_refuses_depth_dt_and_release_past_the_run(tmp_path):
+    tool = _tool()
+    yml3, _ = _case3d(tmp_path / "c3")
+    job = _job(tmp_path, yml3, name="neg.yaml", thickness=None, depth_edges=[-50.0, 0.0, 30.0])
+    with pytest.raises(ValueError, match=r"^depth_edges: got .*positive down"):
+        tool.load_job(job)
+    yml = _case2d(tmp_path / "c2")                       # 3 steps of numerics.dt = 3600
+    job = _job(tmp_path, yml, name="end.yaml", release_sec=[0.0, 10800.0])
+    with pytest.raises(ValueError, match=r"^release_sec: the entry 10800.0 is the release step "
+                                         r"3, at or past the end of the run \(3 steps"):
+        tool.load_job(job)
+    assert tool.load_job(_job(tmp_path, yml, name="last.yaml",
+                              release_sec=[7200.0])).release_sec == (7200.0,)
+    # the run's length from time.duration_days
+    doc = yaml.safe_load(Path(yml).read_text())
+    doc["time"].pop("n_steps")
+    doc["time"]["duration_days"] = 0.125                  # 10800 s: 3 steps
+    dur = tmp_path / "run_duration.yaml"
+    dur.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ValueError, match=r"^release_sec: .*at or past the end of the run"):
+        tool.load_job(_job(tmp_path, dur, name="dur.yaml", release_sec=[10800.0]))
+    for bad in (0.0, -3600.0, float("nan"), float("inf")):
+        doc = yaml.safe_load(Path(yml).read_text())
+        doc["numerics"]["dt"] = bad
+        other = tmp_path / "run_dt.yaml"
+        other.write_text(yaml.safe_dump(doc))
+        with pytest.raises(ValueError, match=r"^numerics.dt: .*a finite step above 0"):
+            tool.load_job(_job(tmp_path, other, name="dt.yaml"))
+
+
+def test_the_shipped_example_parses(tmp_path):
+    """The example job, with its config and section replaced by files of a
+    synthetic case, passes every check of the job."""
+    tool = _tool()
+    doc = yaml.safe_load((REPO / "utils" / "seed_by_transport_example.yaml").read_text())
+    assert isinstance(doc["max_transport"], float), doc["max_transport"]
+    yml3, cfg = _case3d(tmp_path / "c3")
+    geo = tmp_path / "section.geojson"
+    geo.write_text(json.dumps({"type": "FeatureCollection", "features": [{
+        "type": "Feature", "properties": {"name": "gate"},
+        "geometry": {"type": "LineString", "coordinates": [[5.0, 4.0], [5.0, 6.0]]}}]}))
+    doc3 = yaml.safe_load(Path(yml3).read_text())
+    doc3["numerics"]["dt"] = 86400.0
+    doc3["time"]["n_steps"] = 3
+    run = tmp_path / "run.yaml"
+    run.write_text(yaml.safe_dump(doc3))
+    text = (REPO / "utils" / "seed_by_transport_example.yaml").read_text()
+    job = tmp_path / "example.yaml"
+    job.write_text(text)
+    j = tool.load_job(job)
+    assert j.max_transport == 1.0e4 and j.depth_edges == (0.0, 50.0, 100.0, 200.0)
+    assert j.release_sec == (0.0, 86400.0, 172800.0) and j.direction == "both"
+    assert j.output == tmp_path / "seeds_by_transport.dat"
+
+
+def test_backward_run_takes_the_velocity_of_its_release_steps(tmp_path):
+    """mode.time_dir: -1 started at the last record: release step r reads the
+    flow r steps back in time, and the weights follow the time-dependent u."""
+    from kelp.core.release import read_seed_weights, read_seeds_with_release
+    tool = _tool()
+    yml = _case2d(tmp_path, n_time=6)
+    doc = yaml.safe_load(Path(yml).read_text())
+    t_last = np.datetime64(str(T0)) + np.timedelta64(5, "h")
+    doc["mode"]["time_dir"] = -1.0
+    doc["time"]["start_date"] = str(t_last)
+    back = tmp_path / "run_back.yaml"
+    back.write_text(yaml.safe_dump(doc))
+    job = _job(tmp_path, back, release_sec=[0.0, 3600.0, 7200.0], max_transport=1.0e12,
+               max_piece_km=1.0e4)
+    assert tool.main([str(job)]) == 0
+    lon, lat, z, rs = read_seeds_with_release(str(tmp_path / "transport_seeds.dat"))
+    w = read_seed_weights(str(tmp_path / "transport_seeds.dat"))
+    # u = -0.2 - 0.05 (lat - 5) + 1e-6 t on lon 5, v = 0.05; one piece, N = 1:
+    # T = (v dx - u dy) h at the section's centre (lat 5), dx = 0
+    for r in (0.0, 3600.0, 7200.0):
+        t = 5 * 3600.0 - r
+        expected = 0.2 * 2.0 * MPD * 50.0 - 1e-6 * t * 2.0 * MPD * 50.0
+        got = w[rs == r]
+        assert got.size == 1 and abs(got[0] - expected) <= 1e-9 * expected, (r, got, expected)
+
+
+def test_section_of_two_lines(tmp_path):
+    """Two lines of one section: each gives the rows of its own pieces, in
+    the order of the lines, and the sums add up."""
+    from kelp.core.release import read_seed_weights, read_seeds_with_release
+    tool = _tool()
+    yml = _case2d(tmp_path)
+    two = [{"name": "south", "coords": [[5.0, 4.0], [5.0, 5.0]]},
+           {"name": "north", "coords": [[6.0, 5.0], [6.0, 6.0]]}]
+    job = _job(tmp_path, yml, section={"inline": two}, release_sec=[0.0],
+               max_transport=1.0e12, max_piece_km=1.0e4)
+    assert tool.main([str(job)]) == 0
+    lon, lat, z, rs = read_seeds_with_release(str(tmp_path / "transport_seeds.dat"))
+    w = read_seed_weights(str(tmp_path / "transport_seeds.dat"))
+    j = tool.load_job(job, force=True)
+    assert [line["name"] for line in j.lines] == ["south", "north"]
+    assert lon.tolist() == [5.0, 6.0] and lat.tolist() == [4.5, 5.5]
+    # u = -0.2 - 0.05 (lat - 5) + 0.01 (lon - 5) at t = 0, v = 0.05, dx = 0
+    for k, (lo, la) in enumerate(((5.0, 4.5), (6.0, 5.5))):
+        u = -0.2 - 0.05 * (la - 5.0) + 0.01 * (lo - 5.0)
+        expected = -u * MPD * 50.0
+        assert abs(w[k] - expected) <= 1e-9 * expected, (k, w[k], expected)
+
+
+# ---------------------------------------------------------------------------
+# The bed: each depth cell is clipped to the run's bed
+# ---------------------------------------------------------------------------
+
+def test_cells_are_clipped_to_the_bed():
+    """A bed at 130 m: the cell 100..300 m keeps 100..130 m, split from the
+    transport of its wet part; the sum is u L 130 m exactly, no sub-cell lies
+    below the bed, and a cell wholly below it gives no row."""
+    calls = []
+    beds = []
+
+    def bed(lon, lat, rs):
+        beds.append(np.array(lon))
+        return np.full(np.shape(lon), 130.0)
+    kw = dict(depth_edges=[0.0, 100.0, 300.0, 500.0], release_sec=[0.0], max_transport=2.0e5)
+    rows = seeds_by_transport(_uniform(-0.2, 0.0, calls), **MERIDIONAL, bed=bed, **kw)
+    exact = 0.2 * 2.0 * MPD * 130.0
+    assert abs(rows["weight"].sum() - exact) <= 1e-12 * exact
+    assert (rows["depth"] < 130.0).all() and (rows["depth"] > 0.0).all()
+    cut = rows["depth"] > 100.0
+    # the wet part's transport fixes N: 0.2 * 0.25 deg * 30 m, not the whole cell's
+    t_wet = 0.2 * 0.25 * MPD * 30.0
+    assert (rows["n"][cut] == n_split(t_wet, 2.0e5)).all()
+    np.testing.assert_allclose(np.unique(rows["depth"][cut]),
+                               100.0 + (np.arange(n_split(t_wet, 2.0e5)) + 0.5) * 30.0
+                               / n_split(t_wet, 2.0e5), rtol=0, atol=1e-9)
+    assert rows["instant_below_bed"][0] == 8                # the 300..500 cell of 8 pieces
+    assert all(z is None or (z < 130.0).all() for _, _, z, _ in calls)
+    assert len(calls) == 2 and len(beds) == 2
+    with pytest.raises(ValueError, match=r"^bed: given for a 2-D layer"):
+        seeds_by_transport(_uniform(-0.2, 0.0), **MERIDIONAL, thickness=50.0, bed=bed,
+                           release_sec=[0.0], max_transport=1.0e6)
+    with pytest.raises(ValueError, match=r"^bed: returned the shape"):
+        seeds_by_transport(_uniform(-0.2, 0.0), **MERIDIONAL, bed=lambda lo, la, r: [1.0],
+                           **kw)
+
+
+def test_bed_read_per_column():
+    """A bed that steps from 50 to 150 m half-way along one piece: each
+    column clips its own cell, so the sum is u (L/2 50 + L/2 150) exactly
+    when N is even."""
+    def bed(lon, lat, rs):
+        return np.where(np.asarray(lat) < 40.125, 50.0, 150.0)
+    sec = dict(lon_a=np.array([10.0]), lat_a=np.array([40.0]), lon_b=np.array([10.0]),
+               lat_b=np.array([40.25]))
+    rows = seeds_by_transport(_uniform(-0.2, 0.0), **sec, depth_edges=[0.0, 200.0],
+                              release_sec=[0.0], max_transport=6.0e4, bed=bed)
+    n = int(rows["n"][0])
+    assert n % 2 == 0
+    exact = 0.2 * 0.125 * MPD * (50.0 + 150.0)
+    assert abs(rows["weight"].sum() - exact) <= 1e-12 * exact
+    shallow = rows["lat"] < 40.125
+    assert (rows["depth"][shallow] < 50.0).all() and (rows["depth"][~shallow] > 50.0).any()
+
+
+def _rows(cfg, gate, edges, max_transport=1.0e12, release_sec=(0.0,)):
+    """The library's rows on the tool's velocity and bed of the run ``cfg``."""
+    from kelp.statistics import FlowSampler
+    from kelp.statistics.lines import build_line_set, load_lines
+    tool = _tool()
+    ls = build_line_set(load_lines({"inline": gate}), 1.0e4)
+    with FlowSampler(cfg) as fs:
+        return seeds_by_transport(tool.sampler_velocity(fs), lon_a=ls.lon_a, lat_a=ls.lat_a,
+                                  lon_b=ls.lon_b, lat_b=ls.lat_b, depth_edges=edges,
+                                  release_sec=list(release_sec), max_transport=max_transport,
+                                  bed=tool.sampler_bed(fs))
+
+
+def _fesom2_bed_cfg(tmp_path, depth):
+    """The 3-D FESOM2 node case (levels 0/10/25/50/100 m, nodes 4..6 by 4..6
+    degrees) with the bed ``depth(lon, lat)`` and u = -0.2, v = 0 in every
+    layer, also below the bed (the run clamps a particle to its bed)."""
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from tests._fesom2_synth import write_meshdiag
+    tmp = Path(tmp_path)
+    tmp.mkdir(parents=True, exist_ok=True)
+    case = synth.case_3d(n_time=4, node_velocity=True, depth=depth)
+    mesh = case.mesh
+    mesh_path = write_meshdiag(
+        tmp / "fesom.mesh.diag.nc", "ugrid",
+        geometry=(np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat),
+                  np.asarray(mesh.elem_nodes, dtype=np.int32) + 1),
+        zbar=-np.asarray(mesh.sigma, dtype=np.float64),
+        zbar_n_bottom=-np.asarray(mesh.depth, dtype=np.float64))
+    ds = case.ds.copy(deep=True).assign_coords(
+        time=("time", np.arange(4, dtype=np.float64) * FILE_DT,
+              {"units": "seconds since 2001-01-31 00:00:00", "calendar": "proleptic_gregorian"}))
+    ds["unod"] = (ds["unod"].dims, np.full(ds["unod"].shape, -0.2))
+    ds["vnod"] = (ds["vnod"].dims, np.zeros(ds["vnod"].shape))
+    nc = tmp / "vel3d.nc"
+    ds.to_netcdf(nc)
+    return AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True, var_u="unod", var_v="vnod",
+                        var_w="w", var_eta="ssh"),
+        numerics=NumericsConfig(dt=FILE_DT, integrator="rk2", uv_interp="barycentric",
+                                w_interp="barycentric", temporal_interp=True),
+        mesh=MeshConfig(type="fesom2", meshpath=str(mesh_path)),
+        data=DataConfig(ncinput=str(nc), inicloud=str(tmp / "none.dat"),
+                        output_path=str(tmp / "out3d.nc"), time_averaging="instant"),
+        time=TimeConfig(start_date=T0, n_steps=3))
+
+
+def _check_wet(rows, bed, u, length):
+    """Rows above the bed only, and on a uniform flow the sum of weights is
+    |u| x wet thickness x length, to rounding."""
+    assert rows["weight"].size > 0
+    assert (rows["depth"] < bed).all(), rows["depth"][rows["depth"] >= bed]
+    exact = abs(u) * length * bed
+    got = rows["weight"].sum()
+    assert abs(got - exact) <= 1e-9 * exact, (got, exact)
+
+
+def test_bed_fesom2_rows_stop_at_the_bed(tmp_path):
+    cfg = _fesom2_bed_cfg(tmp_path, lambda lon, lat: np.full(np.shape(lon), 30.0))
+    gate = [{"name": "g", "coords": [[5.0, 4.2], [5.0, 4.8]]}]
+    rows = _rows(cfg, gate, [0.0, 20.0, 64.0, 500.0])
+    _check_wet(rows, 30.0, 0.2, 0.6 * MPD)
+    assert rows["instant_below_bed"][0] == 1                 # the 64..500 m cell
+    from kelp.statistics import FlowSampler
+    with FlowSampler(cfg) as fs:
+        np.testing.assert_array_equal(fs.bed_depth([5.0, 4.6], [4.5, 5.4]), [30.0, 30.0])
+
+
+def test_bed_fesom2_variable_bathymetry(tmp_path):
+    """30 m at and south of 5N, 100 m (the deepest level) north of it: each
+    row lies above the bed of the node nearest to it, the deep part of the
+    section has rows below 30 m, and a section on each side alone sums to
+    its wet thickness exactly."""
+    cfg = _fesom2_bed_cfg(tmp_path, lambda lon, lat: np.where(np.asarray(lat) <= 5.0,
+                                                                30.0, 100.0))
+    gate = [{"name": "g", "coords": [[5.0, 4.2], [5.0, 5.8]]}]
+    edges = [0.0, 20.0, 64.0, 150.0, 500.0]
+    rows = _rows(cfg, gate, edges, max_transport=2.0e5)
+    from kelp.statistics import FlowSampler
+    with FlowSampler(cfg) as fs:
+        bed = fs.bed_depth(rows["lon"], rows["lat"])
+    assert set(np.unique(bed)) == {30.0, 100.0}
+    assert (rows["depth"] < bed).all(), rows["depth"][rows["depth"] >= bed]
+    assert (rows["depth"][bed == 100.0] > 30.0).any()
+    lo, hi = 0.2 * 1.6 * MPD * 30.0, 0.2 * 1.6 * MPD * 100.0
+    assert lo < rows["weight"].sum() < hi
+    north = _rows(cfg, [{"name": "n", "coords": [[5.0, 5.6], [5.0, 5.9]]}], edges)
+    _check_wet(north, 100.0, 0.2, 0.3 * MPD)
+
+
+@pytest.mark.parametrize("deptho", [False, True], ids=["wet_levels", "deepest_level"])
+def test_bed_healpix(tmp_path, deptho):
+    """Two wet layers of 0/10/30/70 m (bed 30 m), or a bathymetry of 123 m
+    below the deepest level (70 m, where the layers of the data end)."""
+    pytest.importorskip("healpy")
+    import xarray as xr
+    from kelp.core.config import (AppConfig, DataConfig, ModeConfig, NumericsConfig,
+                                  TimeConfig)
+    from tests.test_healpix_3d import _store_3d
+    from tests.test_healpix_reader import LEVELS_M, _mesh_cfg
+    store = _store_3d(tmp_path, u_value=0.2, n_finite_levels=None if deptho else
+                      _healpix_two_layers(), with_deptho=deptho)
+    with xr.open_dataset(store) as ds:
+        t0 = str(ds["time"].values[0])[:19]
+    cfg = AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+        numerics=NumericsConfig(dt=3600.0, integrator="rk2", uv_interp="barycentric",
+                                w_interp="barycentric", temporal_interp=True),
+        mesh=dataclasses.replace(_mesh_cfg(store), levels=LEVELS_M),
+        data=DataConfig(ncinput=str(store), inicloud=str(tmp_path / "none.dat"),
+                        output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
+        time=TimeConfig(start_date=t0, n_steps=2))
+    gate = [{"name": "g", "coords": [[45.0, -10.0], [45.0, 10.0]]}]
+    if deptho:
+        _check_wet(_rows(cfg, gate, [0.0, 50.0, 100.0, 200.0]), 70.0, 0.2, 20.0 * MPD)
+    else:
+        _check_wet(_rows(cfg, gate, [0.0, 20.0, 64.0, 500.0]), 30.0, 0.2, 20.0 * MPD)
+
+
+def _healpix_two_layers():
+    from tests.test_healpix_reader import NSIDE, _pix_lonlat, _wet
+    _, lat = _pix_lonlat(NSIDE, "nest")
+    return np.where(_wet(lat), 2, 0)
+
+
+def test_bed_fesom14_two_level_column(tmp_path):
+    """FESOM 1.4 levels 0/10/25/50 m, the northern row two levels deep (bed
+    10 m), u = 0.1 + 0.002 z on the levels at the first record (linear in
+    depth, so the midpoint rule is exact): the rows stop at 10 m and sum to
+    the depth integral of u over the wet column, to rounding."""
+    pytest.importorskip("netCDF4")
+    from tests.test_fesom14_tracking import _cfg
+    cfg = _cfg(tmp_path)
+    gate = [{"name": "g", "coords": [[11.5, 43.55], [11.5, 43.95]]}]
+    rows = _rows(cfg, gate, [0.0, 4.0, 30.0])
+    assert rows["weight"].size > 0 and (rows["depth"] < 10.0).all(), rows["depth"]
+    exact = 0.4 * MPD * (0.1 * 10.0 + 0.001 * 10.0 ** 2)
+    assert abs(rows["weight"].sum() - exact) <= 1e-9 * exact, (rows["weight"].sum(), exact)
+
+
+def test_bed_fesomc_sigma_column_with_its_surface(tmp_path):
+    """FESOM-C: 10 m of bathymetry and a surface 2 m up: the column of the
+    run is 12 m deep, and the rows stop there."""
+    pytest.importorskip("netCDF4")
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from tests.test_fesomc_w_contract import _write
+    t = np.arange(3) * 3600.0
+    u = np.full((3, 8, 2), -0.2)
+    nc = _write(tmp_path / "sigma.nc", t, np.full((3, 9), 2.0), np.zeros((3, 3, 9)),
+                sig=np.array([1.0, 0.5, 0.0]), u_elem=u)
+    cfg = AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+        mesh=MeshConfig(type="fesomc", meshpath=str(nc)),
+        numerics=NumericsConfig(dt=1800.0, integrator="rk2", temporal_interp=True),
+        data=DataConfig(ncinput=str(nc), inicloud=str(tmp_path / "none.dat"),
+                        output_path=str(tmp_path / "out.nc")),
+        time=TimeConfig(start_date="2000-01-01", n_steps=2))
+    gate = [{"name": "g", "coords": [[4.85, -0.5], [4.85, 0.5]]}]
+    _check_wet(_rows(cfg, gate, [0.0, 8.0, 44.0]), 12.0, 0.2, 1.0 * MPD)
+    from kelp.statistics import FlowSampler
+    with FlowSampler(cfg) as fs:
+        np.testing.assert_allclose(fs.bed_depth([4.85, 5.2], [0.0, 0.3]), 12.0, rtol=1e-12)
+
+
+@pytest.mark.parametrize("partial", ["full", "shrunk"])
+def test_bed_nemo_cgrid_floor_of_the_cell(tmp_path, partial):
+    """NEMO C-grid, two wet levels of 10 m: the floor is 20 m, or 16 m with a
+    shrunk partial bottom cell of 6 m; ``bed_depth`` gives it (the depth of
+    ``s = nlev``, below which the run's velocity is zero), the rows stop
+    there, and the sum equals that of the wet column alone."""
+    from kelp.core.config import (AppConfig, DataConfig, MeshConfig, ModeConfig,
+                                  NumericsConfig, TimeConfig)
+    from kelp.statistics import FlowSampler
+    from tests.test_nemo_cgrid import D
+    from tests.test_nemo_cgrid3d import DZ, K, NX, NY, _write_case
+    floor = 20.0 if partial == "full" else 16.0
+    nl = np.full((NY, NX), 2)
+    u = np.zeros((K, NY, NX))
+    u[:2] = 0.2
+    e3b = np.full((NY, NX), DZ if partial == "full" else 6.0)
+    gt, mm = _write_case(tmp_path, nl, e3b, u, np.zeros_like(u), n_time=3)
+    cfg = AppConfig(
+        mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
+        numerics=NumericsConfig(dt=600.0, integrator="euler", temporal_interp=True),
+        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"),
+        data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "none.dat"),
+                        output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
+        time=TimeConfig(start_date="2020-01-01T00:00", n_steps=2))
+    pts = (np.array([3.5 * D, 2.2 * D]), np.array([2.5 * D, 3.7 * D]))
+    with FlowSampler(cfg) as fs:
+        np.testing.assert_allclose(fs.bed_depth(*pts), floor, rtol=0, atol=1e-12)
+        z = np.array([floor - 1e-6, floor + 1e-6])
+        uu, _ = fs.velocity(np.full(2, pts[0][0]), np.full(2, pts[1][0]), z)
+        assert uu[0] != 0.0 and uu[1] == 0.0                # the run's velocity ends there
+    gate = [{"name": "g", "coords": [[3.5 * D, 1.5 * D], [3.5 * D, 3.5 * D]]}]
+    wet = _rows(cfg, gate, [0.0, floor])
+    rows = _rows(cfg, gate, [0.0, 10.0, 50.0])
+    assert rows["weight"].size > 0 and (rows["depth"] < floor).all(), rows["depth"]
+    np.testing.assert_allclose(rows["weight"].sum(), wet["weight"].sum(), rtol=1e-12)

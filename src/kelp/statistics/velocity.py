@@ -81,7 +81,8 @@ from typing import Any, Optional, Tuple
 
 import numpy as np
 
-from ..core.mesh import apply_grid_hash_cell_rule, set_exact_nearest, set_grid_hash_cell
+from ..core.mesh import (apply_grid_hash_cell_rule, find_containing_elements,
+                         find_nearest_nodes, set_exact_nearest, set_grid_hash_cell)
 from ..core.particles import make_state
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
@@ -95,9 +96,10 @@ from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
 # the starts and the step grid, the release dates, the diffusion composition,
 # the scalar probes, the option checks, the beaching inputs, and the layout
 # check of the first step); the snapshot cache.
-from ..core.config import resolve_time_params
+from ..core.config import resolve_n_steps
 from ..core.release import resolve_max_age_steps
-from ..numerics.integrators import _sigma_stage_field
+from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
+from ..numerics.nemo_cgrid import _cell_thickness
 from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_discrete_dt,
                         _check_uv_vertical_option, _eta_at_time, _index_to_sim_time,
                         _maybe_rotate_seeds, _probe_scalars, _refuse_beaching_inputs,
@@ -237,8 +239,7 @@ class FlowSampler:
             _check_discrete_dt(dt, self._temporal, file_dt, file_times, n_records=n_time)
             start_idx, t_start = _resolve_start_date(ds, t.start_date, file_times,
                                                      self._temporal)
-            n_steps = (int(t.duration_days * 86400.0 / dt) if t.duration_days is not None
-                       else resolve_time_params(t)[1])
+            n_steps = resolve_n_steps(t, dt)
             _refuse_run_starts(cfg, start_idx=start_idx, sim_time_start=t_start,
                                file_times=file_times, n_time_total=n_time,
                                on_exhausted=self._on_exhausted,
@@ -517,6 +518,88 @@ class FlowSampler:
         finally:
             sampler.unbind()
         return u, v
+
+    def bed_depth(self, lon: Any, lat: Any, *, release_sec: float = 0.0) -> np.ndarray:
+        """The depth of the bottom that bounds a particle of the run at points.
+
+        The run keeps a particle at or above this depth (its vertical clamp):
+        on a z-level mesh (FESOM2, HEALPix, FESOM 1.4) the bottom depth of the
+        node nearest to the point (``mesh.depth``), and never below the
+        deepest level of the mesh, where the layers of the data end; on a
+        sigma mesh (FESOM-C) the column height ``max(depth + eta, Dmin)`` at
+        the point and the release instant, interpolated as the run's step
+        interpolates it (``numerics.w_interp``); on the NEMO C-grid path the
+        floor of the T cell that contains the point, the depth of its
+        fractional level coordinate ``s = nlev`` (the top of its deepest wet
+        level plus that level's thickness: the partial bottom cell's own
+        thickness for ``shrunk`` partial cells), at and below which the run's
+        velocity is zero (0 in a dry cell, NaN outside every cell).  The point is taken as
+        :meth:`velocity` takes it (rotated into the mesh frame, folded into a
+        periodic window).
+
+        Parameters
+        ----------
+        lon, lat : array_like
+            Geographic positions (degrees), broadcast to one 1-D shape.
+        release_sec : float
+            The release offset (s), finite and >= 0 (only a sigma mesh reads
+            the surface at its instant).
+
+        Returns
+        -------
+        numpy.ndarray
+            Depths (m, positive down), float64.
+
+        Raises
+        ------
+        ValueError
+            A 2-D run (no depth); a bad ``release_sec``; shapes that do not
+            broadcast to one 1-D shape.
+        """
+        if self._ds is None:
+            raise ValueError("FlowSampler: closed; valid: a sampler that is still open")
+        if not self.three_d:
+            raise ValueError("bed_depth: the run is 2-D (mode.Fdrift3D: false); valid: a "
+                             "3-D run")
+        r, t = self.release_instant(release_sec)
+        try:
+            lo, la = np.broadcast_arrays(np.asarray(lon, dtype=np.float64),
+                                         np.asarray(lat, dtype=np.float64))
+        except ValueError:
+            raise ValueError(f"lon, lat: the shapes {np.shape(lon)}, {np.shape(lat)} do not "
+                             "broadcast; valid: arrays of one 1-D shape, or scalars") from None
+        if lo.ndim > 1:
+            raise ValueError(f"lon, lat: broadcast to the shape {lo.shape}; valid: one 1-D "
+                             "shape, or scalars")
+        lo = np.array(np.atleast_1d(lo), dtype=np.float64)
+        la = np.array(np.atleast_1d(la), dtype=np.float64)
+        n = lo.shape[0]
+        if n == 0:
+            return np.empty(0, dtype=np.float64)
+        mesh = self._mesh
+        state = make_state(lo, la, np.zeros(n))
+        state = _maybe_rotate_seeds(state, mesh)
+        state = _apply_periodic_wrap(state, mesh, self._periodic[0], self._periodic[1],
+                                     include_dormant=True)
+        nn = find_nearest_nodes(mesh, state.lon, state.lat)
+        if getattr(mesh, "_nemo_cgrid", False):
+            # the floor of the containing T cell: s = nlev on the run's level
+            # coordinate (nemo_cgrid._level_coord, the velocity is zero for s >= nlev)
+            e, ok = find_containing_elements(mesh, state.lon, state.lat, nn)
+            ok = np.asarray(ok, dtype=bool)
+            e = np.where(ok, e, 0)
+            nl = np.asarray(mesh._nemo_cgrid_nlev, dtype=np.int64)[e]
+            k, e3 = _cell_thickness(mesh, e, ok, np.maximum(nl - 1, 0))
+            floor = np.asarray(mesh._nemo_cgrid_zw, dtype=np.float64)[k] + e3
+            return np.where(ok, np.where(nl > 0, floor, 0.0), np.nan).astype(np.float64)
+        if self._sigma:
+            # the column the run's sigma step clamps a particle to, at the instant
+            snap = self._bracket(r, t).a
+            return np.asarray(_sigma_col_H(mesh, state.lon, state.lat, nn, snap.eta,
+                                           np.ones(n, dtype=bool), self._numerics.w_interp,
+                                           self._numerics.Dmin), dtype=np.float64)
+        depth = np.asarray(mesh.depth, dtype=np.float64)[nn]
+        return np.minimum(depth, float(np.asarray(mesh.z_levels, dtype=np.float64)[-1]))
 
     # -- lifetime ----------------------------------------------------------------
 

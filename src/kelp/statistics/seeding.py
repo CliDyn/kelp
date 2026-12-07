@@ -35,6 +35,19 @@ the "+" side, ``negative`` the others, ``both`` every one).  The direction is
 read from the physical flow (the velocity is that of the flow, also for a
 backward run).  A cell whose centre velocity is NaN or zero is not split.
 
+**At a bed** (3-D, a ``bed(lon, lat, release_sec)`` given): each depth cell
+is clipped to the bed, its wet part ``[z_lo, min(z_hi, bed)]`` taking the
+place of ``[z_lo, z_hi]`` in ``point`` and ``T`` above.  ``N`` follows from
+the transport at the centre of the wet part at mid-piece (the bed read
+there); each of the ``N`` columns along the piece reads the bed at its own
+centre and splits its own wet part into ``N`` layers.  A column whose cell
+lies wholly below the bed gives no seed (and a cell wholly below the bed at
+mid-piece is not split).  On a uniform flow the weights then add up to the
+transport of the wet thickness exactly where the bed is constant over each
+column; what remains is the midpoint error of a non-uniform flow and the
+piece-length quadrature of a bed that changes along the piece (each column
+takes the bed at its centre).
+
 The weights are a quadrature of the velocity the caller hands in (for the
 tool: the run's own interpolated velocity), not the model's face transports:
 their signed sum converges to the transport of that velocity field through
@@ -65,6 +78,8 @@ __all__ = ["n_split", "seeds_by_transport", "write_seed_file", "SEED_COLUMNS",
 SEED_COLUMNS = ("lon", "lat", "depth", "release_sec", "weight")
 #: The values of ``direction``.
 DIRECTIONS = ("positive", "negative", "both")
+#: The largest ratio ``|transport| / max_transport`` :func:`n_split` counts.
+MAX_RATIO = 2.0 ** 52
 
 
 def n_split(transport: float, max_transport: float, power: int = 2) -> int:
@@ -88,8 +103,9 @@ def n_split(transport: float, max_transport: float, power: int = 2) -> int:
     ------
     ValueError
         ``transport`` not finite; ``max_transport`` not a finite number above
-        0; ``power`` not 1 or 2; a ratio ``|transport| / max_transport`` that
-        is not finite.
+        0; ``power`` not 1 or 2; a ratio ``|transport| / max_transport``
+        above :data:`MAX_RATIO` (2**52), where consecutive integers are no
+        longer distinct after the power in floating point.
     """
     try:
         t = abs(float(transport))
@@ -105,9 +121,11 @@ def n_split(transport: float, max_transport: float, power: int = 2) -> int:
     if power not in (1, 2) or isinstance(power, bool):
         raise ValueError(f"n_split: power {power!r}; valid: 1 or 2")
     ratio = t / mt
-    if not math.isfinite(ratio):
-        raise ValueError(f"n_split: |transport| / max_transport = {transport!r} / "
-                         f"{max_transport!r} is not finite; valid: a larger max_transport")
+    if not ratio <= MAX_RATIO:
+        raise ValueError(f"max_transport: {max_transport!r} against a transport of "
+                         f"{transport!r}: the ratio {ratio!r} is above 2**52, where the "
+                         "split cannot be counted in floating point; valid: a larger "
+                         "max_transport")
     n = max(1, int(math.ceil(ratio ** (1.0 / power))))
     # the two loops make n the smallest by construction, whatever the rounding
     # of the root
@@ -150,9 +168,10 @@ def _depth_cells(depth_edges, thickness) -> Tuple[np.ndarray, np.ndarray, bool]:
         except (TypeError, ValueError):
             e = np.empty(0)
         if (e.ndim != 1 or e.size < 2 or not np.all(np.isfinite(e))
-                or not np.all(np.diff(e) > 0.0)):
+                or not np.all(np.diff(e) > 0.0) or e[0] < 0.0):
             raise ValueError(f"depth_edges: {depth_edges!r}; valid: at least two finite, "
-                             "strictly increasing depths (m, positive down)")
+                             "strictly increasing depths >= 0 (m, positive down: 0 is the "
+                             "surface)")
         return e[:-1].copy(), np.diff(e), True
     try:
         h = float(thickness)
@@ -171,7 +190,9 @@ def seeds_by_transport(
         thickness: Optional[float] = None,
         release_sec: Sequence[float],
         max_transport: float,
-        direction: str = "both") -> Dict[str, np.ndarray]:
+        direction: str = "both",
+        bed: Optional[Callable[[np.ndarray, np.ndarray, float], np.ndarray]] = None,
+        ) -> Dict[str, np.ndarray]:
     """Seeds along a section with weights equal to their share of the transport.
 
     The quadrature of the module docstring, for every release instant, piece
@@ -185,7 +206,8 @@ def seeds_by_transport(
         ``[-180, 180)``), depths (m, positive down; ``None`` for a 2-D layer)
         and the release offset (s); eastward and northward velocity (m/s),
         NaN where there is none.  It is called twice per release instant:
-        once with every cell centre, once with every sub-cell centre.
+        once with the centres of the cells (of their wet parts) that are not
+        wholly below the bed, once with the sub-cell centres above it.
     lon_a, lat_a, lon_b, lat_b : array_like
         The pieces ``A -> B`` of the section in order (degrees), e.g. the
         arrays of a :class:`kelp.statistics.lines.LineSet`.
@@ -204,6 +226,13 @@ def seeds_by_transport(
         number above 0.
     direction : {"positive", "negative", "both"}
         Which sub-cells give seeds, by the sign of their transport.
+    bed : callable, optional
+        3-D only: ``bed(lon, lat, release_sec) -> depths`` (m, positive down),
+        one per point, the bottom below which the flow ends; each depth cell
+        is clipped to it (module docstring).  A depth that is not finite
+        means no bed known there (the whole cell).  Called twice per release
+        instant: at mid-piece of every piece and depth cell, and at every
+        sub-cell column.
 
     Returns
     -------
@@ -216,11 +245,12 @@ def seeds_by_transport(
         instant (in the given order): ``instant_transport`` (float64: the
         signed sum ``sum(sign * weight)``, the transport toward the "+" side
         by this quadrature), ``instant_weight`` (float64: the sum of the
-        weights), ``instant_rows``, ``instant_cells`` (sub-cells evaluated),
+        weights), ``instant_rows``, ``instant_cells`` (sub-cells of the split),
         ``instant_nan``, ``instant_zero``, ``instant_filtered`` (sub-cells
         without a seed because the velocity was NaN, the transport exactly
-        0, or the sign not asked for), all int64, and ``instant_max_n`` (the
-        largest ``N`` of the instant's cells).
+        0, or the sign not asked for), ``instant_below_bed`` (sub-cells of
+        columns wholly below the bed: not evaluated, no seed), all int64,
+        and ``instant_max_n`` (the largest ``N`` of the instant's cells).
 
     Raises
     ------
@@ -229,7 +259,8 @@ def seeds_by_transport(
         of either; pieces that are not four finite 1-D arrays of one length;
         an empty ``release_sec`` or an entry that is negative or not finite;
         a bad ``max_transport`` or ``direction``; a cell transport that is
-        not finite (:func:`n_split`).
+        not finite (:func:`n_split`); a ``bed`` with ``thickness``, one that
+        is not callable or that does not return one depth per point.
     """
     la, pa, lb, pb = _piece_arrays(lon_a, lat_a, lon_b, lat_b)
     z_top, z_h, three_d = _depth_cells(depth_edges, thickness)
@@ -253,6 +284,12 @@ def seeds_by_transport(
         if not (math.isfinite(r) and r >= 0.0):
             raise ValueError(f"release_sec: {r!r}; valid: finite offsets >= 0 (s)")
     power = 2 if three_d else 1
+    if bed is not None and not three_d:
+        raise ValueError("bed: given for a 2-D layer (thickness); valid: a bed with "
+                         "depth_edges only")
+    if bed is not None and not callable(bed):
+        raise ValueError(f"bed: {bed!r} is not callable; valid: bed(lon, lat, release_sec) "
+                         "-> depths, or None")
 
     # the pieces on their tangent planes
     dl = wrap180(lb - la)
@@ -263,32 +300,48 @@ def seeds_by_transport(
     cell_p = np.repeat(np.arange(la.size, dtype=np.int64), n_k)      # piece, then depth cell
     cell_k = np.tile(np.arange(n_k, dtype=np.int64), la.size)
 
-    def points(p, k, fs, fz):
-        lon = _norm_lon(la[p] + fs * dl[p])
-        lat = pa[p] + fs * (pb[p] - pa[p])
-        z = z_top[k] + fz * z_h[k] if three_d else None
-        return lon, lat, z
+    def where(p, fs):
+        return _norm_lon(la[p] + fs * dl[p]), pa[p] + fs * (pb[p] - pa[p])
 
-    def transport(p, k, u, v):
+    def wet(k, lon, lat, rs):
+        """The wet thickness of the depth cells ``k`` at the columns ``lon, lat``:
+        the cell clipped to the bed, ``[top, min(bottom, bed)]`` (the whole cell
+        without a bed, or where the bed is not finite)."""
+        if bed is None:
+            return z_h[k].copy()
+        b = np.asarray(bed(lon, lat, rs), dtype=np.float64).reshape(-1)
+        if b.shape != lon.shape:
+            raise ValueError(f"bed: returned the shape {b.shape} for {lon.size} points; "
+                             "valid: one depth per point")
+        h = np.minimum(b - z_top[k], z_h[k])
+        return np.where(np.isfinite(b), np.maximum(h, 0.0), z_h[k])
+
+    def transport(p, u, v, h):
         u = np.asarray(u, dtype=np.float64)
         v = np.asarray(v, dtype=np.float64)
-        return (v * dx[p] - u * dy[p]) * z_h[k]
+        return (v * dx[p] - u * dy[p]) * h
 
     cols = {name: [] for name in ("lon", "lat", "depth", "release_sec", "weight", "sign",
                                   "n", "instant")}
     per = {name: [] for name in ("instant_transport", "instant_weight", "instant_rows",
                                  "instant_cells", "instant_nan", "instant_zero",
-                                 "instant_filtered", "instant_max_n")}
-    half = np.full(cell_p.size, 0.5)
+                                 "instant_filtered", "instant_below_bed", "instant_max_n")}
     for q, rs in enumerate(instants):
-        # 1. the cell centres in one call: N per cell
-        lon, lat, z = points(cell_p, cell_k, half, half)
-        u, v = velocity(lon, lat, z, rs)
-        t_c = transport(cell_p, cell_k, u, v)
+        # 1. the cell centres (of the wet part of each cell) in one call: N per cell
+        lon_c, lat_c = where(cell_p, 0.5)
+        h_c = wet(cell_k, lon_c, lat_c, rs)
+        wet_c = h_c > 0.0
         n = np.ones(cell_p.size, dtype=np.int64)
-        for e in np.flatnonzero(np.isfinite(t_c)):
-            n[e] = n_split(float(t_c[e]), mt, power)
-        # 2. every sub-cell centre in a second call
+        if wet_c.any():
+            ic = np.flatnonzero(wet_c)
+            z = z_top[cell_k[ic]] + 0.5 * h_c[ic] if three_d else None
+            u, v = velocity(lon_c[ic], lat_c[ic], z, rs)
+            t_c = transport(cell_p[ic], u, v, h_c[ic])
+            for e, tc in zip(ic, t_c):
+                if math.isfinite(tc):
+                    n[e] = n_split(float(tc), mt, power)
+        # 2. every sub-cell centre in a second call: N columns along the piece, each
+        # with the wet part of the cell at that column split into N layers (3-D)
         per_cell = n ** power
         sub_cell = np.repeat(np.arange(cell_p.size, dtype=np.int64), per_cell)
         first = np.concatenate(([0], np.cumsum(per_cell)[:-1]))
@@ -298,14 +351,19 @@ def seeds_by_transport(
             i, j = local // ns, local % ns
         else:
             i, j = local, np.zeros_like(local)
-        fs = (i + 0.5) / ns
-        fz = (j + 0.5) / ns
         p, k = cell_p[sub_cell], cell_k[sub_cell]
-        lon, lat, z = points(p, k, fs, fz)
-        u, v = velocity(lon, lat, z, rs)
-        t = transport(p, k, u, v) / ns.astype(np.float64) ** power
+        lon, lat = where(p, (i + 0.5) / ns)
+        h = wet(k, lon, lat, rs)
+        dry = h <= 0.0                              # the column lies below the bed
+        nf = ns.astype(np.float64)
+        z = z_top[k] + (j + 0.5) / nf * h if three_d else None
+        t = np.zeros(sub_cell.size)
+        ev = np.flatnonzero(~dry)
+        if ev.size:
+            u, v = velocity(lon[ev], lat[ev], z[ev] if three_d else None, rs)
+            t[ev] = transport(p[ev], u, v, h[ev]) / nf[ev] ** power
         finite = np.isfinite(t)
-        nonzero = finite & (t != 0.0)
+        nonzero = finite & (t != 0.0) & ~dry
         if direction == "positive":
             keep = nonzero & (t > 0.0)
         elif direction == "negative":
@@ -327,8 +385,9 @@ def seeds_by_transport(
         per["instant_rows"].append(int(keep.sum()))
         per["instant_cells"].append(int(t.size))
         per["instant_nan"].append(int((~finite).sum()))
-        per["instant_zero"].append(int((finite & ~nonzero).sum()))
+        per["instant_zero"].append(int((finite & ~nonzero & ~dry).sum()))
         per["instant_filtered"].append(int((nonzero & ~keep).sum()))
+        per["instant_below_bed"].append(int(dry.sum()))
         per["instant_max_n"].append(int(n.max()))
     out: Dict[str, np.ndarray] = {}
     for name, dtype in (("lon", np.float64), ("lat", np.float64), ("depth", np.float64),

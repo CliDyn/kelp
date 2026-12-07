@@ -1087,6 +1087,33 @@ def resolve_time_params(time_cfg: TimeConfig) -> Tuple[int, int]:
     raise ValueError("TimeConfig must specify either 'n_steps' or 'end_time_idx'")
 
 
+def resolve_n_steps(time_cfg: TimeConfig, dt: float) -> int:
+    """The number of steps of a run that starts at ``time.start_date``.
+
+    ``int(duration_days * 86400 / dt)`` when ``time.duration_days`` is set,
+    else the ``n_steps`` of :func:`resolve_time_params`.
+
+    Parameters
+    ----------
+    time_cfg : TimeConfig
+    dt : float
+        The run's step (s).
+
+    Returns
+    -------
+    int
+
+    Raises
+    ------
+    ValueError
+        As :func:`resolve_time_params`, when neither ``duration_days`` nor a
+        step count is set.
+    """
+    if time_cfg.duration_days is not None:
+        return int(time_cfg.duration_days * 86400.0 / dt)
+    return resolve_time_params(time_cfg)[1]
+
+
 __all__ = [
     "ModeConfig",
     "NumericsConfig",
@@ -1098,4 +1125,5 @@ __all__ = [
     "AppConfig",
     "load_config",
     "resolve_time_params",
+    "resolve_n_steps",
 ]

@@ -23,7 +23,11 @@ each gives one seed whose weight is the magnitude of its own transport
 vertex order; ``direction: positive | negative | both`` keeps the sub-cells
 whose transport goes toward the "+" side, away from it, or both.  A sub-cell
 without velocity (dry, outside the mesh) or with zero transport gives no
-seed.  The weights converge to the transport of the run's interpolated
+seed.  In 3-D each depth cell is clipped to the run's bed
+(``FlowSampler.bed_depth``: the depth a particle of the run is kept above,
+or on the NEMO C-grid the floor below which its velocity is zero): only its
+wet part ``[top, min(bottom, bed)]`` is split, and a cell wholly below the
+bed gives no seed.  The weights converge to the transport of the run's interpolated
 velocity as ``max_transport`` shrinks; they are not the model's own face
 transports.
 
@@ -38,8 +42,11 @@ file may be sharded (``utils/split_seeds.py``) and sorted
 Refused before any data are read, each naming its key: unknown keys; a
 missing ``config``, ``section``, ``release_sec``, ``max_transport`` or
 ``output``; ``depth_edges`` in a 2-D run or ``thickness`` in a 3-D one, both,
-or neither; values out of range; a section line with a ``depth_range``; an
-existing output without ``--force``.  After the sampling: a job that yields
+or neither; values out of range (``depth_edges`` start at 0 or deeper:
+depth is positive down); a ``numerics.dt`` that is not a finite step above
+0; a release step at or past the run's last step (``time.n_steps`` or
+``time.duration_days``); a section line with a ``depth_range``; an existing
+output without ``--force``.  After the sampling: a job that yields
 no seed.
 
 Usage::
@@ -65,6 +72,7 @@ if str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 
 from kelp.core.config import load_config as _load_run_config  # noqa: E402
+from kelp.core.config import resolve_n_steps  # noqa: E402
 from kelp.statistics.config import _parse_inline_lines  # noqa: E402
 from kelp.statistics.lines import build_line_set, load_lines  # noqa: E402
 from kelp.statistics.seeding import (DIRECTIONS, seeds_by_transport,  # noqa: E402
@@ -82,10 +90,11 @@ _VALID = {
     "config": "the path of the run configuration (YAML), relative to the job file",
     "section": "{file: section.geojson} or {inline: [{name, coords: [[lon, lat], ...]}]}",
     "max_piece_km": "a finite number above 0 (km)",
-    "depth_edges": "at least two finite, strictly increasing depths (m, positive down)",
+    "depth_edges": "at least two finite, strictly increasing depths >= 0 (m, positive "
+                   "down: 0 is the surface)",
     "thickness": "a finite number above 0 (m)",
-    "release_sec": "a non-empty list of offsets from the run's start (s), each finite, >= 0 "
-                   "and a whole number of numerics.dt",
+    "release_sec": "a non-empty list of offsets from the run's start (s), each finite, >= 0, "
+                   "a whole number of numerics.dt and before the run's last step",
     "max_transport": "a finite number above 0 (m3 s-1)",
     "direction": "one of " + ", ".join(DIRECTIONS),
     "output": "the path of the seed file to write, relative to the job file",
@@ -99,7 +108,8 @@ def _fail(key: str, problem: str, valid: Optional[str] = None) -> None:
 def _number(v: Any, key: str) -> float:
     """A finite number above 0 (a bool or a text is not a number)."""
     if isinstance(v, str):
-        _fail(key, f"{v!r} is text (YAML reads 1e4 as text: write 1.0e4)")
+        _fail(key, f"{v!r} is text (YAML 1.1 reads 1e4 and 1.0e4 as text: write 10000.0 "
+              "or 1.0e+4)")
     if not isinstance(v, numbers.Real) or isinstance(v, bool):
         _fail(key, f"got {v!r}")
     x = float(v)
@@ -203,7 +213,13 @@ def load_job(path, *, force: bool = False) -> Job:
     if cfg.numerics.dt is None:
         raise ValueError("numerics.dt: missing in the run configuration: the release instants "
                          "are whole steps of dt; valid: the run's dt in seconds")
-    dt = float(cfg.numerics.dt)
+    try:
+        dt = float(cfg.numerics.dt)
+    except (TypeError, ValueError):
+        dt = math.nan
+    if not (math.isfinite(dt) and dt > 0.0):
+        raise ValueError(f"numerics.dt: {cfg.numerics.dt!r} in the run configuration; valid: "
+                         "a finite step above 0 (s)")
     if int(cfg.time.n_pulses) != 1:
         raise ValueError(f"time.n_pulses: {cfg.time.n_pulses} in the run configuration: the "
                          "seed file holds the release instants as rows, and a pulsed run "
@@ -238,7 +254,8 @@ def load_job(path, *, force: bool = False) -> Job:
         if (not isinstance(e, list) or len(e) < 2
                 or not all(isinstance(x, numbers.Real) and not isinstance(x, bool)
                            and math.isfinite(float(x)) for x in e)
-                or not all(float(b) > float(a) for a, b in zip(e[:-1], e[1:]))):
+                or not all(float(b) > float(a) for a, b in zip(e[:-1], e[1:]))
+                or float(e[0]) < 0.0):
             _fail("depth_edges", f"got {e!r}")
         depth_edges = tuple(float(x) for x in e)
     else:
@@ -250,7 +267,13 @@ def load_job(path, *, force: bool = False) -> Job:
     if direction not in DIRECTIONS:
         _fail("direction", f"got {direction!r}")
 
-    # the release instants: whole steps of dt, one entry per step
+    # the release instants: whole steps of dt before the run's last step, one entry per
+    # step (the run makes n_steps steps and releases a seed at the step rint(release_sec/dt))
+    try:
+        n_steps = int(resolve_n_steps(cfg.time, dt))
+    except ValueError as exc:
+        raise ValueError(f"time: {exc} (the run configuration); valid: time.n_steps or "
+                         "time.duration_days") from None
     rs = raw["release_sec"]
     if not isinstance(rs, list) or not rs:
         _fail("release_sec", f"got {rs!r}")
@@ -265,6 +288,10 @@ def load_job(path, *, force: bool = False) -> Job:
         if abs(k - round(k)) > STEP_TOLERANCE:
             _fail("release_sec", f"the entry {x!r} is {k!r} steps of numerics.dt = {dt!r}, "
                   "not a whole number of them")
+        if int(round(k)) >= n_steps:
+            _fail("release_sec", f"the entry {x!r} is the release step {int(round(k))}, at or "
+                  f"past the end of the run ({n_steps} steps of numerics.dt = {dt!r}, from "
+                  "time.n_steps or time.duration_days), where no particle would move")
         if int(round(k)) in steps:
             _fail("release_sec", f"the entries {steps[int(round(k))]!r} and {x!r} are the "
                   f"same release step {int(round(k))}", "each release step once")
@@ -316,6 +343,20 @@ def sampler_velocity(sampler: Any):
     return velocity
 
 
+def sampler_bed(sampler: Any):
+    """The ``bed`` of :func:`kelp.statistics.seeding.seeds_by_transport` on a
+    :class:`kelp.statistics.FlowSampler`: the run's own bottom
+    (:meth:`~kelp.statistics.FlowSampler.bed_depth`, the depth a particle of
+    the run is kept above, or the floor below which its velocity is zero);
+    ``None`` in a 2-D run."""
+    if not sampler.three_d:
+        return None
+
+    def bed(lon, lat, rs):
+        return sampler.bed_depth(lon, lat, release_sec=rs)
+    return bed
+
+
 def compute_rows(job: Job) -> Dict[str, np.ndarray]:
     """The seeds of a job, on the velocity its run reads.
 
@@ -331,21 +372,26 @@ def compute_rows(job: Job) -> Dict[str, np.ndarray]:
             sampler_velocity(sampler), lon_a=job.lon_a, lat_a=job.lat_a, lon_b=job.lon_b,
             lat_b=job.lat_b, depth_edges=job.depth_edges, thickness=job.thickness,
             release_sec=job.release_sec, max_transport=job.max_transport,
-            direction=job.direction)
+            direction=job.direction, bed=sampler_bed(sampler))
     if rows["weight"].size == 0:
         cells = int(rows["instant_cells"].sum())
         nan = int(rows["instant_nan"].sum())
         zero = int(rows["instant_zero"].sum())
         filt = int(rows["instant_filtered"].sum())
-        if nan == cells:
+        below = int(rows["instant_below_bed"].sum())
+        if below == cells:
+            why = (f"every sub-cell lies below the run's bed ({below}): depth_edges start "
+                   "below the bottom along the section")
+        elif nan == cells:
             why = (f"every velocity was NaN ({nan} sub-cells): the section lies outside the "
                    "mesh or on land")
-        elif filt and filt + nan + zero == cells:
+        elif filt and filt + nan + zero + below == cells:
             why = (f"the direction filter took all: direction {job.direction} removed {filt} "
                    f"sub-cells whose transport has the other sign ({nan} had no velocity, "
                    f"{zero} zero transport)")
         else:
-            why = f"{nan} sub-cells had no velocity and {zero} zero transport"
+            why = (f"{nan} sub-cells had no velocity, {zero} zero transport and {below} lay "
+                   "below the run's bed")
         raise ValueError(f"section: the job yields no seed: {why}; valid: a section and "
                          "release instants where the run has velocity across it"
                          + (", or direction: both" if filt else ""))

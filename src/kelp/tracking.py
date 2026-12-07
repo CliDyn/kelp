@@ -27,7 +27,7 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    resolve_time_params,
+    resolve_n_steps, resolve_time_params,
 )
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
@@ -5221,12 +5221,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         start_idx, sim_time_start = _resolve_start_date(
             ds, config.time.start_date, file_times, temporal_interp,
         )
-        # duration_days → n_steps
-        if config.time.duration_days is not None:
-            n_steps = int(config.time.duration_days * 86400.0 / dt)
-        else:
-            # n_steps / end_time_idx must still be set
-            _, n_steps = resolve_time_params(config.time)
+        # duration_days → n_steps (else n_steps / end_time_idx must still be set)
+        n_steps = resolve_n_steps(config.time, dt)
 
         # Print start_date info
         is_exact = (sim_time_start == file_times[start_idx])
