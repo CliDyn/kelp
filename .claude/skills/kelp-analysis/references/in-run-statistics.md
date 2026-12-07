@@ -14,8 +14,12 @@ where it does not. Background: `docs/statistics.md`.
   interpolated to the event instant); strandings and resuspensions (`failures`); where
   the particles are at fixed ages after release (`snapshots`: +τ maps, endpoint maps,
   connectivity at an age); fixed-point binned means, moments, covariances and EKE
-  (`sums`); crossings of static-field contours with minimum hold times and exploratory
-  threshold streams (`field_events`); labelled-region entries, exits, first entries,
+  (`sums`), also of the change of a scalar over each step (`delta_<name>`, e.g.
+  diapycnal drift of a derived `sigma2`); crossings of static-field contours with
+  minimum hold times, the instants and properties at each event's level crossing and
+  decision, the property changes between them and the home rule, and exploratory
+  threshold streams (`field_events`); the durations and largest offsets of every
+  interval on one side of a level (`field_excursions`); labelled-region entries, exits, first entries,
   stays, per-particle tables and rows (`regions`); single-particle displacement,
   cross-field, velocity and Davis moments at listed ages (`age_moments`); particle
   counts by status over time (`budget`); relative dispersion, separation histograms,
@@ -35,8 +39,8 @@ where it does not. Background: `docs/statistics.md`.
 - **The trajectories** for anything the run did not accumulate: a statistic decided
   after the run, a +τ map at an age no `snapshots` item lists, separations of particle
   pairs the seed file did not declare (or at ages and scales no `pair_separation` item
-  lists), a path shape, or a value
-  sampled along full trajectories at records. With `statistics.trajectories:
+  lists), a path shape, an excursion offset or duration bin no `field_excursions` item
+  lists, or a value sampled along full trajectories at records. With `statistics.trajectories:
   {every_nth: N}` only every N-th particle (global index) is in the file; with
   `{sample: p, seed: s}` each particle with probability `p`, chosen by a hash of the
   seed, the job and the global index (the file's `trajectory` holds those ids, not
@@ -96,6 +100,8 @@ for blk in res.rows("section"):                    # unnamed row stream (crossin
     ...                                            # blk carries derived "time" (+ "prop_<n>" when log_properties set)
 for blk in res.rows("fronts", stream="holds"):     # named row streams on field_events: "holds", "values", "status"
     ...                                            # optional chunk_rows= controls block size (never splits a particle)
+                                                   # holds rows: + x_*, at_*, max_offset with log_instants,
+                                                   #   + home_change (last) with a home hold
 ```
 
 A store whose run was killed opens at its last complete generation; `res.attrs
@@ -122,7 +128,10 @@ pair's state at the last covered step, `k`, `last_g`, `last_frac`, `started`, `c
 `cause`), carrying `last_covered_step` per row. `open_statistics` also attaches
 derived variables: `mean_*`/`moment_*`/`cov_*` (and weighted twins) on `sums`,
 single-quantity `mean_*`/`wmean_*` on `age_moments`, `open_stays` on `regions`, and
-`mean_d` on `pair_separation` with `moments: true`.
+`mean_d` on `pair_separation` with `moments: true`, and `change_mean_<p>`,
+`change_moment_<a>__<b>`, `change_cov_<a>__<b>` (weighted `change_wmean_*` ...) on a
+`field_events` item with `change_sums`. A derived scalar (`statistics.derived`, e.g.
+`sigma2`) carries the units `kg m-3` in its columns and attributes.
 
 ## Denominators (state one on every number)
 
@@ -192,7 +201,9 @@ single-quantity `mean_*`/`wmean_*` on `age_moments`, `open_stays` on `regions`, 
 - **Weights** (items with `weighted: true`): the twins `weight`, `outside_weight`,
   `ended_weight`, `no_cohort_weight` (and on `sums` `n_weight`, `invalid_weight`,
   `beyond_weight`; on `field_events` `failed_weight`, `unresolved_weight`,
-  `from_start_weight`, `<x>_outside_weight`; on `regions` `entries_weight`,
+  `from_start_weight`, `returned_weight`, `change_n_weight` and the other `change_*`
+  twins, `<x>_outside_weight`; on `field_excursions` `intervals_weight`,
+  `intervals_outside_weight`; on `regions` `entries_weight`,
   `first_entries_weight`, `exits_weight`, `stays_weight` and their `*_outside_weight`
   twins; on `age_moments` `n_*_weight`, `invalid_*_weight`, `beyond_*_weight`,
   `no_field_weight`, plus `wsum_*`) come decoded as float64, in the unit
@@ -215,8 +226,18 @@ single-quantity `mean_*`/`wmean_*` on `age_moments`, `open_stays` on `regions`, 
   `wmean_<q>`, `wmoment_<a>__<b>`, `wcov_<a>__<b>` (computed from raw `n_weight`, so
   the weight quantum cancels; `NaN` where `n_weight == 0`). Always state `n` (and
   `invalid` / `beyond` / `outside` when non-zero) beside means; `rounding_term`
-  (`quantum² / 12`) is stored in `ds.attrs`. `steps_in_window` and
-  `steps_in_window_cohort` apply as for `counts`.
+  (`quantum² / 12`, or `quantum² / 6` for a `delta_<name>` quantity, the difference
+  of two rounded ends; recorded, never subtracted) is stored in `ds.attrs`.
+  `steps_in_window` and `steps_in_window_cohort` apply as for `counts`.
+- **Drift sums** (`delta_<name>` quantities of `sums`): `mean_delta_<name>` is the
+  mean change of `<name>` over ONE step, in its units per step (divide by `dt` for a
+  rate, whatever `every_steps` is), over the steps that start and end ALIVE, binned
+  by the step end; the steps of a stranding, a resuspension, an exit and expiry are
+  in none of `n`, `invalid`, `beyond`, `outside`, so a delta item counts fewer
+  particle-steps than a plain `sums` item over the same bins. With `every_steps: 1`
+  the sum over a track's steps telescopes to the change from its first to its last
+  ALIVE end of an unbroken stretch; with `every_steps > 1` only every N-th step is
+  summed, so the sum is not a total drift.
 - **Level-set crossings with holds** (`field_events`, `measure = "hold events at the
   pass"`): every outcome is binned at the PASS instant and position (never at the
   confirmation step): `count` (confirmed), `failed`, `unresolved` (dim `cause`: `gap`,
@@ -224,7 +245,7 @@ single-quantity `mean_*`/`wmean_*` on `age_moments`, `open_stays` on `regions`, 
   `after_gap`, or `resuspended` — never counted as crossings), each with its own
   `*_outside` array so every outcome balances on its own (and weight twins when
   `weighted: true`; `label_per_entry: true` reads entry `k` from layer `k` and omits the
-  `layer` dim). Two hold rules decide whether a candidate pass of offset `D` confirms:
+  `layer` dim). Three hold rules decide whether a candidate pass of offset `D` confirms:
   - `hold: side` (default; `candidate: first`): stays on that side of level `k` for
     `elapsed >= T_steps`; returning across level `k` before `T` fails the hold
     (re-entering the band between level `k` and `levels[k] ± D` without crossing the
@@ -233,11 +254,38 @@ single-quantity `mean_*`/`wmean_*` on `age_moments`, `open_stays` on `regions`, 
     `elapsed >= T_steps`; returning across the offset before `T` fails it. With
     `candidate: first` (default) only the interval's first pass is tested; with
     `candidate: any` a failed pass frees the interval to test a later pass.
+  - `hold: home` (decides as `hold: side`): a confirmed event counts in `count` only
+    when its interval lies on the side other than the particle's home (the side at
+    its first finite value, never reset, moved by every kept event); the others are
+    in `returned` (and `returned_outside`). For a home hold beside a side hold of the
+    same offset and days, `count(home) + returned(home) == count(side)` per bin, and
+    `failed`, `unresolved`, `from_start` agree. Rows of the `holds` stream then carry
+    `home_change` (int8, last column): 1 kept, 0 returned or unresolved, −1 rows of
+    other holds; a home hold with `log: true` gives both definitions from one log.
+  - **`log_instants`**: each hold row also carries the level crossing that began its
+    interval (`x_g`, `x_frac`, `x_lon`, `x_lat`, `x_z`, `x_prop_<p>`), the decision
+    (`at_g`, `at_frac` as before, now with `at_lon`, `at_lat`, `at_z`, `at_prop_<p>`)
+    and `max_offset`, the largest `|F − level|` from the crossing to the decision
+    (at least the hold's offset for a confirmed row). The time from the crossing to
+    the decision is `((at_g − x_g) + (at_frac − x_frac)) × dt`; the pending table
+    gains the crossing columns and `max_offset` so far. Columns of one instant are
+    equal bit for bit (`x_*` equal the pass columns for `offset: 0`, `at_*` equal
+    them for `days: 0`).
+  - **`change_sums`** (`change_n`, `change_invalid`, `change_beyond`,
+    `change_outside`, `change_sum_<p>`, `change_sum_<a>__<b>`, decoded
+    `change_mean_<p>`, `change_cov_<a>__<b>`): the change of each property (and `z`
+    in 3-D) from the interval's level crossing to the decision of every event that
+    adds to `count` (logged hold or not), binned at the pass by `change_sums.by`.
+    With `change_sums.by` equal to the item's `by`, `change_n + change_invalid +
+    change_beyond == count` per bin: quote `change_n` beside every mean change, and
+    the attribute `change_quantities` for the quanta.
   - **Pending passes are NOT final:** passes still waiting for their `T`-day hold at
     the store's last covered step are NOT in `count`, `failed`, or `unresolved` — they
     sit in `res.table(item)` (row dim `pending`, with `last_covered_step`). The last
     `T` days of a store are censored and not final; quote the pending count from
     `res.table(item)` (or drop the final `T` days) before reporting windowed rates.
+    When every particle's expiry step lies inside the run (`time.max_age_days`,
+    below), the pending table is empty: every pass is decided.
 - **Labelled regions** (`regions`, `measure = "region events at step ends"`):
   regions are `(layer, label)` pairs (`region = layer * n_labels + label`, coordinates
   `region_layer`, `region_label`, `region_name`); `BEACHED` and `OUTSIDE` particles
@@ -308,6 +356,8 @@ it adds no path length and no crossing. Where each item puts it:
   as confirmed. `field_intervals` ends such an interval with `end_kind == "expired"`,
   `dt_crossings` reports it unresolved with cause `expired`, and `excursions` marks it
   censored.
+- `field_excursions`: the `end` entry `expired`; such an interval includes the expiry
+  step (one `dt`).
 - `pair_separation`: the close cause `expired`; a pair closes as `outside` when
   either partner is outside, else as `expired` when either has expired, else as
   `beached`.
@@ -316,6 +366,15 @@ it adds no path length and no crossing. Where each item puts it:
 Denominators: the row sums above include `expired` (sum `ended` over all its
 `end_state` entries; never pick the first two by position). An expired particle is
 neither retained nor lost: quote it as its own row beside `beached` and `outside`.
+
+**A store closed by expiry.** When every particle's expiry step `r + N` lies inside the
+run (a run of one step more than the motion), the store holds no open state at its end:
+the `field_events` pending table is empty, the `regions` open-stay table holds no open
+stay, and `field_excursions` reports `open intervals 0`. Every hold is decided, every stay and
+interval ended, so durations need no censoring by the store end; the ends by expiry
+(`expired`) are then the right-censored part, cut by the chosen age, not by the data.
+A store whose expiry steps fall outside the run keeps everything open, as without the
+key: check the pending table and the generation line before treating counts as final.
 
 ## Particle pairs (`pair_separation`)
 
@@ -362,6 +421,36 @@ out-of-band number from another item (a `budget` or an undivided `counts`); `sna
 `failures` put out-of-band particles in `outside`, so their row sums stay the denominator.
 The store stamps `derived_label_sha256` per item (the definition and the field's digest):
 compare it before setting two runs side by side.
+
+## Excursions beyond a level (`field_excursions`)
+
+`intervals` over `(<by>..., begin, end, duration, offset)` counts every ENDED interval
+a particle spent on one side of a level: `begin` `crossing` (began at a level
+crossing) or `start` (release, after a gap, resuspension); `end` `crossing`, `gap`,
+`beached`, `outside` (and `expired`); `duration` bins `[duration_lo_days,
+duration_hi_days)`; `offset` the largest configured offset passed inside the interval,
+bins `[offset_lo, offset_hi)` with bin 0 = none passed. `intervals_outside` holds the
+ended intervals with a key outside its bins (a duration beyond the last edge, label
+−1, no cohort, a release value not finite for `release_side`); weight twins with
+`weighted: true`. Attributes: `measure`, `offsets`, `duration_edges_days`,
+`side_convention` (0 below, 1 at or above).
+
+- **Excursions from home:** `side != release_side` (with `release_side` in `by`) are
+  the intervals away from the release side, `analysis.excursions(..., home="release")`
+  as a dim. An interval begun at a start beyond an offset without passing it inside
+  has a smaller offset bin; the `begin` dim separates those.
+- **Censoring:** `end == crossing` is a completed excursion; `gap`, `beached`,
+  `outside`, `expired` end it without a return (the `censored` of
+  `analysis.excursions`). Intervals still open at the store's end are NOT in
+  `intervals`; their number is the item's generation line (`<item>: open intervals
+  <n>` in the run log). For a duration distribution or a survival estimate over the
+  duration bins take `end == crossing` as events and the other ends as censored, and
+  quote the open count; with a store closed by expiry it is 0.
+- **Durations** run from the begin instant to the end instant (`(g + 1, 0)` for the
+  end-state ends), so a `start` interval of a particle released at a step begins at
+  that step's start. `label` is the label at the begin, `depth`, `window` and `age`
+  those at the end: an interval is counted in the window it ends in.
+- Arrays add in every merge (windows and cohorts by their union); no rows, no table.
 
 ## Net and gross crossing counts
 
@@ -607,7 +696,10 @@ Optional post-processing module (never imported by a tracking run); operates on 
   - `excursions(res, item, level, home="release", field=0)` — intervals on the side
     opposite `home` (`"release"`, `-1`, or `1`) with `duration_s`, `max_offset`
     (largest streamed offset passed), and right-censoring flag
-    `censored = (end_kind != "crossing")`.
+    `censored = (end_kind != "crossing")`, for the streamed particles only. A
+    `field_excursions` item gives the same binned for every particle (equal to these
+    intervals with the open ones dropped): by default use it when the offsets and
+    duration bins are known before the run, and the stream to explore them.
   - `survival(durations, censored)` — Kaplan–Meier product-limit survival curve
     (`time`, `survival`, `at_risk`, `events`, `censored_fraction`).
 
@@ -618,7 +710,8 @@ Optional post-processing module (never imported by a tracking run); operates on 
   optional per-particle tables of `regions` (row dim `particle`), the end record in
   `_set`, `along_path`, the positions of `snapshots` (`state == 0`: the age not reached
   yet), and the pending passes of `field_events` (row dim `pending`) — hold the state
-  at that step: a
+  at that step (the open intervals of `field_excursions` are only counted, in the
+  generation line): a
   particle without a crossing, entry or first hit (`first_hit_line == -1`) there may
   cross/enter later, an open region stay
   has not ended yet, and a pending pass within the last `T` days has not yet confirmed
@@ -651,7 +744,8 @@ Optional post-processing module (never imported by a tracking run); operates on 
   `ceil(max T_steps)` before its first step so a pass made in one leg and confirmed in
   the next lands in the pass window when legs are added; the `pending` end-of-store
   table takes the last leg for `--kind legs` and concatenates for `--kind shards` and
-  `--kind jobs`. Similarly, `regions` end-of-store tables (open stays and optional
+  `--kind jobs` (its `g` and, with `log_instants`, `x_g` rebased in a jobs merge).
+  Similarly, `regions` end-of-store tables (open stays and optional
   per-particle summary), the `_set` table with the end record and the release columns,
   `along_path` tables, `snapshots` positions and the first-hit columns of `crossings` with
   `first_of_set` take the last leg for `--kind legs` and
@@ -661,7 +755,12 @@ Optional post-processing module (never imported by a tracking run); operates on 
   unchanged (`first_hit_g` too); `budget` and `by: class` arrays add; `age_moments`,
   `face_transports` and `first_hit` dense arrays add across legs, shards and jobs (the face
   arrays of a jobs merge on the union of the jobs' windows). With `statistics.groups`, every input of a merge must
-  share the same groups provenance and `group` coordinate.
+  share the same groups provenance and `group` coordinate. `field_excursions`,
+  `change_*`, `returned*` and `delta_*` sums add like any dense array.
+- A `jobs` merge accepts jobs with different `time.max_age_days` when every job sets
+  it (e.g. one release per job, each closed at its own age); one job with and one
+  without the key are refused, and `legs` / `shards` merges need it equal. A groups
+  file written from such a merged store serves the second pass of every job.
 - Stores of runs with weights carry a `weights` record: a `legs` merge needs it
   equal, a `shards` / `jobs` merge only the same quantum and units. The shards digest
   depends on how shards were grouped: merge every leg's shards the same way, or the
@@ -669,8 +768,8 @@ Optional post-processing module (never imported by a tracking run); operates on 
 - In a `jobs` store particles are keyed by **(job, particle)** — the same particle
   index in two jobs is two particles — and every table row is censored at the last
   covered step of its own job. Event rows carry `job` (with every non-negative step
-  column — `g`, and `at_g` on `field_events` `holds` rows — rebased onto the common
-  grid); their derived `time` is their own job's clock. A count over all jobs is on
+  column — `g`, and `at_g` and `x_g` on `field_events` `holds` rows — rebased onto the
+  common grid); their derived `time` is their own job's clock. A count over all jobs is on
   the common step grid of the first job in run order.
 - The window axis holds the windows the store covered (for counts: those with at least
   one counted step end), not every window that could be named: reindex to the full

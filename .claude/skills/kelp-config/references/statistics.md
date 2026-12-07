@@ -12,7 +12,7 @@ and how to read the store: `docs/statistics.md` and `kelp-analysis`
 Named definitions live at the top level (`grids`, `labels`, `depth_bins`,
 `age_bins`, `windows`, `cohorts`, `fields`, `references`) alongside
 `output_path`, `max_memory_gb`, `job`, `trajectories`, `headroom`, `weights`,
-`variables`, `quantities`, `beyond_max`, `groups`, `classes`, `end_record`,
+`variables`, `derived`, `quantities`, `beyond_max`, `groups`, `classes`, `end_record`,
 `seed_grid`, `pairs`, and `items`.
 
 Every item names the definitions it uses. For most `by` keys, reference and
@@ -26,9 +26,9 @@ or a reference without its key is refused. Item-specific exceptions:
   and `field_index` in `by` requires `across`.
 - `face_transports` requires `grid` (a lon-lat grid, not paired with `cell` in `by`) and
   takes `by` from `window`, `cohort`, `class` and `group` only.
-- `by` is optional (default `[]`) on `field_events`, `regions`, `age_moments`,
-  `pair_separation` and `face_transports`; `along_path` takes no `by` at all, and `budget` must have
-  `window` in its `by`. `by: group` is accepted on every item type that takes
+- `by` is optional (default `[]`) on `field_events`, `field_excursions`, `regions`,
+  `age_moments`, `pair_separation` and `face_transports`; `along_path` takes no
+  `by` at all, and `budget` must have `window` in its `by`. `by: group` is accepted on every item type that takes
   `by` when `statistics.groups` is set, and `by: class` on the same types
   (except `pair_separation`) when `statistics.classes` is set.
 
@@ -125,11 +125,13 @@ statistics:
 - **3-D only:** `depth` in a `by`, `horizon_crossings`, a line `depth_range`,
   `release_depth` in `cohorts.by`, `w`/`z` in `sums` or `log_properties`, and
   `depth_bins` on a `references` entry (`references.<n>.depth_bins` is required
-  in 3-D and refused in 2-D; `w` is refused on sigma meshes), and a
-  `face_transports` item with `down` or `vertical.depth_bins`.
+  in 3-D and refused in 2-D; `w` is refused on sigma meshes), a
+  `face_transports` item with `down` or `vertical.depth_bins`, `delta_z` in
+  `sums` and `z` in `change_sums.products` (a 2-D `change_sums` needs
+  `log_properties`).
 - **Periodic windows:** `crossings`, `horizon_crossings`, `field_events`,
-  `regions`, `age_moments` and `face_transports` are refused with `numerics.periodic_lon` or
-  `numerics.periodic_lat`.
+  `field_excursions`, `regions`, `age_moments` and `face_transports` are refused
+  with `numerics.periodic_lon` or `numerics.periodic_lat`.
 
 ## `snapshots`
 
@@ -163,6 +165,11 @@ statistics:
     `quantum` and `max` under `statistics.quantities.<name>`** (row properties
     need no entry; unused fields are refused under `statistics.quantities`;
     field quanta are in the field file's units).
+  - **Change bounds** `change_<p>` (for `change_sums`) and `delta_<name>` (for
+    `sums`) take `max` only: the quantum is locked to that of `<p>` / `<name>`
+    (as `u_eddy` to `u`), which must itself have quantum and max; the default
+    `max` is twice the max of `<p>`. A headroom refusal advises the parent's
+    quantum, e.g. `statistics.quantities.sigma2.quantum`.
   - `max / quantum` must round to `>= 1` and stay below `2^53`. In addition,
     for `age_moments` with `velocity: true`, the velocity bound (`u`/`v`, or
     `u_eddy`/`v_eddy` with `reference`) must satisfy
@@ -176,19 +183,57 @@ statistics:
   [depth_bins], file, u, v}`, required with `u_eddy`/`v_eddy` and refused
   without), optional `every_steps` (main cost lever) and `min_follow_up_days`.
   `status` is always `alive`.
+- **Drift sums (`delta_<name>` in `sums`):** `quantities: [delta_sigma2]` sums
+  the change of `<name>` (a scalar of `statistics.variables` or
+  `statistics.derived`, or `z` in 3-D) over each sampled step, as
+  `rint(x1/q) − rint(x0/q)` of the step's two ends, exact in integers. Only steps
+  that start AND end ALIVE count (the release step counts; strandings,
+  resuspensions and the steps that end outside or expired do not); an end that is
+  not finite adds to `invalid`. Refused: delta and plain quantities in one item
+  (they count different steps; use two items), `reference` with a delta, and
+  `delta_z` in 2-D. With `every_steps: 1` the sums telescope along a track; with
+  `N > 1` each sampled step still contributes the change over one step, so the
+  mean stays a change per step. Size the bound from the largest change in one
+  step: `delta_sigma2: {max: 0.04}` with `sigma2` quantum `1e-5` passes the square
+  with a monthly window. Each delta adds a start sample of its base name (9 B per
+  particle).
+- **Derived scalars (`statistics.derived`):**
+  ```yaml
+  statistics:
+    variables: [thetao, so]
+    derived:
+      sigma2: {formula: sigma2_teos10, theta: thetao, salinity: so}
+    quantities:
+      sigma2: {quantum: 1.0e-5, max: 50.0}   # only where a fixed-point sum uses it
+  ```
+  A derived name (at most 16; not a built-in, variable or field name) is accepted
+  wherever a name of `statistics.variables` is: `log_properties`, `sums`
+  quantities and `delta_<name>`, `change_sums`, `along_path` extrema,
+  `face_transports` `vertical.variable`, `statistics.quantities`. It is computed
+  from the sampled inputs, never read from the dataset, and carries the units
+  `kg m-3`. `sigma2_teos10` is TEOS-10 sigma2 at 2000 dbar from the 75-term
+  polynomial (Roquet et al. 2015), with Reference Salinity in place of Absolute
+  Salinity (up to ~0.007 kg m-3 in the Southern Ocean), one equation of state for
+  every model (not the model's own), NaN for a negative salinity or a value not
+  finite, no warning outside the fitted range. `theta` must be potential
+  temperature with a `units` attribute `K`, `kelvin`, `Kelvin` (minus 273.15) or
+  `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`,
+  `Celsius`; any other or none is refused before output and by `kelp info`.
+  `salinity` is read as practical salinity (`units` `1e-3` or none): absolute
+  salinity (g/kg) is not detected, so check the variable before using it.
 
 ## Static fields and `field_events`
 
 - `statistics.fields.<name>: {grid, file, var}` holds a static field on a
   `lonlat` grid (2-D `(lat, lon)` or 3-D `(field, lat, lon)` for multiple
   entries; coordinates must match the grid's cell centres). **HEALPix fields
-  are refused for both `field_events` and `age_moments`** because pixel steps
+  are refused for `field_events`, `field_excursions` and `age_moments`** because pixel steps
   follow pixel edges. A field used as `across` or `along` in `age_moments`
   cannot share a name with a built-in quantity, `dx`/`dy`, or a
   `statistics.variables` scalar.
 - `field_events` takes `field`, `levels` (default `[0.0]`, 1–1024 strictly
   increasing), and at least one of `holds` (1–16 entries `{offset: D >= 0,
-  days: T >= 0, hold: side | offset, candidate: first | any, log: true |
+  days: T >= 0, hold: side | offset | home, candidate: first | any, log: true |
   false}`; `hold: offset` needs `offset > 0`; `candidate: any` needs `hold:
   offset`) and `stream` (`false` | `true` | `{offsets: [...], sample: p, seed:
   s}`; `sample < 1` needs `seed`, `sample == 1` refuses `seed`). With `holds`
@@ -197,6 +242,33 @@ statistics:
   `log: false` on `days: 0` sensitivity holds (they confirm far more events
   than multi-day holds) and use `stream: {sample: p, seed: s}` when exploring
   thresholds.
+- **`hold: home`** (a third rule; `candidate: first` only) decides as `hold: side`
+  and then keeps only the confirmed events that change the side the particle
+  calls home: home is the side at the first finite value (release, after a gap,
+  resuspension), never reset, and every kept event moves it. Returned events go to
+  `returned` / `returned_outside`. Put a home hold beside a side hold of the same
+  offset and days when both definitions are wanted: per bin `count(home) +
+  returned(home) == count(side)`. 1 B per particle, entry, level and home hold.
+- **`log_instants: true`** (needs `log: true` and a logged hold) adds to each hold
+  row the level crossing that began the interval (`x_g`, `x_frac`, `x_lon`,
+  `x_lat`, `x_z`, `x_prop_<p>`), the position and properties at the decision
+  (`at_lon`, `at_lat`, `at_z`, `at_prop_<p>`) and `max_offset`, and the crossing
+  columns plus `max_offset` to the pending table. Row size 147 B + 24 B per
+  property (75 B + 8 without; +1 B for `home_change` with a home hold).
+- **`change_sums: true`** (or `{by: [...], products: [[a, b], ...]}`; needs
+  `holds`) sums, for every confirmed event that adds to `count`, the change of each
+  `log_properties` name (and `z` in 3-D) from the interval's level crossing to the
+  decision, logged hold or not, also without `log` and `stream`. `by` (default the
+  item's) must be a subset of the item's `by`, `products` default to the square of
+  every property. Every property needs quantum and max; the change bound is
+  `statistics.quantities.change_<p>: {max}`. Refused in 2-D without
+  `log_properties`.
+- **Interval state memory:** `log_instants` or `change_sums` keeps, per particle,
+  `(48 + 8 × n_properties) × entries × levels` B (17 entries, 1 level, 2
+  properties: 1088 B per particle, about 3.9 GB per 3.57 M particles, twice in the
+  estimate for the checkpoint copy, and in every restart). With many entries,
+  check `kelp info` and `max_memory_gb` before adding the key to more than one
+  item.
 - **Sizing `pending_capacity`** (default `1.0` records per particle; allocated
   only when at least one hold has `days > 0`): a particle can wait on several
   levels and offsets at once. On the 17-level × 3-offset benchmark with a 1-day
@@ -206,6 +278,46 @@ statistics:
   line printed per generation in a probe); if a run stops on capacity, resume
   from the last restart with a larger `pending_capacity` — it is excluded from
   the compatibility record.
+
+## Excursions beyond a level (`field_excursions`)
+
+Counts every interval a particle spends on one side of a level of a static field,
+by its duration and the largest offset it passed, in a dense histogram: excursion
+statistics in the run, without streams or trajectories.
+
+```yaml
+    - name: excursions
+      type: field_excursions
+      field: dist_front                     # a statistics.fields entry on a lon-lat grid
+      levels: [0.0]                         # default [0.0]
+      offsets: [10.0, 25.0, 50.0, 100.0]    # 1–64, > 0, strictly increasing, field units
+      duration_edges_days: [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 430]   # 2–257 edges, >= 0
+      by: [label, side, release_side]       # field, level, side, release_side, label,
+      labels: basins                        #   depth, window, cohort, age, class, group
+```
+
+- An interval begins at release (or after a gap, or at resuspension; `begin` =
+  `start`) or at a level crossing (`begin` = `crossing`) and ends at the next
+  crossing, a gap, a stranding, an exit, or expiry (`end` = `crossing`, `gap`,
+  `beached`, `outside`, `expired`). The array `intervals` has the `by` dims, then
+  `begin`, `end`, `duration` and `offset` (bin 0: no offset passed); an interval
+  with a key outside its bins goes to `intervals_outside`; `weighted: true` adds
+  the twins.
+- `side` is the side of the interval, `release_side` the side at the release
+  position: the excursions away from where the particles started are the cells with
+  `side != release_side`. `label` is taken at the interval's begin (one layer, or
+  `label_per_entry: true` with one layer per entry; a several-layer set without it
+  is refused), `depth`, `window` and `age` at its end.
+- Only ended intervals are counted; the intervals still open at the store's end are
+  only a number in the generation line (`<item>: open intervals <n>`). When the
+  long intervals matter, close everything inside the run with `time.max_age_days`
+  (below).
+- Each key multiplies the bins: by default start from the keys the question needs
+  and read the bins and bytes in `kelp info` (17 entries × 6 labels × 2 sides × 10
+  durations × 10 offset bins × 5 ends × 2 begins = 204 000 bins, 1.6 MB; a monthly
+  window over 14 months and 18 cohorts makes it 411 MB). State: `2E + 18EK` B per
+  particle (`+ 4EK` with `label`), plus the checkpoint copy. Refused with a derived
+  label, a HEALPix field and a periodic window.
 
 ## Labelled regions (`regions`)
 
@@ -292,7 +404,8 @@ gives the groups 0 (still alive or never released at the end), 1 (beached) and
   the second pass verifies:
   - the trajectory key (mesh, velocity/eta stores and stamps, `dt`, integrator,
     temporal settings, `on_exhausted`, diffusion + seed, beaching + dry-mask
-    variable, rotation — ignoring job time keys, `sample_vars`,
+    variable, rotation — ignoring job time keys and the value of a set
+    `time.max_age_days` (only whether it is set counts), `sample_vars`,
     `sample_interp`, `ncinput_scalars` unless beaching reads a dry mask, and
     `kelp_version`);
   - the job entry (`n_particles`, clock origin `t_g0_hex`, and
@@ -420,7 +533,7 @@ statistics:
 - **Accepted** by `counts` (an out-of-band particle is skipped, not counted in `outside`),
   `snapshots` and `failures` (out-of-band observations go to `outside`), `regions`
   (`labels` and `source_labels`) and `along_path` `exposure.labels`. **Refused at load** by
-  `sums`, `field_events`, `horizon_crossings` `area.labels`, `cohorts.release_label`, and as
+  `sums`, `field_events`, `field_excursions`, `horizon_crossings` `area.labels`, `cohorts.release_label`, and as
   the `entry_labels` of another derived label.
 - **Not bit-identical to a precomputed band raster:** the derived label classifies the
   bilinearly interpolated field value at each particle's position, a raster classifies grid
@@ -594,24 +707,38 @@ maximum age counts it at its position) and treats `expired` as an end state of i
 - `failures` gains `alive_to_expired` and `beached_to_expired`; `snapshots` and
   `age_moments` count it in `ended` under `expired` at every listed age above `N`; `budget`
   gains the status `expired`; `regions` closes an open stay with cause `expired`;
-  `field_events` closes its pending passes as unresolved `expired`; `pair_separation`
-  closes its pairs with cause `expired`; the end record writes `end_status = 3`.
+  `field_events` closes its pending passes as unresolved `expired`; `field_excursions`
+  ends its open intervals with `end` = `expired`; `pair_separation` closes its pairs
+  with cause `expired`; the end record writes `end_status = 3`.
+- **Closing everything at the store's end.** The expiry happens only when step
+  `r + N` is in the run (`r + N <= last step`); otherwise pending passes, open stays
+  and open intervals stay open (right-censored). When the statistics should hold no
+  open state at the end, by default give the run one step more than the motion: a
+  release at step 0 with `max_age_days: 426` at `dt = 3600` s (N = 10224) runs
+  `n_steps: 10225`; the last step moves nothing and closes everything, and the
+  forcing must reach that one step further. A release cut by the end of the data
+  takes `max_age_days` = the whole days available after its release minus 1 and
+  `n_steps = 24 × max_age_days + 1` at `dt = 1 h`. The age must be a whole number of
+  steps: 425.96 d at `dt = 3600` s is refused.
 - Ages listed beyond the maximum age find every particle in `ended`: by default keep
   `ages_days`, `age_bins` and `first_entry_ages_days` at or below `max_age_days` unless the
   `ended` counts are the point.
 - Every array with an end-state dim is one entry wider (`failures` two), 8 B per row of
   such an array; the per-particle state and the restart do not grow (`kelp info` and the
   start-up estimate count it).
-- The key is part of the compatibility record only when set: a resume or a merge that
-  adds, removes or changes `time.max_age_days` (or `dt`) is refused, and a store written
-  without the key keeps its byte-identical layout.
+- The key is part of the compatibility record only when set: a resume, a `legs` or a
+  `shards` merge that adds, removes or changes `time.max_age_days` (or `dt`) is
+  refused, and a store written without the key keeps its byte-identical layout. A
+  `jobs` merge accepts different values when every job sets the key (one release per
+  job, each with its own age); a job with it and one without are refused.
 
 ## Row properties, weights, trajectories and store format
 
 - **Row properties (`log_properties`):** `crossings` (`log: true`),
-  `horizon_crossings` (`log: true`), `field_events` (`log: true` or `stream`),
-  and `regions` (`log: true`) accept `log_properties: [<names>]` from `u`, `v`,
-  `w` and `statistics.variables`, written as float64 `prop_<name>` in physical
+  `horizon_crossings` (`log: true`), `field_events` (`log: true`, `stream` or
+  `change_sums`), and `regions` (`log: true`) accept `log_properties: [<names>]`
+  from `u`, `v`, `w`, `statistics.variables` and `statistics.derived`, written as
+  float64 `prop_<name>` in physical
   flow sign (no `quantities` entry needed). On crossings, horizons and field
   events values are interpolated linearly to `(g, frac)`; on `regions` they are
   the start sample for an entry by release and the step-end sample otherwise.
@@ -659,10 +786,11 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   Keep both output paths as well: the checkpoint is found from the statistics destination,
   and the trajectory store must be the one the checkpoint names.
   While a resumed job runs, the checkpoint's generation stays on disk and the start-up
-  estimate adds twice its dense bytes. Any of `variables`, `quantities`, `beyond_max`,
-  `fields`, `references`, `groups`, `classes`, `end_record`, `seed_grid`, `pairs`, a
-  `sample` under `trajectories`, `sums`, `field_events`, `regions`, `age_moments`,
-  `budget`, `along_path`, `pair_separation`, `face_transports`, `by: group`, `by: class`,
+  estimate adds twice its dense bytes. Any of `variables`, `derived`, `quantities`,
+  `beyond_max`, `fields`, `references`, `groups`, `classes`, `end_record`, `seed_grid`,
+  `pairs`, a `sample` under `trajectories`, `sums`, `field_events`, `field_excursions`,
+  `regions`, `age_moments`, `budget`, `along_path`, `pair_separation`,
+  `face_transports`, `by: group`, `by: class`,
   `log_properties`, `first_of_set` on `crossings` (also `false`), `horizon_crossings` `log`
   or `snapshots` `per_particle` writes store format 2; a section without them keeps format 1 byte for byte.
 
@@ -683,15 +811,22 @@ file-backed labels the exposure bytes need the label values), the positions
 table of a `snapshots` item with `per_particle`, the `pairs:` line and the
 `pair_separation` bins and bytes per pair, each derived label's field, band width and
 combine rule, the `face_transports` grid, vertical axis, faces and bins per family, the
-`first line reached` bytes of a `crossings` item with `first_of_set`, and
-`statistics.variables` (with HEALPix store assignments).
+`first line reached` bytes of a `crossings` item with `first_of_set`, on the
+`field_events` line the `interval state <B> B per particle (log_instants,
+change_sums)` and the `change sums of <names> by [<keys>]` bins, bytes and quanta,
+the `field_excursions` line (`item <name> (field_excursions, by [...]): ...` with
+offsets, duration bins, end causes, bins and state), the `derived:` line of each
+derived scalar (theta units only when `kelp info` opens the dataset), the `delta_*`
+quanta on a `sums` line, and `statistics.variables` (with HEALPix store
+assignments).
 
 At start, the run prints the peak memory — dense arrays, per-particle state
 (including `4 B` per particle for `groups`, `1 B` for `classes`,
 `16 B * L + ceil(R / 8) + 50 B * R` for `regions` with `per_particle: true`,
 `2 B` / `8 B` for `age_moments`, 38 B for the end record, the `along_path`
-table bytes, 25 B (17 B in 2-D) per age for `snapshots` positions and 21 B for
-`first_of_set`),
+table bytes, 25 B (17 B in 2-D) per age for `snapshots` positions, 21 B for
+`first_of_set`, the interval state of `log_instants` / `change_sums`, 1 B per entry,
+level and home hold, and `2E + 18EK` B for `field_excursions`),
 checkpoint copies (excluding weights, group indices, classes and the 16 B per pair of the
 pair index, which is counted once on its own), item scratch (48 B per particle for each
 `face_transports` item), sampler scratch, and resident snapshots (two per added `statistics.variables` scalar, plus

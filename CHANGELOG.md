@@ -146,6 +146,71 @@ the tracker was developed privately from 2026-06.
   float64. Default `false` (files unchanged). A resumed run cannot change the key
   between jobs, and `utils/concat_trajectories.py` refuses shards of different
   precisions.
+- The hold rows of a `field_events` item can now describe the whole interval of
+  each event. With `log_instants: true` every row of a logged hold also carries the
+  level crossing that began the interval (its step, fraction, position and the
+  `log_properties` there), the position and properties at the decision, and
+  `max_offset`, the largest distance from the level in field units reached between the
+  crossing and the decision. The pending table at the store's end gains the crossing
+  and the largest offset so far, and jobs merges rebase the crossing step like the
+  other step columns. The key keeps 48 bytes per particle, field entry and level, plus
+  8 bytes per property, and that state is written to every restart.
+- `change_sums` on a `field_events` item sums, for every confirmed event that is
+  counted, the change of each `log_properties` name (and of depth in a 3-D run) between
+  the level crossing of its interval and its decision. The sums are fixed-point
+  integers from the two rounded ends, so they are exact and add up along a track; the
+  bound of each change is `statistics.quantities.change_<p>`, whose quantum follows
+  that of the property. The arrays `change_n`, `change_invalid`, `change_beyond`,
+  `change_sum_<p>` and their products are binned at the pass by `change_sums.by`, and
+  `open_statistics` adds the mean changes and their covariances. The events of holds
+  that log nothing are included, so a run can count these changes without writing
+  rows.
+- A third hold rule, `hold: home`, decides as `hold: side` but counts only the events
+  that change the side a particle calls home. Home is the side of the particle's first
+  finite field value and is never reset; every counted event moves it to the other
+  side, and the events that do not change it go to the new arrays `returned` and
+  `returned_outside`. A home hold beside a side hold of the same offset and duration
+  therefore gives both definitions in one run, and the rows of the `holds` stream carry
+  the column `home_change`, which marks the counted events.
+- A new item, `field_excursions`, counts every interval a particle spends on one side
+  of a level of a static field in a histogram of its duration (`duration_edges_days`)
+  and of the largest of the configured `offsets` it passed, by how the interval began
+  and ended (a level crossing, a gap in the field, a stranding, an exit from the domain
+  or expiry). Among its keys, `release_side` separates the excursions away from the
+  side where a particle was released and `label` takes the label at the start of each
+  interval. The item gives for every particle what
+  `kelp.statistics.analysis.excursions` reconstructs from a sampled stream; intervals
+  still open at the store's end are not counted, and their number is printed in the
+  item's line of the run log.
+- `statistics.derived` defines scalars computed from sampled variables. The one formula
+  so far, `sigma2_teos10`, gives the TEOS-10 potential density anomaly referenced to
+  2000 dbar from potential temperature and practical salinity, using the 75-term
+  polynomial of Roquet et al. (2015) transcribed from the GSW-C library with Reference
+  Salinity in place of Absolute Salinity. The neglected anomaly shifts sigma2 by up to
+  about 0.007 kg m-3 in the Southern Ocean, and the same equation of state is used for
+  every model, so the surfaces differ slightly from a model's own. Potential
+  temperature is accepted in kelvin or degrees Celsius according to its `units`
+  attribute, and any other unit is refused before the run starts; salinity is read as
+  practical salinity, and absolute salinity is not detected. A derived name can be used
+  wherever a variable of `statistics.variables` can, as a row property, in `sums`, in
+  `change_sums`, as an `along_path` extremum or as the vertical axis of
+  `face_transports`, and `kelp info` prints its definition.
+- A `sums` item accepts quantities `delta_<name>`, which sum the change of a variable,
+  a derived scalar or depth over each step that a particle starts and ends alive, so
+  that, for example, the mean diapycnal drift per step follows from
+  `delta_sigma2`. The changes are formed from the rounded values at both ends of the
+  step and are exact; such an item cannot mix them with plain quantities or use a
+  reference velocity, and its recorded rounding term is a sixth of the squared quantum
+  instead of a twelfth.
+- When a run has one step more than the motion of its particles under
+  `time.max_age_days`, that last step moves nothing and closes every pending pass,
+  open stay and open interval, so the statistics store holds no open state at its end;
+  the documentation now describes this layout, including releases cut by the end of
+  the forcing. A `jobs` merge now accepts stores whose maximum ages differ, as long as
+  every job sets one, and the trajectory key of a groups file records only whether the
+  maximum age is set, so a groups file written from such a merged store serves the
+  second pass of every job; legs and shards merges still require the same value.
+  Configurations without the new keys write byte-identical stores.
 
 - In-run statistics: an optional `statistics:` section makes a run count, at
   every step and for every particle, where the particles are, which status

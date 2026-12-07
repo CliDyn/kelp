@@ -16,7 +16,7 @@ cropping), set it up with the **kelp-experiment** skill — it owns the
 campaign order-of-operations and the setup pitfalls.
 
 **Reference files (read the one a section points to):**
-- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums`, `field_events`, `regions`, `age_moments`, `groups` and two-pass checks, hash classes, the end record, `budget`, `along_path`, positions at ages and `seed_grid`, derived band labels, particle pairs and `pair_separation`, transports through the faces of a lon-lat grid (`face_transports`), the first line reached (`first_of_set`), runs with a maximum age, the trajectory sample, `log_properties`, particle weights, the restart in resume mode, `kelp info`, memory with background reads and the shared cache).
+- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums` and drift sums (`delta_<name>`), derived scalars (`sigma2`), `field_events` (incl. `hold: home`, `log_instants`, `change_sums`), `field_excursions`, `regions`, `age_moments`, `groups` and two-pass checks, hash classes, the end record, `budget`, `along_path`, positions at ages and `seed_grid`, derived band labels, particle pairs and `pair_separation`, transports through the faces of a lon-lat grid (`face_transports`), the first line reached (`first_of_set`), runs with a maximum age, the trajectory sample, `log_properties`, particle weights, the restart in resume mode, `kelp info`, memory with background reads and the shared cache).
 - [references/beaching.md](references/beaching.md) — coastal beaching criteria, rim/seed counts, revert-and-retry.
 - [references/continuation.md](references/continuation.md) — continuing a finished run or moving a restart to another mesh (resuming the SAME run across jobs is `kelp run --resume`, below).
 
@@ -322,8 +322,11 @@ An optional sixth section, `statistics:`, accumulates ensemble diagnostics at
 every step without writing every trajectory: presence maps (`counts`),
 strandings (`failures`), section and depth-horizon crossings (`crossings`,
 `horizon_crossings`), positions at fixed ages (`snapshots`), binned means,
-covariances and EKE (`sums`), static-field level-set crossings with holds
-(`field_events`), labelled-region entries, exits and stays (`regions`),
+covariances and EKE (`sums`, also of the change over each step with
+`delta_<name>`), static-field level-set crossings with holds, their instants,
+property changes and the home rule (`field_events`), the durations and largest
+offsets of excursions beyond a level (`field_excursions`), labelled-region
+entries, exits and stays (`regions`),
 displacement, cross-field, velocity and Davis moments by age (`age_moments`),
 particle counts by status over time (`budget`), per-particle path length,
 extrema, exposure and surface contact (`along_path`), per-particle positions at
@@ -335,7 +338,8 @@ first of several section lines each particle reaches (`crossings` with
 properties (`log_properties`), particle `weights`, two-pass particle `groups`
 (`by: group`), hash `classes` for a sampling error (`by: class`), the
 per-particle `end_record`, band or side labels computed from a signed field
-without a raster (`labels` with `derived`), and a hash `sample` of the written
+without a raster (`labels` with `derived`), derived scalars such as TEOS-10
+`sigma2` (`statistics.derived`), and a hash `sample` of the written
 trajectories. In a run with `time.max_age_days` every item counts `expired` as
 an end state of its own. Unlike the other
 five sections it refuses every unknown key, wrong type and explicit `null` at
@@ -363,7 +367,9 @@ statistics:
 - **Read [references/statistics.md](references/statistics.md)** whenever you
   write or review a `statistics:` section — it holds the key rules, refusals,
   fixed-point quanta (`sums` scalars and `age_moments` `across`/`along` fields),
-  `field_events` holds and `pending_capacity`, `regions`, `age_moments`,
+  `field_events` holds (`hold: home`, `log_instants`, `change_sums`) and
+  `pending_capacity`, `field_excursions`, `delta_<name>` and `statistics.derived`,
+  closing a run's open state with `time.max_age_days`, `regions`, `age_moments`,
   `groups` and two-pass verification, `classes`, `end_record`, `budget`,
   `along_path`, positions at ages with `seed_grid` and the seed order it needs,
   `face_transports` (the lon-lat grid, faces, vertical axis) and `first_of_set`,
