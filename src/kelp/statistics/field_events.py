@@ -1530,7 +1530,9 @@ class FieldEvents(Statistic):
     window_rule = "event"
     table_row_dim = "pending"
     table_sort_key = ("particle", "field", "level", "hold")
-    table_step_rules = {"g": "nonneg"}
+    #: Read from the registered class by a merge (never from an instance); a
+    #: table without ``log_instants`` has no ``x_g`` column.
+    table_step_rules = {"g": "nonneg", "x_g": "nonneg"}
 
     def __init__(self, spec: ItemSpec, inputs: ResolvedInputs) -> None:
         super().__init__(spec, inputs)
@@ -1856,7 +1858,15 @@ class FieldEvents(Statistic):
         keys = ["band", "band_lo", "band_hi", "done"]
         keys += [f"pending_{col}" for col, _dt in PENDING_COLUMNS]
         keys += [f"pending_prop_{name}" for name in self._hold_props]
+        keys += self._x_state_names()
         return keys
+
+    def _x_state_names(self) -> List[str]:
+        """The restart names of the interval state (empty without it)."""
+        if not self._track_x:
+            return []
+        return (["x_g", "x_frac", "x_lon", "x_lat", "x_z", "x_ext"]
+                + [f"x_prop_{name}" for name in self._x_props])
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
         if self._label_per_entry:
@@ -1963,6 +1973,8 @@ class FieldEvents(Statistic):
                 f"statistics item {self.name!r}: the restart state's 'done' has the shape "
                 f"{d.shape}; valid: {(n_p, e, k)} (particles, entries, levels)")
         self._done = np.array(d, dtype=self._done_dtype, order="C")
+        if self._track_x:
+            self._load_x_state(state_in, (n_p, e, k))
 
         pend_keys = [f"pending_{col}" for col, _dt in PENDING_COLUMNS] + [
             f"pending_prop_{name}" for name in self._hold_props]
@@ -2027,6 +2039,25 @@ class FieldEvents(Statistic):
                 self._pending_cap - 1, n_pending - 1, -1, dtype=np.int32)
         self._pool_meta[0] = free_top
         self._pool_meta[1] = n_pending
+
+    def _load_x_state(self, state_in: Dict[str, np.ndarray],
+                      shape: Tuple[int, int, int]) -> None:
+        """The interval state from a restart, each array of the shape
+        ``(particles, entries, levels)``."""
+        def checked(key: str) -> np.ndarray:
+            a = np.asarray(state_in[key])
+            if a.shape != shape:
+                raise ValueError(
+                    f"statistics item {self.name!r}: the restart state's {key!r} has the shape "
+                    f"{a.shape}; valid: {shape} (particles, entries, levels)")
+            return a
+
+        self._x_g = np.array(checked("x_g"), dtype=np.int64, order="C")
+        for key, attr in (("x_frac", "_x_frac"), ("x_lon", "_x_lon"), ("x_lat", "_x_lat"),
+                          ("x_z", "_x_z"), ("x_ext", "_x_ext")):
+            setattr(self, attr, np.array(checked(key), dtype=np.float64, order="C"))
+        for ip, name in enumerate(self._x_props):
+            self._x_prop[ip] = checked(f"x_prop_{name}")
 
     def _require(self) -> RunContext:
         if self._ctx is None:
@@ -3453,7 +3484,15 @@ class FieldEvents(Statistic):
 
     # -- snapshots, state, tables, coords, attrs ---------------------------
 
-    def _sorted_pending_arrays(self) -> Dict[str, np.ndarray]:
+    def _sorted_pending_arrays(self, include_instants: bool = False) -> Dict[str, np.ndarray]:
+        """The live pending passes, sorted by (particle, field, level, hold).
+
+        ``include_instants``: add, per record, the crossing of the interval it
+        belongs to (``x_g``, ``x_frac``, ``x_lon``, ``x_lat``, ``x_z``,
+        ``max_offset``, ``x_prop_<p>``) from the state of its (particle,
+        field, level).  The store's table carries them with
+        ``log_instants``; a restart carries the dense state instead.
+        """
         ctx = self._require()
         if self._pending_cap > 0:
             scan_limit = min(self._pending_cap, int(self._pool_meta[1]))
@@ -3481,6 +3520,10 @@ class FieldEvents(Statistic):
         }
         for ip, name in enumerate(self._hold_props):
             out[f"prop_{name}"] = self._p_props[live, ip].copy()
+        if include_instants:
+            for col, arr in self._x_gather(self._p_particle[live], self._p_field[live],
+                                           self._p_level[live]).items():
+                out[col] = np.array(arr, copy=True)
         return out
 
     def state_out(self) -> Dict[str, StateArray]:
@@ -3495,6 +3538,14 @@ class FieldEvents(Statistic):
         }
         for col, arr in self._sorted_pending_arrays().items():
             out[f"pending_{col}"] = StateArray(arr, ("pending",))
+        if self._track_x:
+            dims = ("particle", "entry", "level")
+            for key, arr in (("x_g", self._x_g), ("x_frac", self._x_frac),
+                             ("x_lon", self._x_lon), ("x_lat", self._x_lat),
+                             ("x_z", self._x_z), ("x_ext", self._x_ext)):
+                out[key] = StateArray(arr.copy(), dims)
+            for ip, name in enumerate(self._x_props):
+                out[f"x_prop_{name}"] = StateArray(self._x_prop[ip].copy(), dims)
         return out
 
     def write_open_state(self) -> Dict[str, StateArray]:
@@ -3502,7 +3553,8 @@ class FieldEvents(Statistic):
         if not self._has_holds:
             return {}
         return {col: StateArray(arr, ("pending",))
-                for col, arr in self._sorted_pending_arrays().items()}
+                for col, arr in self._sorted_pending_arrays(
+                    include_instants=self._log_instants).items()}
 
     def commit(self) -> Dict[str, DenseArray]:
         self._require()

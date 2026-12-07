@@ -594,3 +594,322 @@ def test_rows_without_numba_equal_the_compiled_rows(tmp_path, lat_field, monkeyp
     assert list(compiled) == list(python)
     for c in compiled:
         assert np.array_equal(compiled[c], python[c], equal_nan=True), c
+
+
+# ---------------------------------------------------------------------------
+# Restart, the end-of-store pending table and the three merges
+# ---------------------------------------------------------------------------
+
+def _drive_leg(tmp_path: Path, section: dict, lats, statuses, *, start: int, stop: int,
+               name: str, restart: Optional[dict] = None):
+    """Drive steps ``start .. stop - 1`` of the tracks ``lats`` (``(n_steps + 1,
+    P)``, lon 5, surface) with the set's sampler replaced by
+    :class:`_LinearSampler`; a leg after the first resumes from ``restart``.
+    Returns ``(store_path, stats, payload)`` (``payload``: the restart content
+    of the last commit)."""
+    lats = np.asarray(lats, dtype=np.float64)
+    n_steps, n_p = lats.shape[0] - 1, lats.shape[1]
+    case = synth.case_2d(n_time=max(n_steps + 2, 4))
+    num = NumericsConfig(dt=DT, integrator="euler", temporal_interp=True)
+    store_path = tmp_path / f"{name}_stats.zarr"
+    stats = synth.stats_for(dict(section, output_path=str(store_path)), case,
+                            tmp_path / name, n_particles=n_p, planned_steps=n_steps,
+                            numerics=num, start_step_i=start, restart=restart)
+    states = [_mk_state(np.full(n_p, 5.0), lats[t], status=statuses[t])
+              .replace(failure_reason=None) for t in range(n_steps + 1)]
+    kw = dict(mesh=case.mesh, state=states[start], mode=case.mode, numerics=num, dt=DT,
+              direction=1, start_step_i=start, n_steps=stop - start, particle_offset=0,
+              realization_id=0)
+    if restart is not None:
+        stats.preflight(ds=case.ds, sim_time_start=start * DT, start_time_idx=0,
+                        file_times=case.file_times, n_time_total=max(n_steps + 2, 4),
+                        on_exhausted="cycle", temporal_interp=True, **kw)
+    stats.begin(t_g0=0.0, on_axis=True, epoch=None, **kw)
+    fields = None
+    if stats._sampler is not None:
+        stats._sampler = _LinearSampler(DT)
+        fields = object()
+    for g in range(start, stop):
+        stats.update(states[g], states[g + 1], g, fields)
+    payload = stats.commit(stop - 1)
+    return store_path, stats, payload
+
+
+def _restart_of(tmp_path: Path, payload, lats, statuses, step: int) -> dict:
+    """``payload`` through a restart file written at ``step`` and read back."""
+    from kelp.writers import load_restart, write_restart_file
+
+    n_p = lats.shape[1]
+    path = tmp_path / f"restart_{step}.nc"
+    write_restart_file(str(path), _mk_state(np.full(n_p, 5.0), lats[step],
+                                            status=statuses[step]),
+                       step - 1, 0, statistics=payload)
+    return load_restart(str(path))["statistics"]
+
+
+def _table(store) -> Dict[str, np.ndarray]:
+    tab = open_statistics(str(store)).table("fe")
+    return {name: np.asarray(tab[name].values) for name in tab.data_vars}
+
+
+#: Level 5.0, one side hold of offset 0.25 and three steps.  Cut after step 1:
+#: 0: crossing (1, 2/3) in the first leg, pass (3, 1/3) and decision (6, 1.0) in the second;
+#: 1: crossing (1, 0.4) and pass (1, 0.8) in the first leg, largest offset 0.375 at its
+#:    end, decided at the scan (4, 1.0) of the second leg below that value;
+#: 2: crossing (1, 2/3) in the first leg, pass (6, 0.5) censored at the store end.
+RESTART_TRACKS = [[4.75, 4.75, 5.125, 5.1875, 5.375, 5.375, 5.375, 5.375, 5.375],
+                  [4.75, 4.75, 5.375, 5.3125, 5.3125, 5.3125, 5.3125, 5.3125, 5.3125],
+                  [4.75, 4.75, 5.125, 5.125, 5.125, 5.125, 5.125, 5.375, 5.375]]
+RESTART_HOLDS = [{"offset": 0.25, "days": 3.0 / 24.0, "hold": "side", "candidate": "first",
+                  "log": True}]
+
+
+def _uncut_and_legs(tmp_path, lat_field, path, *, cut: int = 2):
+    lats, st = _pad(np.array(RESTART_TRACKS, dtype=np.float64).T, path)
+    sec = _section(lat_field, RESTART_HOLDS)
+    n_steps = lats.shape[0] - 1
+    uncut, st_u, _ = _drive_leg(tmp_path, sec, lats, st, start=0, stop=n_steps, name="uncut")
+    leg1, _, payload = _drive_leg(tmp_path, sec, lats, st, start=0, stop=cut, name="leg1")
+    restart = _restart_of(tmp_path, payload, lats, st, cut)
+    return sec, lats, st, uncut, st_u, leg1, restart
+
+
+def test_instants_restart_round_trip(tmp_path, lat_field, both_paths):
+    from kelp.statistics.merge import concat_statistics
+
+    sec, lats, st, uncut, st_u, leg1, restart = _uncut_and_legs(tmp_path, lat_field,
+                                                                both_paths)
+    n_steps = lats.shape[0] - 1
+    leg2, st_2, _ = _drive_leg(tmp_path, sec, lats, st, start=2, stop=n_steps, name="leg2",
+                               restart=restart)
+    merged = tmp_path / "merged_stats.zarr"
+    concat_statistics([str(leg1), str(leg2)], str(merged), kind="legs")
+
+    want, got = _rows(uncut), _rows(merged)
+    assert want["particle"].size == 2
+    # the closed forms: the crossing of the first leg, the largest offset reached there
+    r0, r1 = _row(want, particle=0), _row(want, particle=1)
+    assert (r0["x_g"], r0["x_frac"], r0["g"], r0["at_g"]) == (1, 0.25 / 0.375, 3, 6)
+    assert (r1["x_g"], r1["x_frac"], r1["g"], r1["at_g"]) == (1, 0.4, 1, 4)
+    assert r1["max_offset"] == 0.375
+    assert list(got) == list(want)
+    for c in want:
+        assert np.array_equal(got[c], want[c], equal_nan=True), c
+    tw, tg = _table(uncut), _table(merged)
+    assert tw["particle"].tolist() == [2]
+    assert (tw["x_g"][0], tw["x_frac"][0], tw["max_offset"][0]) == (1, 0.25 / 0.375, 0.375)
+    assert sorted(tg) == sorted(tw)
+    for c in tw:
+        assert np.array_equal(tg[c], tw[c], equal_nan=True), c
+    # the resumed interval state is the state of the uncut run
+    a, b = st_u._items["fe"], st_2._items["fe"]
+    for attr in ("_x_g", "_x_frac", "_x_lon", "_x_lat", "_x_z", "_x_ext", "_x_prop"):
+        assert np.array_equal(getattr(a, attr), getattr(b, attr), equal_nan=True), attr
+
+
+def test_resume_without_an_instant_state_array_is_refused(tmp_path, lat_field):
+    sec, lats, st, _u, _s, _l, restart = _uncut_and_legs(tmp_path, lat_field, "general")
+    n_steps = lats.shape[0] - 1
+    arrays = restart["arrays"]["fe"]
+    assert arrays["x_ext"].shape == (3, 1, 1)
+
+    gone = dict(restart, arrays=dict(restart["arrays"], fe={
+        k: v for k, v in arrays.items() if k != "x_ext"}))
+    with pytest.raises(ValueError, match="the restart state has no 'x_ext'"):
+        _drive_leg(tmp_path, sec, lats, st, start=2, stop=n_steps, name="gone", restart=gone)
+
+    bad = dict(restart, arrays=dict(restart["arrays"], fe=dict(
+        arrays, x_prop_thetao=np.zeros((3, 1, 2)))))
+    with pytest.raises(ValueError, match=r"'x_prop_thetao' has the shape \(3, 1, 2\); "
+                                         r"valid: \(3, 1, 1\)"):
+        _drive_leg(tmp_path, sec, lats, st, start=2, stop=n_steps, name="bad", restart=bad)
+
+
+def test_restart_pending_arrays_have_no_instant_columns(tmp_path, lat_field):
+    lats, st = _pad(np.array(RESTART_TRACKS, dtype=np.float64).T, "general")
+    payloads = {}
+    for key in (False, True):
+        sec = _section(lat_field, RESTART_HOLDS, log_instants=key)
+        _, _, payloads[key] = _drive_leg(tmp_path, sec, lats, st, start=0, stop=7,
+                                         name=f"k{int(key)}")
+    plain, with_x = payloads[False]["arrays"]["fe"], payloads[True]["arrays"]["fe"]
+    instants = {"x_g", "x_frac", "x_lon", "x_lat", "x_z", "x_ext", "x_prop_thetao"}
+    assert set(with_x) - set(plain) == instants
+    assert sorted(k for k in with_x if k.startswith("pending_")) == sorted(
+        k for k in plain if k.startswith("pending_"))
+    assert with_x["pending_particle"].data.tolist() == [2]
+    for k in instants:
+        assert with_x[k].dims == ("particle", "entry", "level"), k
+        assert with_x[k].data.shape == (3, 1, 1), k
+    assert with_x["x_g"].data[:, 0, 0].tolist() == [1, 1, 1]
+    # the expected keys of a resumed run are exactly what the restart holds
+    item = build_statistics_set(
+        AppConfig(mode=synth.case_2d().mode, numerics=NumericsConfig(dt=DT),
+                  mesh=MeshConfig(type="fesom2"),
+                  statistics=parse_statistics(
+                      dict(_section(lat_field, RESTART_HOLDS),
+                           output_path=str(tmp_path / "x_stats.zarr")), tmp_path)),
+        synth.case_2d().mesh, synth.case_2d().ds, n_particles=3, particle_offset=0,
+        planned_steps=8)._items["fe"]
+    assert sorted(item._expected_state_keys()) == sorted(with_x)
+
+
+#: Two levels 4.75 and 5.25, a side hold of offset 0.25 and ten steps: the
+#: crossings (1, 0.5) of 4.75 and (3, 0.5) of 5.25, the passes (2, 0.5) of 5.0
+#: and (4, 0.5) of 5.5, both pending at the store end.
+PENDING_TRACK = [4.625, 4.625, 4.875, 5.125, 5.375, 5.625, 5.625]
+
+
+def test_pending_table_carries_the_crossing(tmp_path, lat_field, both_paths):
+    holds = [{"offset": 0.25, "days": 10.0 / 24.0, "hold": "side", "candidate": "first",
+              "log": True}]
+    lats, st = _pad(np.array([PENDING_TRACK]).T, both_paths)
+    store, stats = _drive(tmp_path, _section(lat_field, holds, levels=(4.75, 5.25),
+                                             pending_capacity=2.0), lats, statuses=st)
+    tab = _table(store)
+    names = list(stats._items["fe"].write_open_state())
+    assert names[-7:] == ["x_g", "x_frac", "x_lon", "x_lat", "x_z", "max_offset",
+                          "x_prop_thetao"]
+    assert tab["particle"].tolist() == [0, 0]
+    assert tab["level"].tolist() == [0, 1]
+    assert tab["g"].tolist() == [2, 4]
+    assert tab["x_g"].tolist() == [1, 3]
+    assert tab["x_frac"].tolist() == [0.5, 0.5]
+    assert tab["x_lat"].tolist() == [4.75, 5.25]
+    assert tab["x_lon"].tolist() == [5.0, 5.0] and tab["x_z"].tolist() == [0.0, 0.0]
+    assert tab["max_offset"].tolist() == [0.875, 0.375]     # the running largest offsets
+    want = [_theta(4.625, 1 * DT) + 0.5 * (_theta(4.875, 2 * DT) - _theta(4.625, 1 * DT)),
+            _theta(5.125, 3 * DT) + 0.5 * (_theta(5.375, 4 * DT) - _theta(5.125, 3 * DT))]
+    assert tab["x_prop_thetao"].tolist() == want
+    # a table without the key has today's columns
+    plain, _ = _drive(tmp_path / "plain", _section(lat_field, holds, levels=(4.75, 5.25),
+                                                    pending_capacity=2.0, log_instants=False),
+                      lats, statuses=st)
+    tp = _table(plain)
+    assert sorted(tab) == sorted(set(tp) | {"x_g", "x_frac", "x_lon", "x_lat", "x_z",
+                                            "max_offset", "x_prop_thetao"})
+    for c in tp:
+        assert np.array_equal(tp[c], tab[c], equal_nan=True), c
+
+
+# -- the three merges of configured runs -------------------------------------
+
+def _with_instants(monkeypatch):
+    """The configured case of ``tests/test_statistics_format2_chain.py`` with
+    ``log_instants`` on its ``field_events`` item."""
+    from tests import test_statistics_format2_chain as f2
+
+    base = f2._section
+
+    def section(*args, **kw):
+        sec = base(*args, **kw)
+        for item in sec["items"]:
+            if item["type"] == "field_events":
+                item["log_instants"] = True
+        return sec
+
+    monkeypatch.setattr(f2, "_section", section)
+    return f2
+
+
+def _assert_instant_rows_present(f2, store: Path) -> None:
+    from kelp.statistics.store import complete_generations, read_generation, read_record
+
+    gen_n = complete_generations(str(store))[-1]
+    rec = read_record(str(store), gen_n)
+    rows = f2._canonical_rows(store, gen_n, "fronts__holds", rec["streams"]["fronts__holds"])
+    assert rows["x_g"].size > 0 and (rows["x_g"] >= 0).all()
+    tab = read_generation(str(store), gen_n)["tables"]["fronts"]
+    assert "x_g" in tab and tab["x_g"][0].size > 0
+
+
+def test_instant_rows_merge_over_legs_shards_and_jobs(tmp_path, monkeypatch):
+    from kelp.statistics.store import complete_generations, read_generation, read_record
+    from tests import _stats_chain as chain
+
+    f2 = _with_instants(monkeypatch)
+    # shards and legs
+    cfg = f2._load(f2._make_case(tmp_path / "base"))
+    whole = f2._run_cfg(f2._variant(cfg, tmp_path / "whole.nc"))
+    _assert_instant_rows_present(f2, whole)
+    files = f2._split(Path(cfg.data.inicloud), 2, tmp_path / "sh")
+    shards = [f2._run_cfg(f2._variant(cfg, tmp_path / f"s{i}.nc", inicloud=f))
+              for i, f in enumerate(files)]
+    f2.assert_content_equal(f2._merge(shards[::-1], tmp_path / "m_sh.zarr", "shards"), whole,
+                            label="shards")
+    out = chain.run_legs(cfg, tmp_path / "legs", every=f2.LEG_CUT)
+    legs = [Path(s) for s in out["stores"]]
+    assert len(legs) == 2
+    f2.assert_content_equal(f2._merge(legs[::-1], tmp_path / "m_legs.zarr", "legs"), whole,
+                            label="legs")
+
+    # jobs: two pulsed jobs against the run of all their pulses
+    seeds = [(3.60, 4.45, 0, 1.0), (3.80, 4.95, 7200, 1.25), (4.00, 5.45, 0, 0.5),
+             (4.20, 4.65, 3600, 2.0), (4.40, 5.15, 0, 0.75), (4.60, 5.55, 7200, 1.5),
+             (4.10, 4.35, 0, 0.0), (4.50, 4.85, 0, 1.0), (4.80, 5.30, 3600, 0.5),
+             (5.00, 4.75, 0, 1.75), (6.79, 4.39, 0, 1.0), (6.81, 4.89, 0, 0.75),
+             (6.77, 5.39, 0, 0.5)]
+    n_p, rebase, n_total = len(seeds), 24, 44
+    base = f2._load(f2._make_case(tmp_path / "jbase", n_steps=n_total, n_time=n_total + 4,
+                                  diffusion=False, beaching="on_failure", seeds=seeds,
+                                  oscillating_v=True, n_pulses=2,
+                                  pulse_interval=12 * 3600.0))
+    base = dataclasses.replace(base, time=dataclasses.replace(base.time, start_date=None,
+                                                              start_time_idx=0))
+    j0 = f2._run_cfg(f2._variant(base, tmp_path / "j0.nc", job=0))
+    j1 = f2._run_cfg(f2._variant(base, tmp_path / "j1.nc", job=1, start_time_idx=rebase,
+                                 n_steps=n_total - rebase))
+    combined = f2._run_cfg(f2._variant(base, tmp_path / "comb.nc", n_pulses=4))
+    merged = f2._merge([j1, j0], tmp_path / "m_jobs.zarr", "jobs")
+    gen_n = complete_generations(str(merged))[-1]
+    rows = f2._canonical_rows(merged, gen_n, "fronts__holds",
+                              read_record(str(merged), gen_n)["streams"]["fronts__holds"])
+    in_j1 = rows["job"] == 1
+    assert in_j1.any() and rows["x_g"][in_j1].min() >= rebase
+    pend = read_generation(str(merged), gen_n)["tables"]["fronts"]
+    p_j1 = pend["job"][0] == 1
+    assert (pend["x_g"][0][p_j1] >= rebase).any()
+    f2.assert_content_equal(merged, combined,
+                            particle_map=lambda job, p: np.where(job == 0, p, 2 * n_p + p),
+                            label="jobs")
+
+
+def test_pending_x_g_rebased_in_a_jobs_merge(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    import yaml
+
+    from kelp.statistics.store import complete_generations, read_generation
+
+    f2 = _with_instants(monkeypatch)
+    cfg_yaml = f2._make_case(tmp_path / "base", n_steps=30, n_time=44)
+    doc = yaml.safe_load(cfg_yaml.read_text(encoding="utf-8"))
+    assert doc["statistics"]["items"][2]["log_instants"] is True
+    inputs = []
+    for job, start in ((0, "2001-01-31T00:00"), (1, "2001-01-31T09:00")):
+        y = f2._yaml_variant(cfg_yaml, f"j{job}.yaml",
+                             statistics=dict(doc["statistics"], job=job),
+                             time={"start_date": start},
+                             data={"output_path": str(tmp_path / f"j{job}.nc")})
+        inputs.append(f2._run_cfg(f2._load(y)))
+    out = tmp_path / "cli.zarr"
+    tool = str(f2.REPO / "utils" / "concat_statistics.py")
+    res = subprocess.run([sys.executable, tool, "--kind", "jobs", str(out),
+                          *(str(p) for p in inputs)],
+                         env=f2._fresh_env(), capture_output=True, text=True)
+    assert res.returncode == 0, res.stderr
+
+    merged = read_generation(str(out), complete_generations(str(out))[-1])["tables"]["fronts"]
+    job = merged["job"][0]
+    for k, store in enumerate(inputs):
+        own = read_generation(str(store), complete_generations(str(store))[-1])["tables"]["fronts"]
+        g_own, x_own = own["g"][0], own["x_g"][0]
+        sel = job == k
+        assert g_own.size > 0 and (x_own >= 0).any()
+        shift = merged["g"][0][sel] - g_own
+        assert np.unique(shift).size == 1
+        if k == 1:
+            assert int(shift[0]) == 9                # nine hours later on the common grid
+        want = np.where(x_own >= 0, x_own + shift, x_own)
+        assert np.array_equal(merged["x_g"][0][sel], want)
