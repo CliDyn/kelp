@@ -56,6 +56,20 @@ step's sampling.  ``x_ext`` is raised by every step-end value of a
 crossing-eligible particle after the entry's crossings, whether or not a band
 changed.  Every start (release, after_gap, resuspension) and end (gap,
 stranding, exit, expiry) resets the state.
+
+**Change sums** (``change_sums``).  Every confirmed event that adds to
+``count`` also adds the change of each property (the ``log_properties``,
+then ``z`` in a 3-D run) from the level crossing of its interval to its
+decision: ``dI = rint(at / q) - rint(x / q)`` with the quantum ``q`` of the
+property, so the change is exact and telescopes.  Validity is matched across
+the properties (an endpoint not finite: ``change_invalid``, whatever else;
+else a change above the bound of ``change_<p>`` or an endpoint with
+``|rint(x / q)| >= 2**53``: refused under ``beyond_max: refuse``, else
+``change_beyond``; else ``change_n``, ``change_sum_<p>`` and the int64
+products ``change_sum_<a>__<b>``), binned at the pass by
+``change_sums.by`` (``change_outside`` for a key outside its bins), weight
+twins with ``weighted: true``.  The decision samples are taken for every
+confirmed event of every hold, logged or not.
 - ``values`` and ``status`` (when ``stream`` is enabled; subkey ``("field",)``):
   exploratory crossing and status rows for the hash-sampled particles
   (:func:`~kelp.statistics.hashing.hash_sampled`).
@@ -209,6 +223,38 @@ HOLD_INSTANT_COLUMNS: Tuple[Tuple[str, str], ...] = (
 
 #: Fixed bytes per pending record without row properties.
 _PENDING_BASE_BYTES = sum(np.dtype(dt).itemsize for _, dt in PENDING_COLUMNS)
+
+#: ``|rint(x / quantum)|`` at or above this is not exact in float64: such an
+#: endpoint of a change makes the event beyond its bound.
+_EXACT_LIMIT = 2.0 ** 53
+
+
+class ChangePlan(NamedTuple):
+    """The resolved ``change_sums`` of a ``field_events`` item.
+
+    Attributes
+    ----------
+    props : tuple of str
+        The properties in order: the item's ``log_properties``, then ``z`` in
+        a 3-D run.
+    quanta : ndarray of float64, shape (n_props,)
+        The quantum of each property (that of the quantity ``p``).
+    i_max : ndarray of float64, shape (n_props,)
+        The integer bound of the change of each property (``change_<p>``).
+    by : tuple of str
+        The keys the changes are binned by (a subset of the item's ``by``).
+    products : tuple of (str, str)
+        The pairs whose products of changes are summed.
+    prod_a, prod_b : ndarray of intp
+        The index in ``props`` of the two names of each product.
+    """
+    props: Tuple[str, ...]
+    quanta: np.ndarray
+    i_max: np.ndarray
+    by: Tuple[str, ...]
+    products: Tuple[Tuple[str, str], ...]
+    prod_a: np.ndarray
+    prod_b: np.ndarray
 
 _COORD_DIM: Dict[str, str] = {
     "value": "value",
@@ -1563,6 +1609,18 @@ class FieldEvents(Statistic):
         self._track_x: bool = self._has_holds and (self._log_instants
                                                    or self._change_sums is not False)
         self._x_props: Tuple[str, ...] = self._log_properties if self._track_x else ()
+        # ``change_sums``: the keys are known here; the properties and products
+        # depend on the run's mode and are resolved in shapes(), accumulators_for()
+        # and start()
+        self._has_change: bool = self._has_holds and self._change_sums is not False
+        self._change_by: Tuple[str, ...] = (tuple(self._change_sums["by"])
+                                            if self._has_change else ())
+        self._change: Optional[ChangePlan] = None
+        self._change_stride: Dict[str, int] = {}
+        # the properties sampled at the decisions: those of the rows of logged
+        # holds (``log_instants``), every property with ``change_sums``
+        self._dec_props: Tuple[str, ...] = (self._x_props if self._has_change
+                                            else self._hold_props)
 
         self._ls: LevelSets = build_level_sets(self._levels, _item_offsets(opts))
 
@@ -1728,13 +1786,43 @@ class FieldEvents(Statistic):
     def shapes(self, *, windows: Mapping[str, Windows],
                cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool,
                track_reason: bool) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
-        del three_d, track_reason
+        del track_reason
         if not self._has_holds:
             return {}
+        sp = self.spec
+        base_ds = self._by_dims(sp.by, windows, cohort_table)
+        dims, shape = base_ds
+        unres_ds = (tuple(dims) + ("cause",), tuple(shape) + (len(self._unresolved_causes()),))
+        if self._labelled and not self._label_per_entry:
+            out_ds: Tuple[Tuple[str, ...], Tuple[int, ...]] = (("layer",), (self._n_layers,))
+        else:
+            out_ds = ((), ())
+        out: Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]] = {
+            "count": base_ds,
+            "failed": base_ds,
+            "unresolved": unres_ds,
+            "from_start": base_ds,
+            "count_outside": out_ds,
+            "failed_outside": out_ds,
+            "unresolved_outside": out_ds,
+            "from_start_outside": out_ds,
+        }
+        if self._weighted:
+            for src, twin in _HOLD_TWINS:
+                out[twin] = out[src]
+        if self._has_change:
+            out.update(self._change_shapes(windows, cohort_table, three_d))
+        return out
+
+    def _by_dims(self, keys: Sequence[str], windows: Mapping[str, Windows],
+                 cohort_table: Optional[Dict[str, np.ndarray]]
+                 ) -> Tuple[Tuple[str, ...], Tuple[int, ...]]:
+        """The dims and shape of an array binned by ``keys`` (a ``layer`` dim
+        before ``label`` when ``label_per_entry`` is not set)."""
         sp, inp = self.spec, self.inputs
         dims: List[str] = []
         shape: List[int] = []
-        for key in sp.by:
+        for key in keys:
             if key == "hold":
                 dims.append("hold")
                 shape.append(len(self._holds))
@@ -1776,25 +1864,48 @@ class FieldEvents(Statistic):
             else:
                 raise ValueError(f"statistics item {self.name!r}: by key {key!r} is not "
                                  f"available for a {self.type} item")
-        base_ds = (tuple(dims), tuple(shape))
-        unres_ds = (tuple(dims) + ("cause",), tuple(shape) + (len(self._unresolved_causes()),))
-        if self._labelled and not self._label_per_entry:
-            out_ds: Tuple[Tuple[str, ...], Tuple[int, ...]] = (("layer",), (self._n_layers,))
+        return tuple(dims), tuple(shape)
+
+    def _change_props_and_products(self, three_d: bool
+                                   ) -> Tuple[Tuple[str, ...], Tuple[Tuple[str, str], ...]]:
+        """The properties of ``change_sums`` (``log_properties``, then ``z`` in a
+        3-D run) and its products (the configured pairs, or the square of every
+        property)."""
+        props = self._log_properties + (("z",) if three_d else ())
+        given = self._change_sums.get("products")
+        if given is None:
+            products = tuple((p, p) for p in props)
         else:
-            out_ds = ((), ())
+            products = tuple((str(a), str(b)) for a, b in given)
+        return props, products
+
+    def _change_shapes(self, windows: Mapping[str, Windows],
+                       cohort_table: Optional[Dict[str, np.ndarray]], three_d: bool
+                       ) -> Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]]:
+        """The ``change_*`` arrays: the dims ``count`` would have for a ``by``
+        equal to ``change_sums.by``; ``change_outside`` with a ``layer`` dim
+        when that ``by`` holds ``label`` without ``label_per_entry``."""
+        props, products = self._change_props_and_products(three_d)
+        cds = self._by_dims(self._change_by, windows, cohort_table)
+        if "label" in self._change_by and not self._label_per_entry:
+            ods: Tuple[Tuple[str, ...], Tuple[int, ...]] = (("layer",), (self._n_layers,))
+        else:
+            ods = ((), ())
         out: Dict[str, Tuple[Tuple[str, ...], Tuple[int, ...]]] = {
-            "count": base_ds,
-            "failed": base_ds,
-            "unresolved": unres_ds,
-            "from_start": base_ds,
-            "count_outside": out_ds,
-            "failed_outside": out_ds,
-            "unresolved_outside": out_ds,
-            "from_start_outside": out_ds,
-        }
+            "change_n": cds, "change_invalid": cds, "change_beyond": cds}
+        for p in props:
+            out[f"change_sum_{p}"] = cds
+        for a, b in products:
+            out[f"change_sum_{a}__{b}"] = cds
+        out["change_outside"] = ods
         if self._weighted:
-            for src, twin in _HOLD_TWINS:
-                out[twin] = out[src]
+            for name in ("change_n", "change_invalid", "change_beyond"):
+                out[f"{name}_weight"] = cds
+            out["change_outside_weight"] = ods
+            for p in props:
+                out[f"change_wsum_{p}"] = cds
+            for a, b in products:
+                out[f"change_wsum_{a}__{b}"] = cds
         return out
 
     def _hold_multiplicities(self) -> Tuple[int, int]:
@@ -1835,22 +1946,80 @@ class FieldEvents(Statistic):
                                         step_bound=None if is_out else sb))
         return accs
 
+    def _change_accumulators(self, weight_term: int, sb: Optional[int],
+                             quantities: Optional[Mapping[str, Quantity]]) -> List[Accumulator]:
+        """The accumulators of the ``change_*`` arrays: the counts always, the
+        sums and products with the run's quantities (3-D iff ``z`` is one of
+        them).  Multiplicity as for ``count`` over ``change_sums.by``;
+        ``change_outside`` ``2 H E K`` over the scope's steps."""
+        by = set(self._change_by)
+        mult = 1
+        if "hold" not in by:
+            mult *= len(self._holds)
+        if "field" not in by:
+            mult *= int(self._field.n_entries)
+        if "level" not in by:
+            mult *= len(self._levels)
+        if "direction" not in by:
+            mult *= 2
+        if "label" in by and not self._label_per_entry:
+            mult *= self._n_layers
+        omult = 2 * len(self._holds) * int(self._field.n_entries) * len(self._levels)
+        wt = int(weight_term)
+        accs: List[Accumulator] = [
+            Accumulator("change_n", mult, 1, step_bound=sb),
+            Accumulator("change_invalid", mult, 1, step_bound=sb),
+            Accumulator("change_beyond", mult, 1, step_bound=sb),
+            Accumulator("change_outside", omult, 1),
+        ]
+        if self._weighted:
+            accs += [Accumulator("change_n_weight", mult, wt, step_bound=sb),
+                     Accumulator("change_invalid_weight", mult, wt, step_bound=sb),
+                     Accumulator("change_beyond_weight", mult, wt, step_bound=sb),
+                     Accumulator("change_outside_weight", omult, wt)]
+        if quantities is None:
+            return accs
+        props, products = self._change_props_and_products("z" in quantities)
+        terms = [(f"sum_{p}", int(quantities[f"change_{p}"].i_max), (f"change_{p}",))
+                 for p in props]
+        terms += [(f"sum_{a}__{b}",
+                   int(quantities[f"change_{a}"].i_max) * int(quantities[f"change_{b}"].i_max),
+                   (f"change_{a}", f"change_{b}")) for a, b in products]
+        for name, term, qs in terms:
+            accs.append(Accumulator(f"change_{name}", mult, term, step_bound=sb, quantities=qs))
+        if self._weighted:
+            for name, term, qs in terms:
+                accs.append(Accumulator(f"change_w{name}", mult, term * wt, step_bound=sb,
+                                        quantities=qs))
+        return accs
+
+    def _step_bound(self, keys: Sequence[str], clock: StatsClock) -> Optional[int]:
+        """The smallest step bound of the ``window`` and ``age`` keys among ``keys``."""
+        sp = self.spec
+        bounds: List[int] = []
+        if "window" in keys and sp.window is not None:
+            bounds.append(_clock.window_step_bound(self.inputs.window_specs[sp.window], clock))
+        if "age" in keys and sp.age_bins is not None:
+            bounds.append(_clock.age_step_bound(self.inputs.age_bins[sp.age_bins], clock.dt))
+        return min(bounds) if bounds else None
+
     def accumulators(self, weight_term: int = 1) -> List[Accumulator]:
-        return self._build_accumulators(weight_term, None)
+        accs = self._build_accumulators(weight_term, None)
+        if self._has_change:
+            accs += self._change_accumulators(weight_term, None, None)
+        return accs
 
     def accumulators_for(self, weight_term: int, clock: StatsClock, scope_steps: int,
                          quantities: Mapping[str, Quantity]) -> List[Accumulator]:
-        del scope_steps, quantities
+        del scope_steps
         if not self._has_holds:
             return []
-        sp = self.spec
-        bounds: List[int] = []
-        if "window" in sp.by and sp.window is not None:
-            bounds.append(_clock.window_step_bound(self.inputs.window_specs[sp.window], clock))
-        if "age" in sp.by and sp.age_bins is not None:
-            bounds.append(_clock.age_step_bound(self.inputs.age_bins[sp.age_bins], clock.dt))
-        sb: Optional[int] = min(bounds) if bounds else None
-        return self._build_accumulators(weight_term, sb)
+        sb = self._step_bound(self.spec.by, clock)
+        accs = self._build_accumulators(weight_term, sb)
+        if self._has_change:
+            accs += self._change_accumulators(
+                weight_term, self._step_bound(self._change_by, clock), quantities)
+        return accs
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -1906,6 +2075,9 @@ class FieldEvents(Statistic):
         self._arrays = {name: np.zeros(shape, dtype=np.int64)
                         for name, (_dims, shape) in sh.items()}
         self._hold_T_steps = self._hold_days * 86400.0 / float(ctx.clock.dt)
+        if self._has_change:
+            self._change = self._change_plan(ctx)
+            self._change_stride = dict(zip(sh["change_n"][0], _strides(sh["change_n"][1])))
 
         e = int(self._field.n_entries)
         k = len(self._levels)
@@ -2259,6 +2431,216 @@ class FieldEvents(Statistic):
             row.update(instants)
         self._hold_rows.append(row)
 
+    # -- change sums ---------------------------------------------------------
+
+    def _change_plan(self, ctx: RunContext) -> ChangePlan:
+        """The properties, quanta, bounds and products of ``change_sums`` for the
+        run of ``ctx`` (its mode and its resolved quantities)."""
+        props, products = self._change_props_and_products(bool(ctx.three_d))
+        Q = ctx.quantities
+        missing = [n for p in props for n in (p, f"change_{p}") if n not in Q]
+        if missing:
+            raise ValueError(f"statistics item {self.name!r}: RunContext.quantities lacks "
+                             f"{', '.join(missing)}")
+        index = {p: j for j, p in enumerate(props)}
+        return ChangePlan(
+            props=props,
+            quanta=np.array([float(Q[p].quantum) for p in props], dtype=np.float64),
+            i_max=np.array([float(Q[f"change_{p}"].i_max) for p in props], dtype=np.float64),
+            by=self._change_by,
+            products=products,
+            prod_a=np.array([index[a] for a, _ in products], dtype=np.intp),
+            prod_b=np.array([index[b] for _, b in products], dtype=np.intp),
+        )
+
+    def _change_x(self, particle: np.ndarray, field: np.ndarray,
+                  level: np.ndarray) -> np.ndarray:
+        """``(n, n_props)``: each property at the level crossing of the interval
+        of each (particle, field, level), from the interval state (``x_z`` for
+        ``z``, ``x_prop_<p>`` else)."""
+        plan = self._change
+        p = particle.astype(np.intp, copy=False)
+        f = field.astype(np.intp, copy=False)
+        lv = level.astype(np.intp, copy=False)
+        out = np.empty((particle.size, len(plan.props)), dtype=np.float64)
+        for j, name in enumerate(plan.props):
+            if name == "z":
+                out[:, j] = self._x_z[p, f, lv]
+            else:
+                out[:, j] = self._x_prop[self._x_props.index(name), p, f, lv]
+        return out
+
+    def _change_at(self, particle: np.ndarray, at_frac: np.ndarray, at_z: np.ndarray,
+                   x0: Optional[Dict[str, np.ndarray]],
+                   x1: Optional[Dict[str, np.ndarray]]) -> np.ndarray:
+        """``(n, n_props)``: each property at the decision ``(g, at_frac)``:
+        :func:`_event_property` of the step's samples ``x0`` / ``x1`` (NaN
+        without samples), ``at_z`` for ``z``."""
+        plan = self._change
+        out = np.empty((particle.size, len(plan.props)), dtype=np.float64)
+        for j, name in enumerate(plan.props):
+            if name == "z":
+                out[:, j] = at_z
+            elif x0 is None:
+                out[:, j] = np.nan
+            else:
+                out[:, j] = _event_property(x0[name][particle], x1[name][particle], at_frac)
+        return out
+
+    def _change_index(self, particle: np.ndarray, field: np.ndarray, level: np.ndarray,
+                      hold: np.ndarray, direction: np.ndarray, g_p: np.ndarray,
+                      frac_p: np.ndarray, z: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The flat index of each event in the ``change_*`` arrays over the
+        keys of ``change_sums.by`` other than ``label``, and whether a key is
+        outside its bins (the keys of ``count`` at the pass)."""
+        ctx, sp, inp = self._ctx, self.spec, self.inputs
+        st = self._change_stride
+        n = int(particle.size)
+        flat = np.zeros(n, dtype=np.int64)
+        bad = np.zeros(n, dtype=bool)
+        for key in self._change_by:
+            if key == "hold":
+                idx = hold.astype(np.int64, copy=False)
+            elif key == "field":
+                idx = field.astype(np.int64, copy=False)
+            elif key == "level":
+                idx = level.astype(np.int64, copy=False)
+            elif key == "direction":
+                idx = direction.astype(np.int64, copy=False)
+            elif key == "depth":
+                idx = inp.depth_bins[sp.depth_bins].index(z).astype(np.int64, copy=False)
+            elif key == "window":
+                idx = ctx.windows[sp.window].index(
+                    ctx.clock.time(g_p, frac_p)).astype(np.int64, copy=False)
+            elif key == "cohort":
+                idx = ctx.cohort[particle].astype(np.int64, copy=False)
+            elif key == "group":
+                idx = ctx.group[particle].astype(np.int64, copy=False)
+            elif key == "class":
+                idx = ctx.hash_class[particle].astype(np.int64, copy=False)
+            elif key == "age":
+                idx = inp.age_bins[sp.age_bins].index(
+                    age_seconds(g_p, frac_p, ctx.release_step[particle], ctx.clock.dt)
+                ).astype(np.int64, copy=False)
+            elif key == "label":
+                continue
+            else:  # pragma: no cover
+                raise ValueError(f"statistics item {self.name!r}: unexpected by key {key!r}")
+            flat += idx * st[key]
+            bad |= idx < 0
+        return flat, bad
+
+    def _bin_changes(self, g: int, particle: np.ndarray, field: np.ndarray,
+                     level: np.ndarray, hold: np.ndarray, direction: np.ndarray,
+                     g_p: np.ndarray, frac_p: np.ndarray,
+                     lon: np.ndarray, lat: np.ndarray, z: np.ndarray,
+                     x_vals: np.ndarray, at_vals: np.ndarray) -> None:
+        """Add confirmed events to the ``change_*`` arrays.
+
+        Per property ``p`` (columns of ``x_vals`` at the level crossing and
+        ``at_vals`` at the decision): ``dI = rint(at / q) - rint(x / q)`` in
+        float64.  Validity is matched across the properties: an endpoint not
+        finite makes the event invalid (whatever else); else a change above
+        its bound, or an endpoint with ``|rint(x / q)| >= 2**53``, makes it
+        beyond (under ``beyond_max: refuse`` the run stops at step ``g``);
+        else it adds 1 to ``change_n``, ``dI`` to each sum and ``dI_a * dI_b``
+        (int64) to each product.  Binned at the pass by ``change_sums.by``; an
+        event with a key outside its bins adds to ``change_outside``.
+        """
+        n = int(particle.size)
+        plan = self._change
+        if n == 0 or plan is None:
+            return
+        ctx = self._ctx
+        q = plan.quanta[None, :]
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            i0 = np.rint(x_vals / q)
+            i1 = np.rint(at_vals / q)
+            bad_p = ~(np.isfinite(x_vals) & np.isfinite(at_vals))
+            big_p = ~bad_p & ((np.abs(i0) >= _EXACT_LIMIT) | (np.abs(i1) >= _EXACT_LIMIT)
+                              | (np.abs(i1 - i0) > plan.i_max[None, :]))
+            # invalid wins over beyond for the whole event
+            bad = bad_p.any(axis=1)
+            big = ~bad & big_p.any(axis=1)
+            ok = ~bad & ~big
+            d = np.where(ok[:, None], i1 - i0, 0.0).astype(np.int64)
+        if big.any() and ctx.beyond_max == "refuse":
+            k = int(np.flatnonzero(big)[0])
+            j = int(np.flatnonzero(big_p[k])[0])
+            name = f"change_{plan.props[j]}"
+            qq = ctx.quantities[name]
+            pid = int(ctx.particle_offset) + int(particle[k])
+            val = float(at_vals[k, j] - x_vals[k, j])
+            raise ValueError(
+                f"statistics item {self.name!r}: quantity {name!r} = {val!r} at step {g} "
+                f"(particle {pid}) is beyond its bound max = {qq.max!r} (i_max {qq.i_max}); "
+                f"valid: a larger statistics.quantities.{name}.max, or "
+                "statistics.beyond_max: count")
+
+        flat, bad_k = self._change_index(particle, field, level, hold, direction,
+                                         g_p, frac_p, z)
+        arrs = self._arrays
+        layered = "label" in plan.by and not self._label_per_entry
+        if "label" in plan.by:
+            lab_def = self.inputs.labels[self.spec.labels]
+            cell = self.inputs.grids[lab_def.grid].cell_of(lon, lat)
+            all_labs = lab_def.at(cell)                            # int32 (L, n)
+        if layered:
+            labs64 = all_labs.astype(np.int64)
+            layer = np.arange(labs64.shape[0], dtype=np.int64)[:, None]
+            out_l = bad_k[None, :] | (labs64 < 0)
+            cidx = np.where(out_l, -1, flat[None, :] + layer * self._change_stride["layer"]
+                            + labs64 * self._change_stride["label"])
+            oidx = np.where(out_l, layer, -1)
+        else:
+            if "label" in plan.by:
+                ev_lab = all_labs[field.astype(np.intp),
+                                  np.arange(n, dtype=np.intp)].astype(np.int64)
+                out_e = bad_k | (ev_lab < 0)
+                cidx = np.where(out_e, -1, flat + ev_lab * self._change_stride["label"])
+            else:
+                out_e = bad_k
+                cidx = np.where(out_e, -1, flat)
+            oidx = np.where(out_e, 0, -1).astype(np.int64)
+
+        def put(name: str, sel: Optional[np.ndarray], w: Optional[np.ndarray] = None) -> None:
+            idx = cidx if sel is None else np.where(sel, cidx, -1)
+            if w is not None:
+                w = np.ascontiguousarray(w, dtype=np.int64)
+            if layered:
+                if w is None:
+                    scatter_add(arrs[name], np.ascontiguousarray(idx.reshape(-1)))
+                else:
+                    _scatter_weights(arrs[name], idx, w)
+            else:
+                scatter_add(arrs[name], idx, w)
+
+        put("change_n", ok)
+        put("change_invalid", bad)
+        put("change_beyond", big)
+        for j, p in enumerate(plan.props):
+            put(f"change_sum_{p}", ok, d[:, j])
+        prods = d[:, plan.prod_a] * d[:, plan.prod_b]              # int64, within headroom
+        for m, (a, b) in enumerate(plan.products):
+            put(f"change_sum_{a}__{b}", ok, prods[:, m])
+        if layered:
+            scatter_add(arrs["change_outside"], np.ascontiguousarray(oidx.reshape(-1)))
+        else:
+            scatter_add(arrs["change_outside"], oidx)
+        if self._weighted:
+            wq = np.ascontiguousarray(ctx.weight_q[particle], dtype=np.int64)
+            put("change_n_weight", ok, wq)
+            put("change_invalid_weight", bad, wq)
+            put("change_beyond_weight", big, wq)
+            for j, p in enumerate(plan.props):
+                put(f"change_wsum_{p}", ok, wq * d[:, j])
+            for m, (a, b) in enumerate(plan.products):
+                put(f"change_wsum_{a}__{b}", ok, wq * prods[:, m])
+            if layered:
+                _scatter_weights(arrs["change_outside_weight"], oidx, wq)
+            else:
+                scatter_add(arrs["change_outside_weight"], oidx, wq)
+
     # -- interval state (log_instants, change_sums) --------------------------
 
     def _x_reset(self, idx: np.ndarray, entry: Optional[int] = None) -> None:
@@ -2336,17 +2718,25 @@ class FieldEvents(Statistic):
         return out
 
     def _sample_decisions(self, view: StepView, particle: np.ndarray, hold: np.ndarray,
-                          where: str) -> Optional[Dict[str, np.ndarray]]:
-        """Samples ``(P,)`` of ``log_properties`` at ``where`` for the rows of
-        logged holds among ``particle`` (None when there is nothing to sample)."""
-        if not self._hold_props:
+                          where: str, confirmed: Optional[np.ndarray] = None
+                          ) -> Optional[Dict[str, np.ndarray]]:
+        """Samples ``(P,)`` of the decision properties at ``where``: for the
+        rows of logged holds among ``particle`` (``log_instants``) and, with
+        ``change_sums``, for every confirmed event of every hold (``confirmed``,
+        a mask over ``particle``; None: all of them).  None when there is
+        nothing to sample."""
+        if not self._dec_props:
             return None
-        keep = self._hold_log[hold]
+        keep = (self._hold_log[hold] if self._log_instants
+                else np.zeros(particle.size, dtype=bool))
+        if self._has_change:
+            keep = keep | (np.ones(particle.size, dtype=bool) if confirmed is None
+                           else confirmed)
         if not keep.any():
             return None
         mask = np.zeros(int(self._ctx.n_particles), dtype=bool)
         mask[particle[keep]] = True
-        return {name: view.sample(name, where, mask) for name in self._hold_props}
+        return {name: view.sample(name, where, mask) for name in self._dec_props}
 
     # -- step update -------------------------------------------------------
 
@@ -2623,9 +3013,24 @@ class FieldEvents(Statistic):
         oc = out_conf[:n_out]
         oca = out_cause[:n_out]
 
+        # the decision instant: (g, 0.0) at a gap (start samples), (g, 1.0) at a
+        # stranding, an exit or an expiry (end samples)
+        where = "start" if row_f == 0.0 else "end"
+        smp = None
+        if (self._log_instants and self._has_logged_hold) or (self._has_change and oc.any()):
+            smp = self._sample_decisions(view, op, oh, where, confirmed=oc)
         if oc.any():
             self._bin_events("count", op[oc], of[oc], ol[oc], oh[oc], od[oc],
                              og[oc], ofr[oc], olon[oc], olat[oc], oz[oc])
+            if self._has_change:
+                cp = op[oc]
+                c_at = np.full(cp.size, row_f, dtype=np.float64)
+                _, _, c_z = segment_points(
+                    view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, cp, c_at)
+                self._bin_changes(
+                    row_g, cp, of[oc], ol[oc], oh[oc], od[oc], og[oc], ofr[oc],
+                    olon[oc], olat[oc], oz[oc], self._change_x(cp, of[oc], ol[oc]),
+                    self._change_at(cp, c_at, c_z, smp, smp))
         un = ~oc
         if un.any():
             self._bin_events("unresolved", op[un], of[un], ol[un], oh[un], od[un],
@@ -2636,9 +3041,6 @@ class FieldEvents(Statistic):
             at_f_a = np.full(n_out, row_f, dtype=np.float64)
             inst = None
             if self._log_instants:
-                # the decision instant: (g, 0.0) at a gap (start samples), (g, 1.0)
-                # at a stranding, an exit or an expiry (end samples)
-                smp = self._sample_decisions(view, op, oh, "start" if row_f == 0.0 else "end")
                 inst = self._x_gather(op, of, ol)
                 inst.update(self._decision_instants(view, op, at_f_a, smp, smp))
             self._emit_hold_rows(op, of, ol, oh, og, ofr, oo, od, kind, at_g_a, at_f_a,
@@ -3261,6 +3663,15 @@ class FieldEvents(Statistic):
             if xc_p is not None:
                 need_start[xc_p[xc_fr < 1.0]] = True
                 need_end[xc_p[xc_fr > 0.0]] = True
+            if self._has_change:
+                # every confirmed event of every hold: the immediate passes and
+                # the decisions at crossings
+                if im_p is not None:
+                    need_start[im_p[im_fr < 1.0]] = True
+                    need_end[im_p[im_fr > 0.0]] = True
+                if dec_chunks:
+                    need_start[dp[dconf & (dat_fr < 1.0)]] = True
+                    need_end[dp[dconf & (dat_fr > 0.0)]] = True
             if dec_inst:
                 dsel = dconf & self._hold_log[dh]
                 need_start[dp[dsel & (dat_fr < 1.0)]] = True
@@ -3294,8 +3705,14 @@ class FieldEvents(Statistic):
             dec_x["x_g"] = np.concatenate([c[14] for c in dec_chunks])
             dec_x["x_frac"] = np.concatenate([c[15] for c in dec_chunks])
             dec_x["max_offset"] = np.concatenate([c[16] for c in dec_chunks])
+        dec_cx: Optional[np.ndarray] = None
+        if self._has_change and dec_chunks and dconf.any():
+            dec_cx = self._change_x(dp[dconf], df[dconf], dl[dconf])
         if xc_p is not None:
             self._x_fill(view, xc_p, xc_f, xc_l, xc_fr, shared_x0, shared_x1)
+        im_cx: Optional[np.ndarray] = None
+        if self._has_change and im_p is not None:
+            im_cx = self._change_x(im_p, im_f, im_l)
         if self._log_instants and im_p is not None:
             im_x = self._x_gather(im_p, im_f, im_l)
             im_x["max_offset"] = im_xext
@@ -3312,6 +3729,11 @@ class FieldEvents(Statistic):
             im_g = np.full(im_p.size, g, dtype=np.int64)
             self._bin_events("count", im_p, im_f, im_l, im_h, im_d, im_g, im_fr,
                              im_lon, im_lat, im_z)
+            if im_cx is not None:
+                # the decision is the pass: its own position and properties
+                self._bin_changes(g, im_p, im_f, im_l, im_h, im_d, im_g, im_fr,
+                                  im_lon, im_lat, im_z, im_cx,
+                                  self._change_at(im_p, im_fr, im_z, shared_x0, shared_x1))
             if self._has_logged_hold:
                 im_props = None
                 if n_hp:
@@ -3344,6 +3766,14 @@ class FieldEvents(Statistic):
                 self._bin_events("count", dp[dconf], df[dconf], dl[dconf], dh[dconf],
                                  dd[dconf], dg[dconf], dfr[dconf], dlon[dconf],
                                  dlat[dconf], dz[dconf])
+                if dec_cx is not None:
+                    c_p, c_at = dp[dconf], dat_fr[dconf]
+                    _, _, c_z = segment_points(
+                        view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, c_p, c_at)
+                    self._bin_changes(g, c_p, df[dconf], dl[dconf], dh[dconf], dd[dconf],
+                                      dg[dconf], dfr[dconf], dlon[dconf], dlat[dconf],
+                                      dz[dconf], dec_cx,
+                                      self._change_at(c_p, c_at, c_z, shared_x0, shared_x1))
                 if self._has_logged_hold:
                     n_c = int(dconf.sum())
                     d_inst = None
@@ -3435,12 +3865,24 @@ class FieldEvents(Statistic):
                     self._bin_events("count", sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc],
                                      sp_h[:n_sc], sp_d[:n_sc], sp_g[:n_sc], sp_fr[:n_sc],
                                      sp_lon[:n_sc], sp_lat[:n_sc], sp_z[:n_sc])
+                    sc_at = np.full(n_sc, 1.0, dtype=np.float64)
+                    smp = None
+                    if (self._log_instants and self._has_logged_hold) or self._has_change:
+                        # decided at the step end (g, 1.0): end samples
+                        smp = self._sample_decisions(view, sp_p[:n_sc], sp_h[:n_sc], "end")
+                    if self._has_change:
+                        _, _, c_z = segment_points(
+                            view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1,
+                            sp_p[:n_sc], sc_at)
+                        self._bin_changes(
+                            g, sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc], sp_h[:n_sc],
+                            sp_d[:n_sc], sp_g[:n_sc], sp_fr[:n_sc], sp_lon[:n_sc],
+                            sp_lat[:n_sc], sp_z[:n_sc],
+                            self._change_x(sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc]),
+                            self._change_at(sp_p[:n_sc], sc_at, c_z, smp, smp))
                     if self._has_logged_hold:
-                        sc_at = np.full(n_sc, 1.0, dtype=np.float64)
                         sc_inst = None
                         if self._log_instants:
-                            # decided at the step end (g, 1.0): end samples
-                            smp = self._sample_decisions(view, sp_p[:n_sc], sp_h[:n_sc], "end")
                             sc_inst = self._x_gather(sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc])
                             sc_inst.update(self._decision_instants(
                                 view, sp_p[:n_sc], sc_at, smp, smp))
@@ -3638,4 +4080,12 @@ class FieldEvents(Statistic):
             out["pending_capacity_records"] = int(self._pending_cap)
             out["pending_high_water"] = int(self._pool_meta[1])
             out["pending_now"] = int(now)
+        if self._change is not None:
+            # per property: the quantum of p and the bound of its change
+            Q = ctx.quantities
+            out["change_quantities"] = {
+                p: {"quantum": float(Q[p].quantum), "max": float(Q[f"change_{p}"].max),
+                    "units": Q[p].units}
+                for p in self._change.props}
+            out["change_products"] = [[a, b] for a, b in self._change.products]
         return out

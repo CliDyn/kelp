@@ -2204,7 +2204,6 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
 #: refusal gives it.  A configuration that uses one is refused before any
 #: output (and by ``kelp info``).
 _UNBUILT_KEYS: Dict[str, str] = {
-    "change_sums": "change_sums",
     "hold_home": "hold: home",
 }
 

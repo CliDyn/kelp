@@ -41,7 +41,12 @@ variables are added from the raw integers (``NaN`` where the denominator is
 ``wmean_<q>``, ``wmoment_<a>__<b>``, ``wcov_<a>__<b>`` (using raw
 ``n_weight``, so the weight quantum cancels).  The exact int64 sums are
 ``kelp.statistics.store.read_generation(path)["dense"][item][name][0]`` (each
-entry is a pair ``(array, dims)``).
+entry is a pair ``(array, dims)``).  A ``field_events`` item with
+``change_sums`` gets the same from its ``change_*`` arrays (item attribute
+``change_quantities``: the quantum of each property): ``change_mean_<p>``,
+``change_moment_<a>__<b>``, ``change_cov_<a>__<b>`` over ``change_n`` and,
+when weighted, ``change_wmean_<p>``, ``change_wmoment_<a>__<b>``,
+``change_wcov_<a>__<b>`` over raw ``change_n_weight``.
 
 The event rows (:meth:`StatisticsResult.rows`, one stream of an item at a
 time: its unnamed stream or a named one) come in canonical order with
@@ -434,6 +439,40 @@ def _add_sums_derived(ds, dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]],
                 ds[f"wcov_{a}__{b}"] = (dims, wmom - wmeans[a] * wmeans[b])
 
 
+def _add_change_derived(ds, dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]],
+                        attrs: Dict[str, Any]) -> None:
+    """Attach float64 means, second moments and covariances of the property
+    changes to a ``field_events`` dataset with ``change_sums``."""
+    qinfo = attrs.get("change_quantities") or {}
+    products = [tuple(p) for p in (attrs.get("change_products") or ())]
+    for n_name, prefix, sum_prefix in (("change_n", "change_", "change_sum_"),
+                                       ("change_n_weight", "change_w", "change_wsum_")):
+        if n_name not in dense:
+            continue
+        n_raw, dims = dense[n_name]
+        dims = tuple(dims)
+        n_f = np.asarray(n_raw, dtype=np.float64)
+        means: Dict[str, np.ndarray] = {}
+        for p, info in qinfo.items():
+            sname = f"{sum_prefix}{p}"
+            if sname not in dense:
+                continue
+            m = _div_or_nan(np.asarray(dense[sname][0], dtype=np.float64)
+                            * float(info["quantum"]), n_f)
+            means[p] = m
+            u = info.get("units")
+            ds[f"{prefix}mean_{p}"] = (dims, m, {} if u is None else {"units": str(u)})
+        for a, b in products:
+            sname = f"{sum_prefix}{a}__{b}"
+            if sname not in dense or a not in qinfo or b not in qinfo:
+                continue
+            qa, qb = float(qinfo[a]["quantum"]), float(qinfo[b]["quantum"])
+            mom = _div_or_nan(np.asarray(dense[sname][0], dtype=np.float64) * qa * qb, n_f)
+            ds[f"{prefix}moment_{a}__{b}"] = (dims, mom)
+            if a in means and b in means:
+                ds[f"{prefix}cov_{a}__{b}"] = (dims, mom - means[a] * means[b])
+
+
 def _add_age_moments_derived(ds, dense: Dict[str, Tuple[np.ndarray, Tuple[str, ...]]],
                              attrs: Dict[str, Any]) -> None:
     """Attach float64 single-quantity means (and weighted means) to an ``age_moments`` dataset.
@@ -560,6 +599,8 @@ def _item_dataset(item: str, gen: dict, clock: StatsClock, jobs: Optional[Dict[i
     ds = xr.Dataset(data_vars, coords=coord_vars, attrs=attrs)
     if item_cfg.get("type") == "sums" and "n" in dense:
         _add_sums_derived(ds, dense, attrs, item_cfg)
+    if item_cfg.get("type") == "field_events" and "change_n" in dense:
+        _add_change_derived(ds, dense, attrs)
     if item_cfg.get("type") == "age_moments":
         _add_age_moments_derived(ds, dense, attrs)
     if item_cfg.get("type") == "regions":
