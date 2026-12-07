@@ -315,13 +315,24 @@ for runs, merges, readers and `kelp info`), `clock.py`, `quantities.py`,
 `hashing.py` (`splitmix64` particle hash), `grids.py`, `lines.py`, `sampler.py`
 (`EndpointSampler`, loaded lazily only when items sample forcing quantities),
 `items.py`, `sums.py`, `field_events.py`, `regions.py`, `age_moments.py`,
-`groups.py`, `weights.py`, `pairs.py`, `pair_separation.py`, `collection.py` (`build_statistics_set`,
+`excursions.py` (`field_excursions`: intervals on one side of a level by duration
+and largest offset passed), `eos.py` (`sigma2_teos10`, the TEOS-10 sigma2 of
+`statistics.derived`), `budget.py` (particles by status at every sampled step
+end), `along_path.py` (table-only: per-particle path length, extrema, exposure,
+contact), `records.py` (`SetRecords`: the end record and release columns of the
+`_set` table), `groups.py`, `weights.py`, `pairs.py`, `pair_separation.py`,
+`face_walk.py` (`find_face_crossings`: the lon-lat grid faces a step crosses, in
+order), `face_transports.py` (`face_transports`: signed crossings of grid faces),
+`velocity.py` (`sample_velocity`, `FlowSampler`: the velocity a configured run
+reads; never imported by a run), `seeding.py` (seeds weighted by their share of
+the transport through a section; `utils/seed_by_transport.py`), `collection.py` (`build_statistics_set`,
 `StatisticsSet`), `store.py` (generations, named streams, bounded-memory row
 merge), `merge.py` (`concat_statistics`; CLI `utils/concat_statistics.py`),
 `read.py` (`open_statistics`), `analysis.py` (`field_intervals`, `dt_crossings`,
 `excursions`, `survival`, `first_stay_survival`, `stays`, `transit_times`,
 `connectivity`, `dispersion`, `diffusivity`, `davis_diffusivity`,
 `velocity_autocovariance`, `eke`, `relative_dispersion`, `fsle`, `exit_times`,
+`face_divergence`, `barotropic_streamfunction`, `overturning_streamfunction`,
 `write_groups`, `compare_statistics`; never
 imported by a run).
 Trap: without the section nothing of the package may run or be imported — the
