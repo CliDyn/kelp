@@ -31,7 +31,7 @@ configuration:
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/statistics/config.py:parse_statistics
   doc: docs/configuration.md
-  verified_at: 918d762
+  verified_at: a99dc50
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -175,7 +175,7 @@ dev_statistics:
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: 62ce7f7
+  verified_at: a99dc50
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -387,7 +387,7 @@ statistics:
   - utils/concat_statistics.py
   - utils/seed_by_transport.py
   doc: docs/statistics.md
-  verified_at: 62ce7f7
+  verified_at: a99dc50
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step
