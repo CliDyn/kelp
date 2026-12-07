@@ -62,10 +62,11 @@ DOCS_WITH_BLOCKS = (
 
 #: Keys and item types the parser knows that the documentation describes in a
 #: later commit of this branch; the docs tests skip them until then.
-_UNDOCUMENTED_TOP_KEYS: frozenset = frozenset()
-_UNDOCUMENTED_ITEM_TYPES: frozenset = frozenset()
-_UNDOCUMENTED_ITEM_KEYS: frozenset = frozenset()
+_UNDOCUMENTED_TOP_KEYS: frozenset = frozenset({"derived"})
+_UNDOCUMENTED_ITEM_TYPES: frozenset = frozenset({"field_excursions"})
+_UNDOCUMENTED_ITEM_KEYS: frozenset = frozenset({"log_instants", "change_sums"})
 _UNDOCUMENTED_BY_KEYS: frozenset = frozenset()
+_UNDOCUMENTED_VALUES: frozenset = frozenset({"home"})
 
 _FENCE = re.compile(r"^```ya?ml[^\n]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
@@ -103,7 +104,7 @@ def test_configuration_doc_lists_every_key():
               + list(COHORT_KEYS) + list(COUNT_STATUSES) + list(WINDOW_EVERY)
               + list(BEYOND_MAX) + list(HOLD_RULES) + list(HOLD_CANDIDATES)
               + doc_types)
-    missing = sorted({k for k in wanted if f"`{k}`" not in section
+    missing = sorted({k for k in set(wanted) - _UNDOCUMENTED_VALUES if f"`{k}`" not in section
                       and not re.search(rf"`[^`\n]*\b{re.escape(k)}\b[^`\n]*`", section)})
     assert not missing, f"docs/configuration.md §7 does not name {missing}"
 

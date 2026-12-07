@@ -149,6 +149,8 @@ def test_spec_example_parses(tmp_path):
         "along_path": (),
         "pair_separation": ("cohort", "group"),
         "face_transports": ("window", "cohort", "class", "group"),
+        "field_excursions": ("field", "level", "side", "release_side", "label", "depth",
+                             "window", "cohort", "age", "class", "group"),
     }
 
 
@@ -705,7 +707,7 @@ _UNKNOWN_ITEM = {"name": "a", "type": "counts", "grid": "g", "by": ["cell"]}
      "statistics.no_such: unknown key 'no_such'; valid: output_path, max_memory_gb, job, "
      "trajectories, grids, labels, depth_bins, age_bins, headroom, windows, cohorts, weights, "
      "items, variables, quantities, beyond_max, fields, references, groups, classes, "
-     "end_record, seed_grid, pairs"),
+     "end_record, seed_grid, pairs, derived"),
     ({"grids": _UNKNOWN_GRIDS, "items": [dict(_UNKNOWN_ITEM, no_such=1)]},
      "statistics.items[0].no_such: unknown key 'no_such'; valid: name, type, by, grid, labels, "
      "depth_bins, window, age_bins, status, every_steps, every_steps_origin, "
@@ -715,7 +717,7 @@ _UNKNOWN_ITEM = {"name": "a", "type": "counts", "grid": "g", "by": ["cell"]}
     ({"grids": _UNKNOWN_GRIDS, "items": [dict(_UNKNOWN_ITEM, type="no_such")]},
      "statistics.items[0].type: unknown item type 'no_such'; valid: counts, failures, "
      "crossings, horizon_crossings, snapshots, sums, field_events, regions, age_moments, "
-     "budget, along_path, pair_separation, face_transports"),
+     "budget, along_path, pair_separation, face_transports, field_excursions"),
     ({"grids": _UNKNOWN_GRIDS, "items": [dict(_UNKNOWN_ITEM, by=["cell", "no_such"])]},
      "statistics.items[0].by: unknown by key 'no_such' for a counts item; valid: cell, label, "
      "depth, window, cohort, age, class, group"),

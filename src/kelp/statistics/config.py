@@ -44,6 +44,8 @@ BY_KEYS: Dict[str, Tuple[str, ...]] = {
     "along_path":        (),
     "pair_separation":   ("cohort", "group"),
     "face_transports":   ("window", "cohort", "class", "group"),
+    "field_excursions":  ("field", "level", "side", "release_side", "label", "depth", "window",
+                          "cohort", "age", "class", "group"),
 }
 
 ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
@@ -74,8 +76,14 @@ SUMS_MAX_QUANTITIES = 16
 FIELD_EVENTS_MAX_LEVELS = 1024
 FIELD_EVENTS_MAX_HOLDS = 16
 #: ``hold`` and ``candidate`` of a ``field_events`` hold.
-HOLD_RULES: Tuple[str, ...] = ("side", "offset")
+HOLD_RULES: Tuple[str, ...] = ("side", "offset", "home")
 HOLD_CANDIDATES: Tuple[str, ...] = ("first", "any")
+#: The formulas of ``statistics.derived`` and the largest number of its entries.
+DERIVED_FORMULAS: Tuple[str, ...] = ("sigma2_teos10",)
+DERIVED_MAX = 16
+#: The largest numbers of offsets and of duration edges of one ``field_excursions`` item.
+FIELD_EXCURSIONS_MAX_OFFSETS = 64
+FIELD_EXCURSIONS_MAX_DURATION_EDGES = 257
 #: Admissible number of hash classes (``statistics.classes.count``).
 CLASSES_MIN = 2
 CLASSES_MAX = 64
@@ -96,7 +104,7 @@ PAIR_SEPARATION_MAX_EDGES = 4097
 _TOP_KEYS = ("output_path", "max_memory_gb", "job", "trajectories", "grids", "labels",
              "depth_bins", "age_bins", "headroom", "windows", "cohorts", "weights", "items",
              "variables", "quantities", "beyond_max", "fields", "references", "groups",
-             "classes", "end_record", "seed_grid", "pairs")
+             "classes", "end_record", "seed_grid", "pairs", "derived")
 
 _COMMON_ITEM_KEYS = ("name", "type", "by")
 _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
@@ -118,7 +126,7 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
     "field_events": _COMMON_ITEM_KEYS + ("field", "levels", "holds", "depth_bins", "labels",
                                          "window", "age_bins", "log", "log_properties",
                                          "pending_capacity", "stream", "weighted",
-                                         "label_per_entry"),
+                                         "label_per_entry", "log_instants", "change_sums"),
     "regions": _COMMON_ITEM_KEYS + ("labels", "source_labels", "window", "age_bins",
                                     "duration_bins", "first_entries", "first_entry_ages_days",
                                     "per_particle", "log", "log_properties", "weighted"),
@@ -129,6 +137,9 @@ _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
     "pair_separation": _COMMON_ITEM_KEYS + ("ages_days", "separation_bins_km", "moments",
                                             "scales_km", "tau_bins_days", "log"),
     "face_transports": _COMMON_ITEM_KEYS + ("grid", "vertical", "faces", "window", "weighted"),
+    "field_excursions": _COMMON_ITEM_KEYS + ("field", "levels", "offsets", "duration_edges_days",
+                                             "labels", "label_per_entry", "depth_bins",
+                                             "window", "age_bins", "weighted"),
 }
 
 _NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
@@ -355,6 +366,8 @@ class StatisticsConfig:
     end_record: Optional[bool] = None
     seed_grid: Optional[Tuple[int, ...]] = None
     pairs: Optional[PairsSpec] = None
+    #: ``statistics.derived``: name -> ``{"formula", "theta", "salinity"}``.
+    derived: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
     def _canonical(self) -> Dict[str, Any]:
         trajectories: Any = self.trajectories.kind
@@ -418,6 +431,8 @@ class StatisticsConfig:
             out["seed_grid"] = {"shape": list(self.seed_grid)}
         if self.pairs is not None:
             out["pairs"] = {"max_cluster": self.pairs.max_cluster}
+        if self.derived:
+            out["derived"] = {n: dict(sorted(d.items())) for n, d in sorted(self.derived.items())}
         return out
 
     @property
@@ -427,16 +442,18 @@ class StatisticsConfig:
         Mapping keys whose order carries no meaning are sorted (the keys inside
         every definition and item, the names of ``grids``, ``labels``,
         ``depth_bins``, ``age_bins``, ``windows``, ``quantities``, ``fields``,
-        ``references``); every order-sensitive definition stays an ordered
-        list: ``boxes`` as ``[name, [lon0, lon1, lat0, lat1]]`` pairs in the
-        listed order (the first box wins), inline lines, the cohort ``by``, the
-        items, ``variables`` and every other list.  ``variables``,
+        ``references``, ``derived``); every order-sensitive definition stays an
+        ordered list: ``boxes`` as ``[name, [lon0, lon1, lat0, lat1]]`` pairs
+        in the listed order (the first box wins), inline lines, the cohort
+        ``by``, the items, ``variables`` and every other list.  ``variables``,
         ``quantities``, ``beyond_max``, ``fields``, ``references``,
-        ``groups``, ``classes``, ``end_record``, ``seed_grid`` and ``pairs``
-        are in the text only when the section sets them, and an item's options
-        hold ``log_properties`` (and the ``log`` of a ``horizon_crossings``
-        item, or ``per_particle`` of a ``snapshots`` item) only when the item
-        sets the key.
+        ``groups``, ``classes``, ``end_record``, ``seed_grid``, ``pairs`` and
+        ``derived`` are in the text only when the section sets them, and an
+        item's options hold ``log_properties`` (and the ``log`` of a
+        ``horizon_crossings`` item, or ``per_particle`` of a ``snapshots``
+        item) only when the item sets the key, and the ``log_instants`` and
+        ``change_sums`` of a ``field_events`` item only when they are set
+        (``false`` is the default and leaves them out).
         """
         return json.dumps(self._canonical(), sort_keys=True, separators=(",", ":"),
                           allow_nan=False)
@@ -1166,14 +1183,84 @@ def _parse_variables(v: Any) -> Tuple[str, ...]:
     return tuple(out)
 
 
+def _parse_derived(v: Any, variables: Sequence[str],
+                   fields: Mapping[str, Any]) -> Dict[str, Dict[str, str]]:
+    """``statistics.derived``: ``{<name>: {formula, theta, salinity}}``, at
+    most :data:`DERIVED_MAX` derived scalars.  A name is not that of a
+    built-in quantity, of ``statistics.variables`` or of
+    ``statistics.fields``; ``formula`` is one of :data:`DERIVED_FORMULAS`;
+    ``theta`` and ``salinity`` are two different names of
+    ``statistics.variables``."""
+    path = "statistics.derived"
+    valid = ("a mapping of names to {formula: sigma2_teos10, theta: name, salinity: name}, "
+             f"at most {DERIVED_MAX} entries")
+    raw = _mapping(v, path, valid)
+    if len(raw) > DERIVED_MAX:
+        _fail(path, f"got {len(raw)} derived scalars", valid)
+    reserved = BUILTIN_QUANTITIES + DISPLACEMENT_QUANTITIES + PAIR_QUANTITIES
+    evalid = "{formula: sigma2_teos10, theta: name, salinity: name}"
+    vvalid = f"a name of statistics.variables ({_variables_text(variables)})"
+    out: Dict[str, Dict[str, str]] = {}
+    for name, entry in raw.items():
+        p = f"{path}.{name}"
+        _name(name, p)
+        if name in reserved or name in variables or name in fields:
+            _fail(p, f"derived name {name} is taken (a built-in quantity, a name of "
+                     "statistics.variables or of statistics.fields)",
+                  "a name other than " + ", ".join(tuple(reserved) + tuple(variables)
+                                                   + tuple(fields)))
+        e = _mapping(entry, p, evalid)
+        _check_keys(e, p, ("formula", "theta", "salinity"))
+        for key in ("formula", "theta", "salinity"):
+            if key not in e:
+                _fail(f"{p}.{key}", "missing", evalid)
+        formula = e["formula"]
+        if not isinstance(formula, str) or formula not in DERIVED_FORMULAS:
+            _fail(f"{p}.formula", f"derived formula {formula} is not known",
+                  ", ".join(DERIVED_FORMULAS))
+        for key in ("theta", "salinity"):
+            if not isinstance(e[key], str) or e[key] not in variables:
+                _fail(f"{p}.{key}", f"derived.{name}.{key} {e[key]} is not in "
+                                    "statistics.variables", vvalid)
+        if e["salinity"] == e["theta"]:
+            _fail(f"{p}.salinity", f"derived.{name}.salinity must differ from theta "
+                                   f"({e['theta']})",
+                  "a name of statistics.variables other than the theta name")
+        out[name] = {"formula": formula, "theta": e["theta"], "salinity": e["salinity"]}
+    return out
+
+
+#: The bounds of a change of a quantity: prefix -> the built-in quantities it takes
+#: besides the scalars of statistics.variables and statistics.derived.
+_CHANGE_BOUNDS: Dict[str, Tuple[str, ...]] = {"change_": PROPERTY_QUANTITIES + ("z",),
+                                              "delta_": ("z",)}
+
+
+def _change_parent(name: Any, scalars: Sequence[str]) -> Optional[str]:
+    """``<p>`` of a bound name ``change_<p>`` or ``delta_<p>`` whose ``<p>`` it
+    takes (see :data:`_CHANGE_BOUNDS`), else None."""
+    if not isinstance(name, str):
+        return None
+    for prefix, builtin in _CHANGE_BOUNDS.items():
+        if name.startswith(prefix):
+            parent = name[len(prefix):]
+            if parent in builtin or parent in scalars:
+                return parent
+    return None
+
+
 def _parse_quantities(v: Any, variables: Sequence[str],
                       field_quantities: Sequence[str] = ()) -> Dict[str, QuantitySpec]:
     """``statistics.quantities``: ``{<name>: {quantum, max}}`` for ``u``,
     ``v``, ``w``, ``z``, ``u_eddy``, ``v_eddy`` (``max`` only: their quantum
     is that of ``u``, ``v``), ``dx``, ``dy``, ``separation``, the names of
-    ``statistics.variables`` and the fields used as ``across`` or ``along`` by
-    an ``age_moments`` item; an entry sets ``quantum``, ``max`` or both.
-    ``age`` takes no entry."""
+    ``statistics.variables`` (and of ``statistics.derived``, which the caller
+    passes with them) and the fields used as ``across`` or ``along`` by an
+    ``age_moments`` item; an entry sets ``quantum``, ``max`` or both.
+    ``age`` takes no entry.  The bounds ``change_<p>`` (``p`` one of ``u``,
+    ``v``, ``w``, ``z`` or a scalar) and ``delta_<n>`` (``n`` ``z`` or a
+    scalar) take ``max`` only: their quantum follows ``p``, which must be a
+    quantity with quantum and max (a scalar's entry sets both)."""
     path = "statistics.quantities"
     raw = _mapping(v, path, "a mapping of quantity names to {quantum: q, max: m}")
     builtin = (tuple(q for q in BUILTIN_QUANTITIES if q != "age")
@@ -1188,7 +1275,8 @@ def _parse_quantities(v: Any, variables: Sequence[str],
         p = f"{path}.{name}"
         if name == "age":
             _fail(p, "age is exact: quantum 1, max the scope's steps", "no entry for age")
-        if not isinstance(name, str) or name not in allowed:
+        parent = None if name in allowed else _change_parent(name, variables)
+        if parent is None and (not isinstance(name, str) or name not in allowed):
             _fail(p, f"unknown quantity {name!r}", names_valid)
         e = _mapping(entry, p, "{quantum: q, max: m}, each a finite number > 0, either or both")
         _check_keys(e, p, ("quantum", "max"))
@@ -1198,9 +1286,21 @@ def _parse_quantities(v: Any, variables: Sequence[str],
             comp = name[0]
             _fail(f"{p}.quantum", f"the quantum of {name} is locked to the quantum of {comp}",
                   f"max only; the quantum is set under {path}.{comp}")
+        if parent is not None and "quantum" in e:
+            _fail(f"{p}.quantum", f"quantum of {name} follows {parent}",
+                  f"max only; the quantum is set under {path}.{parent}")
         quantum = _positive(e["quantum"], f"{p}.quantum") if "quantum" in e else None
         bound = _positive(e["max"], f"{p}.max") if "max" in e else None
         out[name] = QuantitySpec(quantum, bound)
+    for name in out:
+        parent = None if name in allowed else _change_parent(name, variables)
+        if parent is None or parent not in variables:
+            continue
+        spec = out.get(parent)
+        if spec is None or spec.quantum is None or spec.max is None:
+            _fail(f"{path}.{name}", f"{name} follows {parent}, which is not a quantity with "
+                                    "quantum and max",
+                  f"{path}: {{{parent}: {{quantum: q, max: m}}}} with both keys")
     return out
 
 
@@ -1297,7 +1397,7 @@ def _increasing_numbers(v: Any, path: str, what: str, valid: str, *, n_min: int,
 def _parse_holds(v: Any, path: str) -> Tuple[Dict[str, Any], ...]:
     """``holds`` of a ``field_events`` item, the defaults filled in."""
     valid = (f"a list of 1 to {FIELD_EVENTS_MAX_HOLDS} entries {{offset: D >= 0, days: T >= 0, "
-             "hold: side | offset, candidate: first | any, log: true | false}")
+             "hold: side | offset | home, candidate: first | any, log: true | false}")
     entries = _seq(v, path, valid)
     if not entries:
         _fail(path, "the list is empty", valid)
@@ -1323,6 +1423,9 @@ def _parse_holds(v: Any, path: str) -> Tuple[Dict[str, Any], ...]:
         if rule == "offset" and offset == 0.0:
             _fail(p, "hold: offset needs offset > 0 (with offset 0 the return is the next "
                      "crossing of the level)", "offset > 0 with hold: offset, or hold: side")
+        if candidate == "any" and rule == "home":
+            _fail(p, "hold home does not take candidate: any (it counts the decisions of "
+                     "hold: side)", "hold: home with candidate: first")
         if candidate == "any" and rule == "side":
             _fail(p, "candidate: any needs hold: offset (with hold: side it equals candidate: "
                      "first)", "hold: offset with candidate: any, or candidate: first")
@@ -1366,9 +1469,22 @@ def _parse_stream(v: Any, path: str, holds: Sequence[Mapping[str, Any]]) -> Any:
     return {"offsets": offsets, "sample": sample, "seed": seed}
 
 
+def delta_parent(name: Any, scalars: Sequence[str]) -> Optional[str]:
+    """``<n>`` of a ``sums`` quantity ``delta_<n>`` (``n`` ``z`` or a name of
+    ``scalars``) that is not itself a name of ``scalars``, else None."""
+    if not isinstance(name, str) or name in scalars or not name.startswith("delta_"):
+        return None
+    parent = name[len("delta_"):]
+    return parent if parent == "z" or parent in scalars else None
+
+
 def _sums_options(raw: Mapping[str, Any], p: str, variables: Sequence[str],
                   references: Mapping[str, Any]) -> Dict[str, Any]:
-    """The options of a ``sums`` item (``weighted`` is added by the caller)."""
+    """The options of a ``sums`` item (``weighted`` is added by the caller).
+
+    ``quantities`` are names of the built-in quantities and of ``variables``
+    (the caller passes the derived scalars with them), or only ``delta_<n>``
+    quantities (``n`` ``z`` or such a scalar): the per-step change of ``n``."""
     qp = f"{p}.quantities"
     allowed = BUILTIN_QUANTITIES + tuple(variables)
     qvalid = (f"a list of 1 to {SUMS_MAX_QUANTITIES} names from {', '.join(BUILTIN_QUANTITIES)} "
@@ -1379,10 +1495,16 @@ def _sums_options(raw: Mapping[str, Any], p: str, variables: Sequence[str],
     if not 1 <= len(qs) <= SUMS_MAX_QUANTITIES:
         _fail(qp, f"got {len(qs)} quantities", qvalid)
     for k, q in enumerate(qs):
-        if not isinstance(q, str) or q not in allowed:
+        if (not isinstance(q, str) or q not in allowed) and delta_parent(q, variables) is None:
             _fail(qp, f"unknown quantity {q!r}", qvalid)
         if q in qs[:k]:
             _fail(qp, f"{q!r} is listed twice", qvalid)
+    deltas = [q for q in qs if delta_parent(q, variables) is not None]
+    if deltas and len(deltas) != len(qs):
+        plain = next(q for q in qs if q not in deltas)
+        _fail(qp, f"delta and plain quantities in one sums item ({deltas[0]!r} and {plain!r}): "
+                  "a delta counts the steps from ALIVE to ALIVE only",
+              "a sums item of delta_<name> quantities only, and another for the plain ones")
     pp = f"{p}.products"
     pvalid = ("a list of pairs [a, b] of names listed in quantities (a square is [a, a]), "
               "each pair once")
@@ -1424,10 +1546,11 @@ def _sums_options(raw: Mapping[str, Any], p: str, variables: Sequence[str],
     }
 
 
-def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
-                          variables: Sequence[str], fields: Mapping[str, FieldSpec],
-                          grids: Mapping[str, GridSpec]) -> Dict[str, Any]:
-    """The options of a ``field_events`` item (``weighted`` is added by the caller)."""
+def _level_field(raw: Mapping[str, Any], p: str, fields: Mapping[str, FieldSpec],
+                 grids: Mapping[str, GridSpec]) -> Tuple[str, Tuple[float, ...]]:
+    """``(field, levels)`` of a ``field_events`` or ``field_excursions`` item:
+    a field on a lon-lat grid and 1 to :data:`FIELD_EVENTS_MAX_LEVELS`
+    strictly increasing levels (default ``[0.0]``)."""
     fp = f"{p}.field"
     if "field" not in raw:
         _fail(fp, "missing", ", ".join(sorted(fields)) or "(none defined under statistics.fields)")
@@ -1441,6 +1564,62 @@ def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
         raw.get("levels", [0.0]), f"{p}.levels", "levels",
         f"1 to {FIELD_EVENTS_MAX_LEVELS} finite numbers, strictly increasing, in the field's units",
         n_min=1, n_max=FIELD_EVENTS_MAX_LEVELS)
+    return fname, levels
+
+
+def _numbers_or_fail(v: Any, path: str, problem: str, valid: str, *, n_min: int, n_max: int,
+                     minimum: float, strict_min: bool) -> Tuple[float, ...]:
+    """A list of ``n_min`` to ``n_max`` finite numbers, each ``> minimum``
+    (``strict_min``) or ``>= minimum``, strictly increasing; else refused
+    with ``problem``."""
+    vals = v if isinstance(v, (list, tuple)) else None
+    ok = vals is not None and n_min <= len(vals) <= n_max and all(
+        _is_number(x) and (float(x) > minimum if strict_min else float(x) >= minimum)
+        for x in vals)
+    if ok:
+        out = tuple(float(x) for x in vals)
+        ok = all(b > a for a, b in zip(out, out[1:]))
+    if not ok:
+        _fail(path, f"{problem} (got {v!r})", valid)
+    return out
+
+
+def _field_excursions_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
+                              fields: Mapping[str, FieldSpec],
+                              grids: Mapping[str, GridSpec]) -> Dict[str, Any]:
+    """The options of a ``field_excursions`` item (``weighted`` is added by the caller)."""
+    fname, levels = _level_field(raw, p, fields, grids)
+    op = f"{p}.offsets"
+    ovalid = (f"1 to {FIELD_EXCURSIONS_MAX_OFFSETS} finite numbers > 0, strictly increasing, in "
+              "the field's units")
+    if "offsets" not in raw:
+        _fail(op, "missing", ovalid)
+    offsets = _numbers_or_fail(raw["offsets"], op, "offsets must be increasing numbers > 0",
+                               ovalid, n_min=1, n_max=FIELD_EXCURSIONS_MAX_OFFSETS,
+                               minimum=0.0, strict_min=True)
+    dp = f"{p}.duration_edges_days"
+    dvalid = (f"2 to {FIELD_EXCURSIONS_MAX_DURATION_EDGES} finite numbers >= 0, strictly "
+              "increasing, in days")
+    if "duration_edges_days" not in raw:
+        _fail(dp, "missing", dvalid)
+    edges = _numbers_or_fail(raw["duration_edges_days"], dp,
+                             "duration_edges_days must be at least two increasing numbers >= 0",
+                             dvalid, n_min=2, n_max=FIELD_EXCURSIONS_MAX_DURATION_EDGES,
+                             minimum=0.0, strict_min=False)
+    label_per_entry = _bool(raw.get("label_per_entry", False), f"{p}.label_per_entry")
+    if label_per_entry and "label" not in by:
+        _fail(f"{p}.label_per_entry",
+              "label_per_entry: true needs 'label' in by (and labels)",
+              "by with 'label' and labels, or label_per_entry: false")
+    return {"field": fname, "levels": levels, "offsets": offsets, "duration_edges_days": edges,
+            "label_per_entry": label_per_entry}
+
+
+def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
+                          variables: Sequence[str], fields: Mapping[str, FieldSpec],
+                          grids: Mapping[str, GridSpec]) -> Dict[str, Any]:
+    """The options of a ``field_events`` item (``weighted`` is added by the caller)."""
+    fname, levels = _level_field(raw, p, fields, grids)
     holds = _parse_holds(raw["holds"], f"{p}.holds") if "holds" in raw else ()
     stream = _parse_stream(raw.get("stream", False), f"{p}.stream", holds)
     if not holds and stream is False:
@@ -1459,14 +1638,21 @@ def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
         _fail(f"{p}.label_per_entry",
               "label_per_entry: true needs 'label' in by (and labels)",
               "by with 'label' and labels, or label_per_entry: false")
+    cp = f"{p}.change_sums"
+    cs_raw = raw.get("change_sums", False)
+    if cs_raw is not True and cs_raw is not False and not isinstance(cs_raw, Mapping):
+        _fail(cp, f"got {cs_raw!r}", "true, false or {by: [...], products: [[a, b], ...]}")
+    if cs_raw is not False and not holds:
+        _fail(cp, "change_sums needs holds: it sums the changes of the confirmed events",
+              "holds, or remove change_sums")
     props: Tuple[str, ...] = ()
     if "log_properties" in raw:
-        if not log and stream is False:
+        if not log and stream is False and cs_raw is False:
             _fail(f"{p}.log_properties", "log_properties needs log: true or stream (the "
                                          "properties are columns of the rows)",
                   "log: true, stream: true, or remove log_properties")
         props = _log_properties(raw["log_properties"], f"{p}.log_properties", variables)
-    return {
+    out = {
         "field": fname,
         "levels": levels,
         "holds": holds,
@@ -1476,6 +1662,65 @@ def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
         "stream": stream,
         "label_per_entry": label_per_entry,
     }
+    # the added keys enter the options only when set, so the text of an item
+    # without them stays what it was
+    if _bool(raw.get("log_instants", False), f"{p}.log_instants"):
+        if not (log and any(h["log"] for h in holds)):
+            _fail(f"{p}.log_instants", "log_instants needs log: true and a logged hold (the "
+                                       "instants are columns of the hold rows)",
+                  "log: true, or remove log_instants")
+        out["log_instants"] = True
+    if cs_raw is not False:
+        out["change_sums"] = _change_sums(cs_raw, cp, by, props)
+    return out
+
+
+def _change_sums(v: Any, p: str, by: Sequence[str], props: Sequence[str]) -> Dict[str, Any]:
+    """``change_sums`` of a ``field_events`` item: ``{"by", "products"}``.
+
+    ``true`` or a mapping ``{by, products}``.  ``by`` (default: the item's
+    ``by``) is a subset of the item's ``by``, kept in the item's order;
+    ``products`` are pairs of names of ``log_properties`` and ``z``, each pair
+    once in either order, kept as given; omitted: ``None`` (the item resolves
+    it to the square of every property, which includes ``z`` only in a 3-D
+    run).  Whether ``z`` exists is decided with the run's mode
+    (``collection._config_refusals``)."""
+    e: Mapping[str, Any] = {} if v is True else v
+    _check_keys(e, p, ("by", "products"))
+    cs_by: Tuple[str, ...] = tuple(by)
+    if "by" in e:
+        bp = f"{p}.by"
+        bvalid = "a subset of the item's by (" + (", ".join(by) or "empty") + ")"
+        listed = _seq(e["by"], bp, bvalid)
+        for k in listed:
+            if not isinstance(k, str) or k not in by:
+                _fail(bp, f"change_sums.by key {k} is not in the item's by", bvalid)
+        if len(set(listed)) != len(listed):
+            _fail(bp, f"a key is listed twice in {listed!r}", bvalid)
+        cs_by = tuple(k for k in by if k in listed)
+    products: Optional[Tuple[Tuple[str, str], ...]] = None
+    if "products" in e:
+        pp = f"{p}.products"
+        names = tuple(props) + ("z",)
+        pvalid = ("a list of pairs [a, b] of names of log_properties (" + (", ".join(props)
+                  or "none listed") + ") and z (a square is [a, a]), each pair once")
+        seen: Dict[Tuple[str, str], int] = {}
+        pairs: List[Tuple[str, str]] = []
+        for k, pair in enumerate(_seq(e["products"], pp, pvalid)):
+            pk = f"{pp}[{k}]"
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                _fail(pk, f"got {pair!r}", pvalid)
+            for name in pair:
+                if not isinstance(name, str) or name not in names:
+                    _fail(pk, f"{name!r} is not a property of change_sums", pvalid)
+            key = tuple(sorted(pair))
+            if key in seen:
+                _fail(pk, f"the pair {list(pair)!r} is listed twice (also products[{seen[key]}], "
+                          "in either order)", pvalid)
+            seen[key] = k
+            pairs.append((pair[0], pair[1]))
+        products = tuple(pairs)
+    return {"by": cs_by, "products": products}
 
 
 def _event_log_properties(raw: Mapping[str, Any], p: str, log: bool,
@@ -1900,7 +2145,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     else:
         valid_by = list(BY_KEYS[typ])
         if "by" not in raw and typ not in ("field_events", "regions", "age_moments",
-                                           "pair_separation", "face_transports"):
+                                           "pair_separation", "face_transports",
+                                           "field_excursions"):
             _fail(f"{p}.by", "missing", ", ".join(valid_by))
         by = _known(_seq(raw.get("by", []), f"{p}.by", "a list of " + ", ".join(valid_by)),
                     valid_by, lambda k: f"{p}.by", "by key", f" for a {typ} item")
@@ -1933,7 +2179,7 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
                   "cell (with grid), label (with labels)")
         ref_pairs = [("cell", "grid", "grid", "statistics.grids"),
                      ("label", "labels", "labels", "statistics.labels")] + ref_pairs
-    elif typ == "field_events":
+    elif typ in ("field_events", "field_excursions"):
         ref_pairs = [("label", "labels", "labels", "statistics.labels")] + ref_pairs
     refs: Dict[str, Optional[str]] = {}
     for by_key, ref_key, what, section in ref_pairs:
@@ -1951,7 +2197,7 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
 
     lname = refs.get("labels")
     if (lname is not None and defs["statistics.labels"][lname].derived is not None
-            and typ in ("field_events", "sums")):
+            and typ in ("field_events", "sums", "field_excursions")):
         _fail(f"{p}.labels", f"{typ} does not support derived labels",
               "a gridded label definition")
 
@@ -2000,6 +2246,9 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     elif typ == "field_events":
         options = _field_events_options(raw, p, by, variables, defs["statistics.fields"],
                                         defs["statistics.grids"])
+    elif typ == "field_excursions":
+        options = _field_excursions_options(raw, p, by, defs["statistics.fields"],
+                                            defs["statistics.grids"])
     elif typ == "regions":
         refs["labels"], options = _regions_options(
             raw, p, defs["statistics.labels"], defs["statistics.age_bins"], variables)
@@ -2157,6 +2406,10 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         if not isinstance(beyond_max, str) or beyond_max not in BEYOND_MAX:
             _fail("statistics.beyond_max", f"got {beyond_max!r}", ", ".join(BEYOND_MAX))
     references = _parse_references(raw, grids, depth_bins, config_dir)
+    derived = _parse_derived(raw["derived"], variables, fields) if "derived" in raw else {}
+    # a derived scalar is taken wherever a scalar of statistics.variables is; it
+    # is never read from the dataset (the read set stays statistics.variables)
+    scalars = variables + tuple(derived)
 
     defs: Dict[str, Mapping[str, Any]] = {
         "statistics.grids": grids, "statistics.labels": labels,
@@ -2167,7 +2420,7 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
     items: List[ItemSpec] = []
     first: Dict[str, int] = {}
     for i, item_raw in enumerate(items_raw):
-        item = _parse_item(i, item_raw, defs, cohorts, groups, classes, config_dir, variables,
+        item = _parse_item(i, item_raw, defs, cohorts, groups, classes, config_dir, scalars,
                            pairs)
         if item.name in first:
             _fail(f"statistics.items[{i}].name",
@@ -2183,7 +2436,7 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
                 fname = it.options[key]
                 if fname is not None and fname not in field_quantities:
                     field_quantities.append(fname)
-    quantities = (_parse_quantities(raw["quantities"], variables, field_quantities)
+    quantities = (_parse_quantities(raw["quantities"], scalars, field_quantities)
                   if "quantities" in raw else {})
 
     # weights and weighted items go together: a weighted item without weights has
@@ -2202,11 +2455,27 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         if it.type == "sums":
             for q in it.options["quantities"]:
                 spec = quantities.get(q)
-                if q in variables and (spec is None or spec.quantum is None or spec.max is None):
+                if q in scalars and (spec is None or spec.quantum is None or spec.max is None):
                     _fail(f"statistics.quantities.{q}",
                           f"{q} enters the fixed-point sums of statistics.items[{i}], which need "
                           "its quantum and max",
                           f"statistics.quantities: {{{q}: {{quantum: q, max: m}}}} with both keys")
+                base = delta_parent(q, scalars)
+                spec = quantities.get(base) if base is not None else None
+                if base in scalars and (spec is None or spec.quantum is None or spec.max is None):
+                    _fail(f"statistics.quantities.{base}",
+                          f"{q} enters the fixed-point sums of statistics.items[{i}], which need "
+                          f"the quantum and max of {base}",
+                          f"statistics.quantities: {{{base}: {{quantum: q, max: m}}}} with both "
+                          "keys")
+        elif it.type == "field_events" and it.options.get("change_sums"):
+            for prop in it.options["log_properties"]:
+                spec = quantities.get(prop)
+                if prop in scalars and (spec is None or spec.quantum is None or spec.max is None):
+                    _fail(f"statistics.items[{i}].change_sums",
+                          f"change_sums property {prop} is not a quantity with quantum and max",
+                          f"statistics.quantities: {{{prop}: {{quantum: q, max: m}}}} with both "
+                          "keys, or a log_properties list without it")
         elif it.type == "age_moments":
             for key in ("across", "along"):
                 fname = it.options[key]
@@ -2225,7 +2494,8 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         age_bins=age_bins, headroom=headroom, windows=windows, cohorts=cohorts,
         items=tuple(items), weights=weights, variables=variables, quantities=quantities,
         beyond_max=beyond_max, fields=fields, references=references, groups=groups,
-        classes=classes, end_record=end_record, seed_grid=seed_grid, pairs=pairs)
+        classes=classes, end_record=end_record, seed_grid=seed_grid, pairs=pairs,
+        derived=derived)
 
 
 def check_label_per_entry(n_layers: int, n_entries: int, label_name: str, field_name: str,
@@ -2318,10 +2588,11 @@ def store_format(stats: StatisticsConfig) -> int:
 
     2 when the section sets one of ``variables``, ``quantities``,
     ``beyond_max``, ``fields``, ``references``, ``groups``, ``classes``,
-    ``end_record``, ``seed_grid``, ``pairs``, sets ``trajectories`` to a hash
-    sample, has an item of type ``sums``, ``field_events``, ``regions``,
-    ``age_moments``, ``budget``, ``along_path``, ``pair_separation`` or
-    ``face_transports``, an item with ``group`` or ``class`` in ``by``, a
+    ``end_record``, ``seed_grid``, ``pairs``, ``derived``, sets
+    ``trajectories`` to a hash sample, has an item of type ``sums``,
+    ``field_events``, ``regions``, ``age_moments``, ``budget``,
+    ``along_path``, ``pair_separation``, ``face_transports`` or
+    ``field_excursions``, an item with ``group`` or ``class`` in ``by``, a
     ``crossings`` item with ``log_properties`` or ``first_of_set`` (``true``
     or ``false``: the key is set), a ``horizon_crossings`` item with ``log`` or
     ``log_properties``, or a ``snapshots`` item with ``per_particle``; else
@@ -2342,11 +2613,12 @@ def store_format(stats: StatisticsConfig) -> int:
             or stats.references or stats.groups is not None
             or stats.classes is not None or stats.end_record is not None
             or stats.seed_grid is not None or stats.pairs is not None
-            or stats.trajectories.kind == "sample"):
+            or stats.trajectories.kind == "sample" or stats.derived):
         return 2
     for it in stats.items:
         if it.type in ("sums", "field_events", "regions", "age_moments",
-                       "budget", "along_path", "pair_separation", "face_transports"):
+                       "budget", "along_path", "pair_separation", "face_transports",
+                       "field_excursions"):
             return 2
         if "group" in it.by or "class" in it.by:
             return 2
@@ -3139,7 +3411,11 @@ def info_lines(config, ds) -> List[str]:
         ``velocity: true`` when the ``i_max`` of ``u``/``v`` (or
         ``u_eddy``/``v_eddy`` with a reference) is ``2**31 - 1`` or more; a
         crossings, horizon, field_events,
-        regions, age_moments or face_transports item with a periodic window;
+        regions, age_moments, face_transports or field_excursions item with a
+        periodic window; ``change_sums`` without ``log_properties``, ``z`` in
+        ``change_sums.products`` or ``delta_z`` in a 2-D run; a key whose
+        item code is not part of this build (``collection._UNBUILT_KEYS``,
+        checked after every other of these refusals);
         a ``face_transports`` item with ``down`` or ``vertical.depth_bins``
         in a 2-D run; a calendar window
         on a time axis without calendar epoch; the ages of a ``snapshots`` or
@@ -3227,6 +3503,7 @@ def info_lines(config, ds) -> List[str]:
     quants = None
     if any(it.type in ("sums", "age_moments")
            or (it.type == "pair_separation" and it.options.get("moments", False))
+           or (it.type == "field_events" and it.options.get("change_sums"))
            for it in stats.items):
         from .quantities import resolve_quantities
         quants = resolve_quantities(stats, scope_steps=max(int(n_steps or 1), 1),

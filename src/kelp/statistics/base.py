@@ -28,7 +28,7 @@ import numpy as np
 
 from .clock import AgeBins, StatsClock, Windows, age_seconds
 from .config import ItemSpec, WindowSpec
-from .quantities import EDDY_COMPONENT, Quantity
+from .quantities import Quantity, quantum_parent
 
 if TYPE_CHECKING:  # annotations only: the set imports the kernels' modules itself
     from .fields import FieldInput, ReferenceInput
@@ -1552,8 +1552,10 @@ def _quantum_advice(acc: Accumulator, factor: int,
     ``quantum x k`` (``k`` an integer) of the first quantity of ``acc`` other
     than ``age`` with which ``factor x max_term < 2**63``, or None.
 
-    ``<key>`` is the quantity's own key, ``u`` for ``u_eddy`` and ``v`` for
-    ``v_eddy`` (their quantum is that of the component).  Every quantity of
+    ``<key>`` is the key that sets the quantity's quantum
+    (:func:`~kelp.statistics.quantities.quantum_parent`): its own name, ``u``
+    for ``u_eddy`` and ``v`` for ``v_eddy`` (their quantum is that of the
+    component), ``<p>`` for ``change_<p>`` and ``<n>`` for ``delta_<n>``.  Every quantity of
     ``acc`` whose quantum is set by ``<key>`` enters with its new bound
     ``rint(max / (quantum x k))``; the rest of ``max_term`` (the other
     quantities, a weight term) stays.  The quantum keeps the bound of every
@@ -1565,8 +1567,8 @@ def _quantum_advice(acc: Accumulator, factor: int,
     names = [n for n in acc.quantities if n != "age"]
     if not quantities or not names:
         return None
-    key = EDDY_COMPONENT.get(names[0], names[0])
-    follow = [n for n in acc.quantities if EDDY_COMPONENT.get(n, n) == key]
+    key = quantum_parent(names[0])
+    follow = [n for n in acc.quantities if quantum_parent(n) == key]
     if key not in quantities or any(n not in quantities for n in follow):
         return None
     q0 = float(quantities[key].quantum)
@@ -1583,7 +1585,7 @@ def _quantum_advice(acc: Accumulator, factor: int,
         return factor * rest * math.prod(bounds(k)) < INT64_BOUND
 
     # every quantity whose quantum <key> sets, also one that acc does not use
-    governed = [n for n in quantities if EDDY_COMPONENT.get(n, n) == key]
+    governed = [n for n in quantities if quantum_parent(n) == key]
 
     def least(k: int) -> int:
         qk = q0 * k

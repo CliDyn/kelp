@@ -2008,7 +2008,8 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
     ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
     decide whether the mesh has sigma coordinates: ``mesh.vertical_coord ==
     "sigma"``, else ``mesh.type: fesomc`` (the one reader that builds a sigma
-    mesh); with neither the sigma check is skipped.
+    mesh); with neither the sigma check is skipped.  The refusal of a key of
+    :data:`_UNBUILT_KEYS` comes last, so every other refusal fires on its own.
     """
     from ..readers import time_axis_epoch
 
@@ -2051,7 +2052,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                     "vertical: {variable: name, edges: [...]}")
         if it.type in ("crossings", "horizon_crossings", "field_events", "regions",
                        "age_moments", "along_path", "pair_separation",
-                       "face_transports") and periodic:
+                       "face_transports", "field_excursions") and periodic:
             raise ValueError(
                 f"{p}: a {it.type} item cannot run with numerics.{periodic[0]}: the periodic "
                 "fold moves a particle across the window without a path between the two "
@@ -2061,6 +2062,21 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
             raise ValueError(
                 f"{p}.surface_contact: surface_contact needs a 3-D run (mode.Fdrift3D: true); "
                 "this run is 2-D; valid: remove surface_contact or run in 3-D")
+        change_sums = it.options.get("change_sums") if it.type == "field_events" else None
+        if not three_d and change_sums:
+            if not it.options.get("log_properties"):
+                raise ValueError(
+                    f"{p}.change_sums: change_sums needs at least one property: a 2-D run has "
+                    "no z, and the item lists no log_properties; valid: log_properties with "
+                    "the quantities to sum, or a 3-D run")
+            if any("z" in pair for pair in change_sums.get("products") or ()):
+                raise ValueError(
+                    f"{p}.change_sums.products: z is not a property of a 2-D run; valid: "
+                    "pairs of log_properties only, or a 3-D run")
+        if not three_d and it.type == "sums" and "delta_z" in it.options["quantities"]:
+            raise ValueError(
+                f"{p}.quantities: delta_z needs a 3-D run (mode.Fdrift3D: true); this run is "
+                "2-D, where a particle has no depth; valid: the quantities without delta_z")
         sampled = []
         if it.type == "sums":
             sampled.append(("quantities", it.options["quantities"]))
@@ -2116,6 +2132,61 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
             f"statistics.windows.{n}: every: {stats.windows[n].every} needs a calendar axis; "
             "the dataset's time axis has no calendar epoch (no 'seconds since' units with a "
             "calendar, or datetime stamps); valid: every_days: N")
+    # last, so that every refusal above fires on its own for a key not yet built
+    _refuse_unbuilt(stats)
+
+
+#: The keys whose item code is not part of this build: key -> the name the
+#: refusal gives it.  A configuration that uses one is refused before any
+#: output (and by ``kelp info``).
+_UNBUILT_KEYS: Dict[str, str] = {
+    "change_sums": "change_sums",
+    "delta": "delta_<name> quantities",
+    "derived": "statistics.derived",
+    "field_excursions": "the item type field_excursions",
+    "hold_home": "hold: home",
+    "log_instants": "log_instants",
+}
+
+
+def _unbuilt_uses(stats: StatisticsConfig) -> List[Tuple[str, str]]:
+    """``(key, dotted path)`` of every use of a key of :data:`_UNBUILT_KEYS`
+    in ``stats``, in the order of the section."""
+    from .config import delta_parent
+    scalars = tuple(stats.variables) + tuple(stats.derived)
+    uses: List[Tuple[str, str]] = []
+    for name in stats.quantities:
+        if name.startswith("change_") and name not in scalars:
+            uses.append(("change_sums", f"statistics.quantities.{name}"))
+        elif delta_parent(name, scalars) is not None:
+            uses.append(("delta", f"statistics.quantities.{name}"))
+    if stats.derived:
+        uses.append(("derived", "statistics.derived"))
+    for i, it in enumerate(stats.items):
+        p = f"statistics.items[{i}]"
+        if it.type == "field_excursions":
+            uses.append(("field_excursions", f"{p}.type"))
+        if it.type == "sums" and any(delta_parent(q, scalars) is not None
+                                     for q in it.options["quantities"]):
+            uses.append(("delta", f"{p}.quantities"))
+        if it.type == "field_events":
+            for k, hold in enumerate(it.options.get("holds", ())):
+                if hold["hold"] == "home":
+                    uses.append(("hold_home", f"{p}.holds[{k}].hold"))
+            if it.options.get("log_instants"):
+                uses.append(("log_instants", f"{p}.log_instants"))
+            if it.options.get("change_sums"):
+                uses.append(("change_sums", f"{p}.change_sums"))
+    return uses
+
+
+def _refuse_unbuilt(stats: StatisticsConfig) -> None:
+    """Refuse the first use of a key of :data:`_UNBUILT_KEYS`."""
+    for key, path in _unbuilt_uses(stats):
+        if key in _UNBUILT_KEYS:
+            name = _UNBUILT_KEYS[key]
+            raise ValueError(f"{path}: {name} is not available in this build; valid: a "
+                             f"section without {name}")
 
 
 def _particle_weights(stats: StatisticsConfig,
@@ -2386,9 +2457,12 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         ``w`` sampled on a sigma mesh; a reference without ``depth_bins`` in
         a 3-D run; a reference when the ``i_max`` of ``u`` or ``v`` is
         ``2**31 - 1`` or more (its int32 store); a crossings, horizon,
-        field_events, regions, age_moments, along_path, pair_separation or
-        face_transports item with a periodic window; a calendar window on a
-        dataset without calendar epoch; an unknown item type; ``statistics.weights`` without
+        field_events, regions, age_moments, along_path, pair_separation,
+        face_transports or field_excursions item with a periodic window;
+        ``change_sums`` without ``log_properties``, ``z`` in
+        ``change_sums.products`` or ``delta_z`` in a 2-D run; a calendar
+        window on a dataset without calendar epoch; a key of
+        ``_UNBUILT_KEYS``; an unknown item type; ``statistics.weights`` without
         ``particle_weights``, ``particle_weights`` without
         ``statistics.weights``, weights of another number of particles, a
         ``ParticleWeights`` of another quantum or units, and the refusals of

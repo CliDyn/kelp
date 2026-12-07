@@ -25,9 +25,15 @@ quantity               units      quantum         max                 runs
 ``statistics.quantities`` may set the quantum and the max of ``u``, ``v``,
 ``w``, ``z``, ``dx``, ``dy``, ``separation`` and the max of ``u_eddy``,
 ``v_eddy`` (whose quantum is the one of ``u``, ``v``: the eddy velocity
-``I(u) - I(u_ref)`` is then exact); a scalar of ``statistics.variables`` or a
-field of ``statistics.fields`` used by ``age_moments`` is a quantity when its
-entry sets both.
+``I(u) - I(u_ref)`` is then exact); a scalar of ``statistics.variables``, a
+derived scalar of ``statistics.derived`` or a field of ``statistics.fields``
+used by ``age_moments`` is a quantity when its entry sets both.
+
+The bound of a change of a quantity ``p`` -- ``change_<p>`` of a
+``field_events`` item's ``change_sums`` and ``delta_<name>`` of a ``sums``
+item -- takes the quantum of ``p`` (a difference of two rounded samples is
+then exact) and the max of its own entry, by default twice the max of ``p``;
+:func:`quantum_parent` names the quantity whose quantum it follows.
 
 The module imports NumPy alone.
 """
@@ -38,8 +44,8 @@ from typing import Dict, Mapping, Optional, Tuple
 
 import numpy as np
 
-__all__ = ["Quantity", "I_MAX_LIMIT", "EDDY_COMPONENT", "resolve_quantities", "i_max_of",
-           "rounded", "integer_samples"]
+__all__ = ["Quantity", "I_MAX_LIMIT", "EDDY_COMPONENT", "quantum_parent", "resolve_quantities",
+           "i_max_of", "rounded", "integer_samples"]
 
 #: ``i_max`` must stay below this, so every bound test in float64 is exact.
 I_MAX_LIMIT = 2 ** 53
@@ -56,6 +62,44 @@ _DEFAULTS: Mapping[str, Tuple[float, float, str]] = {
     "separation": (100.0, 2.1e7, "m"),
 }
 _THREE_D_ONLY = ("w", "z")
+#: The units of the derived scalars of ``statistics.derived``, by formula.
+DERIVED_UNITS: Mapping[str, str] = {"sigma2_teos10": "kg m-3"}
+#: The prefixes of the bounds of a change of a quantity.
+CHANGE_PREFIXES: Tuple[str, ...] = ("change_", "delta_")
+
+
+def quantum_parent(name: str) -> str:
+    """The quantity whose quantum ``name`` takes.
+
+    ``u_eddy`` -> ``u``, ``v_eddy`` -> ``v``, ``change_<p>`` -> ``<p>``,
+    ``delta_<n>`` -> ``<n>``; every other name -> itself.
+
+    Parameters
+    ----------
+    name : str
+        A quantity name.
+
+    Returns
+    -------
+    str
+    """
+    if name in EDDY_COMPONENT:
+        return EDDY_COMPONENT[name]
+    for prefix in CHANGE_PREFIXES:
+        if name.startswith(prefix) and len(name) > len(prefix):
+            return name[len(prefix):]
+    return name
+
+
+def change_properties(item, three_d: bool) -> Tuple[str, ...]:
+    """The properties of a ``field_events`` item's ``change_sums``: its
+    ``log_properties`` and, in a 3-D run, ``z`` (``()`` without
+    ``change_sums``)."""
+    opts = getattr(item, "options", None) or {}
+    if getattr(item, "type", None) != "field_events" or not opts.get("change_sums"):
+        return ()
+    props = tuple(opts.get("log_properties", ()) or ())
+    return props + (("z",) if three_d else ())
 
 
 @dataclass(frozen=True)
@@ -123,8 +167,16 @@ def resolve_quantities(stats, *, scope_steps: int, three_d: bool,
     it in its ``quantities`` and its default bound would reach ``2**53``),
     then every scalar of ``statistics.variables`` whose entry in
     ``statistics.quantities`` sets both its quantum and its max, in the
-    listed order (units from ``var_units``), then every field of
-    ``statistics.fields`` whose entry sets both (units ``None``).
+    listed order (units from ``var_units``), then every derived scalar of
+    ``statistics.derived`` whose entry sets both (units of its formula),
+    then every field of ``statistics.fields`` whose entry sets both (units
+    ``None``), then ``change_<p>`` for every property ``p`` of every
+    ``field_events`` item with ``change_sums`` (its ``log_properties``, and
+    ``z`` in a 3-D run), then ``delta_<n>`` for every such quantity listed
+    by a ``sums`` item, each in the order first met: the quantum and units
+    of ``p`` (``n``), the max of its entry, by default twice the max of
+    ``p``; one whose ``p`` is not a resolved quantity (``z`` of a 2-D run)
+    is left out.
 
     Parameters
     ----------
@@ -192,6 +244,11 @@ def resolve_quantities(stats, *, scope_steps: int, three_d: bool,
             continue
         unit = units.get(name)
         put(name, e.quantum, e.max, None if unit is None else str(unit))
+    for name, spec in (getattr(stats, "derived", None) or {}).items():
+        e = entries.get(name)
+        if e is None or e.quantum is None or e.max is None:
+            continue
+        put(name, e.quantum, e.max, DERIVED_UNITS.get(str(spec.get("formula"))))
     for name in getattr(stats, "fields", None) or ():
         if name in out:
             continue
@@ -199,6 +256,21 @@ def resolve_quantities(stats, *, scope_steps: int, three_d: bool,
         if e is None or e.quantum is None or e.max is None:
             continue
         put(name, e.quantum, e.max, None)
+    bounded = [f"change_{p}" for it in getattr(stats, "items", ()) or ()
+               for p in change_properties(it, three_d)]
+    bounded += [q for it in getattr(stats, "items", ()) or ()
+                if getattr(it, "type", None) == "sums"
+                for q in (getattr(it, "options", None) or {}).get("quantities", ()) or ()
+                if str(q).startswith("delta_")]
+    for name in dict.fromkeys(bounded):
+        if name in out:
+            continue
+        parent = out.get(quantum_parent(name))
+        if parent is None:
+            continue
+        e = entries.get(name)
+        bound = 2.0 * parent.max if e is None or e.max is None else e.max
+        put(name, parent.quantum, bound, parent.units)
     return out
 
 
