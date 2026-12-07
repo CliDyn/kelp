@@ -577,8 +577,10 @@ def test_legs_with_expiry_and_refused_resume(tmp_path):
 
 def _one_particle_store(tmp_path, name, *, max_age_steps, offset=0, job=0, t_g0=0.0,
                         data=None):
-    """One particle, 4 steps from 4.1 E: with ``max_age_steps = 2`` it moves
-    in steps 0, 1 and is EXPIRED from step 2; without the key it moves on."""
+    """One particle, 4 steps from 4.1 E: with ``max_age_steps = N`` it moves
+    in steps 0 .. N - 1 (0.1 degree a step) and is EXPIRED from step ``N``
+    (``N = 2``: from step 2, ``N = 3``: in step 3); without the key it moves
+    on."""
     case = synth.case_2d(n_time=10)
     numerics = _numerics()
     section = dict(_MERGE_SECTION, job=job, headroom={"particles": 10, "steps": 20})
@@ -598,8 +600,9 @@ def _one_particle_store(tmp_path, name, *, max_age_steps, offset=0, job=0, t_g0=
                 dt=DT, direction=1, start_step_i=0, n_steps=4, particle_offset=offset,
                 realization_id=0, **bkw)
     if max_age_steps is not None:
-        track = [([4.2], [4.1], [ALIVE]), ([4.3], [4.1], [ALIVE]),
-                 ([4.3], [4.1], [EXPIRED]), ([4.3], [4.1], [EXPIRED])]
+        last = 4.1 + 0.1 * max_age_steps
+        track = [([4.2 + 0.1 * k], [4.1], [ALIVE]) if k < max_age_steps
+                 else ([last], [4.1], [EXPIRED]) for k in range(4)]
     else:
         track = [([4.2 + 0.1 * k], [4.1], [ALIVE]) for k in range(4)]
     tracks.drive(stats, init, track)
@@ -641,8 +644,11 @@ def test_shards_with_expiry_and_refused_mixed_merge(tmp_path):
 
 
 def test_jobs_with_expiry_and_refused_mixed_merge(tmp_path):
-    """Job 1 starts 2 steps after job 0: its ``end_n`` is rebased from 3 to 5;
-    a job without the key or with another maximum age is refused."""
+    """Job 1 starts 2 steps after job 0: its ``end_n`` is rebased from 3 to 5.
+    A job with another maximum age merges (every input sets the key): its
+    particle, retired at step 3 of its own run, keeps ``end_status`` 3 and
+    has ``end_n`` 4 rebased to 6, and it is still alive at the snapshot age
+    of 3 steps.  A job without the key is refused."""
     from kelp.statistics.merge import concat_statistics
 
     j0 = _one_particle_store(tmp_path, "j0", max_age_steps=2, job=0)
@@ -653,10 +659,19 @@ def test_jobs_with_expiry_and_refused_mixed_merge(tmp_path):
     _check_expired_merge(m)
     assert m.table("_set")["end_n"].values.tolist() == [3, 5]
 
-    for name, steps in (("none", None), ("other", 3)):
-        other = _one_particle_store(tmp_path, f"j1_{name}", max_age_steps=steps, job=1,
-                                    t_g0=2 * DT)
-        bad = tmp_path / f"jobs_bad_{name}.zarr"
-        with pytest.raises(ValueError, match="max_age_days"):
-            concat_statistics([str(j0), str(other)], str(bad), kind="jobs")
-        assert not bad.exists()
+    other = _one_particle_store(tmp_path, "j1_other", max_age_steps=3, job=1, t_g0=2 * DT)
+    assert open_statistics(str(other)).table("_set")["end_n"].values.tolist() == [4]
+    mixed = tmp_path / "jobs_other.zarr"
+    concat_statistics([str(j0), str(other)], str(mixed), kind="jobs")
+    mo = open_statistics(str(mixed))
+    assert mo.attrs["end_status_codes"] == ["none", "beached", "outside", "expired"]
+    assert mo.table("_set")["end_status"].values.tolist() == [3, 3]
+    assert mo.table("_set")["end_n"].values.tolist() == [3, 6]
+    assert mo.items["s"]["ended"].values.tolist() == [[0, 0, 0], [0, 0, 1]]
+    assert mo.items["f"]["count"].sum(dim="cell").values.tolist() == [0, 0, 0, 2, 0]
+
+    none = _one_particle_store(tmp_path, "j1_none", max_age_steps=None, job=1, t_g0=2 * DT)
+    bad = tmp_path / "jobs_bad_none.zarr"
+    with pytest.raises(ValueError, match="max_age_days"):
+        concat_statistics([str(j0), str(none)], str(bad), kind="jobs")
+    assert not bad.exists()
