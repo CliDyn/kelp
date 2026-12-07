@@ -70,6 +70,21 @@ products ``change_sum_<a>__<b>``), binned at the pass by
 ``change_sums.by`` (``change_outside`` for a key outside its bins), weight
 twins with ``weighted: true``.  The decision samples are taken for every
 confirmed event of every hold, logged or not.
+
+**The home rule** (``hold: home``).  A home hold runs as ``hold: side`` in
+the crossing kernel; its confirmed decisions then pass a serial filter
+(:func:`_home_filter`) against ``home`` (int8 per particle, entry, level and
+home hold: -1 unknown, 0 below, 1 above).  ``home`` is set at the first start
+with a finite field value (release, after_gap, resuspension; a start with a
+value not finite leaves it unknown) from the side of that value, and never
+reset.  A decision whose interval lies on the side other than ``home`` is
+kept (it adds to ``count`` and the change sums, and sets ``home`` to its
+side); one on the home side is returned (``returned``, ``returned_outside``,
+weight twins).  The filter runs phase by phase in the order of the step: gap
+closures, the crossing phase, the step-end scan, the post-scan closures.
+Rows of an item with a home hold carry ``home_change`` (int8, last): 1 for a
+kept event, 0 for a returned or unresolved one of a home hold, -1 for rows of
+other holds.
 - ``values`` and ``status`` (when ``stream`` is enabled; subkey ``("field",)``):
   exploratory crossing and status rows for the hash-sampled particles
   (:func:`~kelp.statistics.hashing.hash_sampled`).
@@ -1409,6 +1424,84 @@ def _x_ext_update(f1_rows: np.ndarray, entries: np.ndarray, eligible: np.ndarray
         x_ext[idx, e, :] = np.maximum(x_ext[idx, e, :], d)
 
 
+@njit(cache=True)
+def _home_filter_kernel(home, home_index, part, entry, level, hold, direction, fwd,
+                        keep):  # pragma: no cover
+    """Serial home filter over events in their order (see :func:`_home_filter`);
+    a home of -1 keeps the event and sets it."""
+    for i in range(part.shape[0]):
+        hi = home_index[hold[i]]
+        if hi < 0:
+            keep[i] = True
+            continue
+        side = 1 if (direction[i] == 0) == fwd else 0
+        p = part[i]
+        e = entry[i]
+        k = level[i]
+        if home[p, e, k, hi] == side:
+            keep[i] = False
+        else:
+            keep[i] = True
+            home[p, e, k, hi] = side
+
+
+def _home_filter(home: np.ndarray, home_index: np.ndarray, part: np.ndarray,
+                 entry: np.ndarray, level: np.ndarray, hold: np.ndarray,
+                 direction: np.ndarray, fwd: bool) -> np.ndarray:
+    """Keep mask of confirmed events under the home rule, updating ``home``.
+
+    Events are processed in the given order.  The side of an event's interval
+    is above (1) exactly when ``(direction == 0) == fwd``, else below (0).  An
+    event of a home hold (``home_index[hold] >= 0``) is kept when that side
+    differs from ``home[part, entry, level, home_index[hold]]``, and a kept
+    event sets ``home`` to its side; events of other holds are kept.
+
+    Parameters
+    ----------
+    home : ndarray of int8, shape (P, E, K, H_home)
+        -1 unknown, 0 below, 1 above; updated in place.
+    home_index : ndarray of int64, shape (H,)
+        The position of each hold among the home holds, -1 for other holds.
+    part, entry, level, hold, direction : ndarray
+        The events (local particle, field entry, level, hold, physical direction).
+    fwd : bool
+        True in a forward run.
+
+    Returns
+    -------
+    ndarray of bool
+        True for a kept event.
+    """
+    n = int(part.size)
+    keep = np.empty(n, dtype=np.bool_)
+    if n == 0:
+        return keep
+    part = np.ascontiguousarray(part, dtype=np.int64)
+    entry = np.ascontiguousarray(entry, dtype=np.int64)
+    level = np.ascontiguousarray(level, dtype=np.int64)
+    hold = np.ascontiguousarray(hold, dtype=np.int64)
+    direction = np.ascontiguousarray(direction, dtype=np.int64)
+    if HAS_NUMBA:
+        _home_filter_kernel(home, home_index, part, entry, level, hold, direction,
+                            bool(fwd), keep)
+        return keep
+    for i in range(n):
+        hi = int(home_index[hold[i]])
+        if hi < 0:
+            keep[i] = True
+            continue
+        side = 1 if (int(direction[i]) == 0) == bool(fwd) else 0
+        key = (int(part[i]), int(entry[i]), int(level[i]), hi)
+        # a confirmed decision follows a start with a finite value, which set home
+        assert home[key] >= 0, "a confirmed decision of a home hold with an unknown home"
+        if int(home[key]) == side:
+            keep[i] = False
+        else:
+            keep[i] = True
+            home[key] = side
+    return keep
+
+
 @njit(parallel=True, cache=True)
 def _classify_step_masks_kernel(
     g, release_step, s0, s1, lon0, lat0, z0, lon1, lat1, z1,
@@ -1502,6 +1595,12 @@ def _crossing_eligible(view: StepView) -> np.ndarray:
     if ok.any():
         ok &= view.moved
     return ok
+
+
+def _sel(mask: Optional[np.ndarray]):
+    """An index selecting every element (``slice(None)``) when ``mask`` is
+    None, else ``mask``."""
+    return slice(None) if mask is None else mask
 
 
 def _rank_within_particle(particle: np.ndarray) -> np.ndarray:
@@ -1639,6 +1738,14 @@ class FieldEvents(Statistic):
         self._hold_is_offset = np.array([k == "offset" for k in self._hold_kind], dtype=np.bool_)
         self._hold_cand_any = np.array([c == "any" for c in self._hold_candidate], dtype=np.bool_)
         self._hold_log = np.array([bool(h["log"]) for h in self._holds], dtype=np.bool_)
+        # Home holds: run as side holds in the kernel, their confirmed decisions
+        # filtered against the state ``home`` (P, E, K, H_home)
+        self._hold_is_home = np.array([k == "home" for k in self._hold_kind], dtype=np.bool_)
+        self._home_holds = np.flatnonzero(self._hold_is_home).astype(np.intp)
+        self._home_index = np.full(n_holds, -1, dtype=np.int64)
+        self._home_index[self._home_holds] = np.arange(self._home_holds.size, dtype=np.int64)
+        self._has_home: bool = bool(self._home_holds.size)
+        self._home: Optional[np.ndarray] = None
         self._done_dtype = np.uint8 if n_holds <= 8 else np.uint16
         self._bit_on = np.array([1 << h for h in range(n_holds)], dtype=self._done_dtype)
         all_ones = (1 << (8 if n_holds <= 8 else 16)) - 1
@@ -1810,6 +1917,13 @@ class FieldEvents(Statistic):
         if self._weighted:
             for src, twin in _HOLD_TWINS:
                 out[twin] = out[src]
+        if self._has_home:
+            # the returned decisions of home holds (0 for other holds)
+            out["returned"] = base_ds
+            out["returned_outside"] = out_ds
+            if self._weighted:
+                out["returned_weight"] = base_ds
+                out["returned_outside_weight"] = out_ds
         if self._has_change:
             out.update(self._change_shapes(windows, cohort_table, three_d))
         return out
@@ -1944,6 +2058,13 @@ class FieldEvents(Statistic):
                 is_out = src.endswith("_outside")
                 accs.append(Accumulator(twin, omult if is_out else mult, wt,
                                         step_bound=None if is_out else sb))
+        if self._has_home:
+            accs += [Accumulator("returned", mult, 1, step_bound=sb),
+                     Accumulator("returned_outside", omult, 1)]
+            if self._weighted:
+                wt = int(weight_term)
+                accs += [Accumulator("returned_weight", mult, wt, step_bound=sb),
+                         Accumulator("returned_outside_weight", omult, wt)]
         return accs
 
     def _change_accumulators(self, weight_term: int, sb: Optional[int],
@@ -2028,6 +2149,8 @@ class FieldEvents(Statistic):
         keys += [f"pending_{col}" for col, _dt in PENDING_COLUMNS]
         keys += [f"pending_prop_{name}" for name in self._hold_props]
         keys += self._x_state_names()
+        if self._has_home:
+            keys.append("home")
         return keys
 
     def _x_state_names(self) -> List[str]:
@@ -2117,6 +2240,8 @@ class FieldEvents(Statistic):
             self._x_z = np.full((n_p, e, k), np.nan, dtype=np.float64)
             self._x_ext = np.zeros((n_p, e, k), dtype=np.float64)
             self._x_prop = np.full((len(self._x_props), n_p, e, k), np.nan, dtype=np.float64)
+        if self._has_home:
+            self._home = np.full((n_p, e, k, int(self._home_holds.size)), -1, dtype=np.int8)
 
         if state_in is not None:
             self._load_state_in(ctx, state_in)
@@ -2147,6 +2272,14 @@ class FieldEvents(Statistic):
         self._done = np.array(d, dtype=self._done_dtype, order="C")
         if self._track_x:
             self._load_x_state(state_in, (n_p, e, k))
+        if self._has_home:
+            hm = np.asarray(state_in["home"])
+            want = (n_p, e, k, int(self._home_holds.size))
+            if hm.shape != want:
+                raise ValueError(
+                    f"statistics item {self.name!r}: the restart state's 'home' has the shape "
+                    f"{hm.shape}; valid: {want} (particles, entries, levels, home holds)")
+            self._home = np.array(hm, dtype=np.int8, order="C")
 
         pend_keys = [f"pending_{col}" for col, _dt in PENDING_COLUMNS] + [
             f"pending_prop_{name}" for name in self._hold_props]
@@ -2261,6 +2394,8 @@ class FieldEvents(Statistic):
                 cols[f"x_prop_{name}"] = np.dtype(np.float64)
             for name in self._hold_props:
                 cols[f"at_prop_{name}"] = np.dtype(np.float64)
+        if self._has_home:
+            cols["home_change"] = np.dtype(np.int8)
         return cols
 
     def streams(self) -> Dict[Optional[str], StreamSpec]:
@@ -2383,15 +2518,25 @@ class FieldEvents(Statistic):
                         at_g: np.ndarray, at_frac: np.ndarray,
                         lon: np.ndarray, lat: np.ndarray, z: np.ndarray,
                         props: Optional[np.ndarray],
-                        instants: Optional[Dict[str, np.ndarray]] = None) -> None:
+                        instants: Optional[Dict[str, np.ndarray]] = None,
+                        kept: Optional[np.ndarray] = None) -> None:
+        """Rows of the logged holds among the events; ``kept`` (with a home
+        hold): True for a confirmed event the home rule kept (None: none)."""
         if not self._has_logged_hold or particle.size == 0:
             return
         keep = self._hold_log[hold]
         if not keep.any():
             return
+        home_change = None
+        if self._has_home:
+            k1 = (np.zeros(particle.size, dtype=np.int8) if kept is None
+                  else kept.astype(np.int8))
+            home_change = np.where(self._hold_is_home[hold], k1, np.int8(-1)).astype(np.int8)
         if not keep.all():
             if instants is not None:
                 instants = {c: a[keep] for c, a in instants.items()}
+            if home_change is not None:
+                home_change = home_change[keep]
             particle = particle[keep]
             field = field[keep]
             level = level[keep]
@@ -2429,6 +2574,8 @@ class FieldEvents(Statistic):
             row[f"prop_{name}"] = props[:, ip].astype(np.float64, copy=False)
         if instants is not None:
             row.update(instants)
+        if home_change is not None:
+            row["home_change"] = home_change
         self._hold_rows.append(row)
 
     # -- change sums ---------------------------------------------------------
@@ -2640,6 +2787,33 @@ class FieldEvents(Statistic):
                 _scatter_weights(arrs["change_outside_weight"], oidx, wq)
             else:
                 scatter_add(arrs["change_outside_weight"], oidx, wq)
+
+    # -- the home rule (hold: home) ------------------------------------------
+
+    def _home_keep(self, particle: np.ndarray, field: np.ndarray, level: np.ndarray,
+                   hold: np.ndarray, direction: np.ndarray) -> Optional[np.ndarray]:
+        """The home rule over confirmed events in their order (see
+        :func:`_home_filter`): True for a kept event; None without a home hold."""
+        if not self._has_home:
+            return None
+        return _home_filter(self._home, self._home_index, particle, field, level, hold,
+                            direction, self._ctx.clock.direction > 0)
+
+    def _home_start(self, idx: np.ndarray, entry: int, band: np.ndarray) -> None:
+        """At a start of particles ``idx`` with field band ``band`` on entry
+        ``entry``: an unknown home takes the side of a finite value (band >= 0)
+        at each level; a band of -1 leaves it unknown, a known home stays."""
+        if not self._has_home or idx.size == 0:
+            return
+        band = np.asarray(band, dtype=np.int64)
+        fin = band >= 0
+        if not fin.any():
+            return
+        idx = np.asarray(idx, dtype=np.intp)[fin]
+        side = (band[fin][:, None] > self._ls.level_value[None, :].astype(np.int64)
+                ).astype(np.int8)                                     # (n, K)
+        cur = self._home[idx, int(entry)]                             # (n, K, H_home)
+        self._home[idx, int(entry)] = np.where(cur < 0, side[:, :, None], cur)
 
     # -- interval state (log_instants, change_sums) --------------------------
 
@@ -3016,20 +3190,29 @@ class FieldEvents(Statistic):
         # the decision instant: (g, 0.0) at a gap (start samples), (g, 1.0) at a
         # stranding, an exit or an expiry (end samples)
         where = "start" if row_f == 0.0 else "end"
+        # the home rule over the confirmed decisions: ``ok`` adds to count
+        ok = oc
+        if self._has_home and oc.any():
+            ok = oc.copy()
+            ok[oc] = self._home_keep(op[oc], of[oc], ol[oc], oh[oc], od[oc])
+            ret = oc & ~ok
+            if ret.any():
+                self._bin_events("returned", op[ret], of[ret], ol[ret], oh[ret], od[ret],
+                                 og[ret], ofr[ret], olon[ret], olat[ret], oz[ret])
         smp = None
-        if (self._log_instants and self._has_logged_hold) or (self._has_change and oc.any()):
-            smp = self._sample_decisions(view, op, oh, where, confirmed=oc)
-        if oc.any():
-            self._bin_events("count", op[oc], of[oc], ol[oc], oh[oc], od[oc],
-                             og[oc], ofr[oc], olon[oc], olat[oc], oz[oc])
+        if (self._log_instants and self._has_logged_hold) or (self._has_change and ok.any()):
+            smp = self._sample_decisions(view, op, oh, where, confirmed=ok)
+        if ok.any():
+            self._bin_events("count", op[ok], of[ok], ol[ok], oh[ok], od[ok],
+                             og[ok], ofr[ok], olon[ok], olat[ok], oz[ok])
             if self._has_change:
-                cp = op[oc]
+                cp = op[ok]
                 c_at = np.full(cp.size, row_f, dtype=np.float64)
                 _, _, c_z = segment_points(
                     view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, cp, c_at)
                 self._bin_changes(
-                    row_g, cp, of[oc], ol[oc], oh[oc], od[oc], og[oc], ofr[oc],
-                    olon[oc], olat[oc], oz[oc], self._change_x(cp, of[oc], ol[oc]),
+                    row_g, cp, of[ok], ol[ok], oh[ok], od[ok], og[ok], ofr[ok],
+                    olon[ok], olat[ok], oz[ok], self._change_x(cp, of[ok], ol[ok]),
                     self._change_at(cp, c_at, c_z, smp, smp))
         un = ~oc
         if un.any():
@@ -3044,7 +3227,7 @@ class FieldEvents(Statistic):
                 inst = self._x_gather(op, of, ol)
                 inst.update(self._decision_instants(view, op, at_f_a, smp, smp))
             self._emit_hold_rows(op, of, ol, oh, og, ofr, oo, od, kind, at_g_a, at_f_a,
-                                 olon, olat, oz, opr, inst)
+                                 olon, olat, oz, opr, inst, kept=ok)
 
     def _x_kernel_buffers(self, e: int, max_dec: int, max_pass: int,
                           n_ev: int) -> Tuple[np.ndarray, ...]:
@@ -3204,6 +3387,7 @@ class FieldEvents(Statistic):
                             self._band_hi[ag_idx, e] = ag_b1
                             self._done[ag_idx, e, :] = 0
                             self._x_reset(ag_idx, e)
+                            self._home_start(ag_idx, e, ag_b1)
 
                         # 5. gap at (g, 0.0)
                         if gap_m.any():
@@ -3323,6 +3507,8 @@ class FieldEvents(Statistic):
                     self._done[is_release, e, :] = 0
                     if track_x:
                         self._x_reset(np.flatnonzero(is_release), e)
+                    if self._has_home:
+                        self._home_start(np.flatnonzero(is_release), e, b0_rel[is_release])
                 else:
                     f0 = np.full(n_particles, np.nan, dtype=np.float64)
 
@@ -3400,6 +3586,8 @@ class FieldEvents(Statistic):
                     self._done[is_after_gap, e, :] = 0
                     if track_x:
                         self._x_reset(np.flatnonzero(is_after_gap), e)
+                    if self._has_home:
+                        self._home_start(np.flatnonzero(is_after_gap), e, b1[is_after_gap])
 
                 # 5. gap at (g, 0.0)
                 if has_gap_e:
@@ -3727,13 +3915,21 @@ class FieldEvents(Statistic):
         # Bin immediate T == 0 confirmed passes and emit their rows
         if im_p is not None:
             im_g = np.full(im_p.size, g, dtype=np.int64)
-            self._bin_events("count", im_p, im_f, im_l, im_h, im_d, im_g, im_fr,
-                             im_lon, im_lat, im_z)
+            # the home rule (crossing phase): kept events add to count
+            im_keep = self._home_keep(im_p, im_f, im_l, im_h, im_d)
+            if im_keep is not None and not im_keep.all():
+                r = ~im_keep
+                self._bin_events("returned", im_p[r], im_f[r], im_l[r], im_h[r], im_d[r],
+                                 im_g[r], im_fr[r], im_lon[r], im_lat[r], im_z[r])
+            k = _sel(im_keep)
+            self._bin_events("count", im_p[k], im_f[k], im_l[k], im_h[k], im_d[k], im_g[k],
+                             im_fr[k], im_lon[k], im_lat[k], im_z[k])
             if im_cx is not None:
                 # the decision is the pass: its own position and properties
-                self._bin_changes(g, im_p, im_f, im_l, im_h, im_d, im_g, im_fr,
-                                  im_lon, im_lat, im_z, im_cx,
-                                  self._change_at(im_p, im_fr, im_z, shared_x0, shared_x1))
+                self._bin_changes(g, im_p[k], im_f[k], im_l[k], im_h[k], im_d[k], im_g[k],
+                                  im_fr[k], im_lon[k], im_lat[k], im_z[k], im_cx[k],
+                                  self._change_at(im_p[k], im_fr[k], im_z[k],
+                                                  shared_x0, shared_x1))
             if self._has_logged_hold:
                 im_props = None
                 if n_hp:
@@ -3752,7 +3948,7 @@ class FieldEvents(Statistic):
                 self._emit_hold_rows(
                     im_p, im_f, im_l, im_h, im_g, im_fr, im_o, im_d,
                     np.full(im_p.size, HOLD_KIND_CONFIRMED, dtype=np.int8),
-                    im_g, im_fr, im_lon, im_lat, im_z, im_props, im_x)
+                    im_g, im_fr, im_lon, im_lat, im_z, im_props, im_x, kept=im_keep)
 
         # Bin immediate from_start passes (no rows)
         if fs_p is not None:
@@ -3763,16 +3959,28 @@ class FieldEvents(Statistic):
         # Bin old pending passes decided during crossings
         if dec_chunks:
             if dconf.any():
-                self._bin_events("count", dp[dconf], df[dconf], dl[dconf], dh[dconf],
-                                 dd[dconf], dg[dconf], dfr[dconf], dlon[dconf],
-                                 dlat[dconf], dz[dconf])
+                # the home rule (crossing phase; never a hold of the immediate passes)
+                d_keep = self._home_keep(dp[dconf], df[dconf], dl[dconf], dh[dconf], dd[dconf])
+                dok = dconf
+                if d_keep is not None:
+                    dok = dconf.copy()
+                    dok[dconf] = d_keep
+                    dret = dconf & ~dok
+                    if dret.any():
+                        self._bin_events("returned", dp[dret], df[dret], dl[dret], dh[dret],
+                                         dd[dret], dg[dret], dfr[dret], dlon[dret],
+                                         dlat[dret], dz[dret])
+                self._bin_events("count", dp[dok], df[dok], dl[dok], dh[dok],
+                                 dd[dok], dg[dok], dfr[dok], dlon[dok],
+                                 dlat[dok], dz[dok])
                 if dec_cx is not None:
-                    c_p, c_at = dp[dconf], dat_fr[dconf]
+                    kk = _sel(d_keep)
+                    c_p, c_at = dp[dok], dat_fr[dok]
                     _, _, c_z = segment_points(
                         view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1, c_p, c_at)
-                    self._bin_changes(g, c_p, df[dconf], dl[dconf], dh[dconf], dd[dconf],
-                                      dg[dconf], dfr[dconf], dlon[dconf], dlat[dconf],
-                                      dz[dconf], dec_cx,
+                    self._bin_changes(g, c_p, df[dok], dl[dok], dh[dok], dd[dok],
+                                      dg[dok], dfr[dok], dlon[dok], dlat[dok],
+                                      dz[dok], dec_cx[kk],
                                       self._change_at(c_p, c_at, c_z, shared_x0, shared_x1))
                 if self._has_logged_hold:
                     n_c = int(dconf.sum())
@@ -3787,7 +3995,8 @@ class FieldEvents(Statistic):
                         np.full(n_c, HOLD_KIND_CONFIRMED, dtype=np.int8),
                         np.full(n_c, g, dtype=np.int64), dat_fr[dconf],
                         dlon[dconf], dlat[dconf], dz[dconf],
-                        dprops[dconf] if dprops is not None else None, d_inst)
+                        dprops[dconf] if dprops is not None else None, d_inst,
+                        kept=d_keep)
             dfail = ~dconf
             if dfail.any():
                 self._bin_events("failed", dp[dfail], df[dfail], dl[dfail], dh[dfail],
@@ -3862,24 +4071,35 @@ class FieldEvents(Statistic):
                         sp_lon, sp_lat, sp_z, sp_props,
                     ))
                 if n_sc > 0:
-                    self._bin_events("count", sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc],
-                                     sp_h[:n_sc], sp_d[:n_sc], sp_g[:n_sc], sp_fr[:n_sc],
-                                     sp_lon[:n_sc], sp_lat[:n_sc], sp_z[:n_sc])
+                    # the home rule (step-end scan, after the crossing phase)
+                    sc_keep = self._home_keep(sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc],
+                                              sp_h[:n_sc], sp_d[:n_sc])
+                    if sc_keep is not None and not sc_keep.all():
+                        r = np.flatnonzero(~sc_keep)
+                        self._bin_events("returned", sp_p[r], sp_f[r], sp_l[r], sp_h[r],
+                                         sp_d[r], sp_g[r], sp_fr[r], sp_lon[r], sp_lat[r],
+                                         sp_z[r])
+                    k = (np.arange(n_sc) if sc_keep is None
+                         else np.flatnonzero(sc_keep))
+                    self._bin_events("count", sp_p[k], sp_f[k], sp_l[k],
+                                     sp_h[k], sp_d[k], sp_g[k], sp_fr[k],
+                                     sp_lon[k], sp_lat[k], sp_z[k])
                     sc_at = np.full(n_sc, 1.0, dtype=np.float64)
                     smp = None
                     if (self._log_instants and self._has_logged_hold) or self._has_change:
                         # decided at the step end (g, 1.0): end samples
-                        smp = self._sample_decisions(view, sp_p[:n_sc], sp_h[:n_sc], "end")
-                    if self._has_change:
+                        smp = self._sample_decisions(view, sp_p[:n_sc], sp_h[:n_sc], "end",
+                                                     confirmed=sc_keep)
+                    if self._has_change and k.size:
                         _, _, c_z = segment_points(
                             view.lon0, view.lat0, view.z0, view.lon1, view.lat1, view.z1,
-                            sp_p[:n_sc], sc_at)
+                            sp_p[k], sc_at[k])
                         self._bin_changes(
-                            g, sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc], sp_h[:n_sc],
-                            sp_d[:n_sc], sp_g[:n_sc], sp_fr[:n_sc], sp_lon[:n_sc],
-                            sp_lat[:n_sc], sp_z[:n_sc],
-                            self._change_x(sp_p[:n_sc], sp_f[:n_sc], sp_l[:n_sc]),
-                            self._change_at(sp_p[:n_sc], sc_at, c_z, smp, smp))
+                            g, sp_p[k], sp_f[k], sp_l[k], sp_h[k],
+                            sp_d[k], sp_g[k], sp_fr[k], sp_lon[k],
+                            sp_lat[k], sp_z[k],
+                            self._change_x(sp_p[k], sp_f[k], sp_l[k]),
+                            self._change_at(sp_p[k], sc_at[k], c_z, smp, smp))
                     if self._has_logged_hold:
                         sc_inst = None
                         if self._log_instants:
@@ -3892,7 +4112,7 @@ class FieldEvents(Statistic):
                             np.full(n_sc, HOLD_KIND_CONFIRMED, dtype=np.int8),
                             np.full(n_sc, g, dtype=np.int64), sc_at,
                             sp_lon[:n_sc], sp_lat[:n_sc], sp_z[:n_sc],
-                            sp_props[:n_sc] if n_hp else None, sc_inst)
+                            sp_props[:n_sc] if n_hp else None, sc_inst, kept=sc_keep)
 
         # 10. Post-scan closures: pre ALIVE, post BEACHED, OUTSIDE or EXPIRED (a
         # BEACHED particle's passes closed when it stranded)
@@ -3922,6 +4142,7 @@ class FieldEvents(Statistic):
                 self._band_lo[resusp_idx, e] = rb
                 self._band_hi[resusp_idx, e] = rb
                 self._done[resusp_idx, e, :] = 0
+                self._home_start(resusp_idx, e, rb)
             self._x_reset(resusp_idx)
 
     # -- snapshots, state, tables, coords, attrs ---------------------------
@@ -3988,6 +4209,9 @@ class FieldEvents(Statistic):
                 out[key] = StateArray(arr.copy(), dims)
             for ip, name in enumerate(self._x_props):
                 out[f"x_prop_{name}"] = StateArray(self._x_prop[ip].copy(), dims)
+        if self._has_home:
+            out["home"] = StateArray(self._home.copy(),
+                                     ("particle", "entry", "level", "home_hold"))
         return out
 
     def write_open_state(self) -> Dict[str, StateArray]:
