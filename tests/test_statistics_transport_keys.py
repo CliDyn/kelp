@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from kelp.statistics.config import info_lines, parse_statistics, store_format
-from tests.test_statistics_config import SPEC_SECTION
+from tests.test_statistics_config import FULL_SECTION
 from tests.test_statistics_config_keys import FORMAT1_TEXT
 
 
@@ -78,7 +78,7 @@ def _crossings(**kw):
 # ---------------------------------------------------------------------------
 
 def test_format1_text_and_format_unchanged(tmp_path):
-    cfg = _parse(yaml.safe_load(SPEC_SECTION)["statistics"], tmp_path)
+    cfg = _parse(yaml.safe_load(FULL_SECTION)["statistics"], tmp_path)
     text = cfg.text.replace(json.dumps(str(tmp_path.resolve()))[1:-1], "<dir>")
     assert text == FORMAT1_TEXT
     assert store_format(cfg) == 1

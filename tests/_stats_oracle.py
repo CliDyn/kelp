@@ -1,6 +1,6 @@
 """An every-step NumPy oracle of the in-run statistics (tests only).
 
-The oracle recomputes every phase-1 item from the trajectory records of a run
+The oracle recomputes the statistics items from the trajectory records of a run
 written at ``output_freq: 1`` from global step 0, with plain loops over the
 steps and particles and the formulas of the design written out again here:
 

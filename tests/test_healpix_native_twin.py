@@ -1,4 +1,4 @@
-"""Phase 5b — statistical validation of HEALPix tracking against the
+"""Statistical validation of HEALPix tracking against the
 NATIVE CORE2 twin (docs/healpix.md §5; the twin stores are described by the
 AGENTS.md shipped next to them).
 

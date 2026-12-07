@@ -25,7 +25,7 @@ import yaml
 from kelp.core.config import load_config
 from kelp.statistics.config import (BEYOND_MAX, BY_KEYS, COHORT_KEYS, COUNT_STATUSES,
                                     HOLD_CANDIDATES, HOLD_RULES, WINDOW_EVERY, _ITEM_KEYS,
-                                    _PHASE2_BY, _TOP_KEYS, parse_statistics, store_format)
+                                    _TOP_KEYS, parse_statistics, store_format)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -91,8 +91,7 @@ def test_configuration_doc_lists_every_key():
     top_keys = sorted(set(_TOP_KEYS) - _UNDOCUMENTED_TOP_KEYS)
     doc_types = sorted(set(BY_KEYS) - _UNDOCUMENTED_ITEM_TYPES)
     item_options = sorted({k for t in doc_types for k in _ITEM_KEYS[t]} - _UNDOCUMENTED_ITEM_KEYS)
-    by_keys = sorted({k for t in doc_types for k in BY_KEYS[t]} - set(_PHASE2_BY)
-                     - _UNDOCUMENTED_BY_KEYS)
+    by_keys = sorted({k for t in doc_types for k in BY_KEYS[t]} - _UNDOCUMENTED_BY_KEYS)
     wanted = (top_keys + item_options + list(SUB_KEYS) + by_keys
               + list(COHORT_KEYS) + list(COUNT_STATUSES) + list(WINDOW_EVERY)
               + list(BEYOND_MAX) + list(HOLD_RULES) + list(HOLD_CANDIDATES)

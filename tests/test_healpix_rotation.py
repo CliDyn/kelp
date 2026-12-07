@@ -1,4 +1,4 @@
-"""Rotated-frame (pole-safe) tracking on HEALPix meshes (Phase 5b), with the
+"""Rotated-frame (pole-safe) tracking on HEALPix meshes, with the
 explicit caution that HEALPix is NOT
 FESOM's native grid.
 

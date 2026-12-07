@@ -19,7 +19,7 @@
 > shipped 2026-07/08.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-## 1. The dual mesh (Phase 1)
+## 1. The dual mesh
 
 HEALPix provides ONE data location — pixel centres on iso-latitude rings,
 12·nside² equal-area curvilinear-quad pixels. `build_healpix_dual_mesh`
@@ -106,7 +106,7 @@ being the most accurate on the smooth analytic flow (40 m vs 46 m over
 accuracy. Dual-vs-pixel divergence (0.9 km median over the year) stays
 well below the remap-vs-native error.
 
-## 2. The native reader (Phases 2+4 — 2-D and 3-D, direct whole-store mode)
+## 2. The native reader (2-D and 3-D, direct whole-store mode)
 
 `@register("healpix")`. The mesh is derived FROM the data store
 (`mesh.meshpath` points at the store carrying u/v): nside/ordering from the
@@ -232,7 +232,7 @@ joined dataset, and a refusal names both stores. `kelp info` prints the first
 and last resolved instant; compare them with a record whose window you know.
 The options are described in `configuration.md` §5 and `io_and_time.md` §3.
 
-**3-D** (`mode.Fdrift3D`, Phase 4): the vertical conventions were
+**3-D** (`mode.Fdrift3D`): the vertical conventions were
 verified on the real ng5 store — u/v sit on the **K−1 layer mids** (the
 K-th GRIB level is all-NaN padding), `avg_wo` sits **ON the K
 interfaces** (K data levels, surface interface w ≈ 0, finite-prefix
@@ -436,7 +436,7 @@ zone — runs alive (`tests/test_healpix_rotation.py`, real-store leg).
 Residual limits without rotation: avoid releasing near the poles, or
 crop the caps away with `mesh.crop_bbox`.
 
-## 4. Regional extracts (Phase 3)
+## 4. Regional extracts
 
 `utils/extract_healpix_region.py` (YAML-driven CLI, see
 `utils/extract_healpix_example.yaml`) cuts a **pixel-index subset** out of
@@ -552,13 +552,13 @@ extractor and a `region.max_levels` of at least one more than the old
 extract's table (K + 1). The same layout without the v1.0 attribute — a
 raw store, or a v1.1 extract cut without a table — is refused.
 
-## 5. Validation against the native FESOM twin (Phase 5, 2026-08-16)
+## 5. Validation against the native FESOM twin (2026-08-16)
 
 The CORE2 twin dataset
 (described by a dataset README kept with the stores, not in this
 repository: the
 native CORE2 run's 2005 output remapped to nside 64/128/256 combined
-stores with daily node `uo/vo/wo/ssh/temp/salt`) closed the Phase-5
+stores with daily node `uo/vo/wo/ssh/temp/salt`) closed the
 validation. Same 200 seeds, 30 daily RK2 steps, North Atlantic
 (38–50°N), native FESOM2 vs the HEALPix remaps — all runs
 **deterministic** (verified bit-identical across 1–64 numba threads),

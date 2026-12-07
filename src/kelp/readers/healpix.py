@@ -585,7 +585,7 @@ def build_healpix_pixel_mesh(nside: int, *,
 
 
 # ---------------------------------------------------------------------------
-# Native HEALPix reader (Phase 2: 2-D surface, direct whole-store mode)
+# Native HEALPix reader: the mesh and the fields read directly from the whole store
 # ---------------------------------------------------------------------------
 #
 # Three store carriers (docs/healpix.md §2): plain Zarr, NetCDF, and
@@ -662,7 +662,7 @@ def _install_reference_na_shim():
     ng5 stores) surfaces as pandas ``NA`` and crashes ``_cat_common``.
     Correct missing-chunk semantics: raise ``FileNotFoundError`` so zarr
     fills the chunk with ``_FillValue``.  Idempotent process-wide patch;
-    drop once fixed upstream (verified against the Phase-0 probes).
+    drop once fixed upstream (verified on the ng5 stores' absent chunks).
     """
     global _NA_SHIM_INSTALLED
     if _NA_SHIM_INSTALLED:
@@ -2051,7 +2051,7 @@ def _rotate_uv_blocked(u, v, c_n, s_n):
 
 @register("healpix")
 class HealpixReader:
-    """Reader for HEALPix-gridded ocean products (2-D surface, Phase 2)."""
+    """Reader for HEALPix-gridded ocean products (2-D and 3-D)."""
 
     @staticmethod
     def load_mesh(mesh_cfg, mode_cfg=None) -> Mesh:

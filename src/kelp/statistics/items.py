@@ -1,4 +1,4 @@
-"""The statistics items of phase 1 that keep dense int64 accumulators.
+"""The counting statistics items that keep dense int64 accumulators.
 
 ``counts`` (particle-steps, or particle-samples with ``every_steps > 1``),
 ``failures`` (observable status transitions) and ``snapshots`` (particles

@@ -15,7 +15,7 @@ import yaml
 from kelp.statistics.config import (BUILTIN_QUANTITIES, added_read_vars, parse_statistics,
                                     store_format)
 from kelp.statistics.quantities import resolve_quantities
-from tests.test_statistics_config import SPEC_SECTION
+from tests.test_statistics_config import FULL_SECTION
 
 #: The canonical text of the original section of tests/test_statistics_config.py
 #: (its config directory written as <dir>): no key added to a section without
@@ -231,7 +231,7 @@ def _with(change):
 
 
 def test_format1_text_and_format_unchanged(tmp_path):
-    cfg = _parse(yaml.safe_load(SPEC_SECTION)["statistics"], tmp_path)
+    cfg = _parse(yaml.safe_load(FULL_SECTION)["statistics"], tmp_path)
     text = cfg.text.replace(json.dumps(str(tmp_path.resolve()))[1:-1], "<dir>")
     assert text == FORMAT1_TEXT
     assert store_format(cfg) == 1
@@ -519,7 +519,7 @@ def test_kelp_info_refuses_w_on_a_sigma_mesh(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_format1_text_is_unchanged_by_the_new_keys(tmp_path):
-    cfg = _parse(yaml.safe_load(SPEC_SECTION)["statistics"], tmp_path)
+    cfg = _parse(yaml.safe_load(FULL_SECTION)["statistics"], tmp_path)
     assert '"groups"' not in cfg.text and store_format(cfg) == 1
 
 
@@ -683,7 +683,7 @@ def _item_without_pairs(typ, **kw):
 
 
 def test_format1_text_is_unchanged_by_the_pair_keys(tmp_path):
-    cfg = _parse(yaml.safe_load(SPEC_SECTION)["statistics"], tmp_path)
+    cfg = _parse(yaml.safe_load(FULL_SECTION)["statistics"], tmp_path)
     text = cfg.text.replace(json.dumps(str(tmp_path.resolve()))[1:-1], "<dir>")
     assert text == FORMAT1_TEXT
     assert '"pairs"' not in cfg.text and cfg.pairs is None and store_format(cfg) == 1

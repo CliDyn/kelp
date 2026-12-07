@@ -1806,11 +1806,6 @@ _COMPAT_SKIP = {
 #: Keys dropped from the compatibility record while at their ``None`` default
 #: so stores written without them stay byte-identical.
 _COMPAT_DROP_IF_NONE = {"time": ("max_age_days", "release_dates")}
-#: The run sections of the record, in this order.
-_COMPAT_RUN = ("mode", "numerics", "mesh", "data", "time")
-#: The dataset paths whose files the record fingerprints (those that are set).
-_COMPAT_DATA_PATHS = ("ncinput", "ncinput_u", "ncinput_v", "ncinput_w", "ncinput_eta",
-                      "ncinput_scalars")
 
 
 def _canonical_json(obj: Any) -> str:

@@ -97,10 +97,6 @@ _TOP_KEYS = ("output_path", "max_memory_gb", "job", "trajectories", "grids", "la
              "depth_bins", "age_bins", "headroom", "windows", "cohorts", "weights", "items",
              "variables", "quantities", "beyond_max", "fields", "references", "groups",
              "classes", "end_record", "seed_grid", "pairs")
-_PHASE2_TOP: Tuple[str, ...] = ()
-_PHASE2_TYPES: Tuple[str, ...] = ()
-_PHASE2_BY: Tuple[str, ...] = ()
-_NOT_AVAILABLE = "not available in this version"
 
 _COMMON_ITEM_KEYS = ("name", "type", "by")
 _ITEM_KEYS: Dict[str, Tuple[str, ...]] = {
@@ -544,22 +540,19 @@ def whole_ratio(numerator: float, denominator: float) -> Optional[int]:
 
 
 def _known(names: Iterable[Any], allowed: Sequence[str], path_of: Callable[[Any], str],
-           what: str, phase2: Sequence[str] = (), context: str = "") -> List[str]:
-    """Return ``names``; refuse a phase-2 name and an unknown name, naming the valid list."""
+           what: str, context: str = "") -> List[str]:
+    """Return ``names``; refuse an unknown name, naming the valid list."""
     valid = ", ".join(allowed)
     out = []
     for name in names:
-        if isinstance(name, str) and name in phase2:
-            _fail(path_of(name), f"{what} {name!r}{context} is {_NOT_AVAILABLE}", valid)
         if not isinstance(name, str) or name not in allowed:
             _fail(path_of(name), f"unknown {what} {name!r}{context}", valid)
         out.append(name)
     return out
 
 
-def _check_keys(raw: Mapping[Any, Any], path: str, allowed: Sequence[str],
-                phase2: Sequence[str] = ()) -> None:
-    _known(raw.keys(), allowed, lambda k: f"{path}.{k}", "key", phase2)
+def _check_keys(raw: Mapping[Any, Any], path: str, allowed: Sequence[str]) -> None:
+    _known(raw.keys(), allowed, lambda k: f"{path}.{k}", "key")
 
 
 def _mapping(v: Any, path: str, valid: str) -> Dict[Any, Any]:
@@ -1891,8 +1884,6 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     if "type" not in raw:
         _fail(f"{p}.type", "missing", types)
     typ = raw["type"]
-    if isinstance(typ, str) and typ in _PHASE2_TYPES:
-        _fail(f"{p}.type", f"item type {typ!r} is {_NOT_AVAILABLE}", types)
     if not isinstance(typ, str) or typ not in ITEM_TYPES:
         _fail(f"{p}.type", f"unknown item type {typ!r}", types)
     _check_keys(raw, p, _ITEM_KEYS[typ])
@@ -1907,12 +1898,12 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     if typ == "along_path":
         by: List[str] = []
     else:
-        valid_by = [k for k in BY_KEYS[typ] if k not in _PHASE2_BY]
+        valid_by = list(BY_KEYS[typ])
         if "by" not in raw and typ not in ("field_events", "regions", "age_moments",
                                            "pair_separation", "face_transports"):
             _fail(f"{p}.by", "missing", ", ".join(valid_by))
         by = _known(_seq(raw.get("by", []), f"{p}.by", "a list of " + ", ".join(valid_by)),
-                    valid_by, lambda k: f"{p}.by", "by key", _PHASE2_BY, f" for a {typ} item")
+                    valid_by, lambda k: f"{p}.by", "by key", f" for a {typ} item")
         if len(set(by)) != len(by):
             _fail(f"{p}.by", f"a key is listed twice in {by!r}", ", ".join(valid_by))
         if typ == "budget" and "window" not in by:
@@ -2110,7 +2101,7 @@ def parse_statistics(raw: object, config_dir: Path) -> StatisticsConfig:
         _fail("statistics", "the section is empty",
               f"a mapping with at least one item under statistics.items (keys: {top})")
     raw = _mapping(raw, "statistics", f"a mapping (keys: {top})")
-    _check_keys(raw, "statistics", _TOP_KEYS, _PHASE2_TOP)
+    _check_keys(raw, "statistics", _TOP_KEYS)
 
     items_valid = "a non-empty list of items, each with name, type and by"
     if "items" not in raw:

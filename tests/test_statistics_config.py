@@ -34,8 +34,8 @@ data: {ncinput: data.nc, output_path: out/traj.nc}
 time: {start_time_idx: 0, n_steps: 10}
 """
 
-# The example of spec section 6.1 without ``fields`` and ``variables`` (phase 2).
-SPEC_SECTION = """\
+# A full section of the common keys and item types, without ``fields`` and ``variables``.
+FULL_SECTION = """\
 statistics:
   output_path: run_stats.zarr
   max_memory_gb: 8
@@ -98,7 +98,7 @@ def test_absent_section_is_none(tmp_path):
 
 
 def test_spec_example_parses(tmp_path):
-    cfg = load_config(str(_write_config(tmp_path, SPEC_SECTION)))
+    cfg = load_config(str(_write_config(tmp_path, FULL_SECTION)))
     st = cfg.statistics
     assert isinstance(st, StatisticsConfig)
     assert [it.type for it in st.items] == [
@@ -694,3 +694,41 @@ def test_piece_bytes_is_the_size_of_a_built_line_set():
     assert ls.n_pieces == 3560
     per_piece = _array_bytes(ls) / ls.n_pieces
     assert abs(per_piece - C._PIECE_BYTES) < 1.0, per_piece
+
+
+_UNKNOWN_GRIDS = {"g": {"lonlat": {"lon": [0.0, 10.0, 1.0], "lat": [0.0, 10.0, 1.0]}}}
+_UNKNOWN_ITEM = {"name": "a", "type": "counts", "grid": "g", "by": ["cell"]}
+
+
+@pytest.mark.parametrize("raw, message", [
+    ({"grids": _UNKNOWN_GRIDS, "items": [_UNKNOWN_ITEM], "no_such": 1},
+     "statistics.no_such: unknown key 'no_such'; valid: output_path, max_memory_gb, job, "
+     "trajectories, grids, labels, depth_bins, age_bins, headroom, windows, cohorts, weights, "
+     "items, variables, quantities, beyond_max, fields, references, groups, classes, "
+     "end_record, seed_grid, pairs"),
+    ({"grids": _UNKNOWN_GRIDS, "items": [dict(_UNKNOWN_ITEM, no_such=1)]},
+     "statistics.items[0].no_such: unknown key 'no_such'; valid: name, type, by, grid, labels, "
+     "depth_bins, window, age_bins, status, every_steps, every_steps_origin, "
+     "min_follow_up_days, weighted"),
+    ({"grids": {"g": dict(_UNKNOWN_GRIDS["g"], no_such=1)}, "items": [_UNKNOWN_ITEM]},
+     "statistics.grids.g.no_such: unknown key 'no_such'; valid: healpix, box, lonlat"),
+    ({"grids": _UNKNOWN_GRIDS, "items": [dict(_UNKNOWN_ITEM, type="no_such")]},
+     "statistics.items[0].type: unknown item type 'no_such'; valid: counts, failures, "
+     "crossings, horizon_crossings, snapshots, sums, field_events, regions, age_moments, "
+     "budget, along_path, pair_separation, face_transports"),
+    ({"grids": _UNKNOWN_GRIDS, "items": [dict(_UNKNOWN_ITEM, by=["cell", "no_such"])]},
+     "statistics.items[0].by: unknown by key 'no_such' for a counts item; valid: cell, label, "
+     "depth, window, cohort, age, class, group"),
+    ({"grids": _UNKNOWN_GRIDS, "cohorts": {"by": ["no_such"]}, "items": [_UNKNOWN_ITEM]},
+     "statistics.cohorts.by: unknown cohort key 'no_such'; valid: release_time, "
+     "release_depth, release_label"),
+    ({"grids": _UNKNOWN_GRIDS,
+      "items": [{"name": "ft", "type": "face_transports", "grid": "g", "faces": ["west"]}]},
+     "statistics.items[0].faces: unknown face family 'west'; valid: east, north, down"),
+], ids=["top_key", "item_key", "sub_key", "item_type", "by_key", "cohort_key", "face_family"])
+def test_unknown_name_messages_are_exact(tmp_path, raw, message):
+    """Each kind of unknown name is refused with this exact text: the dotted
+    path, the unknown name in quotes, and the full list of valid names."""
+    with pytest.raises(ValueError) as exc:
+        parse_statistics(copy.deepcopy(raw), tmp_path)
+    assert str(exc.value) == message

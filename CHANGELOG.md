@@ -364,6 +364,16 @@ the tracker was developed privately from 2026-06.
   so its random draws were keyed differently from those of the unsharded run.
   Pulsed releases are run unsharded.
 
+### Fixed
+
+- The leg driver of the campaign template (skill `kelp-experiment`) moved the
+  records of time-mean output to the centres of their averaging windows only
+  when `data.time_averaging: mean` was written in the configuration, so a chain
+  on FESOM2 or HEALPix output that left the key unset (`mean` is the default
+  there) placed each record at the end of its window, half a window later than
+  `kelp run` does; the template now resolves the default of the mesh type
+  exactly as `kelp run` does.
+
 ## [1.2.0] - 2026-11-22
 
 ### Added — NEMO exact C-grid path (`mesh.nemo_grid: cgrid`)

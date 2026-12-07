@@ -1,4 +1,4 @@
-"""HEALPix native reader (Phase 2): mesh-from-store, two-store eta recipe,
+"""HEALPix native reader: mesh-from-store, two-store eta recipe,
 carrier handling, compaction, fail-fasts, end-to-end tracking.
 
 Synthetic stores are built in tmp_path with the ng5 conventions pinned in

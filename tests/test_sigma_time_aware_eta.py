@@ -1,4 +1,4 @@
-"""Phase 3 test: stage-time eta actually flows into sigma column geometry.
+"""Stage-time eta actually flows into sigma column geometry.
 
 When the surface elevation ``eta`` changes between file snapshots and
 we use the time-aware RK API (``vel_next`` + ``dt_to_next``), each RK

@@ -1,6 +1,6 @@
 """HEALPix dual-mesh builder: invariants, cross-checks, machinery integration.
 
-Phase 1 of the HEALPix support (docs/healpix.md).  The all-wet globe obeys exact combinatorial
+The mesh built from the pixel grid (docs/healpix.md).  The all-wet globe obeys exact combinatorial
 laws that pin the whole construction:
 
 - every pixel-corner point is shared by 4 pixels except the 8 special

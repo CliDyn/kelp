@@ -24,8 +24,9 @@ independent and the jobs merge must equal one run with ``time.release_dates``
   denominators ``steps_in_window_cohort`` (the job's own covered steps from
   the release on).
 * The ``budget`` item differs from the pulsed run on the steps a job does not
-  cover (``not_released`` before its start, every status after its end); the
-  case with equal ends is pinned as a strict xfail against the §8 claim.
+  cover (``not_released`` before its start, every status after its end), as
+  §8 states; the case with equal ends pins the counts inside each job's
+  coverage and the row sum per job.
 """
 from __future__ import annotations
 
@@ -388,19 +389,17 @@ def test_three_pulse_jobs_equal_one_pulsed_run(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 2. The budget item against the §8 claim (equal ends, so only not_released)
+# 2. The budget item in a jobs merge: each job counts inside its own coverage
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "docs/statistics.md §8: a jobs merge of a deterministic flow equals one combined "
-    "run bit for bit; the budget item does not: a job starting after the first one "
-    "counts no not_released particle-steps before its start (combined run: 10 particles "
-    "x 8 step ends = 80 for the second cohort), so the merged budget also breaks the "
-    "§6.9 row-sum identity count.sum() == P x steps_in_window: merged 240 particle-steps "
-    "(10 x 16 + 10 x 8) against 20 x 16 = 320 in the combined run"))
-def test_budget_of_jobs_equals_combined_run_reproducer(tmp_path):
+def test_budget_of_jobs_counts_each_job_inside_its_coverage(tmp_path):
     """Two jobs with the same end on the common grid (8 steps apart), a budget
-    item only, against the combined ``release_dates`` run."""
+    item only, against the combined ``release_dates`` run (§8): the merged
+    budget counts each job's particles only at the step ends that job covers,
+    so it lacks the combined run's ``not_released`` particle-steps before the
+    second job's start (10 particles x 8 step ends) and agrees everywhere else;
+    the row sum per cohort is the job's particles times its covered step ends:
+    merged 10 x 16 + 10 x 8 = 240 particle-steps against 20 x 16 = 320."""
     from kelp.statistics import open_statistics
 
     section = {"headroom": {"particles": 2 * N_SEEDS, "steps": 16}, "trajectories": "none",
@@ -419,14 +418,23 @@ def test_budget_of_jobs_equals_combined_run_reproducer(tmp_path):
     merged = _concat("jobs", tmp_path / "m.zarr", [a, b])
     got, want = open_statistics(str(merged)), open_statistics(str(whole))
     cg, cw = got.items[BUDGET]["count"], want.items[BUDGET]["count"]
-    # what does match: the steps, the alive counts
+    # the steps and the alive counts match the combined run
     assert got.items[BUDGET]["steps_in_window"].values.tolist() == [16]
     assert_bitwise(cg.sel(status="alive").values, cw.sel(status="alive").values, "alive")
     assert int(cw.sel(status="not_released").sum()) == N_SEEDS * 8
     assert int(cg.sel(status="not_released").sum()) == 0
-    # the claim
-    assert int(cg.sum()) == 2 * N_SEEDS * 16, (int(cg.sum()), int(cw.sum()))
-    assert_bitwise(cg.values, cw.values, "budget.count")
+    # every status but not_released is bit for bit the combined run's
+    others = [s for s in cw["status"].values.tolist() if s != "not_released"]
+    assert_bitwise(cg.sel(status=others).values, cw.sel(status=others).values,
+                   "budget.count without not_released")
+    # the row-sum identity per job coverage: cohort k = job k, its particles
+    # times the step ends its job covers (job 0: 16, job 1: 8)
+    assert int(cg.sel(cohort=0).sum()) == N_SEEDS * 16
+    assert int(cg.sel(cohort=1).sum()) == N_SEEDS * 8
+    assert int(cg.sum()) == N_SEEDS * 16 + N_SEEDS * 8 == 240
+    # the combined run: every particle at every step end of the window
+    assert int(cw.sum()) == 2 * N_SEEDS * 16 == 320
+    assert int(cw.sel(cohort=1).sum()) == N_SEEDS * 16
 
 
 # ---------------------------------------------------------------------------

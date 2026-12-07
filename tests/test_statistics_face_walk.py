@@ -582,12 +582,23 @@ def _assert_events_equal(a, b):
 
 
 def test_events_do_not_depend_on_the_thread_count_or_the_batch():
+    """One batch of 6,000 short steps, 2,000 steps within two units in the
+    last place of a grid corner and 2,000 long steps (up to 180 degrees of
+    longitude), interleaved (short, short, short, near-corner, long) so that
+    every thread's share of the batch holds all three kinds: the same events
+    at one and at several threads, and every spot-checked particle's events
+    equal to those of a batch of that particle alone (short, near-corner and
+    long ones)."""
     import numba
     g = _grid("full_from_m180")
-    steps = tuple(np.concatenate([a, b[:2000], c[:2000]]) for a, b, c in
-                  zip(_step_sets(g.name)["small"][:6], _step_sets(g.name)["corners_ulp"],
-                      _step_sets(g.name)["large"]))
-    steps = tuple(a[:10000] for a in steps)
+    sets = _step_sets(g.name)
+    kind = np.tile(np.array([0, 0, 0, 1, 2]), 2000)
+    steps = []
+    for a, b, c in zip(sets["small"], sets["corners_ulp"], sets["large"]):
+        x = np.empty(10000)
+        x[kind == 0], x[kind == 1], x[kind == 2] = a[:6000], b[:2000], c[:2000]
+        steps.append(x)
+    steps = tuple(steps)
     before = numba.get_num_threads()
     res = []
     try:
@@ -598,7 +609,14 @@ def test_events_do_not_depend_on_the_thread_count_or_the_batch():
         numba.set_num_threads(before)
     _assert_events_equal(res[0], res[1])
     ev = res[0]
-    for p in (0, 1, 4321, 9999, 9000):
+    # the near-corner and long groups are in the batch and do what they are for
+    n_ev = np.bincount(ev.particle, minlength=10000)
+    assert n_ev[kind == 2].max() > 100 and n_ev[kind == 0].max() < 20
+    corner = kind[ev.particle] == 1
+    tied = np.diff(ev.frac[corner]) == 0.0
+    same_p = np.diff(ev.particle[corner]) == 0
+    assert np.count_nonzero(tied & same_p) > 100
+    for p in (0, 1, 4321, 9997, 3, 6788, 9998, 4, 9004, 9999):
         one = _find(g, tuple(a[p:p + 1] for a in steps), True)
         sel = ev.particle == p
         assert one.particle.tolist() == [0] * int(sel.sum())
