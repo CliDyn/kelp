@@ -363,12 +363,15 @@ def test_cycle_keyword_is_required():
 
     names = {"_resolve_time_bracket", "_index_to_sim_time", "_eta_at_time"}
     calls, constant_none = [], set()
+    called_by = {}                      # function -> the names it calls
 
     def visit(node, func):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 visit(child, child.name)
                 continue
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
+                called_by.setdefault(func, set()).add(child.func.id)
             if (isinstance(child, ast.Call)
                     and isinstance(child.func, ast.Name)
                     and child.func.id in names):
@@ -383,8 +386,14 @@ def test_cycle_keyword_is_required():
     missing = [c for c in calls if not c[2]]
     assert calls and not missing, missing
     # the run entries may delegate to a private body of the same name
-    # (``run_tracking`` -> ``_run_tracking``)
+    # (``run_tracking`` -> ``_run_tracking``), and to a helper of their own
+    # checks before any output exists; a helper counts for the run only when
+    # the run's body calls it
+    run_calls = called_by.get("run_tracking", set()) | called_by.get("_run_tracking", set())
+    run_helpers = {"_refuse_run_starts"}
+    assert run_helpers <= run_calls, run_helpers - run_calls
     callers = {c[0].lstrip("_") if c[0] in {"_run_tracking", "_run_single_realization"}
+               else "run_tracking" if c[0] in run_helpers and c[0] in run_calls
                else c[0] for c in calls}
     assert {"run_single_realization", "run_tracking", "_eta_at_time",
             "_interp_velocity_at_time",
