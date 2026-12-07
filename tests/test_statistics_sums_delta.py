@@ -286,14 +286,15 @@ def test_delta_eligibility_alive_to_alive(tmp_path):
              (BEACHED, BEACHED),        # 2: resting
              (BEACHED, ALIVE),          # 3: resuspension step
              (ALIVE, OUTSIDE),          # 4: ends outside
-             (EXPIRED, EXPIRED),        # 5: expired
+             (EXPIRED, EXPIRED),        # 5: a step after the expiry
              (NOT_RELEASED, NOT_RELEASED),  # 6: not released
              (ALIVE, ALIVE),            # 7: counts, does not move: the field's change in time
-             (ALIVE, ALIVE)]            # 8: a NaN end sample: invalid
+             (ALIVE, ALIVE),            # 8: a NaN end sample: invalid
+             (ALIVE, EXPIRED)]          # 9: the step that ends expired
     n = len(pairs)
     dump = []
     stats, fields = _hand_set(tmp_path, n, dump)
-    lon0 = np.array([4.2, 4.4, 4.6, 4.8, 5.0, 5.2, 5.4, 5.6, 5.8])
+    lon0 = np.array([4.2, 4.4, 4.6, 4.8, 5.0, 5.2, 5.4, 5.6, 5.8, 4.0])
     lat0 = np.full(n, 5.0)
     lon1 = lon0.copy()
     lon1[8] = 6.8
