@@ -42,7 +42,7 @@ Step payload \& snapshot cache & core/io.py, tracking.py & \cref{sec:input-paylo
 Node-shared snapshot cache & core/shared\_fields.py & \cref{sec:input-shared} \\
 Trajectory output \& restart & writers.py & \cref{ch:output} \\
 Sharding and merging & utils/sort\_seeds.py, utils/split\_seeds.py, utils/concat\_trajectories.py & \cref{sec:out-merge,sec:perf-shard} \\
-In-run statistics: parser, clock, grids, fields, quantities, lines, items & statistics/ (config.py, base.py, clock.py, grids.py, fields.py, quantities.py, hashing.py, lines.py, items.py, sums.py, field\_events.py, pair\_separation.py, face\_walk.py, face\_transports.py, item\_types.py) & \cref{ch:stats} \\
+In-run statistics: parser, clock, grids, fields, quantities, lines, items & statistics/ (config.py, base.py, clock.py, grids.py, fields.py, quantities.py, hashing.py, lines.py, items.py, sums.py, field\_events.py, excursions.py, eos.py, pair\_separation.py, face\_walk.py, face\_transports.py, item\_types.py) & \cref{ch:stats} \\
 The velocity a run reads; seeds weighted by transport & statistics/ (velocity.py, seeding.py), utils/seed\_by\_transport.py & \cref{sec:stats-seeding} \\
 In-run statistics: endpoint sampler, the set, the step hook, the preflight & statistics/ (sampler.py, collection.py), tracking.py & \cref{sec:stats-hook,sec:stats-sampler,sec:stats-memory} \\
 Statistics store and its checkpoint & statistics/store.py, writers.py & \cref{sec:stats-store,sec:stats-restart} \\
@@ -117,6 +117,8 @@ Counts, Failures, Crossings, HorizonCrossings, event\_property, TRANSITIONS, SUM
 Snapshots, END\_STATES, WEIGHT\_TWINS & statistics/items.py & \cref{sec:stats-snapshots,sec:stats-weights} \\
 Sums & statistics/sums.py & \cref{sec:stats-sums} \\
 FieldEvents, build\_level\_sets, band\_of, step\_events, elapsed, VALUE\_COLUMNS, STATUS\_COLUMNS, HOLD\_COLUMNS, PENDING\_COLUMNS & statistics/field\_events.py & \cref{sec:stats-field-events} \\
+FieldExcursions, BEGIN\_KINDS, END\_CAUSES, END\_CAUSES\_EXPIRY, SIDES, SIDE\_CONVENTION & statistics/excursions.py & \cref{sec:stats-field-excursions} \\
+sigma2\_teos10 (called by StepView.\_sample\_derived in statistics/base.py) & statistics/eos.py & \cref{sec:stats-derived} \\
 Regions, step\_events, CAUSES, SPECIAL\_SOURCES, ROW\_COLUMNS, OPEN\_STAY\_COLUMNS, TABLE\_COLUMNS & statistics/regions.py & \cref{sec:stats-regions} \\
 AgeMoments, release\_field\_index, RELEASE\_INVALID, RELEASE\_BEYOND, DISPLACEMENT\_CONVENTION & statistics/age\_moments.py & \cref{sec:stats-age-moments} \\
 ParticleGroups, read\_group\_values, groups\_meta, load\_groups, trajectory\_key, release\_fingerprint & statistics/groups.py & \cref{sec:stats-groups} \\
