@@ -500,8 +500,9 @@ def _ref_field_events_update(item: FieldEvents, view: StepView) -> None:
                 fs_dir = np.empty(max_pass, dtype=np.int8)
                 fs_frac = np.empty(max_pass, dtype=np.float64)
                 new_sl = np.empty(max_pass, dtype=np.int32)
+                xk = item._x_kernel_buffers(e, max_dec, max_pass, int(ev.particle.size))
 
-                n_dec, n_imm, n_fs, n_new, ovf = _process_entry_crossings(
+                n_dec, n_imm, n_fs, n_new, ovf, _n_xc = _process_entry_crossings(
                     ev.particle, ev.value, ev.frac, ev.rising,
                     e, g, fwd,
                     item._val_pair_ptr, item._ls.pair_level, item._ls.pair_sign,
@@ -519,6 +520,7 @@ def _ref_field_events_update(item: FieldEvents, view: StepView) -> None:
                     imm_part, imm_level, imm_hold, imm_dir, imm_frac, imm_ord,
                     fs_part, fs_level, fs_hold, fs_dir, fs_frac,
                     new_sl,
+                    item._track_x, item._hold_offset, *xk,
                 )
                 total_overflow += int(ovf)
                 if n_dec:
