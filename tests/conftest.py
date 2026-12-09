@@ -16,6 +16,16 @@ from pathlib import Path
 # the environment still wins.
 os.environ.setdefault("NUMBA_NUM_THREADS", str(min(8, os.cpu_count() or 8)))
 
+# Parallel runs (pytest-xdist, ``-n N``): every worker compiles into its own
+# Numba cache directory. Two processes writing the same on-disk cache corrupt
+# its index ("NRT_adapt_ndarray_to_python: 'descr' is NULL", stale callees).
+# The worker id is in the environment before this file is imported.
+_worker = os.environ.get("PYTEST_XDIST_WORKER")
+if _worker:
+    _base = os.environ.get("NUMBA_CACHE_DIR") or str(
+        Path(__file__).resolve().parents[1] / ".tmp" / "numba")
+    os.environ["NUMBA_CACHE_DIR"] = str(Path(_base) / _worker)
+
 # tests/conftest.py is at repo/tests/, package source is at repo/src/kelp/.
 _src = str(Path(__file__).resolve().parents[1] / "src")
 if _src not in sys.path:

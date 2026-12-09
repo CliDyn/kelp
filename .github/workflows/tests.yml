@@ -25,11 +25,14 @@ jobs:
           pip install -e '.[all]'
       - name: Fast suite with a skip budget
         env:
-          NUMBA_NUM_THREADS: "4"
+          # Four test processes on the runner's four cores, two Numba threads
+          # each; every process compiles into its own cache below this
+          # directory (tests/conftest.py).
+          NUMBA_NUM_THREADS: "2"
           NUMBA_CACHE_DIR: .tmp/numba
         run: |
           set -o pipefail
-          python -m pytest tests -m "not slow" -q -p no:cacheprovider -rs 2>&1 | tee pytest.log
+          python -m pytest tests -m "not slow" -q -p no:cacheprovider -rs -n 4 --dist worksteal --durations=40 2>&1 | tee pytest.log
           python - <<'EOF'
           import re, sys
           log = open("pytest.log").read()
