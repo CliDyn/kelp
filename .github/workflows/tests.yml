@@ -40,8 +40,11 @@ jobs:
           hits = re.findall(r"(\d+) skipped", log)
           n = int(hits[-1]) if hits else 0      # pytest omits the token at zero
           # Baseline on a runner with the [all] extras and no KELP_TEST_* data:
-          # 33 (25 data-gated + 8 PLOT_3D).  A missing extra skips 100+.
-          budget = 60
+          # 67 = 40 data-gated + 8 PLOT_3D + 10 conditional on the method or
+          # the platform + 9 statistics checks tied to one environment (the
+          # golden checksums and hashes, the optional gsw reference).
+          # A missing extra skips 100+.
+          budget = 80
           print(f"skipped: {n} (budget {budget})")
           sys.exit(1 if n > budget else 0)
           EOF
