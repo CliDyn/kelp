@@ -3992,7 +3992,10 @@ term by `max(1, max|q_p|)`; when it fails, a coarser quantum makes the integers
 smaller. `kelp info` makes the same check with the same message (exit status 1)
 when it knows the scope: `statistics.headroom`, or the seed file's particles times
 `time.n_pulses` (the expected full range of a shard as above) and the planned
-steps (`time.n_steps`, or `duration_days` with the step length). It takes the
+steps, resolved as the run resolves them (with `time.start_date`,
+`duration_days` over the step length before `time.n_steps`; else `time.n_steps`
+or `end_time_idx − start_time_idx`; the step length is `numerics.dt`, else the
+run's own detection from the time axis). It takes the
 weight term from the seed file's fifth column (1 without the file) and the step
 bounds of windows and age bins on whole-second window edges, the smallest bound a
 run can have, so what it refuses every run refuses; without a known scope or step
@@ -4083,7 +4086,8 @@ HEALPix field given to `field_events` or `age_moments`, a `label_per_entry` or
 range, an `age_moments` velocity `I_max >= 2³¹ − 1`, a periodic window with
 `crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments` or
 `along_path`, an `along_path` refusal of §6.10, a `seed_grid` that does not fit the
-seed file, a calendar window without calendar epoch), is printed as `error: statistics: …`
+seed file, a calendar window without calendar epoch, the integer headroom check
+above when the scope is known), is printed as `error: statistics: …`
 with exit status 1. The byte counts of a weighted item include its twins. The
 ages of `snapshots` and `age_moments` items (including `age_bins` upper edges on
 `age_moments`) are checked only against a `numerics.dt` set in the

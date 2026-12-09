@@ -912,7 +912,9 @@ calendar epoch, `regions` `source_labels.layer` out of range, `age_moments`
 `snapshots`, `age_moments` and `pair_separation` ages when `numerics.dt` is set in
 the configuration (a configured `dt` that is not a finite number > 0 too), and the
 refusals of the weight column and of the cluster column (including the shard rule
-below) when the seed file exists.
+below) when the seed file exists, and the integer headroom check when it knows the
+scope and the step length (`statistics.headroom` or the seed file, `statistics.md`
+§11).
 
 - `depth` in a `by`, a `horizon_crossings` item, a line with `depth_range`,
   `release_depth` in `cohorts.by`, `w` or `z` in `sums` or `log_properties`,

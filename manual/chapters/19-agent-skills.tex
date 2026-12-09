@@ -126,7 +126,7 @@ configuration skill's continuation and beaching references say what a resume kee
              inner sep=3pt,text width=112mm,font=\footnotesize},
   lk/.style={-{Stealth[length=4pt]},line width=0.7pt,draw=lagblue!70}]
   \node[req] (req) {a request: ``set up this run'' \;/\; ``plan this campaign'' \;/\; ``read this output''
-    \;/\; ``draw this'' \;/\; ``why is it slow''\\[-1pt]
+    \;/\; ``draw this'' \;/\; ``why is it slow'' \;/\; ``track this NEMO output''\\[-1pt]
     \textit{matched against each skill's description (when to use), not its content}};
   \node[sk, below left=9mm and 26mm of req.south] (exp) {\code{kelp-experiment}\\\footnotesize campaign layer};
   \node[sk, below=of exp] (run) {\code{kelp-run}\\\footnotesize one run};
@@ -135,18 +135,23 @@ configuration skill's continuation and beaching references say what a resume kee
   \node[sk, below=of ana] (viz) {\code{kelp-visualize}\\\footnotesize figures, videos};
   \node[sk, below right=9mm and 26mm of req.south] (dia) {\code{kelp-diagnose}\\\footnotesize performance};
   \node[sk, below=of dia] (ben) {\code{kelp-bench}\\\footnotesize one machine};
+  \node[sk, left=4mm of exp] (nem) {\code{kelp-nemo}\\\footnotesize NEMO input};
   \node[doc, below=8mm of cfg] (d1) {\srcfile{docs/configuration.md}};
   \node[doc, below=8mm of viz] (d2) {\srcfile{gallery/} helpers};
   \node[doc, below=8mm of ben] (d4) {\srcfile{benchmarks/single\_node}};
   \node[doc, below=4mm of d4] (d3) {\srcfile{docs/performance.md}};
+  \node[doc, below=4mm of d1] (d5) {\srcfile{docs/nemo.md}};
   \draw[lk] (req.south) -- ++(0,-3mm) -| (exp.north);
   \draw[lk] (req.south) -- (ana.north);
   \draw[lk] (req.south) -- ++(0,-3mm) -| (dia.north);
+  \draw[lk] (req.south) -- ++(0,-3mm) -| (nem.north);
   \draw[lk] (exp) -- (run);  \draw[lk] (run) -- (cfg);
+  \draw[lk] ([xshift=4mm]nem.south) |- (run.west);
   \draw[lk] (ana) -- (viz);
   \draw[lk,dashed] (cfg) -- (d1); \draw[lk,dashed] (viz) -- (d2); \draw[lk,dashed] (ben) -- (d4);
   \draw[lk,dashed] (dia.east) -- ++(5mm,0) |- (d3.east);
   \draw[lk,dashed] (exp.east) to[out=0,in=180] (d3.west);
+  \draw[lk,dashed] ([xshift=-4mm]nem.south) |- (d5.west);
 \end{tikzpicture}
 \caption{How requests reach the skills. A request is matched against the skills' descriptions; the
 selected \srcfile{SKILL.md} then points to the neighbouring skill it builds on (solid) and to the
