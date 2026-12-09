@@ -1,12 +1,12 @@
 ---
 name: kelp-analysis
-description: Use when reading or computing anything from KELP trajectory output (a .nc or .zarr store, or a directory of part_*.zarr chain segments) — presence or +N-year maps, cohort or region fractions, section crossings and other events, comparisons of two runs, reversibility, dt ladders, cost or timing numbers from run logs — or when such a read is slow or a statistic looks wrong.
+description: Use when reading or computing anything from KELP trajectory output (a .nc or .zarr store, or a directory of part_*.zarr chain segments) or from a run's statistics store (*_stats.zarr, the statistics: section) — presence or +N-year maps, cohort or region fractions, section crossings and other events, comparisons of two runs, reversibility, dt ladders, cost or timing numbers from run logs — or when such a read is slow or a statistic looks wrong.
 ---
 
 # Reading KELP trajectory output
 
-This skill is about reading the trajectory file a run *wrote* (not the velocity
-forcing). Everything here is measured/verified, not guessed.
+This skill is about reading what a run *wrote* — the trajectory file and, for a
+run with a `statistics:` section, its statistics store (not the velocity forcing). Everything here is measured/verified, not guessed.
 
 **Reference files (read the one a section points to):**
 - [references/events-and-crossings.md](references/events-and-crossings.md) — section crossings, event counts, event age.

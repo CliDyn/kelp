@@ -25,21 +25,21 @@ step that needs it names it. Two checks are shipped as runnable programs under \
 (\cref{sec:skills-scripts}). An agent therefore reads a short entry file for every task and the
 detail only for the task at hand.
 
-\codeanchor{\raggedright The seven skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
+\codeanchor{\raggedright The eight skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
 \srcfile{kelp-experiment/}, \srcfile{kelp-analysis/}, \srcfile{kelp-visualize/},
-\srcfile{kelp-diagnose/} and \srcfile{kelp-bench/}, each with a \srcfile{SKILL.md}; reference files in
+\srcfile{kelp-diagnose/}, \srcfile{kelp-bench/} and \srcfile{kelp-nemo/}, each with a \srcfile{SKILL.md}; reference files in
 their \srcfile{references/} subdirectories (the statistics store in
 \srcfile{kelp-analysis/references/in-run-statistics.md}, the leg driver in
 \srcfile{kelp-experiment/references/campaign-templates.md}); the two check scripts in
 \srcfile{kelp-run/scripts/}. The figure helpers the visualisation skill relies on are in
 \srcfile{gallery/figure\_helpers.py}.}
 
-\section{The seven skills}\label{sec:skills-seven}
+\section{The eight skills}\label{sec:skills-seven}
 
 \Cref{tab:skills} lists the skills with the request that triggers each and what it hands back.
 They divide the work along the life of a study: setting up one run, writing its configuration,
-organising a campaign of many jobs, reading the output, drawing it, diagnosing performance, and
-benchmarking a machine.
+organising a campaign of many jobs, reading the output, drawing it, diagnosing performance,
+benchmarking a machine, and adapting NEMO output to a configuration.
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
@@ -61,7 +61,7 @@ for generated or campaign configurations, a decision summary \\
 long (beyond one job's wall clock), on a large mesh that may need cropping, or a speed and memory
 showcase & a campaign folder with its rules file, report skeleton, ledger, config generator and
 config check, job scripts, the resumable chain driver \\
-\code{kelp-analysis} & anything is read or computed from trajectory output (maps, cohort fractions,
+\code{kelp-analysis} & anything is read or computed from trajectory output or a statistics store (maps, cohort fractions,
 section crossings, run comparisons, reversibility, time-step ladders, costs from logs) & an
 analysis script with the reading pattern, masks and denominators, and a plan whose numbers are
 placeholders until the script prints them \\
@@ -73,6 +73,10 @@ milliseconds per particle, or a proposed speed fix needs vetting & a diagnosis a
 and the measurement legs that decide it \\
 \code{kelp-bench} & a machine is benchmarked or compared with the reference rows & one table row
 from the self-contained single-node benchmark \\
+\code{kelp-nemo} & NEMO output is to be tracked (ORCA family, regional configurations, crops), or a
+NEMO run is refused, opens the wrong variable or loses particles at the edge & the input checklist
+(\code{mesh\_mask} or \code{domain\_cfg}, variable names, halos, folds, crops, partial cells) and a
+minimal configuration \\
 \bottomrule
 \end{tabularx}
 \end{table}

@@ -1,6 +1,6 @@
 ---
 name: kelp-visualize
-description: Use when making a figure, animation or video from KELP trajectory output or its caches — track or spaghetti maps, comet-tail or 3-D eddy videos, presence or +N-year maps, differences between decades or periods, zoom insets, montages, figure captions — or when colours, palettes, contrast or labels need changing, or a render is too slow.
+description: Use when making a figure, animation or video from KELP trajectory output, a statistics store or their caches — track or spaghetti maps, comet-tail or 3-D eddy videos, presence or +N-year maps, differences between decades or periods, zoom insets, montages, figure captions — or when colours, palettes, contrast or labels need changing, or a render is too slow.
 ---
 
 # Visualizing KELP trajectory output

@@ -61,7 +61,13 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     \conf{mesh.levels} (\cref{sec:vert-coord}). The vertical axis of each variable is found on its own,
     so the vertical velocity may lie on an axis of its own (for example \code{level\_w}) next to the
     layer variables; in three dimensions every vertical axis is checked against the full interface
-    table, and a mismatch is refused (\cref{sec:vert-coord}).
+    table, and a mismatch is refused (\cref{sec:vert-coord}). The meridional and the vertical velocity
+    may come from separate stores (\conf{data.ncinput\_v}, \conf{ncinput\_w}, one store each), and the
+    sampled scalars and the beaching dry mask from one or more stores named by
+    \conf{data.ncinput\_scalars}; \conf{data.ncinput} is then the store of $u$. Every separate store must
+    have the time axis, the grid and the cells of that store, only the variables the run reads are joined,
+    and a joined variable without data at a record the run reaches stops the run at that record.
+    \code{kelp info} names the store of each variable.
   \item[NEMO] The grid-T file is the input; the grid-U and grid-V files are found by substituting the grid
     token in its name, or given by \conf{data.ncinput\_u} and \conf{data.ncinput\_v}, and must share its
     time axis exactly; several files per grid are joined along time. The mesh file is a \code{mesh\_mask.nc}

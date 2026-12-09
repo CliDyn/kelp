@@ -28,7 +28,13 @@ write the opposite sign, and every reader converts once, when a snapshot is read
 needs no setting for model output. For a FESOM2 dataset without a vertical velocity, the tool
 \code{utils/reconstruct\_w.py} reconstructs one offline from $u$, $v$ and the sea-surface height, by
 integrating the horizontal divergence down the column; it writes the result positive down, with the
-attribute that says so.
+attribute that says so. For a HEALPix store that carries the layer velocities and the sea-surface height
+but no vertical velocity (ICON in the DestinE stores, for example), \code{utils/reconstruct\_w\_healpix.py}
+integrates continuity from the surface down on finite volumes formed by the pixels themselves, with an
+optional conservative filter of the divergence, and writes \code{avg\_wo} positive up, as the DestinE
+stores do, into a store that a three-dimensional run reads through \conf{data.ncinput\_w}. The filter
+width of \SI{13}{km} was calibrated for ICON on the DestinE nside-1024 stores only; the method, its
+calibration and its limits are described in \srcfile{docs/w\_reconstruction.md}, section~6.
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
