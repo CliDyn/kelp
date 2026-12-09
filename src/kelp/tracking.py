@@ -13,9 +13,13 @@ Supports two velocity modes:
 """
 from __future__ import annotations
 
+import functools
 import time as _time
 import warnings
+from concurrent.futures import CancelledError
+from contextlib import ExitStack
 from dataclasses import dataclass, field
+from threading import Event, Thread
 from dataclasses import replace as _dc_replace
 from typing import Dict, List, Optional, Tuple
 
@@ -23,7 +27,7 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    resolve_time_params,
+    resolve_n_steps, resolve_time_params,
 )
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
@@ -31,15 +35,18 @@ from .core.geometry import DEG2RAD
 from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import ParticleState, make_state, ParticleStatus, count_by_status
-from .core.release import (activate_released, mask_dormant_for_record,
-                           mask_inactive_velocity)
+from .core.release import (activate_released, expire_aged, expired_hidden,
+                           mask_dormant_for_record, mask_inactive_velocity)
 from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
-                      NO_EPOCH_NOTE, _apply_max_levels,
+                      NO_EPOCH_NOTE, _added_read_vars, _apply_max_levels,
                       _describe_record_times, _open_run_dataset,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle)
+from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
+                      _resolve_start_date, default_time_averaging,
+                      resolved_time_averaging, run_auto_dt, run_record_axis)
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +77,8 @@ class TrajectoryRecord:
     release_lon, release_lat, release_z, release_time : np.ndarray or None
         Per-particle release position (geographic) and instant, set by
         :meth:`set_release`.
+    stopped_by_budget : bool
+        True when the run stopped at the wall-clock budget after writing a checkpoint
 
     Notes
     -----
@@ -90,6 +99,7 @@ class TrajectoryRecord:
     release_lat: Optional[np.ndarray] = None
     release_z: Optional[np.ndarray] = None
     release_time: Optional[np.ndarray] = None
+    stopped_by_budget: bool = False
 
     def append(self, state: ParticleState, t: float,
                sampled: Optional[Dict[str, np.ndarray]] = None) -> None:
@@ -160,25 +170,32 @@ class TrajectoryRecord:
 # Scalar sampling at record points
 # ---------------------------------------------------------------------------
 
-def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5):
+def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
+                          names=None):
     """Sample ``vel.scalars`` at post-step particle positions (record points).
 
     Returns an obs-aligned ``{var_name: (P,) array}`` dict, or ``None`` when
-    the velocity field carries no scalars (dormant path).  Uses the fresh
-    post-step ``state.nearest_node`` and post-step positions; dead particles
-    yield ``NaN`` (the sampler's contract).  Sigma column geometry pulls eta
-    from the *same* field the scalars came from (``vel.eta``).  Sampling is
-    direction-free — no ``time_dir`` enters here.  ``Dmin`` is the run's
-    minimum sigma-column thickness (``numerics.Dmin``), the same floor the
-    step uses.
+    the velocity field carries no scalars (dormant path) or ``names`` filters
+    all of them out.  Uses the fresh post-step ``state.nearest_node`` and
+    post-step positions; dead particles yield ``NaN`` (the sampler's
+    contract).  Sigma column geometry pulls eta from the *same* field the
+    scalars came from (``vel.eta``).  Sampling is direction-free — no
+    ``time_dir`` enters here.  ``Dmin`` is the run's minimum sigma-column
+    thickness (``numerics.Dmin``), the same floor the step uses.  When
+    ``names`` is given, only variables in ``names`` are sampled.
     """
     if not getattr(vel, "scalars", None):
+        return None
+    keep = None if names is None else set(names)
+    if keep is not None and not keep:
         return None
     from .numerics.nemo_cgrid import sample_field_nemo_cgrid
     from .numerics.sampling import sample_field
     alive = state.status == ParticleStatus.ALIVE
     out = {}
     for name, arr in vel.scalars.items():
+        if keep is not None and name not in keep:
+            continue
         if getattr(mesh, "_nemo_cgrid", False):
             out[name] = sample_field_nemo_cgrid(arr, mesh, state.lon, state.lat,
                                            state.z, alive=alive,
@@ -189,7 +206,18 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5):
             zs=state.z if arr.ndim == 2 else None,
             nearest=state.nearest_node, alive=alive,
             eta=vel.eta, method=sample_interp, Dmin=Dmin)
-    return out
+    return out or None
+
+
+def _without_scalars(vel, names):
+    """Keep the original arrays but omit scalars unused by this consumer."""
+    if isinstance(vel, LazyLerpField):
+        return LazyLerpField(_without_scalars(vel.vel_a, names),
+                             _without_scalars(vel.vel_b, names), vel.alpha)
+    if vel is None or not vel.scalars:
+        return vel
+    return _dc_replace(vel, scalars={name: arr for name, arr in vel.scalars.items()
+                                     if name not in names})
 
 
 # ---------------------------------------------------------------------------
@@ -581,6 +609,156 @@ def _uv_vertical_option(mode) -> str:
     return getattr(mode, "uv_vertical", "layer")
 
 
+class _ReadCancel(Event):
+    """Include stop requests in the reader's cancellation checks."""
+
+    def __init__(self, *stops):
+        super().__init__()
+        self._stops = tuple(s for s in stops if s is not None)
+
+    def is_set(self) -> bool:
+        # A SIGTERM handler only assigns a flag. Cache lock waits already
+        # poll is_set(), so the handler need not acquire the Event lock.
+        return super().is_set() or any(s.stop_requested for s in self._stops)
+
+
+class _AheadRead:
+    """One record read by a helper thread (``numerics.prefetch_background``).
+
+    ``job`` returns ``{record index: field}``; :meth:`result` waits for it and
+    returns that mapping, including any original exceptions by record.
+    The cache joins every thread before closing. A queued job starts
+    once the preceding read ends, so reader calls never overlap.
+    """
+
+    def __init__(self, index: int, job, after: "Optional[_AheadRead]" = None,
+                 budget=None, stop_flag=None):
+        self.index = int(index)
+        self._out = {}
+        self._cancel = (Event() if budget is None and stop_flag is None
+                        else _ReadCancel(budget, stop_flag))
+        self._thread = Thread(target=self._run, args=(job, after, budget),
+                              name=f"kelp-read-{index}")
+        self._thread.start()
+
+    def _run(self, job, after, budget) -> None:
+        if after is not None:
+            after.wait()
+        if self._cancel.is_set():
+            return
+        started = _time.perf_counter() if budget is not None else 0.0
+        try:
+            self._out = job(cancel=self._cancel)
+        except BaseException as exc:
+            self._out = {self.index: exc}
+        finally:
+            if budget is not None:
+                budget.note_read(_time.perf_counter() - started)
+
+    def cancel(self) -> None:
+        """Drop a queued read or interrupt a wait for a publisher lock."""
+        self._cancel.set()
+
+    def wait(self) -> None:
+        """Wait until the read has ended (its result stays here)."""
+        self._thread.join()
+
+    def result(self):
+        self.wait()
+        out, self._out = self._out, {}
+        return out
+
+
+def _background_depth(numerics) -> int:
+    """Records read ahead by the helper thread: 0 (off), 1 or 2
+    (``numerics.prefetch_background``: false / true / 1 / 2)."""
+    value = getattr(numerics, "prefetch_background", False)
+    if value is True:
+        return 1
+    if value is False or value is None:
+        return 0
+    return int(value)
+
+
+def _hdf5_free(ds) -> bool:
+    """Whether no variable of ``ds`` is read through the NetCDF / HDF5
+    libraries: each one is held in memory or read lazily from a Zarr store.
+
+    Then a helper read never runs HDF5 code, and the NetCDF writes of the
+    step loop need not wait for it.  Anything not recognised (a dask graph,
+    another backend, an object that is no xarray dataset) counts as HDF5.
+    """
+    variables = getattr(ds, "variables", None)
+    if variables is None:
+        return False
+    try:
+        items = list(variables.values())
+    except Exception:
+        return False
+    for var in items:
+        obj = getattr(getattr(var, "variable", var), "_data", None)
+        for _ in range(16):
+            if obj is None:
+                return False
+            if isinstance(obj, np.ndarray):
+                break
+            name = type(obj).__name__
+            if name.startswith("Zarr") or name == "PandasIndexingAdapter":
+                break
+            if name in ("LazilyIndexedArray", "LazilyVectorizedIndexedArray",
+                        "CopyOnWriteArray", "MemoryCachedArray",
+                        "NumpyIndexingAdapter", "_ElementwiseFunctionArray",
+                        "StackedBytesArray", "CharacterArrayCoder",
+                        "NativeEndiannessArray", "BoolTypeArray"):
+                obj = getattr(obj, "array", None)
+                continue
+            return False
+        else:
+            return False
+    return True
+
+
+#: ``numerics.prefetch_background`` is possible in this process (None: not
+#: decided yet; see :func:`_background_reads_safe`).
+_BACKGROUND_SAFE: Optional[bool] = None
+
+
+def _background_reads_safe() -> bool:
+    """Whether a helper thread may read records while the steps run.
+
+    The readers run compiled parallel kernels (a column fill, a blend) in the
+    helper thread while the step runs its own: Numba's ``workqueue``
+    threading layer cannot launch kernels from two threads at once, so with
+    it the records are read in the steps (one warning); ``omp`` and ``tbb``
+    can.
+    """
+    global _BACKGROUND_SAFE
+    if _BACKGROUND_SAFE is None:
+        try:
+            import numba
+            from .core.io import HAS_NUMBA, _blend_kernel
+        except Exception:                       # pragma: no cover - no numba
+            _BACKGROUND_SAFE = True
+            return True
+        if not HAS_NUMBA or numba.config.DISABLE_JIT:
+            _BACKGROUND_SAFE = True
+            return True
+        try:
+            layer = numba.threading_layer()
+        except ValueError:                      # no parallel kernel ran yet
+            one = np.zeros(1)
+            _blend_kernel(one, one, 0.0, np.empty(1))
+            layer = numba.threading_layer()
+        _BACKGROUND_SAFE = layer != "workqueue"
+        if not _BACKGROUND_SAFE:
+            warnings.warn(
+                "numerics.prefetch_background: Numba's 'workqueue' threading "
+                "layer cannot run compiled kernels from two threads at once; "
+                "the records are read in the steps (set NUMBA_THREADING_LAYER "
+                "to omp or tbb for background reads)", RuntimeWarning)
+    return _BACKGROUND_SAFE
+
+
 class _VelCache:
     """Cache for adjacent velocity fields to avoid re-reading.
 
@@ -589,12 +767,26 @@ class _VelCache:
     ``isel(time=slice).load()`` — fewer file seeks / dask computes on big meshes
     where I/O dominates.  ``prefetch_size == 1`` (default) reads one timestep at
     a time, byte-identical to the historical behaviour.
+
+    With ``background=1`` (``numerics.prefetch_background: true``) a helper
+    thread reads the next record the run will miss (the next window under
+    ``prefetch_size > 1``) while the steps run, with the same reader calls a
+    miss would make, so every field is the one the synchronous read gives,
+    bit for bit, scalars of ``statistics.variables`` included.  With
+    ``background=2`` the helper reads the next two such records one after
+    the other (the second starts when the first ends), so a slow read can
+    borrow the time of a fast one.  Reader calls never overlap: queued reads
+    run one at a time, and a miss first waits for every read in flight.  A
+    failed helper read raises its original exception when the record is
+    needed. Memory:
+    ``background`` records (windows) more than the synchronous cache.
     """
 
     def __init__(self, velocity_float32: bool = False,
                  prefetch_size: int = 1, direction: int = 1,
                  n_time: Optional[int] = None, cycle: bool = False,
-                 shared=None):
+                 shared=None, background: int = 0, budget=None,
+                 stop_flag=None):
         self._cache = {}   # file_idx -> VelocityField
         # Node-shared snapshot cache (core.shared_fields.SharedFieldCache):
         # the first co-resident process reads+publishes each snapshot, the
@@ -619,7 +811,24 @@ class _VelCache:
             self._prefetch = 1
         self._direction = 1 if direction >= 0 else -1
         self._n_time = n_time
+        self._cycle = bool(cycle)
         self._n_window_loads = 0   # diagnostics / test hook
+        depth = int(background) if background else 0
+        if depth and not _background_reads_safe():
+            depth = 0
+        self._depth = depth        # records the helper reads ahead (0: off)
+        self._background = depth > 0
+        self._budget = budget
+        self._stop_flag = stop_flag
+        self._ahead_limit: Optional[int] = None
+        self._aheads = []          # the helper's reads, oldest first
+        self._ahead_errors = {}
+        self._n_ahead_used = 0     # diagnostics / test hook: helper reads taken
+
+    @property
+    def _ahead(self):
+        """The oldest helper read not yet taken (None: none)."""
+        return self._aheads[0] if self._aheads else None
 
     def _kw(self, diffusion, sample_vars):
         # Only forward optional kwargs when set: keeps the dormant path
@@ -633,52 +842,175 @@ class _VelCache:
 
     def get(self, file_idx: int, reader, ds, mesh, mode,
             diffusion=None, sample_vars=None) -> VelocityField:
+        # take the helper's reads, oldest first, until the record is cached;
+        # a record no helper read holds then waits for all of them (a miss
+        # must not overlap a read in flight)
+        while (file_idx not in self._cache and file_idx not in self._ahead_errors
+               and self._aheads):
+            self._take_ahead()
+        if file_idx in self._ahead_errors:
+            raise self._ahead_errors[file_idx]
+        if file_idx not in self._cache:
+            self._cache.update(self._read_record(
+                file_idx, reader, ds, mesh, mode, self._kw(diffusion, sample_vars)))
+        vel = self._cache[file_idx]
+        if self._background:
+            self._start_ahead(file_idx, reader, ds, mesh, mode,
+                              self._kw(diffusion, sample_vars))
+        return vel
+
+    def _read_record(self, file_idx, reader, ds, mesh, mode, kw, *, cancel=None):
+        """The records a read supplies, including per-record helper errors."""
         # Every store site passes the field through _mark_depth_linear
         # (mode.uv_vertical): the cached object is the marked, checked one.
-        if file_idx not in self._cache and self._shared is not None:
-            kw = self._kw(diffusion, sample_vars)
+        if self._shared is not None:
             try:
-                vel = self._shared_get(file_idx, reader, ds, mesh, mode, kw)
+                vel = self._shared_get(file_idx, reader, ds, mesh, mode, kw,
+                                       cancel=cancel)
+            except _SnapshotReadError as exc:
+                raise exc.error from None
+            except CancelledError:
+                if cancel is not None and cancel.is_set():
+                    return {}
+                raise
             except Exception as exc:
+                # every resident record is now a private copy: bound the
+                # extra memory of the read ahead to one record
+                note = ""
+                if self._depth > 1:
+                    self._depth = 1
+                    note = (" Background read ahead reduced to 1 record to "
+                            "bound memory; this process now holds private "
+                            "copies of its resident records (the memory of a "
+                            "run without shared_fields_dir).")
                 warnings.warn(
                     f"shared_fields disabled for this run: {exc!r} — "
-                    "falling back to local reads.", RuntimeWarning)
+                    f"falling back to local reads.{note}", RuntimeWarning)
                 self._shared = None
             else:
                 # outside the fail-open try: a refused record is an error of
                 # the data, not of the shared layer
-                self._cache[file_idx] = _mark_depth_linear(
+                return {file_idx: _mark_depth_linear(
                     vel, _uv_vertical_option(mode), mesh,
-                    record=f"time index {file_idx}")
-        if file_idx not in self._cache:
-            kw = self._kw(diffusion, sample_vars)
+                    record=f"time index {file_idx}")}
+        if self._prefetch > 1:
+            return self._load_window(file_idx, reader, ds, mesh, mode, kw,
+                                     cancel=cancel)
+        if cancel is not None and cancel.is_set():
+            return {}
+        return {file_idx: _mark_depth_linear(
+            reader.read_velocities(ds, file_idx, mesh, mode, **kw),
+            _uv_vertical_option(mode), mesh,
+            record=f"time index {file_idx}")}
+
+    # -- numerics.prefetch_background -------------------------------------
+    def _pending(self) -> set:
+        """The records the helper's reads hold or will hold."""
+        out = set()
+        for a in self._aheads:
+            out.add(a.index)
             if self._prefetch > 1:
-                self._load_window(file_idx, reader, ds, mesh, mode, kw)
+                out.update(a.index + self._direction * k
+                           for k in range(self._prefetch))
+        return out
+
+    def _next_missing(self, file_idx, ds) -> Optional[int]:
+        """The first record after ``file_idx`` in the travel direction that
+        is neither cached nor read by the helper (within the windows and a
+        PCHIP stencil), or None."""
+        n_time = self._n_time if self._n_time is not None else ds.sizes["time"]
+        pending = self._pending()
+        j = file_idx
+        for _ in range(self._prefetch * self._depth + 4):
+            j += self._direction
+            if self._cycle:
+                j %= n_time
+            elif not 0 <= j < n_time:
+                return None
+            if self._past_ahead_limit(j):
+                return None
+            if j not in self._cache and j not in pending and j not in self._ahead_errors:
+                return j
+        return None
+
+    def _past_ahead_limit(self, index: int) -> bool:
+        return (self._ahead_limit is not None
+                and (index - self._ahead_limit) * self._direction > 0)
+
+    def _start_ahead(self, file_idx, reader, ds, mesh, mode, kw) -> None:
+        """Queue helper reads of the next records the run will miss, up to
+        ``depth`` reads in flight or waiting to be taken."""
+        while len(self._aheads) < self._depth:
+            if ((self._budget is not None and self._budget.stop_requested)
+                    or (self._stop_flag is not None and self._stop_flag.stop_requested)):
+                return
+            j = self._next_missing(file_idx, ds)
+            if j is None:
+                return
+            after = self._aheads[-1] if self._aheads else None
+            job = functools.partial(self._read_record, j, reader, ds, mesh, mode, kw)
+            self._aheads.append(_AheadRead(j, job, after, self._budget, self._stop_flag))
+
+    def _take_ahead(self) -> None:
+        """Take the oldest read, keeping its results by record index."""
+        got = self._aheads[0].result()
+        self._aheads.pop(0)
+        for i, vel in got.items():
+            if isinstance(vel, BaseException):
+                self._ahead_errors[i] = vel
             else:
-                self._cache[file_idx] = _mark_depth_linear(
-                    reader.read_velocities(ds, file_idx, mesh, mode, **kw),
-                    _uv_vertical_option(mode), mesh,
-                    record=f"time index {file_idx}")
-        return self._cache[file_idx]
+                self._cache.setdefault(i, vel)
+        self._n_ahead_used += bool(got)
+
+    def settle(self) -> None:
+        """Wait until no helper read is in flight.
+
+        Called before the run writes a NetCDF file (a NetCDF trajectory
+        record, a checkpoint) when an input is read through NetCDF / HDF5:
+        those libraries are not thread-safe, and such a read in the helper
+        must not overlap the write.  The records read stay with the helper
+        until a step needs them (put in the cache now, the next eviction
+        would drop them and the step would read them again).
+        """
+        for ahead in self._aheads:
+            ahead.wait()
+
+    def close(self) -> None:
+        """Wait for the helper read in flight and drop every read (end of
+        the run); a queued read that has not started does not start."""
+        for ahead in reversed(self._aheads):
+            ahead.cancel()
+        for ahead in self._aheads:
+            ahead.wait()
+        self._aheads.clear()
+        self._ahead_errors.clear()
 
     def _shared_get(self, file_idx, reader, ds, mesh, mode,
-                    kw) -> VelocityField:
+                    kw, *, cancel=None) -> VelocityField:
         """Attach the published snapshot, or win the election and build it."""
         key = f"t{file_idx:08d}"
-        (arrays, meta), published = self._shared.get_or_publish(
-            key, lambda: _flatten_vel(reader.read_velocities(
-                ds, file_idx, mesh, mode, **kw)))
+
+        def build():
+            try:
+                vel = reader.read_velocities(ds, file_idx, mesh, mode, **kw)
+            except Exception as exc:
+                raise _SnapshotReadError(exc) from exc
+            return _flatten_vel(vel)
+
+        opts = {"cancel": cancel} if cancel is not None else {}
+        (arrays, meta), published = self._shared.get_or_publish(key, build, **opts)
         if published:
             # only the writer collects — one gc per snapshot advance;
-            # a straggler that still needs a collected key just rebuilds
+            # a straggler that still needs a collected key just rebuilds.
+            # Only record keys ("t…"): the statistics inputs ("s…") stay.
             keep = {f"t{i:08d}"
                     for i in range(file_idx - _SHARED_GC_WINDOW,
                                    file_idx + _SHARED_GC_WINDOW + 1)
                     if i >= 0}
-            self._shared.gc(keep=keep)
+            self._shared.gc(keep=keep, prefix="t", **opts)
         return _assemble_vel(arrays, meta)
 
-    def _load_window(self, start, reader, ds, mesh, mode, kw):
+    def _load_window(self, start, reader, ds, mesh, mode, kw, *, cancel=None):
         """Bulk-load a window of prefetch_size consecutive snapshots (one read).
 
         The window runs in the travel direction from ``start``; indices outside
@@ -686,36 +1018,51 @@ class _VelCache:
         its own small window on its own miss).  Reading from the in-memory
         window gives values identical to reading the lazy ``ds`` at the global
         index, so trajectories are bit-identical to ``prefetch_size == 1``.
+        Returns the records read (those already cached are left out).
         """
         n_time = self._n_time if self._n_time is not None else ds.sizes["time"]
         idxs = [start + self._direction * k for k in range(self._prefetch)]
         idxs = [i for i in idxs if 0 <= i < n_time]
+        if cancel is not None:
+            idxs = [i for i in idxs if not self._past_ahead_limit(i)]
         if not idxs:
             # ``start`` itself out of range (caller bug — every production caller
             # passes a clamped index): read it directly so the error, if any,
             # comes from the reader, not a 0-length window slice.
-            self._cache[start] = _mark_depth_linear(
+            return {start: _mark_depth_linear(
                 reader.read_velocities(ds, start, mesh, mode, **kw),
                 _uv_vertical_option(mode), mesh,
-                record=f"time index {start}")
-            return
+                record=f"time index {start}")}
         lo, hi = min(idxs), max(idxs) + 1
-        window = ds.isel(time=slice(lo, hi)).load()   # one contiguous read
+        if cancel is not None and cancel.is_set():
+            return {}
+        try:
+            window = ds.isel(time=slice(lo, hi)).load()
+        except Exception as exc:
+            if cancel is None:
+                raise
+            return dict.fromkeys(idxs, exc)
         self._n_window_loads += 1
+        out = {}
         for i in idxs:
+            if cancel is not None and cancel.is_set():
+                break
             if i not in self._cache:
                 try:
-                    self._cache[i] = _mark_depth_linear(
+                    out[i] = _mark_depth_linear(
                         reader.read_velocities(window, i - lo, mesh, mode,
                                                **kw),
                         _uv_vertical_option(mode), mesh,
                         record=f"time index {i}")
-                except Exception:
+                except Exception as exc:
                     # A look-ahead record the run may never use (e.g. past
                     # the end of a partly covering W file) must not fail the
                     # requested one: it is read, and refused, on demand.
-                    if i == start:
+                    if cancel is not None:
+                        out[i] = exc
+                    elif i == start:
                         raise
+        return out
 
     def evict_except(self, keep: set):
         """Remove cached entries not in *keep*.
@@ -735,6 +1082,13 @@ class _VelCache:
 
 
 # --- node-shared snapshot cache glue (core.shared_fields) ------------------
+class _SnapshotReadError(Exception):
+    """Distinguish a reader error from a failure of the cache files."""
+
+    def __init__(self, error: Exception):
+        self.error = error
+
+
 #: gc window: snapshots kept around the writer's current index (±);
 #: a straggler process outside it simply rebuilds via get_or_publish
 _SHARED_GC_WINDOW = 3
@@ -844,7 +1198,8 @@ def _shared_fields_tag(config) -> str:
     — both excluded here — so they land in one namespace and share
     snapshots; anything that changes what ``read_velocities`` returns
     (data stores, variable names, mode, dtype, rotation, diffusion
-    fields) changes the tag and gets its own namespace.
+    fields, the beaching dry mask, the scalars ``statistics.variables``
+    adds to the read set) changes the tag and gets its own namespace.
     """
     import hashlib
     import json
@@ -877,6 +1232,12 @@ def _shared_fields_tag(config) -> str:
     if beach is not None and getattr(beach, "enabled", False):
         ident["beaching_dry_mask_var"] = getattr(beach,
                                                  "dry_mask_var", None)
+    # the scalars of statistics.variables ride the scalar payload too (the
+    # run reads them with every snapshot); only when a name is added, so a
+    # config without them keeps the tag it had before the key existed
+    added = _added_read_vars(config)
+    if added:
+        ident["statistics_variables"] = sorted(set(added))
     # Identity of what is READ, not just where: a store rewritten at the
     # same path, a changed file set in a data directory, or a new engine
     # must get a fresh namespace (review 2026-09-22, F08).  Stat-based —
@@ -909,34 +1270,60 @@ def _shared_fields_tag(config) -> str:
     return hashlib.sha1(payload.encode()).hexdigest()[:16]
 
 
-def _path_fingerprint(path) -> list:
-    """(name, size, mtime_ns) of a file, or of each top-level entry of a
-    directory (a Zarr store, a multi-year directory); 'missing' otherwise."""
-    import glob
-    import os
-    if isinstance(path, (list, tuple)):          # a YAML list: each entry in turn
-        return [f for p in path for f in _path_fingerprint(p)]
-    if any(c in str(path) for c in "*?["):      # a glob: its files, each stat'ed
-        return [[os.path.basename(f), os.stat(f).st_size, os.stat(f).st_mtime_ns]
-                for f in sorted(glob.glob(str(path)))] or ["missing"]
+# The stat-based identity of an input path lives in kelp.resume (light, no
+# tracking import: `kelp info` and the statistics compatibility record use it);
+# the old name stays for callers of this module.
+from .resume import path_fingerprint as _path_fingerprint  # noqa: E402
+
+
+def _open_shared_cache(config):
+    """The node-shared snapshot cache of a run (``numerics.shared_fields_dir``),
+    or None when the key is unset or the cache cannot open."""
+    shared_dir = getattr(config.numerics, "shared_fields_dir", None)
+    if not shared_dir:
+        return None
     try:
-        st = os.stat(path)
-    except OSError:
-        return ["missing"]
-    if not os.path.isdir(path):
-        return [[os.path.basename(str(path)), st.st_size, st.st_mtime_ns]]
-    out = []            # the directory's own mtime churns while it is written
-    try:
-        with os.scandir(path) as it:
-            for e in sorted(it, key=lambda e: e.name):
-                try:
-                    es = e.stat()
-                    out.append([e.name, es.st_size, es.st_mtime_ns])
-                except OSError:
-                    out.append([e.name, "unreadable"])
-    except OSError:
-        pass
-    return out
+        from .core.shared_fields import SharedFieldCache
+        return SharedFieldCache(shared_dir, _shared_fields_tag(config))
+    except Exception as exc:
+        warnings.warn(f"shared_fields disabled: {exc!r} — local reads.",
+                      RuntimeWarning)
+        return None
+
+
+def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared):
+    """Validate the initial scalar records and return their decoded sizes."""
+    def probe():
+        sizes = {}
+        for name in names:
+            try:
+                got = reader.read_scalar_fields(ds, index, mesh, [name], mode)
+            except (ValueError, KeyError) as exc:
+                raise ValueError(
+                    f"statistics.variables: {name!r} cannot be read from the "
+                    f"run's dataset at the start record ({exc}); valid: the "
+                    "name of a scalar variable the dataset holds") from exc
+            sizes[name] = int(np.asarray(got[name]).nbytes)
+            del got
+        return sizes
+
+    def build():
+        try:
+            return {}, probe()
+        except Exception as exc:
+            raise _SnapshotReadError(exc) from exc
+
+    if shared is not None:
+        try:
+            (_, sizes), _ = shared.get_or_publish(f"probe{index:08d}", build)
+        except _SnapshotReadError as exc:
+            raise exc.error from None
+        except Exception as exc:
+            warnings.warn(f"shared_fields: reading the statistics variable sizes "
+                          f"in this process: {exc!r}", RuntimeWarning)
+        else:
+            return {name: sizes[name] for name in names}
+    return probe()
 
 
 # ---------------------------------------------------------------------------
@@ -964,6 +1351,309 @@ def _refuse_nemo_cgrid_unsupported(config) -> None:
         raise NotImplementedError(
             "numerics.uv_interp 'nemo_cgrid' (exact C-grid) does not support: "
             + ", ".join(bad))
+
+
+def _refuse_nemo_3d_tpoint(config) -> None:
+    """NEMO: 3-D tracking only on the exact C-grid path (``mesh.nemo_grid:
+    cgrid``); the T-point path is 2-D."""
+    if (config.mesh.type == "nemo" and config.mode.Fdrift3D
+            and getattr(config.mesh, "nemo_grid", "tpoint") != "cgrid"):
+        raise NotImplementedError(
+            "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set "
+            "mode.Fdrift3D: false for the T-point path.")
+
+
+def _refuse_run_options(config, reader, mesh, ds) -> None:
+    """The refusals of option combinations a run makes before any output
+    exists, on the loaded mesh and the opened dataset (metadata only): the
+    u/v layout against ``numerics.uv_interp``, the exact C-grid options, NEMO
+    3-D off the C-grid, spatial Kh on the readers without it, the combined
+    diffusion drift, the periodic windows, the rk45 limits and the Az
+    source.  ``run_tracking`` and ``kelp.statistics.FlowSampler`` call it."""
+    # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
+    # The probe is metadata-only (dims/sizes).  Readers without it keep
+    # the step-0 in-loop guard as backstop.
+    probe_fn = getattr(reader, "probe_uv_layout", None)
+    if probe_fn is not None:
+        # mode.uv_vertical: linear also refuses element u/v on a mesh
+        # without the element bottoms or with ice-shelf cavities here
+        _validate_uv_compat(probe_fn(ds, config.mode, mesh),
+                            config.numerics.uv_interp,
+                            uv_vertical_option=_uv_vertical_option(
+                                config.mode),
+                            mesh=mesh)
+    if config.numerics.uv_interp == "nemo_cgrid":
+        _refuse_nemo_cgrid_unsupported(config)
+    _refuse_nemo_3d_tpoint(config)
+    if (getattr(mesh, "metadata", None)
+            and mesh.metadata.get("healpix_geometry") == "pixel"
+            and config.numerics.diffusion.enabled
+            and config.numerics.diffusion.scheme in ("em", "m1")):
+        # Pre-writer twin of the reader's fail-fast: without it the
+        # NotImplementedError fires on the first velocity read, AFTER
+        # the output file was created (2026-08 review round 3).
+        raise ValueError(
+            "healpix pixel geometry v1 does not support spatial Kh "
+            "fields (em/m1 diffusion) — use the dual geometry or "
+            "uniform Kh.")
+    if (config.mesh.type == "fesom14"
+            and config.numerics.diffusion.enabled
+            and config.numerics.diffusion.scheme in ("em", "m1")):
+        # Same pre-writer rule: the reader never reads diffusivity fields,
+        # so the step would fail on the missing Kh after the output exists.
+        raise ValueError(
+            f"mesh.type 'fesom14': diffusion scheme "
+            f"{config.numerics.diffusion.scheme!r} reads spatial Kh fields "
+            "(diffusion.var_kh_zonal / var_kh_meridional), which FESOM 1.4 "
+            "output does not carry. Use diffusion.scheme: uniform with "
+            "kh_zonal / kh_meridional.")
+    # -- combined-diffusion x uv_interp fail-fast (pre-writer) --
+    # em/m1 + Euler auto-resolves to composition='combined', whose drift
+    # kernel is element-centre leastsq math; without this guard the
+    # conflict only surfaced inside step 0, AFTER the writer had created
+    # the output file (review 2026-07-02; the run_single_realization /
+    # euler_step check remains as the backstop for direct callers).
+    _diff_pre = config.numerics.diffusion
+    if (_diff_pre.enabled and _diff_pre.scheme in ("em", "m1")
+            and config.numerics.uv_interp != "leastsq"
+            and _resolve_composition(
+                _diff_pre, config.numerics.integrator) == "combined"):
+        raise ValueError(
+            "diffusion scheme 'em'/'m1' with integrator 'euler' resolves "
+            "to composition='combined', whose drift kernel is element-"
+            "centre leastsq math — incompatible with numerics.uv_interp="
+            f"{config.numerics.uv_interp!r}.  Use uv_interp: leastsq, or "
+            "integrator rk2/rk4 with diffusion.composition: split_rk.")
+
+    # -- periodic-window fail-fasts (pre-writer) --
+    # The windows act on MESH-FRAME coordinates; a rotated mesh would
+    # fold rotated longitudes while the user reasons geographically.
+    # The raising sanity checks (window/mesh non-overlap, dateline
+    # straddle) also run here so a typo'd config cannot leave an empty
+    # output file behind; run_single_realization repeats both (with the
+    # ghost-side warnings) as the direct-caller backstop.
+    if (getattr(config.numerics, "periodic_lon", None) is not None
+            or getattr(config.numerics, "periodic_lat", None) is not None):
+        if getattr(mesh, "rotation_angles", None) is not None:
+            raise ValueError(
+                "numerics.periodic_lon/periodic_lat apply to MESH-FRAME "
+                "coordinates and cannot be combined with mesh.rotation "
+                "(the fold would act on rotated longitudes)."
+            )
+        _validate_periodic_windows(
+            mesh, getattr(config.numerics, "periodic_lon", None),
+            getattr(config.numerics, "periodic_lat", None), warn=False)
+
+    # -- rk45 fail-fasts (pre-writer, TODO 2.3) --
+    # The adaptive integrator is v1-narrow: 2-D + leastsq + linear time
+    # interpolation only.  Reject unsupported combinations BEFORE the
+    # writer creates the output file (node-layout + leastsq is already
+    # rejected by the uv-compat probe above).
+    if config.numerics.integrator == "rk45":
+        if config.mode.Fdrift3D:
+            raise NotImplementedError(
+                "integrator 'rk45' is 2-D only (v1); use rk2/rk4 for 3-D "
+                "runs")
+        if config.numerics.uv_interp != "leastsq":
+            raise NotImplementedError(
+                "integrator 'rk45' supports uv_interp='leastsq' only "
+                f"(v1), got {config.numerics.uv_interp!r} — node-layout "
+                "runs need rk2/rk4 + barycentric")
+        if getattr(config.numerics, "temporal_reconstruction",
+                   "linear") == "pchip":
+            raise ValueError(
+                "integrator 'rk45' does not support "
+                "temporal_reconstruction='pchip' (v1) — per-particle "
+                "substep times cannot use the 4-snapshot bundle yet")
+        if getattr(config.numerics, "elem_search", "local") == "walk":
+            raise ValueError(
+                "elem_search='walk' is not supported with integrator "
+                "'rk45' (v1): carried elements would be neither used nor "
+                "updated")
+
+    # -- Az vertical diffusion fail-fasts (pre-writer, TODO 2.2b) --
+    # Gated on an ACTUAL source (var_az set or az_const > 0): az_enabled
+    # with a zero source is documented byte-identical/dormant, so it must
+    # neither raise here nor add metadata below (review 2026-08-15).
+    # Guard order matters for error clarity: an unsupported var_az reader
+    # is reported before the 2-D complaint (a fesomc config typically has
+    # both problems at once; the reader restriction is the deeper one).
+    _az_active = (
+        _diff_pre.enabled and getattr(_diff_pre, "az_enabled", False)
+        and (bool(getattr(_diff_pre, "var_az", None))
+             or getattr(_diff_pre, "az_const", 0.0) > 0.0))
+    if _az_active:
+        if getattr(_diff_pre, "var_az", None) and config.mesh.type != "fesom2":
+            raise ValueError(
+                "diffusion.var_az is supported on the fesom2 reader only "
+                f"(v1); mesh.type={config.mesh.type!r} runs must use the "
+                "constant az_const source")
+        if not config.mode.Fdrift3D:
+            raise ValueError(
+                "diffusion.az_enabled requires 3-D tracking "
+                "(mode.Fdrift3D: true): the vertical Az kick is "
+                "meaningless in 2-D")
+        if _diff_pre.var_az:
+            if _diff_pre.var_az not in ds:
+                raise ValueError(
+                    f"diffusion.var_az={_diff_pre.var_az!r} not found in "
+                    f"the dataset (variables: {sorted(ds.data_vars)})")
+            # Metadata-only layout probe (no data load), so a wrong-layout
+            # Az fails BEFORE the writer creates the output file — the
+            # same promise the sample_vars probe makes.
+            from .readers.fesom2 import _az_var_is_mid_layer
+            if _az_var_is_mid_layer(ds, _diff_pre.var_az):
+                raise ValueError(
+                    f"diffusion.var_az={_diff_pre.var_az!r} lives on the "
+                    "mid-layers — Az must be interface-based (dim nz, "
+                    "same layout as w)")
+
+
+
+def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
+                       n_time_total, on_exhausted, temporal_interp, dt, cyc,
+                       n_steps) -> None:
+    """The refusals of the realizations' starts a run makes before any
+    output exists: under ``on_exhausted: stop`` every start on the records,
+    and in a time-interpolated RK run every start on the step grid
+    (``_check_step_grid``).  ``run_tracking`` and
+    ``kelp.statistics.FlowSampler`` call it."""
+    # Under "stop" every realization must start on a record (cycle wraps):
+    # refuse before the probes and before any output exists (an interpolated
+    # run failed in a later realization, a discrete one ran zero steps).
+    if on_exhausted == "stop":
+        for ire in range(config.time.num_runs):
+            idx = start_idx + ire * config.time.run_interval
+            if not 0 <= idx < n_time_total and ire == 0:
+                raise ValueError(
+                    f"the run starts at time index {idx} (time.start_time_idx, "
+                    f"or time.end_time_idx for a backward run), outside the "
+                    f"records [0, {n_time_total}) of the forcing "
+                    f"(on_exhausted: stop); move the start onto the records")
+            if not 0 <= idx < n_time_total:
+                raise ValueError(
+                    f"realization {ire} of time.num_runs = "
+                    f"{config.time.num_runs} (time.run_interval = "
+                    f"{config.time.run_interval}) starts at time index {idx}, "
+                    f"outside the records [0, {n_time_total}) of the forcing "
+                    f"(on_exhausted: stop); lower num_runs or run_interval, "
+                    f"move the start, or set on_exhausted: cycle")
+        # A start_date between records shifts every realization's start by
+        # the record times between the start indices (the shift at the end
+        # of the realization loop, repeated operation for operation): an
+        # index on the records can still start past them, and that
+        # realization would write no record.  Bound as _resolve_time_bracket's.
+        if temporal_interp and sim_time_start is not None and n_time_total > 0:
+            t_run = sim_time_start
+            idx = start_idx
+            for ire in range(config.time.num_runs):
+                if ire > 0:
+                    t_run += (
+                        _index_to_sim_time(idx + config.time.run_interval,
+                                           file_times, n_time_total,
+                                           on_exhausted, dt=dt, cycle=cyc)
+                        - _index_to_sim_time(idx, file_times, n_time_total,
+                                             on_exhausted, dt=dt, cycle=cyc))
+                    idx += config.time.run_interval
+                if not (file_times[0] - 1e-6 <= t_run
+                        <= file_times[-1] + 1e-6):
+                    raise ValueError(
+                        f"realization {ire} of time.num_runs = "
+                        f"{config.time.num_runs} (time.run_interval = "
+                        f"{config.time.run_interval}) starts {t_run:g} s "
+                        f"after the first time stamp (time.start_date "
+                        f"{config.time.start_date!r} plus {ire} x "
+                        f"run_interval records), outside the record times "
+                        f"[{file_times[0]:g}, {file_times[-1]:g}] s of the "
+                        f"forcing (on_exhausted: stop); lower num_runs or "
+                        f"run_interval, move time.start_date, or set "
+                        f"on_exhausted: cycle")
+
+    # A time-interpolated RK run takes steps that land on every record they
+    # reach (_check_step_grid): refused here, before any output exists, for
+    # every realization's start (run_single_realization repeats the check).
+    if temporal_interp and file_times is not None and n_time_total > 0:
+        _dir = 1 if config.mode.time_dir >= 0 else -1
+
+        def _start_time(idx):
+            if 0 <= idx < n_time_total:
+                return float(file_times[idx])
+            return _index_to_sim_time(idx, file_times, n_time_total,
+                                      on_exhausted, dt=dt, cycle=cyc)
+
+        for ire in range(config.time.num_runs):
+            idx = start_idx + ire * config.time.run_interval
+            t_run = (_start_time(idx) if sim_time_start is None
+                     else sim_time_start + _start_time(idx)
+                     - _start_time(start_idx))
+            _check_step_grid(integrator=config.numerics.integrator,
+                             temporal_interp=True, file_times=file_times,
+                             n_time_total=n_time_total,
+                             on_exhausted=on_exhausted, cycle=cyc, dt=dt,
+                             sim_time=t_run, n_steps=n_steps, direction=_dir)
+
+
+def _release_date_offsets(config, ds, *, temporal_interp, sim_time_start,
+                          start_idx, file_times, n_time_total, dt, n_steps):
+    """The release offsets (s) of ``time.release_dates``, or None without the
+    key; refused when the dates and ``time.n_pulses`` disagree or a date is
+    not a whole number of steps from the record clock origin
+    (``core.release.release_date_offsets``).  ``run_tracking`` and
+    ``kelp.statistics.FlowSampler`` call it."""
+    from .core.release import release_clock_origin, release_date_offsets
+    release_dates = config.time.release_dates
+    release_offsets = None
+    if release_dates is not None:
+        if len(release_dates) != int(config.time.n_pulses):
+            raise ValueError(
+                f"time.release_dates holds {len(release_dates)} date(s) but "
+                f"time.n_pulses = {config.time.n_pulses}; with release_dates "
+                "leave n_pulses unset (it is the number of dates)")
+        t_g0_release = release_clock_origin(
+            temporal_interp=bool(temporal_interp), sim_time_start=sim_time_start,
+            start_idx=start_idx, file_times=file_times,
+            n_time_total=n_time_total, dt=dt)
+        release_offsets = release_date_offsets(
+            release_dates, t_g0=t_g0_release, epoch=time_axis_epoch(ds), dt=dt,
+            direction=1 if config.mode.time_dir >= 0 else -1, n_steps=n_steps)
+    return release_offsets
+
+
+def _probe_scalars(reader, ds, mesh, mode, start_idx, n_time_total, names):
+    """Read the scalar fields ``names`` at the start index (clamped into the
+    records), so a missing or misplaced variable is refused before any output
+    exists.  ``run_tracking`` (``mode.sample_vars``, ``beaching.dry_mask_var``)
+    and ``kelp.statistics.FlowSampler`` call it."""
+    probe_idx = max(0, min(int(start_idx), n_time_total - 1))
+    reader.read_scalar_fields(ds, probe_idx, mesh, names, mode)
+
+
+def _refuse_beaching_inputs(config, ds) -> None:
+    """The refusals of a beaching configuration on the opened dataset:
+    ``beaching.use_eta`` without a sea-surface height.  ``run_tracking`` and
+    ``kelp.statistics.FlowSampler`` call it (beaching enabled)."""
+    beach_cfg = config.numerics.beaching
+    eta_names = ["ssh", "eta", "zos"]
+    cfg_eta = getattr(config.mode, "var_eta", None)
+    if cfg_eta:
+        eta_names.append(cfg_eta)
+    if (beach_cfg.use_eta and "fesom14_has_eta" in ds.attrs
+            and not int(ds.attrs["fesom14_has_eta"])):
+        # the FESOM 1.4 reader opened no sea-surface height: eta = 0
+        name = cfg_eta or "zos"
+        raise ValueError(
+            "beaching.use_eta: true needs the sea-surface height, but no "
+            f"file under data.ncinput holds {name!r} (FESOM 1.4 data "
+            "without it has eta = 0 everywhere, so eta never dries a "
+            f"node). Add the {name!r} files to data.ncinput (or set "
+            "mode.var_eta to the name the files use), or set "
+            "beaching.use_eta: false")
+    if beach_cfg.use_eta and not any(k in ds for k in eta_names):
+        raise ValueError(
+            "beaching.use_eta=true requires an ssh/eta/zos (or the "
+            "configured mode.var_eta) variable in the dataset (the "
+            "FESOM2 reader otherwise substitutes zeros, hiding all "
+            "eta-driven drying).")
 
 
 # --- u/v interpolation x layout compatibility (spec 2026-06-06) ---
@@ -1310,6 +2000,42 @@ def _validate_restart_uv_vertical(restart_value, mode) -> None:
             "trajectory — start a new run from the seeds to change it)")
 
 
+def _validate_restart_max_age(restart_value: Optional[int],
+                              max_age_steps: Optional[int]) -> None:
+    """Reject resuming a checkpoint under another maximum particle age.
+
+    ``restart_value`` is ``load_restart(path)["max_age_steps"]``: the
+    resolved step count of ``time.max_age_days`` the checkpoint was written
+    with, ``None`` for a checkpoint of a run without the key (or written
+    before the key existed); ``max_age_steps`` is this run's value
+    (``resolve_max_age_steps(config.time.max_age_days, dt)``).  Caller-driven,
+    like :func:`_validate_restart_frame`::
+
+        r = load_restart(path)
+        _validate_restart_max_age(r["max_age_steps"], max_age_steps)
+        run_single_realization(..., init_state=r["state"],
+                               max_age_steps=max_age_steps, ...)
+
+    Raises
+    ------
+    ValueError
+        The two values differ (the message names both; ``None`` as "off").
+    """
+    stored = None if restart_value is None else int(restart_value)
+    current = None if max_age_steps is None else int(max_age_steps)
+    if stored == current:
+        return
+
+    def _show(v):
+        return "off" if v is None else f"{v} steps"
+
+    raise ValueError(
+        f"the checkpoint was written with time.max_age_days {_show(stored)}, "
+        f"this run has {_show(current)}; resume with the same "
+        "time.max_age_days and numerics.dt as the run that wrote the "
+        "restart; a particle's expiry would otherwise change mid-run")
+
+
 def _resolve_composition(diff_cfg, integrator_name: str) -> str:
     """Resolve ``DiffusionConfig.composition`` against the integrator.
 
@@ -1428,193 +2154,10 @@ def _compute_default_dres_m(mesh) -> float:
     return float(np.clip(median, 100.0, 50000.0))
 
 
-def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
-    """Shift end-of-window timestamps to midpoints of averaging windows.
-
-    For time-averaged output (e.g. monthly means), file timestamps mark
-    the *end* of each averaging window.  The effective velocity time is
-    the *midpoint* of the window ``[t_{i-1}, t_i]``.
-
-    Parameters
-    ----------
-    file_times : np.ndarray
-        Seconds-since-first-record, shape ``(N,)``.
-
-    Returns
-    -------
-    np.ndarray
-        Shifted times, same shape.  ``shifted[i] = (file_times[i-1] +
-        file_times[i]) / 2`` for ``i > 0``; ``shifted[0]`` is
-        extrapolated using the first interval.
-    """
-    shifted = np.empty_like(file_times)
-    if len(file_times) < 2:
-        return file_times.copy()
-    # i > 0: midpoint of [t_{i-1}, t_i]
-    shifted[1:] = 0.5 * (file_times[:-1] + file_times[1:])
-    # i == 0: extrapolate back by half the first interval
-    shifted[0] = file_times[0] - 0.5 * (file_times[1] - file_times[0])
-    return shifted
-
-
-# ---------------------------------------------------------------------------
-# start_date resolution
-# ---------------------------------------------------------------------------
-
-def _iso_components(text: str):
-    """``(Y, M, D, h, m, s, us)`` of an ISO date string, not validated
-    against any calendar (the caller builds the date in the axis calendar)."""
-    import re
-    m = re.fullmatch(
-        r"\s*(-?\d{1,6})-(\d{1,2})-(\d{1,2})"
-        r"(?:[T ](\d{1,2})(?::(\d{1,2})(?::(\d{1,2})(?:\.(\d{1,6}))?)?)?)?\s*",
-        str(text))
-    if m is None:
-        raise ValueError(
-            f"start_date '{text}' is not an ISO date "
-            "(YYYY-MM-DD[THH[:MM[:SS[.ffffff]]]]).")
-    y, mo, d, hh, mi, ss, frac = m.groups()
-    us = int((frac or "0").ljust(6, "0"))
-    return (int(y), int(mo), int(d), int(hh or 0), int(mi or 0),
-            int(ss or 0), us)
-
-
-def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
-                        temporal_interp: bool):
-    """Resolve a start_date string to a file index and optional sim_time.
-
-    Parameters
-    ----------
-    ds : xr.Dataset
-        Open dataset with a ``time`` dimension.
-    start_date_str : str
-        ISO-format datetime, e.g. ``"2020-01-15T00:00"``.
-    file_times : np.ndarray
-        Seconds-since-first-timestep array from ``extract_time_info``.
-    temporal_interp : bool
-        Whether temporal interpolation is enabled.
-
-    Returns
-    -------
-    (start_idx, sim_time_start)
-        ``start_idx`` — file time index to start reading from.
-        ``sim_time_start`` — float seconds offset into ``file_times`` to
-        begin the simulation.  Equals ``file_times[start_idx]`` when the
-        requested time matches a file snapshot exactly, or a between-snapshot
-        value when temporal interpolation is used.  With temporal
-        interpolation it is the requested instant itself (seconds since the
-        first raw stamp), exact stamp or not; in discrete mode (exact stamps
-        only) it is the record's time, which under ``time_averaging: mean``
-        is its window centre.
-
-    Raises
-    ------
-    ValueError
-        If ``start_date`` does not match any file time and
-        ``temporal_interp`` is False, or if the requested time is outside
-        the file time range, or if the dataset has no usable time coordinate.
-    """
-    import pandas as pd
-
-    if file_times is None or "time" not in ds.dims:
-        raise ValueError(
-            "start_date requires a dataset with an interpretable time "
-            "coordinate (extract_time_info returned None)."
-        )
-
-    file_datetimes = ds["time"].values
-    tattrs = ds["time"].attrs
-    if (np.issubdtype(file_datetimes.dtype, np.number)
-            and " since " in str(tattrs.get("units", "")).lower()):
-        # an undecoded numeric CF axis: decode it with its own units and
-        # calendar (review round 2)
-        import xarray as _xr
-        file_datetimes = np.asarray(_xr.coding.times.decode_cf_datetime(
-            np.asarray(file_datetimes), str(tattrs["units"]),
-            calendar=tattrs.get("calendar", "standard")))
-    # Seconds of every RAW stamp and of the target, relative to the first raw
-    # stamp, in the axis' own calendar (cftime noleap / 360_day / ...: the
-    # datetime64 path compared across calendars and raised a TypeError —
-    # review 2026-09-23).
-    if np.issubdtype(file_datetimes.dtype, np.datetime64):
-        target = np.datetime64(pd.Timestamp(start_date_str))
-        raw_sec = (file_datetimes - file_datetimes[0]) / np.timedelta64(1, "s")
-        target_sec = (target - file_datetimes[0]) / np.timedelta64(1, "s")
-    elif file_datetimes.dtype == object:
-        t0 = file_datetimes[0]
-        cal = getattr(t0, "calendar", None)
-        # parse the ISO components WITHOUT Gregorian validation: 2001-02-30
-        # is a valid 360_day date (review round 2)
-        comps = _iso_components(start_date_str)
-        try:
-            if cal is not None:
-                import cftime
-                target = cftime.datetime(*comps, calendar=cal)
-            else:
-                import datetime as _dt
-                target = _dt.datetime(*comps)
-        except ValueError as exc:
-            raise ValueError(
-                f"start_date '{start_date_str}' does not exist in the "
-                f"dataset's '{cal}' calendar: {exc}") from exc
-        raw_sec = np.array([(v - t0).total_seconds() for v in file_datetimes])
-        target_sec = (target - t0).total_seconds()
-    else:
-        raise ValueError(
-            "start_date needs a time axis of dates (datetime64, cftime or a "
-            f"numeric CF axis '<unit> since <epoch>'); got dtype "
-            f"{file_datetimes.dtype} with units "
-            f"{tattrs.get('units', None)!r}.")
-
-    # Check exact match.  Discrete mode reads whole records: an exact stamp
-    # starts its record (at the record's time; under time_averaging: mean the
-    # window centre).  With temporal interpolation the run starts at the
-    # requested INSTANT, exact stamp or not (below): until 2026-10-04 an
-    # exact stamp started half a window before the date and a date one second
-    # later on time — a 12 h jump on daily means (audit F-038, review).
-    exact = np.where(np.asarray(raw_sec, dtype=np.float64) == float(target_sec))[0]
-    if len(exact) > 0 and not temporal_interp:
-        idx = int(exact[0])
-        return idx, file_times[idx]
-
-    # No exact match — need temporal interpolation
-    if not temporal_interp:
-        raise ValueError(
-            f"start_date '{start_date_str}' does not match any file timestep. "
-            f"Either use an exact file time or set temporal_interp: true in "
-            f"the config so the simulation can start between file snapshots."
-        )
-
-    # Offset in seconds from the first raw stamp: the physical instant (the
-    # run clock's origin).  Under time_averaging: mean the records sit at
-    # their window centres (file_times shifted) and the velocity at this
-    # instant is interpolated between them.
-    dt_offset = float(target_sec)
-    if len(exact) > 0 and dt_offset > file_times[-1]:
-        # The last stamp of time-averaged records lies past the last window
-        # centre, where nothing is left to interpolate towards: keep the
-        # record start it always had (review 2026-10-04, round 2).
-        idx = int(exact[0])
-        warnings.warn(
-            f"start_date '{start_date_str}' is the last stamp of time-"
-            "averaged records: the run starts at that record's window "
-            "centre, half a record earlier (there is no later record to "
-            "interpolate towards)", RuntimeWarning, stacklevel=2)
-        return idx, file_times[idx]
-    if dt_offset < 0 or dt_offset > file_times[-1]:
-        raise ValueError(
-            f"start_date '{start_date_str}' is outside the file time range "
-            f"({file_datetimes[0]} .. {file_datetimes[-1]}); with "
-            "temporal interpolation a start must lie between the first "
-            "stamp and the last record's time (under time_averaging: mean, "
-            "the last window centre) or be the last stamp itself."
-        )
-
-    # start_idx = index of the snapshot just before the target
-    idx = int(np.searchsorted(file_times, dt_offset, side="right")) - 1
-    idx = max(0, min(idx, len(file_times) - 1))
-
-    return idx, float(dt_offset)
+# The start-date helpers (``_shift_to_midpoints``, ``_iso_components``,
+# ``_resolve_start_date``) live in :mod:`kelp.readers`, which ``kelp info``
+# uses without the tracking loop; the names imported at the top of this
+# module are the ones ``run_tracking`` calls.
 
 
 # ---------------------------------------------------------------------------
@@ -1806,7 +2349,16 @@ def _refuse_discrete_exact_cycle(cycle) -> None:
         "numerics.temporal_interp: true")
 
 
-def run_single_realization(
+def _zero_velocity_diagnostics(state, vel):
+    """``state`` with zero velocity diagnostics, the arrays an integrator
+    leaves on a step without living particles: ``u``, ``v``, and ``w`` when
+    ``vel`` is a 3-D field (the integrators' own test)."""
+    from .numerics.integrators import _is_3d
+    z = np.zeros(state.n_particles, dtype=np.float64)
+    return state.replace(u=z, v=z.copy(), w=z.copy() if _is_3d(vel) else None)
+
+
+def _run_single_realization(
     mesh: Mesh,
     ds,
     reader,
@@ -1834,6 +2386,15 @@ def run_single_realization(
     output_sample_vars: Optional[List[str]] = None,
     start_wet_streak: Optional[np.ndarray] = None,
     particle_offset: int = 0,
+    stats=None,
+    restart_path: Optional[str] = None,
+    max_age_steps: Optional[int] = None,
+    run_record: Optional[str] = None,
+    budget=None,
+    stop_every: Optional[int] = None,
+    stop_flag=None,
+    record_t_g0: Optional[float] = None,
+    _resources: ExitStack,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
 
@@ -1927,10 +2488,96 @@ def run_single_realization(
         stochastic beaching and resuspension) is keyed by ``particle_offset
         + i``, so a shard of a release draws exactly the numbers of the
         unsharded run.  Default 0.
+    stats : kelp.statistics.StatisticsSet or None
+        In-run statistics of this call (``build_statistics_set``; call its
+        ``preflight`` with this call's arguments before any writer is
+        opened).  The loop calls ``stats.begin`` once the record clock origin
+        is known and ``stats.update(prev_state, state, global_step)`` after
+        every executed step (after the beaching hook and the time advance);
+        for a set that samples the forcing (``stats.sample_needs`` not
+        empty) with ``fields=StepFields(start, end, mesh, numerics)``: the
+        forcing brackets of the step's start and end instants, read through
+        the velocity cache with ``sample_vars`` (so ``sample_vars`` must
+        hold ``stats.read_vars()``; ``run_tracking`` passes them);
+        after a loop that ended normally ``stats.commit(last executed step)``
+        writes the final generation of the statistics store, then
+        ``stats.retire_previous()``.  With ``checkpoint_freq > 0`` every
+        checkpoint step (``(global step + 1) % checkpoint_freq == 0``, with
+        or without a writer) and the last executed step are statistics
+        checkpoints: ``stats.commit(g)``, then the standalone restart
+        ``write_restart_file(restart_path, ..., statistics=payload)`` (a
+        temporary file renamed into place), then ``stats.retire_previous()``;
+        a last step that was a checkpoint step already makes no new
+        generation.  The trajectories are not changed, and the writer's own
+        checkpoints never hold statistics.  Its ``trajectories`` selection
+        decides what is recorded: ``all`` every particle, as without
+        statistics; ``every_nth: N`` or ``sample: p`` only the selected
+        particles (by global index ``particle_offset + i``; the writer, of
+        ``stats.n_trajectories(...)`` trajectories, gets their global ids,
+        release values and records, and no embedded restart block: the
+        standalone restart holds every particle); ``none`` nothing (no
+        sampling at the record points, no writer allowed, an empty returned
+        record).  ``None`` (default): no statistics.
+    restart_path : str or None
+        The standalone restart file of the statistics checkpoints (NetCDF;
+        the file the next leg resumes from, ``load_restart(path)`` with its
+        ``"statistics"`` state).  Required with ``stats`` and
+        ``checkpoint_freq > 0``, refused without ``stats`` (``ValueError``
+        before anything is read or written) unless ``run_record`` is given
+        (resume mode: the checkpoint of the run, with or without ``stats``).  A fresh call (``stats``
+        without a restart) removes a file an earlier run left there just
+        before its statistics store is replaced (``stats.begin``).
+    max_age_steps : int or None
+        The resolved maximum particle age in steps
+        (``core.release.resolve_max_age_steps(time.max_age_days, dt)``);
+        ``None`` (default): no maximum age, and an ``init_state`` holding
+        EXPIRED particles (status 5) is refused.  A particle released at
+        global step ``r`` (``release_step``, ``None`` = 0) moves in the steps
+        ``r .. r+N-1`` and becomes EXPIRED at the start of step ``r + N``,
+        before the integrator call (ALIVE always; BEACHED when
+        ``beaching.resuspension`` is not ``never``); its first record after
+        that step keeps its final position, later records are NaN.  The
+        writer gets the status flag ``5 expired`` and the global attribute
+        ``max_age_steps``; the statistics restarts store it.  A resumed call
+        passes the value the restart was written with
+        (:func:`_validate_restart_max_age`).
     start_wet_streak : np.ndarray or None
         Initial beaching consecutive-wet-step counter (int32 ``(P,)``).
         Used by ``load_restart`` to resume the resuspension state bit-for-bit.
         ``None`` → all-zeros.
+    run_record : str or None
+        Resume mode (:func:`kelp.resume.run_record`, the canonical JSON that
+        identifies the run): ``restart_path`` is then required, with or
+        without ``stats``.  Every checkpoint (each ``checkpoint_freq`` step,
+        the budget stop, the end of the loop) goes through
+        :func:`_resume_checkpoint`: the writer flushed, the statistics
+        generation committed, the standalone restart at ``restart_path``
+        renamed into place with the resume attributes (``run_record``, the
+        record count, the exact ``sim_time`` in interpolated mode, the record
+        clock origin ``t_g0``), then the previous generation retired.  The
+        writer's own checkpoint block is not written.  A loop that ends
+        normally (its steps done, or the forcing exhausted under ``stop``)
+        removes the base generation of a continued statistics set and marks
+        the restart complete (``writers.mark_restart_complete``); when no
+        step ran in a resumed call (``start_step_i > 0``) the existing
+        restart is marked.  ``None`` (default): none of this.
+    budget : kelp.resume.WallBudget or None
+        The wall budget of the job (needs ``run_record``).  Checked after
+        every step but the last of the call, after the record and the
+        periodic checkpoint; when ``budget.should_stop(global step)`` the
+        loop stops there, writes the checkpoint of that step (unless the
+        periodic one just did), removes the base generation of a continued
+        statistics set, prints one line, and the returned record has
+        ``stopped_by_budget = True``.  The step durations (without the time
+        of a checkpoint in that step) go to ``budget.note_step``, the
+        checkpoint durations to ``budget.note_checkpoint``, and completed
+        background read durations to ``budget.note_read``.
+    record_t_g0 : float or None
+        The exact record clock origin ``T_g0`` a resume-mode restart stores
+        (``load_restart(path)["t_g0"]``): used in place of the value
+        recomputed from the call's start, so the labels and release times of
+        a resumed call are those of the uncut run for any ``dt``.  ``None``
+        (default): recomputed.
 
     Returns
     -------
@@ -1955,6 +2602,82 @@ def run_single_realization(
     # None (a restart written without an offset) means an unsharded run
     particle_offset = check_particle_offset(
         0 if particle_offset is None else particle_offset)
+    # the maximum particle age: a whole number of steps >= 1, or None; code 5
+    # (EXPIRED) only ever exists in a run with the key
+    if max_age_steps is not None:
+        if (isinstance(max_age_steps, (bool, np.bool_))
+                or not isinstance(max_age_steps, (int, np.integer))
+                or int(max_age_steps) < 1):
+            raise ValueError(
+                f"max_age_steps must be an integer >= 1 or None, got "
+                f"{max_age_steps!r}")
+        max_age_steps = int(max_age_steps)
+    elif np.any(np.asarray(init_state.status) == ParticleStatus.EXPIRED):
+        raise ValueError(
+            "the initial state holds EXPIRED particles (status 5) but "
+            "time.max_age_days is not set (max_age_steps=None); resume with "
+            "the time.max_age_days and numerics.dt of the run that wrote the "
+            "restart")
+    # the standalone statistics restart: refused or required before the
+    # statistics store exists and before any step
+    if budget is not None and run_record is None:
+        raise ValueError(
+            "budget (a wall budget) needs run_record: the stop writes a resume-mode "
+            "checkpoint; valid: run_record=kelp.resume.run_record(...) and a restart_path, "
+            "or budget=None")
+    if stop_flag is not None and run_record is None:
+        raise ValueError(
+            "stop_flag needs run_record: the stop writes a resume-mode "
+            "checkpoint; valid: run_record=kelp.resume.run_record(...) and a restart_path, "
+            "or stop_flag=None")
+    if stop_every is not None:
+        if isinstance(stop_every, bool) or not isinstance(stop_every, int) or stop_every < 1:
+            raise ValueError(
+                f"stop_every must be an integer >= 1 (or None), got {stop_every!r}")
+        if run_record is None:
+            raise ValueError(
+                "stop_every needs run_record: the stop writes a resume-mode "
+                "checkpoint; valid: run_record=kelp.resume.run_record(...) and a "
+                "restart_path, or stop_every=None")
+    if run_record is not None and restart_path is None:
+        raise ValueError(
+            "run_record (resume mode) needs restart_path, the standalone restart every "
+            "checkpoint is written to; valid: a restart_path (run_tracking uses "
+            "kelp.resume.run_destinations(...).restart)")
+    if restart_path is not None and stats is None and run_record is None:
+        raise ValueError(
+            "restart_path is the standalone restart of the statistics checkpoints and "
+            "needs stats; valid: restart_path=None without stats (the writer's checkpoints "
+            "hold the trajectory restart)")
+    if stats is not None and checkpoint_freq > 0 and restart_path is None:
+        raise ValueError(
+            f"checkpoint_freq = {checkpoint_freq} with stats needs restart_path, the standalone "
+            "restart file the statistics checkpoints are written to; valid: a restart_path "
+            "(run_tracking uses <store without .zarr>_restart.nc), or checkpoint_freq = 0")
+    # the trajectory selection of a statistics run (statistics.trajectories):
+    # traj_sel None = every particle (all, and every run without statistics);
+    # thinned (every_nth / sample) = the local indices of the selected
+    # particles; none = no records at all.  A writer must hold exactly the
+    # selected particles.
+    traj_sel = None
+    no_records = False
+    if stats is not None:
+        no_records = stats.trajectories.kind == "none"
+        if stats.trajectories.thinned:
+            traj_sel = stats.selection(particle_offset, init_state.n_particles)
+        if writer is not None:
+            n_traj = stats.n_trajectories(particle_offset, init_state.n_particles)
+            if n_traj is None:
+                raise ValueError(
+                    "statistics.trajectories: none writes no trajectory file, but a writer "
+                    "was given; valid: writer=None")
+            if int(getattr(writer, "n_particles", n_traj)) != n_traj:
+                raise ValueError(
+                    f"the writer holds {writer.n_particles} trajectories, but "
+                    f"statistics.trajectories ({stats.trajectories.kind}) selects {n_traj} "
+                    f"of the call's {init_state.n_particles} particles; valid: a writer of "
+                    f"stats.n_trajectories(particle_offset, n_particles) = {n_traj} "
+                    "trajectories")
     # -- resolve n_steps (backward compat) --
     if n_steps is None:
         if end_time_idx is not None:
@@ -2104,11 +2827,18 @@ def run_single_realization(
             elem_coastal=elem_coastal, seed=beach_seed, zone=beach_zone,
             pid_offset=int(particle_offset),
         )
+    # the maximum particle age also retires stranded particles when they can
+    # be resuspended (BEACHED is final under resuspension: never)
+    expire_beached = bool(beach_enabled and beach_cfg.resuspension != "never")
     wet_streak = (np.asarray(start_wet_streak, dtype=np.int32).copy()
                   if start_wet_streak is not None
                   else np.zeros(init_state.n_particles, dtype=np.int32))
     if output_sample_vars is None:
         output_sample_vars = sample_vars
+    stats_only = (set(stats.read_vars()) - set(output_sample_vars or ())
+                  if stats is not None else set())
+    if beach_enabled:
+        stats_only.discard(beach_cfg.dry_mask_var)
 
     # Temporal interpolation setup — file_dt is not required, file_times suffice.
     # Requested interpolation WITHOUT a physical axis is an error: the old
@@ -2161,12 +2891,28 @@ def run_single_realization(
                 and bool(getattr(mode, "Fdrift3D", False)))
     # PCHIP temporal reconstruction (4-snapshot) — only in tinterp mode.
     recon_enabled = use_tinterp and numerics.temporal_reconstruction == "pchip"
+    requested_ahead = _background_depth(numerics)
     vel_cache = _VelCache(
         velocity_float32=getattr(numerics, "velocity_float32", False),
         prefetch_size=getattr(numerics, "prefetch_size", 1),
         direction=direction, n_time=n_time_total,
         cycle=(on_exhausted == "cycle"),
-        shared=shared_cache)
+        shared=shared_cache,
+        background=requested_ahead, budget=budget, stop_flag=stop_flag)
+    _resources.callback(vel_cache.close)
+    # a NetCDF file written by the loop (a trajectory record, a checkpoint)
+    # waits for the helper's reads only when an input is read through
+    # NetCDF / HDF5 (not thread-safe); Zarr inputs never wait
+    _settle_writes = vel_cache._background and not _hdf5_free(ds)
+    _writes_netcdf = (writer is not None and _settle_writes
+                      and not str(getattr(writer, "path", "")).endswith(".zarr"))
+    if requested_ahead:
+        if vel_cache._background:
+            print(f"  prefetch_background: {vel_cache._depth} "
+                  f"{'window(s)' if vel_cache._prefetch > 1 else 'record(s)'} read ahead"
+                  + ("; NetCDF writes wait for input reads" if _settle_writes else ""))
+        else:
+            print("  prefetch_background: off (Numba threading layer)")
     if use_tinterp:
         # simulation time in seconds, relative to file_times[0]
         if sim_time_start is not None:
@@ -2328,7 +3074,19 @@ def run_single_realization(
         start_time_idx=start_time_idx, axis=_axis, n_time_total=n_time_total,
         on_exhausted=on_exhausted, dt=dt, direction=direction,
         start_step_i=start_step_i)
+    if record_t_g0 is not None:
+        # a resumed call: the exact origin the restart stores, not the one
+        # recomputed from the call's start (bit for bit for any dt)
+        t_g0 = float(record_t_g0)
     release = _release_arrays(state, mesh, t_g0, dt, direction)
+    if stats is not None:
+        stats.begin(mesh=mesh, state=state, mode=mode, numerics=numerics, t_g0=t_g0,
+                    on_axis=on_axis, epoch=(time_axis_epoch(ds) if on_axis else None),
+                    dt=dt, direction=direction, start_step_i=start_step_i,
+                    n_steps=n_steps, particle_offset=particle_offset,
+                    realization_id=realization_id, restart_path=restart_path,
+                    **({"max_age_steps": max_age_steps}
+                       if max_age_steps is not None else {}))
     if writer is not None:
         epoch = time_axis_epoch(ds) if on_axis else None
         cycle_period = None
@@ -2343,19 +3101,31 @@ def run_single_realization(
         else:
             writer.set_time_units("seconds", origin_note=NO_EPOCH_NOTE,
                                   cycle_period=cycle_period)
-        if int(particle_offset):
-            writer.set_trajectory_ids(int(particle_offset)
-                                      + np.arange(state.n_particles))
-        writer.write_release(*release)
+        if traj_sel is not None:
+            # thinned selection (every_nth / sample): the selected particles under their global ids
+            writer.set_trajectory_ids(int(particle_offset) + traj_sel)
+            writer.write_release(*(a[traj_sel] for a in release))
+        else:
+            if int(particle_offset):
+                writer.set_trajectory_ids(int(particle_offset)
+                                          + np.arange(state.n_particles))
+            writer.write_release(*release)
         # every segment and shard gets the same variables, even one whose
         # particles are all dead and so never record a velocity
         writer.declare_velocity(w=bool(getattr(mode, "Fdrift3D", False)))
+        if max_age_steps is not None:
+            # only with the key: the status flags gain 5 / expired, and the
+            # trajectory checkpoints carry the step count for a resume
+            writer.declare_expired_status()
+            writer.set_global_attr("max_age_steps", int(max_age_steps))
 
     record = TrajectoryRecord()
-    record.set_release(*release)
+    if not no_records:      # none: the record stays empty, release included
+        record.set_release(*(release if traj_sel is None
+                             else tuple(a[traj_sel] for a in release)))
     vel = None
     _step_times = [] if verbose else None
-    _phase_times = [] if verbose else None  # (io, step, beach, rec) per step, 6.6
+    _phase_times = [] if verbose else None  # (io, step, beach, rec, stat) per step, 6.6
     _downgrade_count = 0  # how many steps had to drop time-aware RK to steady
     _recon_edge_warned = False  # one-time warn when PCHIP falls back to linear
 
@@ -2384,9 +3154,62 @@ def run_single_realization(
     # stays None if the loop breaks before any step runs (see end of loop).
     last_global_step_i = None
     last_file_idx = start_time_idx
+    # the last step a statistics checkpoint paired with a generation
+    stats_paired_step = None
+    # In-run statistics that sample the forcing (StatisticsSet.sample_needs):
+    # the forcing brackets of the step's start and end go to stats.update.
+    # A set that samples nothing (every section of store format 1) gets
+    # none of it: its steps are the steps of the run without samples.
+    stat_samples = stats is not None and bool(stats.sample_needs)
+    if stat_samples:
+        from .statistics.base import Bracket as _StatBracket
+        from .statistics.base import StepFields as _StatStepFields
+
+        def _stat_get(i):
+            # the run's own reads (prefetch, shared cache); never an eviction
+            return vel_cache.get(i, reader, ds, mesh, mode, diffusion=diff_cfg,
+                                 sample_vars=sample_vars)
+
+    if vel_cache._background and on_exhausted != "cycle":
+        # Bound speculative reads by the projected end of this call. The
+        # actual step clock still controls demand reads.
+        if use_tinterp:
+            end = sim_time + direction * dt * n_steps
+            if direction > 0:
+                edge = int(np.searchsorted(file_times, end - _snap, side="left"))
+            else:
+                edge = int(np.searchsorted(file_times, end + _snap, side="right")) - 1
+            flank = int((recon_enabled and _is_multistage) or bool(output_sample_vars))
+            vel_cache._ahead_limit = edge + direction * flank
+        else:
+            vel_cache._ahead_limit = start_time_idx + direction * n_steps
+
+    # resume mode: the last step a checkpoint was written for, the budget
+    # stop, and the record count rule of the restart
+    resume_ckpt_step = None
+    stopped_by_budget = False
+    stop_cause: Optional[str] = None
+    _rec_every = max(int(output_freq), 1)
+    _ckpt_kw = None
+    if run_record is not None:
+        def _ckpt_kw(step, fidx):
+            n_rec = (0 if (no_records or writer is None or step < 0)
+                     else (int(step) + 1) // _rec_every)
+            return dict(writer=writer, stats=stats, restart_path=restart_path,
+                        state=state, step_i=int(step), file_idx=int(fidx),
+                        wet_streak=wet_streak if beach_enabled else None,
+                        rotation_angles=getattr(mesh, "rotation_angles", None),
+                        particle_offset=particle_offset, uv_vertical=uv_vertical_option,
+                        max_age_steps=max_age_steps, run_record=run_record,
+                        n_records=n_rec, sim_time=(float(sim_time) if use_tinterp else None),
+                        t_g0=float(t_g0))
 
     for step_i in range(n_steps):
+        if step_i == n_steps - 1:
+            vel_cache._background = False
         _t_step_start = _time.perf_counter() if verbose else 0
+        _t_budget0 = _time.perf_counter() if budget is not None else 0.0
+        _t_ckpt_step = 0.0
         # Global step index — drives the diffusion RNG and checkpoint
         # bookkeeping so a checkpoint→resume run reproduces the
         # continuous run bit-for-bit (the counter-RNG keying rule).
@@ -2395,8 +3218,12 @@ def run_single_realization(
         # -- Delayed release (TODO 2.5): activate particles whose release step
         #    has arrived (NOT_RELEASED -> ALIVE) BEFORE the step, so they advect
         #    starting this step.  No-op / same object when release_step is None,
-        #    so the default path is byte-identical.
-        state = activate_released(state, global_step_i)
+        #    so the default path is byte-identical.  Resume mode activates
+        #    after the forcing check below: a step without forcing does not
+        #    run, so its release must not reach the final restart, or a run
+        #    cut right before that step would end with another state.
+        if run_record is None:
+            state = activate_released(state, global_step_i)
 
         # Defaults: time-aware extras passed to integrator kwargs.  None
         # means steady mode (integrator ignores).
@@ -2514,6 +3341,25 @@ def run_single_realization(
                                     diffusion=diff_cfg, sample_vars=sample_vars)
                 vel_cache.evict_except({file_idx})
 
+        if run_record is not None:
+            state = activate_released(state, global_step_i)
+
+        # In-run statistics: the forcing at the step start (the step's own
+        # bracket; discrete mode: the step's record)
+        if stat_samples:
+            stat_start = (_statistics_bracket(bracket, _stat_get) if use_tinterp
+                          else _StatBracket(vel, vel, 0.0))
+
+        if stats_only:
+            # Statistics interpolate at particles from the cached snapshots.
+            # The step's other consumers can skip whole-field scalar blends.
+            vel = _without_scalars(vel, stats_only)
+            vel_next = _without_scalars(vel_next, stats_only)
+            if recon is not None:
+                snaps, times, query, travel = recon
+                recon = ([_without_scalars(s, stats_only) for s in snaps],
+                         times, query, travel)
+
         # uv_interp x uv_layout backstop (both tinterp & discrete paths have
         # set `vel` by now).  Two cases reach this step-0 guard instead of
         # run_tracking's pre-writer probe: (1) readers that don't implement
@@ -2619,6 +3465,16 @@ def run_single_realization(
         # integrator returns a NEW state via .replace, so no copy needed:
         # ``prev_status`` keeps referencing the old array).
         prev_status = state.status
+        if stats is not None:
+            prev_state = state              # the in-run statistics' pre-step state
+        # Maximum particle age: a particle whose N steps of motion are done
+        # (global step - max(release_step, 0) >= N) becomes EXPIRED here, at
+        # the start of the step, before the integrator call; the integrators
+        # and the beaching hook leave it where it is.  Same object when
+        # nothing expires; nothing at all without the key.
+        if max_age_steps is not None:
+            state = expire_aged(state, global_step_i, max_age_steps,
+                                include_beached=expire_beached)
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -2637,6 +3493,18 @@ def run_single_realization(
         # phases are not separable for the fused kernels, so the
         # breakdown is at the orchestration level.
         _t_io_end = _time.perf_counter() if verbose else 0.0
+
+        # Resume mode: a restart holds no velocity diagnostics, while the
+        # uncut run carries them from its first step with a living particle
+        # on (a step without one zeroes them; the record masks them and, in
+        # a backward run, negates them).  A particle past NOT_RELEASED has
+        # lived through a step, so the uncut run has them here: they are
+        # rebuilt as zeros (u and v; w on a 3-D field), which a step with a
+        # living particle replaces.
+        if (run_record is not None and step_i == 0 and start_step_i > 0
+                and state.u is None
+                and np.any(state.status != ParticleStatus.NOT_RELEASED)):
+            state = _zero_velocity_diagnostics(state, vel)
 
         # Step particles
         _sig_kw = {}
@@ -2683,20 +3551,54 @@ def run_single_realization(
             else:
                 sim_time += dt * direction
 
+        # In-run statistics: the step from prev_state to the post-hook state
+        if stats is not None:
+            if stat_samples:
+                # the forcing at the step end, resolved as the record sampling
+                # resolves it: temporal mode the bracket of the advanced clock
+                # (none on the last step of a stop run: the step's own);
+                # discrete mode the next record, else the step's record
+                if use_tinterp:
+                    end_bracket = _resolve_time_bracket(
+                        sim_time, file_times, n_time_total, on_exhausted,
+                        direction=direction, cycle=cyc, snap=_snap)
+                    stat_end = (stat_start if end_bracket is None
+                                else _statistics_bracket(end_bracket, _stat_get))
+                else:
+                    nxt = file_idx + direction
+                    if on_exhausted == "cycle":
+                        nxt %= n_time_total
+                    if 0 <= nxt < n_time_total:
+                        snap_end = _stat_get(nxt)
+                        stat_end = _StatBracket(snap_end, snap_end, 0.0)
+                    else:
+                        stat_end = stat_start
+                stats.update(prev_state, state, global_step_i,
+                             fields=_StatStepFields(stat_start, stat_end, mesh, numerics))
+                stat_start = stat_end = None    # dropped after the call
+            else:
+                stats.update(prev_state, state, global_step_i)
+            prev_state = None               # no longer than a run without statistics
+            _t_stat_end = _time.perf_counter() if verbose else 0.0
+
         # Output check — on the GLOBAL step count, so a run resumed in
         # chunks (start_step_i > 0) records exactly the steps the
         # uninterrupted run records.  A per-call counter restarted the phase
         # at every chunk: 91-step chunks with output_freq=5 wrote a 6-step
-        # gap at each boundary (review 2026-09-22, F04).
-        if (global_step_i + 1) % max(int(output_freq), 1) == 0:
+        # gap at each boundary (review 2026-09-22, F04).  statistics.
+        # trajectories: none skips the whole block (no sampling, no record).
+        if (not no_records
+                and (global_step_i + 1) % max(int(output_freq), 1) == 0):
             # output format 2: the same label in both modes (seconds on
             # the forcing axis at the end of the recorded step)
             time_val = t_g0 + (global_step_i + 1) * dt * direction
 
-            # Scalar sampling at the record point (TODO 2.4).  Dormant
-            # unless sample_vars is set.
+            # Scalar sampling at the record point (TODO 2.4).  Only run when
+            # trajectory output keeps at least one sampled variable; keep
+            # passing the full ``sample_vars`` into the velocity cache so
+            # cached snapshots retain internal-only variables for later steps.
             sampled = None
-            if sample_vars:
+            if output_sample_vars:
                 if use_tinterp:
                     # Re-lerp scalars (and eta) to the post-step sim_time —
                     # the exact recorded timestamp.  Cache hits make this
@@ -2726,9 +3628,11 @@ def run_single_realization(
                         )
                     else:
                         rec_vel = vel
+                    if stats_only:
+                        rec_vel = _without_scalars(rec_vel, stats_only)
                     sampled = _sample_record_fields(
                         state, mesh, rec_vel, sample_interp,
-                        Dmin=numerics.Dmin)
+                        Dmin=numerics.Dmin, names=output_sample_vars)
                 else:
                     # Discrete mode: the field at the record's instant is the
                     # NEXT forcing record (the end of the step; normally a
@@ -2744,7 +3648,7 @@ def run_single_realization(
                                                 sample_vars=sample_vars)
                     sampled = _sample_record_fields(
                         state, mesh, rec_vel, sample_interp,
-                        Dmin=numerics.Dmin)
+                        Dmin=numerics.Dmin, names=output_sample_vars)
 
             # Drop internal-only sampled vars (e.g. the beaching dry_mask_var
             # read for the hook but not user-requested) before output.
@@ -2765,7 +3669,13 @@ def run_single_realization(
             # (+ vel/sampled) so the output trajectory "starts" at release; the
             # status column still records NOT_RELEASED.  Same object when none
             # are dormant (byte-identical default path).
-            rec_state, sampled = mask_dormant_for_record(rec_state, sampled)
+            # Maximum particle age: the first record after the retirement
+            # step keeps the final position, later records of an EXPIRED
+            # particle are NaN like a dormant one's (None without the key).
+            rec_state, sampled = mask_dormant_for_record(
+                rec_state, sampled,
+                hidden=expired_hidden(rec_state, global_step_i,
+                                      max_age_steps, output_freq))
             # A velocity is defined only where the particle was ALIVE through
             # the whole step (output format 2): NaN in the record of a death
             # or stranding, after it, and for a particle resuspended this step.
@@ -2779,14 +3689,37 @@ def run_single_realization(
                     u=None if rec_state.u is None else -rec_state.u,
                     v=None if rec_state.v is None else -rec_state.v,
                     w=None if rec_state.w is None else -rec_state.w)
+            if traj_sel is not None:
+                # thinned selection (every_nth / sample): the selected rows, the sampled values alike
+                rec_state = rec_state.subset(traj_sel)
+                if sampled:
+                    sampled = {k: np.asarray(v)[traj_sel] for k, v in sampled.items()}
             if writer is not None:
+                if _writes_netcdf:
+                    vel_cache.settle()
                 writer.append(rec_state, float(time_val), sampled=sampled)
             else:
                 record.append(rec_state, time_val, sampled=sampled)
 
         # Checkpoint — store the GLOBAL step index so that resuming
         # callers can pass ``step_i + 1`` as the next ``start_step_i``.
-        if (checkpoint_freq > 0 and writer is not None
+        # Not in a thinned file (every_nth / sample): it holds only the selected
+        # particles; the standalone statistics restart holds every particle.
+        if (_settle_writes and checkpoint_freq > 0
+                and (global_step_i + 1) % checkpoint_freq == 0):
+            # the checkpoints below write NetCDF files: no helper read beside them
+            vel_cache.settle()
+        if (run_record is not None and checkpoint_freq > 0
+                and (global_step_i + 1) % checkpoint_freq == 0):
+            # resume mode: the one standalone restart, in the order of
+            # _resume_checkpoint; no writer checkpoint block
+            _t_ckpt_step = _resume_checkpoint(**_ckpt_kw(
+                global_step_i, file_idx if use_tinterp else ckpt_file_idx))
+            if budget is not None:
+                budget.note_checkpoint(_t_ckpt_step)
+            resume_ckpt_step = global_step_i
+        if (run_record is None and checkpoint_freq > 0 and writer is not None
+                and traj_sel is None
                 and (global_step_i + 1) % checkpoint_freq == 0):
             writer.write_checkpoint(
                 state, global_step_i,
@@ -2794,6 +3727,18 @@ def run_single_realization(
                 wet_streak=wet_streak if beach_enabled else None,
                 rotation_angles=getattr(mesh, "rotation_angles", None),
                 release_step=state.release_step)
+        # In-run statistics checkpoint (with or without a writer): generation
+        # N complete, then the standalone restart naming N, then N-1 retired
+        if (run_record is None and stats is not None and checkpoint_freq > 0
+                and (global_step_i + 1) % checkpoint_freq == 0):
+            _statistics_checkpoint(
+                stats, restart_path, state, global_step_i,
+                file_idx if use_tinterp else ckpt_file_idx,
+                wet_streak=wet_streak if beach_enabled else None,
+                rotation_angles=getattr(mesh, "rotation_angles", None),
+                particle_offset=particle_offset, uv_vertical=uv_vertical_option,
+                max_age_steps=max_age_steps)
+            stats_paired_step = global_step_i
 
         if verbose:
             _t_now = _time.perf_counter()
@@ -2806,8 +3751,9 @@ def run_single_realization(
             _ph_io = _t_io_end - _t_step_start
             _ph_step = _t_step_end - _t_io_end
             _ph_beach = _t_beach_end - _t_step_end
-            _ph_rec = _t_now - _t_beach_end
-            _phase_times.append((_ph_io, _ph_step, _ph_beach, _ph_rec))
+            _ph_rec = _t_now - (_t_stat_end if stats is not None else _t_beach_end)
+            _ph_stat = (_t_stat_end - _t_beach_end) if stats is not None else 0.0
+            _phase_times.append((_ph_io, _ph_step, _ph_beach, _ph_rec, _ph_stat))
             counts = count_by_status(state.status)
             # Build time label: step number + current datetime or file index
             step_label = f"{step_i + 1:4d}/{n_steps}"
@@ -2823,9 +3769,13 @@ def run_single_realization(
             beach_label = f"  beached={counts['beached']}" if beach_enabled else ""
             nr_label = (f"  not_released={counts['not_released']}"
                         if "not_released" in counts else "")
+            if "expired" in counts:
+                nr_label += f"  expired={counts['expired']}"
             bt = f" beach={_ph_beach*1e3:.1f}" if beach_enabled else ""
+            st = (f" stat={_ph_stat*1e3:.1f}"
+                  if stats is not None else "")
             phase_label = (f"  (io={_ph_io*1e3:.1f} step={_ph_step*1e3:.1f}"
-                           f"{bt} rec={_ph_rec*1e3:.1f})")
+                           f"{bt}{st} rec={_ph_rec*1e3:.1f})")
             print(f"  step {step_label}  {time_label}  alive={counts['alive']}/{counts['total']}{beach_label}{nr_label}  {step_dt*1000:.1f}ms{phase_label}")
 
         # Track the last FULLY-EXECUTED step for the final checkpoint.  An early
@@ -2835,6 +3785,57 @@ def run_single_realization(
         # activation, the diffusion RNG, and wet_streak.
         last_global_step_i = global_step_i
         last_file_idx = file_idx if use_tinterp else ckpt_file_idx
+
+        # Step-boundary stop checks: never after the last step of the call
+        # (it completes the run).  SIGTERM stops immediately; stop_every stops
+        # at the first global step g > start_step_i with g % stop_every == 0;
+        # the wall budget stays an emergency guard with its unchanged 1-step margin.
+        if budget is not None:
+            budget.note_step(_time.perf_counter() - _t_budget0 - _t_ckpt_step)
+        if step_i < n_steps - 1:
+            _sigterm_now = (
+                (budget is not None and budget.stop_requested)
+                or (stop_flag is not None and stop_flag.stop_requested)
+            )
+            if _sigterm_now:
+                if budget is not None:
+                    budget.should_stop(global_step_i)
+                    budget.request_stop()
+                stopped_by_budget = True
+                stop_cause = "sigterm"
+                break
+            if (stop_every is not None
+                    and global_step_i > start_step_i
+                    and global_step_i % stop_every == 0):
+                # If forcing is already exhausted for the next step under
+                # on_exhausted == "stop", let the next iteration exit naturally
+                # (complete, exit 0) instead of asking for an empty extra leg.
+                _next_exhausted = False
+                if on_exhausted == "stop":
+                    if use_tinterp:
+                        _next_exhausted = (
+                            _resolve_time_bracket(
+                                sim_time, file_times, n_time_total, on_exhausted,
+                                direction=direction, cycle=cyc, snap=_snap,
+                            ) is None
+                        )
+                    else:
+                        _next_idx = start_time_idx + (step_i + 1) * direction
+                        _next_exhausted = (_next_idx < 0 or _next_idx >= n_time_total)
+                if not _next_exhausted:
+                    if budget is not None:
+                        budget.request_stop()
+                    stopped_by_budget = True
+                    stop_cause = "stop_every"
+                    break
+            if budget is not None and budget.should_stop(global_step_i):
+                budget.request_stop()
+                stopped_by_budget = True
+                stop_cause = "budget"
+                break
+
+    # the helper's record read still in flight (prefetch_background) ends here
+    vel_cache.close()
 
     # Time-aware downgrade summary
     if _downgrade_count > 0 and verbose and _is_multistage:
@@ -2851,14 +3852,25 @@ def run_single_realization(
               f"first25%={q1:.1f}ms  last25%={q4:.1f}ms  total={arr.sum() / 1000:.1f}s")
         if _phase_times:
             ph = np.array(_phase_times) * 1000
+            st = f"  stat={ph[:, 4].mean():.1f}" if stats is not None else ""
             print(f"  Phases (mean ms): io={ph[:, 0].mean():.1f}  "
-                  f"step={ph[:, 1].mean():.1f}  beach={ph[:, 2].mean():.1f}  "
+                  f"step={ph[:, 1].mean():.1f}  beach={ph[:, 2].mean():.1f}{st}  "
                   f"rec={ph[:, 3].mean():.1f}")
 
     # Final checkpoint — stamped with the LAST FULLY-EXECUTED step (not the
     # nominal end), so a resume after an early break (exhausted forcing) picks
-    # up at the right global step.  Skipped if no step ran.
-    if (writer is not None and checkpoint_freq > 0
+    # up at the right global step.  Skipped if no step ran, and in a thinned
+    # file (every_nth / sample).
+    if run_record is not None:
+        _resume_end(record=record, stats=stats, budget=budget,
+                    restart_path=restart_path, ckpt_kw=_ckpt_kw,
+                    last_global_step_i=last_global_step_i, last_file_idx=last_file_idx,
+                    resume_ckpt_step=resume_ckpt_step, stopped_by_budget=stopped_by_budget,
+                    start_step_i=start_step_i, n_steps=n_steps,
+                    stop_every=stop_every, stop_cause=stop_cause)
+        return record
+
+    if (writer is not None and checkpoint_freq > 0 and traj_sel is None
             and last_global_step_i is not None):
         writer.write_checkpoint(
             state, last_global_step_i, last_file_idx,
@@ -2866,7 +3878,152 @@ def run_single_realization(
             rotation_angles=getattr(mesh, "rotation_angles", None),
             release_step=state.release_step)
 
+    # In-run statistics: the final generation of the store, after a loop that
+    # ended normally — also without checkpoints and when no step ran (an
+    # exception leaves the loop without one: a killed run has no final
+    # generation).  With checkpoints the last executed step is published with
+    # its restart, unless its checkpoint did so already; no step: an empty
+    # generation and no restart.
+    if stats is not None:
+        if checkpoint_freq > 0 and last_global_step_i is not None:
+            if stats_paired_step != last_global_step_i:
+                _statistics_checkpoint(
+                    stats, restart_path, state, last_global_step_i, last_file_idx,
+                    wet_streak=wet_streak if beach_enabled else None,
+                    rotation_angles=getattr(mesh, "rotation_angles", None),
+                    particle_offset=particle_offset, uv_vertical=uv_vertical_option,
+                    max_age_steps=max_age_steps)
+        else:
+            stats.commit(last_global_step_i)
+            for line in stats.generation_lines():
+                print(line)
+            stats.retire_previous()
+
     return record
+
+
+@functools.wraps(_run_single_realization)
+def run_single_realization(*args, **kwargs) -> TrajectoryRecord:
+    # Join the reader before the caller can close a writer or dataset.
+    with ExitStack() as resources:
+        return _run_single_realization(*args, _resources=resources, **kwargs)
+
+
+def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_streak,
+                           rotation_angles, particle_offset, uv_vertical,
+                           max_age_steps=None):
+    """One statistics checkpoint: ``stats.commit(step_i)`` (generation N
+    complete), the standalone restart naming N at ``restart_path`` (temporary
+    file + ``os.replace``), then ``stats.retire_previous()`` (N-1 removed only
+    now).  ``file_idx`` is the index the writer's checkpoint at the same site
+    stores; ``max_age_steps`` goes to the restart file (attribute
+    ``restart_max_age_steps``, none without the key)."""
+    from .writers import write_restart_file
+    payload = stats.commit(step_i)
+    for line in stats.generation_lines():
+        print(line)
+    write_restart_file(restart_path, state, step_i, file_idx, wet_streak=wet_streak,
+                       rotation_angles=rotation_angles, release_step=state.release_step,
+                       particle_offset=particle_offset, uv_vertical=uv_vertical,
+                       statistics=payload, max_age_steps=max_age_steps)
+    stats.retire_previous()
+
+
+def _resume_checkpoint(*, writer, stats, restart_path, state, step_i, file_idx, wet_streak,
+                       rotation_angles, particle_offset, uv_vertical, max_age_steps,
+                       run_record, n_records, sim_time, t_g0) -> float:
+    """One checkpoint of a run in resume mode, in this order:
+
+    1. ``writer.flush()``: every record through ``step_i`` is in the store;
+    2. ``stats.commit(step_i)``: the statistics generation complete;
+    3. ``write_restart_file(restart_path, ...)`` with the statistics payload
+       and the resume attributes (``run_record``, ``n_records``,
+       ``sim_time``, ``t_g0``): a temporary sibling, fsynced, renamed into
+       place, the commit point of the checkpoint;
+    4. ``stats.retire_previous()`` (never the base generation of a continued
+       set).
+
+    ``step_i = -1`` is the checkpoint of a fresh call in which no step ran
+    (the statistics commit covers no step).  ``writer`` and ``stats`` may be
+    ``None``.  Returns the seconds it took.
+    """
+    from .writers import write_restart_file
+    t0 = _time.perf_counter()
+    if writer is not None:
+        writer.flush()
+    payload = None
+    if stats is not None:
+        payload = stats.commit(int(step_i) if step_i >= 0 else None)
+        for line in stats.generation_lines():
+            print(line)
+    write_restart_file(restart_path, state, int(step_i), int(file_idx), wet_streak=wet_streak,
+                       rotation_angles=rotation_angles, release_step=state.release_step,
+                       particle_offset=particle_offset, uv_vertical=uv_vertical,
+                       statistics=payload, max_age_steps=max_age_steps,
+                       run_record=run_record, n_records=int(n_records),
+                       sim_time=sim_time, t_g0=t_g0)
+    if stats is not None:
+        stats.retire_previous()
+    return _time.perf_counter() - t0
+
+
+def _resume_end(*, record, stats, budget, restart_path, ckpt_kw, last_global_step_i,
+                last_file_idx, resume_ckpt_step, stopped_by_budget, start_step_i,
+                n_steps, stop_every=None, stop_cause=None) -> None:
+    """The end of a call in resume mode.
+
+    The checkpoint of the last executed step, unless the periodic one wrote
+    it (a fresh call in which no step ran: the checkpoint of step -1; a
+    resumed call in which no step ran keeps the restart it started from),
+    then the base generation of a continued statistics set removed (the
+    restart names a later one).  A budget or ``stop_every`` stop prints its
+    line and sets ``record.stopped_by_budget``; any other end marks the
+    restart complete, last, so a kill before the mark leaves a checkpoint
+    the next call marks.
+    """
+    from . import writers as _writers
+    if last_global_step_i is not None:
+        if resume_ckpt_step != last_global_step_i:
+            secs = _resume_checkpoint(**ckpt_kw(last_global_step_i, last_file_idx))
+            if budget is not None:
+                budget.note_checkpoint(secs)
+    elif int(start_step_i) == 0:
+        _resume_checkpoint(**ckpt_kw(-1, last_file_idx))
+    if stats is not None:
+        stats.retire_base()
+    if stopped_by_budget:
+        c = int(last_global_step_i)
+        k = c + 1 - int(start_step_i)
+        total = int(start_step_i) + int(n_steps)
+        if stop_cause == "stop_every":
+            line = (f"resume: stop-every {stop_every} reached after global step {c} "
+                    f"(steps done {c + 1} of {total}, {k} this job); checkpoint "
+                    f"{restart_path}; run again to continue (exit 75)")
+        elif stop_cause == "sigterm" and budget is None:
+            line = (f"resume: SIGTERM received after global step {c} "
+                    f"(steps done {c + 1} of {total}, {k} this job); checkpoint "
+                    f"{restart_path}; run again to continue (exit 75)")
+            if stop_every is not None and c % stop_every != 0:
+                next_mult = ((c + 1) // stop_every + 1) * stop_every
+                line += (f"; warning: leg ended off the stop-every {stop_every} grid "
+                         f"(shards of this run may be out of step until global step "
+                         f"{next_mult}, where the next job realigns)")
+        else:
+            line = (f"resume: wall budget reached after global step {c} (steps done {c + 1} "
+                    f"of {total}, {k} this job); checkpoint "
+                    f"{restart_path}; run again to continue (exit 75)")
+            if k < 10:
+                line += (f"; warning: {k} step(s) in this job, the wall budget is too small "
+                         "for this run")
+            if stop_every is not None and c % stop_every != 0:
+                next_mult = ((c + 1) // stop_every + 1) * stop_every
+                line += (f"; warning: leg ended off the stop-every {stop_every} grid "
+                         f"(shards of this run may be out of step until global step "
+                         f"{next_mult}, where the next job realigns)")
+        print(line)
+        record.stopped_by_budget = True
+    else:
+        _writers.mark_restart_complete(restart_path)
 
 
 def _index_to_sim_time(
@@ -3137,6 +4294,36 @@ def _eta_at_time(t, file_times, n_time_total, on_exhausted, direction,
     return _blend(ea, eb, alpha)
 
 
+def _statistics_bracket(bracket, get):
+    """The forcing of the in-run statistics at the instant of ``bracket``.
+
+    ``bracket`` is a tuple of :func:`_resolve_time_bracket`; ``get(i)``
+    returns the run's raw snapshot of record ``i`` (the velocity cache).
+    ``alpha`` is the weight :func:`_build_vel_payload` computes, and it is
+    tested before anything is read, so only the snapshots the instant uses
+    are loaded (the rule of :func:`_eta_at_time`): on a record (``alpha``
+    within 1e-12 of 0 or 1, or a degenerate bracket) that record alone, as
+    ``Bracket(s, s, 0.0)``; else both, with ``alpha``.  The instant at the
+    end of a run's last step on a record therefore never reads the record
+    beyond it.
+
+    Returns
+    -------
+    kelp.statistics.base.Bracket
+    """
+    from .statistics.base import Bracket
+    idx_a, idx_b, ta, tb, tw = bracket
+    interval = tb - ta
+    alpha = (tw - ta) / interval if interval > 0 else 0.0
+    if idx_a == idx_b or abs(alpha) < 1e-12:
+        snap = get(idx_a)
+        return Bracket(snap, snap, 0.0)
+    if abs(alpha - 1.0) < 1e-12:
+        snap = get(idx_b)
+        return Bracket(snap, snap, 0.0)
+    return Bracket(get(idx_a), get(idx_b), float(alpha))
+
+
 def _build_vel_payload(
     bracket,
     vel_cache: _VelCache,
@@ -3267,26 +4454,354 @@ def _resolve_particle_offset(config) -> int:
     ``# kelp particle_offset N`` header that ``utils/split_seeds.py`` writes
     into each shard file (they must agree when both are given), else 0.
 
-    A pulsed release (``time.n_pulses > 1``) replicates the seed SET, so a
-    shard of it cannot be keyed consistently with the unsharded run (and the
-    sharding concat refuses such stores) — refused here.
+    A pulsed release (``time.n_pulses > 1``, or ``time.release_dates`` with
+    more than one date) replicates the seed SET, so a shard of it is not a
+    block of the full release: refused whenever a shard header or
+    ``data.particle_offset`` is present, offset 0 included
+    (``core.release.resolve_particle_offset``).
     """
-    from .core.release import read_particle_offset
-    header = read_particle_offset(config.data.inicloud)
-    cfg_off = config.data.particle_offset
-    if cfg_off is not None and header is not None and int(cfg_off) != header:
+    from .core.release import resolve_particle_offset
+    return resolve_particle_offset(config.data.inicloud,
+                                   config.data.particle_offset,
+                                   n_pulses=int(config.time.n_pulses))
+
+
+def _realization_starts(
+    start_idx: int,
+    sim_time_start: Optional[float],
+    *,
+    num_runs: int,
+    run_interval: int,
+    file_times,
+    n_time_total: int,
+    on_exhausted: str,
+    dt: float,
+    cyc,
+) -> List[Tuple[int, Optional[float]]]:
+    """The ``(start_idx, sim_time_start)`` of every realization of a run.
+
+    Realization ``ire`` starts after ``ire`` applications of the shift
+    between realizations, operation for operation: ``start_idx +=
+    run_interval``, then (when ``sim_time_start`` is set, with a time axis)
+    ``sim_time_start +=`` the difference of the ``_index_to_sim_time``
+    values of the new and the previous index.  ``run_tracking`` gives the
+    same list to the statistics preflight and to the realization loop, so
+    both see bit-identical starts.
+    """
+    starts: List[Tuple[int, Optional[float]]] = []
+    for ire in range(int(num_runs)):
+        if ire > 0:
+            prev_idx = start_idx
+            start_idx += run_interval
+            if (
+                sim_time_start is not None
+                and file_times is not None
+                and n_time_total > 0
+            ):
+                sim_time_start += (
+                    _index_to_sim_time(start_idx, file_times, n_time_total,
+                                       on_exhausted, dt=dt, cycle=cyc)
+                    - _index_to_sim_time(prev_idx, file_times, n_time_total,
+                                         on_exhausted, dt=dt, cycle=cyc)
+                )
+        starts.append((start_idx, sim_time_start))
+    return starts
+
+
+def _realization_output_path(output_path: Optional[str], ire: int,
+                             num_runs: int) -> Optional[str]:
+    """The trajectory file of realization ``ire``: ``output_path``, with
+    ``_r<ire>`` added to its stem when the run has more than one
+    realization (``None`` without an output path)."""
+    if output_path is None:
+        return None
+    if num_runs > 1:
+        from pathlib import Path
+        p = Path(output_path)
+        return str(p.with_stem(f"{p.stem}_r{ire}"))
+    return output_path
+
+
+def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, init_state,
+                          particle_offset, n_steps, starts, file_times, n_time_total,
+                          on_exhausted, temporal_interp, dt, particle_weights=None,
+                          particle_pairs=None, variable_bytes=None, resident_records=2,
+                          resume_from: Optional[dict] = None, shared_cache=None):
+    """The statistics sets of every realization of a configured run.
+
+    Before the first writer of any realization exists: the destinations of
+    every realization checked together (the trajectory path as the loop
+    forms it, ``_r<N>`` included), the particle weights resolved once
+    (``statistics.weights``: ``particle_weights``, one float per particle of
+    the run, become one read-only ``ParticleWeights`` that every
+    realization's set shares), the refusals of the configuration alone
+    (``collection._config_refusals``, before any statistics input file is
+    opened), the decoded inputs estimated from their
+    metadata against ``statistics.max_memory_gb`` (stage 1), the inputs
+    decoded once for all realizations, then for every realization its set,
+    built and preflighted with that realization's own start (a refusal names
+    the realization), and the peak across realizations — the inputs once,
+    the largest working set, the plans of every realization — against the
+    cap.  Prints the summary of the first set.  ``variable_bytes`` (the
+    bytes of one snapshot of each scalar ``statistics.variables`` adds to
+    the read set, from the startup probe) goes to every set.  ``shared_cache``
+    (``numerics.shared_fields_dir``): the inputs are decoded once per node
+    and mapped read-only by every process (``collection.resolve_inputs``).
+
+    The destinations are checked with a standalone restart when
+    ``checkpoint_freq > 0`` or the run is in resume mode
+    (``kelp.resume.resume_mode``).  ``resume_from`` (resume mode, one
+    realization) continues the store a restart names: ``{"restart":
+    load_restart(path), "start_step_i": S, "start": (start_time_idx,
+    sim_time_start), "t_g0": float}`` builds the set with the restart's
+    statistics state and ``continue_store=True`` and preflights it for the
+    steps ``S .. n_steps - 1`` from the restart's particle state, with that
+    start and the stored record clock origin.
+
+    Returns
+    -------
+    (list of StatisticsSet, list of Destinations)
+    """
+    from .statistics import collection as _stats_collection
+    from .statistics import config as _stats_config
+    from .statistics import pairs as _stats_pairs
+    from .statistics import weights as _stats_weights
+
+    stats = config.statistics
+    # the weights of the run's particles, resolved once (every refusal of the
+    # resolver before any output); the one read-only q_p serves every
+    # realization.  Weights without the key, or the key without weights, are
+    # refused by build_statistics_set.
+    weights = particle_weights
+    if stats.weights is not None and particle_weights is not None:
+        weights = _stats_weights.resolve_weights(stats.weights, particle_weights,
+                                                 n_particles=init_state.n_particles)
+    pairs = particle_pairs
+    if stats.pairs is not None and particle_pairs is not None:
+        _stats_collection._shard_keeps_pairs(config, particle_offset, init_state.n_particles)
+        if not isinstance(particle_pairs, _stats_pairs.ParticlePairs):
+            pairs = _stats_pairs.resolve_pairs(
+                stats.pairs, particle_pairs, n_particles=init_state.n_particles,
+                n_pulses=int(config.time.n_pulses), particle_offset=int(particle_offset))
+    num_runs = int(config.time.num_runs)
+    paths = [_realization_output_path(output_path, ire, num_runs) for ire in range(num_runs)]
+    from .resume import resume_mode
+    dests = _stats_config.check_destinations(
+        stats, paths, checkpointing=((bool(checkpoint_freq) and checkpoint_freq > 0)
+                                     or resume_mode(config.numerics)))
+    # a resumed call (resume mode): the set continues the store its restart
+    # names, preflighted for the remaining steps from the restart's state
+    start_step = 0
+    restart_stats = None
+    rec_t_g0 = None
+    pre_state = init_state
+    if resume_from is not None:
+        start_step = int(resume_from["start_step_i"])
+        restart_stats = resume_from["restart"]["statistics"]
+        rec_t_g0 = float(resume_from["t_g0"])
+        pre_state = resume_from["restart"]["state"]
+        starts = [tuple(resume_from["start"])]
+    if stats.trajectories.thinned:
+        # a selection without a particle: a Zarr store of zero trajectories
+        # is written, a NetCDF file cannot hold one
+        from .writers import _detect_format
+        n_sel = _stats_collection.select_trajectories(
+            stats.trajectories, particle_offset, init_state.n_particles,
+            job=stats.job).size
+        netcdf = [p for p in paths if p is not None and _detect_format(p) != "zarr"]
+        if n_sel == 0 and netcdf:
+            lo = int(particle_offset)
+            hi = lo + init_state.n_particles - 1
+            if stats.trajectories.kind == "every_nth":
+                n = int(stats.trajectories.n)
+                raise ValueError(
+                    f"statistics.trajectories: every_nth: {n} selects no particle of this run "
+                    f"(global indices {lo} to {hi} hold no multiple of "
+                    f"{n}), and the NetCDF trajectory file {netcdf[0]} cannot hold zero "
+                    "trajectories; valid: a .zarr output path (a store of zero trajectories), "
+                    "a smaller every_nth, or trajectories: none")
+            p = float(stats.trajectories.p)
+            raise ValueError(
+                f"statistics.trajectories: sample: {p!r} selects no particle of this run "
+                f"(global indices {lo} to {hi}), and the NetCDF trajectory file "
+                f"{netcdf[0]} cannot hold zero trajectories; valid: a .zarr output path "
+                "(a store of zero trajectories), a larger sample, or trajectories: none")
+    # the refusals of the configuration alone come before any input file is
+    # opened, so a reference bound to depth bins in a 2-D run (or not bound in
+    # a 3-D one) gets the configuration's message, not a dims message of its file
+    _stats_collection._config_refusals(stats, config.mode, config.numerics, ds, mesh=mesh)
+    cap = float(stats.max_memory_gb) * 2 ** 30
+    stage1 = _stats_config.inputs_estimate(stats)
+    need = sum(v for _, v in stage1)
+    if need > cap:
         raise ValueError(
-            f"data.particle_offset = {cfg_off} disagrees with the seed file's "
-            f"'# kelp particle_offset {header}' header "
-            f"({config.data.inicloud}); drop one of them")
-    offset = int(cfg_off if cfg_off is not None else (header or 0))
-    if offset > 0 and config.time.n_pulses > 1:
+            f"statistics.max_memory_gb: the decoded statistics inputs need {need} B "
+            f"({_stats_config.format_bytes(need)}, from their metadata: "
+            f"{'; '.join(f'{k} {v} B' for k, v in stage1)}), above the cap of "
+            f"{stats.max_memory_gb:g} GiB ({int(cap)} B); valid: a larger "
+            "statistics.max_memory_gb, or smaller inputs")
+    if shared_cache is None:
+        inputs = _stats_collection.resolve_inputs(stats)
+    else:
+        inputs = _stats_collection.resolve_inputs(stats, shared=shared_cache)
+    particle_groups = None
+    direction = 1 if config.mode.time_dir >= 0 else -1
+    sets = []
+    for ire in range(num_runs):
+        try:
+            s = _stats_collection.build_statistics_set(
+                config, mesh, ds, n_particles=init_state.n_particles,
+                particle_offset=particle_offset, planned_steps=n_steps,
+                output_path=dests[ire].store, trajectory_path=dests[ire].trajectory,
+                realization_id=ire, num_runs=num_runs, temporal_interp=temporal_interp,
+                inputs=inputs, particle_weights=weights, particle_pairs=pairs,
+                particle_groups=particle_groups, variable_bytes=variable_bytes,
+                resident_records=resident_records,
+                **({"start_step_i": start_step, "restart": restart_stats,
+                    "continue_store": True} if resume_from is not None else {}))
+            if particle_groups is None and s.groups is not None:
+                particle_groups = s.groups
+            s.preflight(
+                state=pre_state, mesh=mesh, mode=config.mode, numerics=config.numerics,
+                ds=ds, sim_time_start=starts[ire][1], start_time_idx=starts[ire][0],
+                file_times=file_times, n_time_total=n_time_total, on_exhausted=on_exhausted,
+                temporal_interp=temporal_interp, dt=dt, direction=direction,
+                start_step_i=start_step, n_steps=n_steps - start_step,
+                particle_offset=particle_offset, realization_id=ire,
+                **({"record_t_g0": rec_t_g0} if rec_t_g0 is not None else {}))
+        except ValueError as exc:
+            if num_runs > 1:
+                raise ValueError(f"realization {ire} of time.num_runs = {num_runs}: "
+                                 f"{exc}") from exc
+            raise
+        sets.append(s)
+    working = max(s.plan.nbytes_working for s in sets)
+    plans = sum(s.plan.nbytes_plan for s in sets)
+    peak = int(inputs.nbytes) + working + plans
+    if peak > cap:
         raise ValueError(
-            "a pulsed release (time.n_pulses > 1) cannot be sharded: the "
-            "release replicates the seed set, so a shard's particles are not "
-            "a block of the full release (data.particle_offset / the shard "
-            "header). Run the pulsed release unsharded.")
-    return offset
+            f"statistics.max_memory_gb: the statistics of the run need {peak} B at their "
+            f"peak ({_stats_config.format_bytes(peak)}: the inputs {inputs.nbytes} B, once, + "
+            f"the largest working set of one realization {working} B + the plans of the "
+            f"{num_runs} realization(s) {plans} B), above the cap of "
+            f"{stats.max_memory_gb:g} GiB ({int(cap)} B); valid: a larger "
+            "statistics.max_memory_gb, or fewer bins")
+    for line in sets[0].summary_lines(peak=peak, checkpoint_freq=checkpoint_freq or 0):
+        print(line)
+    return sets, dests
+
+
+def _short(value, n: int = 160) -> str:
+    """``repr(value)``, cut to ``n`` characters."""
+    text = repr(value)
+    return text if len(text) <= n else text[:n - 3] + "..."
+
+
+def _resume_prepare(config, mesh, *, dests, output_path, temporal_interp, time_avg,
+                    configured_dt, init_state, particle_offset, max_age_steps, n_steps,
+                    starts, dt):
+    """The run record of a run in resume mode and the checkpoint it continues.
+
+    Returns ``(run_record, resume_from)``: ``resume_from`` is ``None`` for a
+    fresh start (no checkpoint, or ``numerics.resume: never``), ``"done"``
+    when the run is complete (a checkpoint marked complete, or one at the
+    last step, which is marked here: the statistics store is first reduced
+    to the generation it names), else the dict
+    :func:`_build_run_statistics` and the realization take: ``{"restart":
+    load_restart(path), "start_step_i": S, "start": (start_time_idx,
+    sim_time_start), "t_g0": float}``.
+
+    Every refusal comes before any output: an incomplete restart, stores
+    that do not agree with it (``kelp.resume.verify_checkpoint``), the first
+    key where the run records differ, the frame, ``uv_vertical``, the
+    maximum age, the particle count, ``particle_offset``, an interpolated
+    resume without the stored ``sim_time``, a discrete start index that is
+    not the one after the restart's, and a record clock origin that differs
+    from the statistics clock of the restart.
+    """
+    from . import resume as _resume
+    from .writers import load_restart
+
+    composition = (_resolve_composition(config.numerics.diffusion, config.numerics.integrator)
+                   if config.numerics.diffusion.enabled else None)
+    outputs = _resume.outputs_section(config, output_path=output_path,
+                                      particle_offset=particle_offset,
+                                      temporal_interp=bool(temporal_interp))
+    record = _resume.run_record(
+        config, mesh, temporal_interp=bool(temporal_interp), composition=composition,
+        time_averaging=None if time_avg is None else str(time_avg),
+        selection={"n_particles": int(init_state.n_particles)}, outputs=outputs,
+        configured_dt=configured_dt)
+    if config.numerics.resume != "auto":
+        return record, None
+    ref = _resume.find_checkpoint([dests.restart])
+    if ref is None:
+        return record, None
+    path = ref.path
+    tail = f"; valid: the run that wrote it, or remove {path} and the stores to start fresh"
+    _resume.verify_checkpoint(ref, dests)
+    r = load_restart(path)
+    diff = _resume.first_difference(r["run_record"], record)
+    if diff is not None:
+        raise ValueError(
+            f"resume: this run differs from the checkpoint {path} at {diff[0]}: "
+            f"{_short(diff[1])} in the checkpoint, {_short(diff[2])} now{tail}")
+    _validate_restart_frame(r["rotation_angles"], mesh)
+    _validate_restart_uv_vertical(r["uv_vertical"], config.mode)
+    _validate_restart_max_age(r["max_age_steps"], max_age_steps)
+    n_r = int(r["state"].n_particles)
+    if n_r != int(init_state.n_particles):
+        raise ValueError(f"resume: the checkpoint {path} holds {n_r} particles, the run "
+                         f"{init_state.n_particles}{tail}")
+    off_r = 0 if r["particle_offset"] is None else int(r["particle_offset"])
+    if off_r != int(particle_offset):
+        raise ValueError(f"resume: the checkpoint {path} was written with particle_offset "
+                         f"{off_r}, the run has {particle_offset}{tail}")
+    step = int(r["step_i"])
+    if r["run_complete"]:
+        # a copy left by a job killed inside its completion mark goes
+        _resume.remove_partial_files(path)
+        print(f"resume: the run is complete (checkpoint {path}, last step {step}); "
+              "nothing to do")
+        return record, "done"
+    S = step + 1
+    if S >= int(n_steps):
+        # the final checkpoint of a job killed before or inside its mark: the
+        # statistics store keeps only the generation it names, the partly
+        # written restarts go, then the mark
+        if dests.statistics is not None:
+            from .statistics.store import StatisticsStore
+            StatisticsStore.reopen(dests.statistics, store_uuid=ref.store_uuid,
+                                   generation=int(ref.generation))
+        _resume.remove_partial_files(path)
+        from . import writers as _writers
+        _writers.mark_restart_complete(path)
+        print(f"resume: the run is complete (checkpoint {path}, last step {step}, now "
+              "marked complete); nothing to do")
+        return record, "done"
+    direction = 1 if config.mode.time_dir >= 0 else -1
+    start0 = int(starts[0][0])
+    if temporal_interp:
+        if r["sim_time"] is None:
+            raise ValueError(f"resume: the checkpoint {path} holds no restart_sim_time, the "
+                             f"exact clock of an interpolated run{tail}")
+        start = (start0, float(r["sim_time"]))
+    else:
+        si = start0 + S * direction
+        if si != int(r["file_idx"]) + direction:
+            raise ValueError(
+                f"resume: the checkpoint {path} ends on record {r['file_idx']}, but step {S} "
+                f"of this run starts on record {si}{tail}")
+        start = (si, None)
+    t_g0 = float(r["t_g0"])
+    st = r.get("statistics")
+    if st is not None:
+        c = ((st.get("meta") or {}).get("clock") or {})
+        if "t_g0_hex" in c and float.hex(t_g0) != float.hex(float.fromhex(str(c["t_g0_hex"]))):
+            raise ValueError(
+                f"resume: the checkpoint {path} stores the record clock origin "
+                f"{float.hex(t_g0)} and its statistics the origin {c['t_g0_hex']}{tail}")
+    return record, {"restart": r, "start_step_i": S, "start": start, "t_g0": t_g0}
 
 
 def run_tracking(
@@ -3295,6 +4810,8 @@ def run_tracking(
     output_path: Optional[str] = None,
     checkpoint_freq: Optional[int] = None,
     temporal_interp: Optional[bool] = None,
+    budget=None,
+    stop_flag=None,
 ) -> List[TrajectoryRecord]:
     """Run the full tracking simulation from an AppConfig.
 
@@ -3307,19 +4824,72 @@ def run_tracking(
     output_path : str or None
         If given, stream trajectories to this NetCDF file.
         Overrides ``config.data.output_path``.
-        A suffix ``_rN`` is added for multi-realization runs.
+        A suffix ``_rN`` is added for multi-realization runs.  With a
+        ``statistics:`` section the file holds the particles of
+        ``statistics.trajectories``: every particle (``all``), the selected
+        ones with the attributes ``statistics_trajectories`` and
+        ``n_particles_run`` (``every_nth`` or ``sample``; none selected: a Zarr store of
+        zero trajectories, a NetCDF path is refused before any output), or
+        no file at all (``none``: the path still names the default
+        statistics store).
     checkpoint_freq : int or None
         If > 0 and output is enabled, write restart checkpoints
         every this many steps.  Overrides ``config.numerics.checkpoint_freq``.
     temporal_interp : bool or None
         If True, linearly interpolate velocity fields between adjacent
         file time steps.  Overrides ``config.numerics.temporal_interp``.
+    budget : kelp.resume.WallBudget or None
+        The wall budget of the job (resume mode only).  ``None`` with
+        ``numerics.max_wall_minutes`` set: a budget of that many minutes,
+        counted from this call's entry.
 
     Returns
     -------
     list of TrajectoryRecord
-        One record per realization.
+        One record per realization; ``[]`` in resume mode when the run is
+        already complete.
+
+    Notes
+    -----
+    **Resume mode** (``numerics.resume: auto`` or
+    ``numerics.max_wall_minutes`` set, ``kelp.resume.resume_mode``) runs one
+    realization (``time.num_runs > 1`` and a run without any destination are
+    refused first) and writes one standalone restart file as its checkpoint
+    (``kelp.resume.run_destinations``), written last at each checkpoint
+    (:func:`_resume_checkpoint`).  The trajectory store carries the run
+    record (``kelp_run_record``) and no restart block.  With
+    ``resume: auto``:
+
+    - a complete checkpoint marked ``run complete`` whose ``run``,
+      ``data_stat`` and ``outputs`` sections equal this run's is found before
+      the mesh is read: one line, ``[]``, the stores untouched (only
+      partly written ``<restart>.tmp*`` files are removed);
+    - after the setup, the latest complete checkpoint
+      (``kelp.resume.find_checkpoint``; a file that is not complete is
+      refused) is checked against the stores
+      (``kelp.resume.verify_checkpoint``) and the run record (any differing
+      key refused), the frame, ``uv_vertical``, the maximum age, the
+      particle count and ``particle_offset``; a checkpoint at the last step
+      is marked complete without running (partly written restarts removed
+      first); else the call continues at global
+      step ``S = step_i + 1`` with the restart's state, the stored
+      ``sim_time`` (interpolated) or the start index ``start + S*direction``
+      (discrete), the stored record clock origin, the statistics store
+      continued (``continue_store``) and the trajectory store reopened at
+      the restart's record count (``TrajectoryWriter.reopen``).
+
+    No checkpoint (or ``resume: never``): partly written ``<restart>.tmp*``
+    files and an old restart are removed after the statistics preflight,
+    right before the stores are created, and the run starts at step 0.
+    Every refusal comes before any byte of output changes.
     """
+    with ExitStack() as resources:
+        return _run_tracking(config, verbose, output_path, checkpoint_freq,
+                             temporal_interp, budget, stop_flag, resources)
+
+
+def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp,
+                  budget, stop_flag, resources: ExitStack) -> List[TrajectoryRecord]:
     # Resolve parameters: kwargs override config values
     if output_path is None and config.data.output_path:
         output_path = config.data.output_path
@@ -3327,6 +4897,61 @@ def run_tracking(
         checkpoint_freq = config.numerics.checkpoint_freq
     if temporal_interp is None:
         temporal_interp = config.numerics.temporal_interp
+
+    # -- Resume mode (kelp.resume): one realization, a destination, the
+    # budget clock from here, and a complete run found before the mesh --
+    from . import resume as _resume
+    resume_on = _resume.resume_mode(config.numerics)
+    resume_dests = None
+    # the CONFIGURED dt (None when unset): the run record keeps it, the
+    # resolved value goes to its "resolved" section
+    configured_dt = config.numerics.dt
+    if budget is not None and not resume_on:
+        raise ValueError(
+            "a wall budget needs resume mode: valid: numerics.max_wall_minutes (or "
+            "kelp run --max-wall), or no budget")
+    if stop_flag is not None and not resume_on:
+        raise ValueError(
+            "stop_flag needs resume mode: valid: numerics.resume: auto, "
+            "numerics.max_wall_minutes, numerics.stop_every, or stop_flag=None")
+    if resume_on:
+        if int(config.time.num_runs) > 1:
+            label = ("numerics.resume / numerics.max_wall_minutes / numerics.stop_every"
+                     if config.numerics.stop_every is not None
+                     else "numerics.resume / numerics.max_wall_minutes")
+            raise ValueError(
+                f"resume mode ({label}) runs one "
+                f"realization per command, time.num_runs is {config.time.num_runs}; "
+                "valid: time.num_runs: 1")
+        writes_traj = (config.statistics is None
+                       or config.statistics.trajectories.kind != "none")
+        resume_dests = _resume.run_destinations(config, output_path,
+                                                trajectories=writes_traj)
+        if budget is None and config.numerics.max_wall_minutes is not None:
+            budget = _resume.WallBudget(config.numerics.max_wall_minutes)
+        if config.numerics.resume == "auto":
+            ref0 = _resume.find_checkpoint([resume_dests.restart])
+            if ref0 is not None and ref0.run_complete:
+                try:
+                    _resume.verify_checkpoint(ref0, resume_dests)
+                    quick = _resume.run_record(
+                        config, None, selection={}, configured_dt=configured_dt,
+                        outputs=_resume.outputs_section(
+                            config, output_path=output_path,
+                            particle_offset=_resolve_particle_offset(config),
+                            temporal_interp=bool(temporal_interp)))
+                    same = _resume.first_difference(
+                        ref0.run_record, quick,
+                        sections=("run", "data_stat", "outputs")) is None
+                except ValueError:
+                    same = False        # refused below, with the full record
+                if same:
+                    # the stores stay as they are; a copy left by a job killed
+                    # inside its completion mark goes
+                    _resume.remove_partial_files(ref0.path)
+                    print(f"resume: the run is complete (checkpoint {ref0.path}, last step "
+                          f"{ref0.step_i}); nothing to do")
+                    return []
 
     # PCHIP temporal reconstruction is inert without temporal interpolation
     # (it selects HOW snapshots are blended in time); warn rather than error.
@@ -3397,6 +5022,7 @@ def run_tracking(
     if verbose:
         print(f"Opening velocity dataset: {config.data.ncinput}")
     ds = _open_run_dataset(reader, mesh, config, verbose)
+    resources.callback(ds.close)
     # the reader's optional mesh-relative dataset hook, before anything
     # below reads the dataset on the mesh (the sampling and dry-mask probes)
     # and before the writer exists, so its refusals leave no output file;
@@ -3426,70 +5052,57 @@ def run_tracking(
     # options applied at the open (any other reader), already placed each
     # record at the time it represents: no warning, no shift (a set
     # data.time_averaging was refused by _time_option_kwargs).
-    time_avg = config.data.time_averaging
-    resolved = _record_time_mode(config)
-    if resolved is not None:
-        time_avg = resolved
+    # one rule with `kelp info` (readers.resolved_time_averaging,
+    # run_record_axis, run_auto_dt), so both resolve the same dt
+    time_avg, assumed = resolved_time_averaging(config)
+    if _record_time_mode(config) is not None:
         record_times = _describe_record_times(ds, config.data)
         if record_times is not None:
             print(f"  Record times:      {record_times}")
-    elif time_avg is None:
+    elif assumed:
         mesh_type = config.mesh.type.lower()
         # the readers whose default is 'mean' point to the stamp options
         stamp_hint = (" If the stamps are not the END of the averaging "
                       "window, set data.time_stamp and data.time_window "
                       "instead.")
         if "fesom2" in mesh_type:
-            suggestion = "mean"
             hint = "FESOM2 typically writes time-averaged (monthly/daily mean) output"
         elif "healpix" in mesh_type:
-            suggestion = "mean"
             hint = ("healpix products are typically daily means stamped at "
                     "the END of the averaging window (ng5 convention)")
         elif "nemo" in mesh_type:
-            suggestion = "instant"
             hint = ("NEMO (XIOS) stamps a mean at the CENTRE of its averaging "
                     "window, which needs no midpoint shift")
             stamp_hint = (" To say so explicitly, set data.time_stamp: centre "
                           "and data.time_window.")
         else:
-            suggestion = "instant"
             hint = "FESOM-C typically writes instantaneous snapshots"
             stamp_hint = ""
         warnings.warn(
             f"data.time_averaging is not set. {hint} — "
-            f"assuming '{suggestion}'. Please set data.time_averaging "
+            f"assuming '{time_avg}'. Please set data.time_averaging "
             f"explicitly to 'mean' or 'instant' in your config."
             f"{stamp_hint}",
             UserWarning,
             stacklevel=2,
         )
-        time_avg = suggestion
-    elif time_avg not in ("mean", "instant"):
-        raise ValueError(
-            f"data.time_averaging must be 'mean' or 'instant', got '{time_avg}'"
-        )
 
-    if time_avg == "mean" and file_times is not None and len(file_times) > 1:
-        raw_times = file_times.copy()
-        file_times = _shift_to_midpoints(file_times)
+    # the midpoint shift under 'mean'; file_dt: config overrides the
+    # auto-detected value (and spaces the records when the axis could not be
+    # decoded)
+    raw_times = file_times
+    file_times, file_dt = run_record_axis(raw_times, file_dt_detected, n_time_total,
+                                          time_averaging=time_avg,
+                                          file_dt=config.numerics.file_dt)
+    if time_avg == "mean" and raw_times is not None and len(raw_times) > 1:
         shift_s = float(raw_times[1] - file_times[1])
         if verbose:
             print(f"  Time averaging:    mean → shifted to window midpoints "
                   f"(~{shift_s / 86400:.1f} d back)")
     elif verbose and time_avg == "instant":
         print(f"  Time averaging:    instant (no shift)")
-
-    # file_dt: config overrides auto-detected value
-    if config.numerics.file_dt is not None:
-        file_dt = config.numerics.file_dt
-        if verbose:
-            print(f"Using configured file_dt = {file_dt:.1f} s")
-        # Rebuild file_times from file_dt if auto-detect failed
-        if file_times is None:
-            file_times = np.arange(n_time_total, dtype=np.float64) * file_dt
-    else:
-        file_dt = file_dt_detected
+    if config.numerics.file_dt is not None and verbose:
+        print(f"Using configured file_dt = {file_dt:.1f} s")
     if temporal_interp and file_times is None:
         # fail before any output exists (run_single_realization backstops)
         raise ValueError(
@@ -3501,9 +5114,7 @@ def run_tracking(
 
     # dt: auto-detect from file_dt if not set
     if config.numerics.dt is None:
-        auto_dt = file_dt
-        if auto_dt is None and file_times is not None and len(file_times) > 1:
-            auto_dt = float(np.median(np.diff(file_times)))
+        auto_dt = run_auto_dt(file_dt, file_times)
         if auto_dt is not None:
             config.numerics.dt = auto_dt
             if verbose:
@@ -3598,12 +5209,8 @@ def run_tracking(
         start_idx, sim_time_start = _resolve_start_date(
             ds, config.time.start_date, file_times, temporal_interp,
         )
-        # duration_days → n_steps
-        if config.time.duration_days is not None:
-            n_steps = int(config.time.duration_days * 86400.0 / dt)
-        else:
-            # n_steps / end_time_idx must still be set
-            _, n_steps = resolve_time_params(config.time)
+        # duration_days → n_steps (else n_steps / end_time_idx must still be set)
+        n_steps = resolve_n_steps(config.time, dt)
 
         # Print start_date info
         is_exact = (sim_time_start == file_times[start_idx])
@@ -3623,6 +5230,11 @@ def run_tracking(
 
     on_exhausted = config.time.on_exhausted
 
+    if resume_on and int(n_steps) < 1:
+        raise ValueError(
+            f"resume mode: the run makes {n_steps} step(s) (time.n_steps, or "
+            "time.duration_days / numerics.dt); valid: a run of at least one step")
+
     # Legacy backward compat: if using end_time_idx with backward tracking,
     # start from end_time_idx (old behavior started the loop there)
     if (config.time.start_date is None
@@ -3630,79 +5242,13 @@ def run_tracking(
             and config.mode.time_dir < 0):
         start_idx = config.time.end_time_idx
 
-    # Under "stop" every realization must start on a record (cycle wraps):
-    # refuse before the probes and before any output exists (an interpolated
-    # run failed in a later realization, a discrete one ran zero steps).
-    if on_exhausted == "stop":
-        for ire in range(config.time.num_runs):
-            idx = start_idx + ire * config.time.run_interval
-            if not 0 <= idx < n_time_total and ire == 0:
-                raise ValueError(
-                    f"the run starts at time index {idx} (time.start_time_idx, "
-                    f"or time.end_time_idx for a backward run), outside the "
-                    f"records [0, {n_time_total}) of the forcing "
-                    f"(on_exhausted: stop); move the start onto the records")
-            if not 0 <= idx < n_time_total:
-                raise ValueError(
-                    f"realization {ire} of time.num_runs = "
-                    f"{config.time.num_runs} (time.run_interval = "
-                    f"{config.time.run_interval}) starts at time index {idx}, "
-                    f"outside the records [0, {n_time_total}) of the forcing "
-                    f"(on_exhausted: stop); lower num_runs or run_interval, "
-                    f"move the start, or set on_exhausted: cycle")
-        # A start_date between records shifts every realization's start by
-        # the record times between the start indices (the shift at the end
-        # of the realization loop, repeated operation for operation): an
-        # index on the records can still start past them, and that
-        # realization would write no record.  Bound as _resolve_time_bracket's.
-        if temporal_interp and sim_time_start is not None and n_time_total > 0:
-            t_run = sim_time_start
-            idx = start_idx
-            for ire in range(config.time.num_runs):
-                if ire > 0:
-                    t_run += (
-                        _index_to_sim_time(idx + config.time.run_interval,
-                                           file_times, n_time_total,
-                                           on_exhausted, dt=dt, cycle=cyc)
-                        - _index_to_sim_time(idx, file_times, n_time_total,
-                                             on_exhausted, dt=dt, cycle=cyc))
-                    idx += config.time.run_interval
-                if not (file_times[0] - 1e-6 <= t_run
-                        <= file_times[-1] + 1e-6):
-                    raise ValueError(
-                        f"realization {ire} of time.num_runs = "
-                        f"{config.time.num_runs} (time.run_interval = "
-                        f"{config.time.run_interval}) starts {t_run:g} s "
-                        f"after the first time stamp (time.start_date "
-                        f"{config.time.start_date!r} plus {ire} x "
-                        f"run_interval records), outside the record times "
-                        f"[{file_times[0]:g}, {file_times[-1]:g}] s of the "
-                        f"forcing (on_exhausted: stop); lower num_runs or "
-                        f"run_interval, move time.start_date, or set "
-                        f"on_exhausted: cycle")
-
-    # A time-interpolated RK run takes steps that land on every record they
-    # reach (_check_step_grid): refused here, before any output exists, for
-    # every realization's start (run_single_realization repeats the check).
-    if temporal_interp and file_times is not None and n_time_total > 0:
-        _dir = 1 if config.mode.time_dir >= 0 else -1
-
-        def _start_time(idx):
-            if 0 <= idx < n_time_total:
-                return float(file_times[idx])
-            return _index_to_sim_time(idx, file_times, n_time_total,
-                                      on_exhausted, dt=dt, cycle=cyc)
-
-        for ire in range(config.time.num_runs):
-            idx = start_idx + ire * config.time.run_interval
-            t_run = (_start_time(idx) if sim_time_start is None
-                     else sim_time_start + _start_time(idx)
-                     - _start_time(start_idx))
-            _check_step_grid(integrator=config.numerics.integrator,
-                             temporal_interp=True, file_times=file_times,
-                             n_time_total=n_time_total,
-                             on_exhausted=on_exhausted, cycle=cyc, dt=dt,
-                             sim_time=t_run, n_steps=n_steps, direction=_dir)
+    # every realization's start on the records (stop) and on the step grid
+    # of a time-interpolated RK run (one function with
+    # kelp.statistics.sample_velocity)
+    _refuse_run_starts(config, start_idx=start_idx, sim_time_start=sim_time_start,
+                       file_times=file_times, n_time_total=n_time_total,
+                       on_exhausted=on_exhausted, temporal_interp=temporal_interp,
+                       dt=dt, cyc=cyc, n_steps=n_steps)
 
     direction_str = "forward" if config.mode.time_dir >= 0 else "backward"
     print(f"  Tracking steps:    {n_steps} ({direction_str}), start_idx={start_idx}")
@@ -3716,11 +5262,38 @@ def run_tracking(
     # the mesh frame happens here, on the (possibly replicated) state — one of
     # exactly two user/geographic entry points (run_single_realization treats
     # its init_state as already in-frame).
-    from .core.release import build_release_state
+    from .core.release import (build_release_state, release_clock_origin,
+                               release_date_offsets, release_schedule_rows,
+                               resolve_max_age_steps)
+    # Maximum particle age (time.max_age_days): a whole number of steps of
+    # dt, resolved once, refused off the step grid before any output.
+    max_age_steps = resolve_max_age_steps(config.time.max_age_days, dt)
+    # Release dates (time.release_dates): one pulse per date, each a whole
+    # number of steps from the start of global step 0 on the forcing
+    # calendar (the record clock origin of realization 0; num_runs > 1 is
+    # refused by the configuration), refused before any output.
+    release_dates = config.time.release_dates
+    release_offsets = _release_date_offsets(
+        config, ds, temporal_interp=temporal_interp, sim_time_start=sim_time_start,
+        start_idx=start_idx, file_times=file_times, n_time_total=n_time_total,
+        dt=dt, n_steps=n_steps)
     init_state = build_release_state(
         _seed_lon, _seed_lat, _seed_z, _seed_release_sec,
-        n_pulses=config.time.n_pulses, pulse_interval=config.time.pulse_interval,
-        dt=dt, start_step_i=0)
+        n_pulses=config.time.n_pulses,
+        pulse_interval=(0.0 if release_offsets is not None
+                        else config.time.pulse_interval),
+        dt=dt, start_step_i=0,
+        **({"release_offsets": release_offsets}
+           if release_offsets is not None else {}))
+    if max_age_steps is not None:
+        print(f"  Max age:           {float(config.time.max_age_days):g} d = "
+              f"{max_age_steps} steps")
+    if release_offsets is not None:
+        rows = release_schedule_rows(
+            n_pulses=len(release_dates), pulse_interval=0.0,
+            release_offsets=release_offsets, dt=dt, max_age_steps=max_age_steps)
+        print("  Release dates:     " + ", ".join(
+            f"{d} (step {row[2]})" for d, row in zip(release_dates, rows)))
     init_state = _maybe_rotate_seeds(init_state, mesh)
     # Opt-in failure_reason tracking (mode.track_failure_reason): allocate
     # the int8 array on the seed state — every integrator path stamps it,
@@ -3780,9 +5353,8 @@ def run_tracking(
     sample_var_attrs = {}
     if user_sample_vars:
         # Probe at the start index (clamped into range for cycle/legacy).
-        probe_idx = max(0, min(int(start_idx), n_time_total - 1))
-        reader.read_scalar_fields(ds, probe_idx, mesh, user_sample_vars,
-                                  config.mode)
+        _probe_scalars(reader, ds, mesh, config.mode, start_idx, n_time_total,
+                       user_sample_vars)
         for name in user_sample_vars:
             attrs = {}
             if name in ds.variables:
@@ -3795,49 +5367,11 @@ def run_tracking(
         print(f"  Sampling:          {', '.join(user_sample_vars)} "
               f"(method={'cell value' if config.numerics.uv_interp == 'nemo_cgrid' else sample_interp})")
 
-    # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
-    # The probe is metadata-only (dims/sizes).  Readers without it keep
-    # the step-0 in-loop guard as backstop.
-    probe_fn = getattr(reader, "probe_uv_layout", None)
-    if probe_fn is not None:
-        # mode.uv_vertical: linear also refuses element u/v on a mesh
-        # without the element bottoms or with ice-shelf cavities here
-        _validate_uv_compat(probe_fn(ds, config.mode, mesh),
-                            config.numerics.uv_interp,
-                            uv_vertical_option=_uv_vertical_option(
-                                config.mode),
-                            mesh=mesh)
-    if config.numerics.uv_interp == "nemo_cgrid":
-        _refuse_nemo_cgrid_unsupported(config)
-    if (config.mesh.type == "nemo" and config.mode.Fdrift3D
-            and getattr(config.mesh, "nemo_grid", "tpoint") != "cgrid"):
-        raise NotImplementedError(
-            "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set "
-            "mode.Fdrift3D: false for the T-point path.")
+    # the option, layout, periodic-window, rk45 and Az refusals, before any
+    # output exists (one function with kelp.statistics.sample_velocity)
+    _refuse_run_options(config, reader, mesh, ds)
     if config.numerics.uv_interp != "leastsq":
         print(f"  uv_interp:         {config.numerics.uv_interp}")
-    if (getattr(mesh, "metadata", None)
-            and mesh.metadata.get("healpix_geometry") == "pixel"
-            and config.numerics.diffusion.enabled
-            and config.numerics.diffusion.scheme in ("em", "m1")):
-        # Pre-writer twin of the reader's fail-fast: without it the
-        # NotImplementedError fires on the first velocity read, AFTER
-        # the output file was created (2026-08 review round 3).
-        raise ValueError(
-            "healpix pixel geometry v1 does not support spatial Kh "
-            "fields (em/m1 diffusion) — use the dual geometry or "
-            "uniform Kh.")
-    if (config.mesh.type == "fesom14"
-            and config.numerics.diffusion.enabled
-            and config.numerics.diffusion.scheme in ("em", "m1")):
-        # Same pre-writer rule: the reader never reads diffusivity fields,
-        # so the step would fail on the missing Kh after the output exists.
-        raise ValueError(
-            f"mesh.type 'fesom14': diffusion scheme "
-            f"{config.numerics.diffusion.scheme!r} reads spatial Kh fields "
-            "(diffusion.var_kh_zonal / var_kh_meridional), which FESOM 1.4 "
-            "output does not carry. Use diffusion.scheme: uniform with "
-            "kh_zonal / kh_meridional.")
     if config.numerics.uv_interp == "edge_leastsq":
         # Pre-warm the lazy edge-adjacency table so step 0 doesn't pay
         # the one-time build inside the tracking loop.
@@ -3867,107 +5401,6 @@ def run_tracking(
                 "edge_leastsq to benefit fully.",
                 RuntimeWarning, stacklevel=2)
 
-    # -- combined-diffusion x uv_interp fail-fast (pre-writer) --
-    # em/m1 + Euler auto-resolves to composition='combined', whose drift
-    # kernel is element-centre leastsq math; without this guard the
-    # conflict only surfaced inside step 0, AFTER the writer had created
-    # the output file (review 2026-07-02; the run_single_realization /
-    # euler_step check remains as the backstop for direct callers).
-    _diff_pre = config.numerics.diffusion
-    if (_diff_pre.enabled and _diff_pre.scheme in ("em", "m1")
-            and config.numerics.uv_interp != "leastsq"
-            and _resolve_composition(
-                _diff_pre, config.numerics.integrator) == "combined"):
-        raise ValueError(
-            "diffusion scheme 'em'/'m1' with integrator 'euler' resolves "
-            "to composition='combined', whose drift kernel is element-"
-            "centre leastsq math — incompatible with numerics.uv_interp="
-            f"{config.numerics.uv_interp!r}.  Use uv_interp: leastsq, or "
-            "integrator rk2/rk4 with diffusion.composition: split_rk.")
-
-    # -- periodic-window fail-fasts (pre-writer) --
-    # The windows act on MESH-FRAME coordinates; a rotated mesh would
-    # fold rotated longitudes while the user reasons geographically.
-    # The raising sanity checks (window/mesh non-overlap, dateline
-    # straddle) also run here so a typo'd config cannot leave an empty
-    # output file behind; run_single_realization repeats both (with the
-    # ghost-side warnings) as the direct-caller backstop.
-    if (getattr(config.numerics, "periodic_lon", None) is not None
-            or getattr(config.numerics, "periodic_lat", None) is not None):
-        if getattr(mesh, "rotation_angles", None) is not None:
-            raise ValueError(
-                "numerics.periodic_lon/periodic_lat apply to MESH-FRAME "
-                "coordinates and cannot be combined with mesh.rotation "
-                "(the fold would act on rotated longitudes)."
-            )
-        _validate_periodic_windows(
-            mesh, getattr(config.numerics, "periodic_lon", None),
-            getattr(config.numerics, "periodic_lat", None), warn=False)
-
-    # -- rk45 fail-fasts (pre-writer, TODO 2.3) --
-    # The adaptive integrator is v1-narrow: 2-D + leastsq + linear time
-    # interpolation only.  Reject unsupported combinations BEFORE the
-    # writer creates the output file (node-layout + leastsq is already
-    # rejected by the uv-compat probe above).
-    if config.numerics.integrator == "rk45":
-        if config.mode.Fdrift3D:
-            raise NotImplementedError(
-                "integrator 'rk45' is 2-D only (v1); use rk2/rk4 for 3-D "
-                "runs")
-        if config.numerics.uv_interp != "leastsq":
-            raise NotImplementedError(
-                "integrator 'rk45' supports uv_interp='leastsq' only "
-                f"(v1), got {config.numerics.uv_interp!r} — node-layout "
-                "runs need rk2/rk4 + barycentric")
-        if getattr(config.numerics, "temporal_reconstruction",
-                   "linear") == "pchip":
-            raise ValueError(
-                "integrator 'rk45' does not support "
-                "temporal_reconstruction='pchip' (v1) — per-particle "
-                "substep times cannot use the 4-snapshot bundle yet")
-        if getattr(config.numerics, "elem_search", "local") == "walk":
-            raise ValueError(
-                "elem_search='walk' is not supported with integrator "
-                "'rk45' (v1): carried elements would be neither used nor "
-                "updated")
-
-    # -- Az vertical diffusion fail-fasts (pre-writer, TODO 2.2b) --
-    # Gated on an ACTUAL source (var_az set or az_const > 0): az_enabled
-    # with a zero source is documented byte-identical/dormant, so it must
-    # neither raise here nor add metadata below (review 2026-08-15).
-    # Guard order matters for error clarity: an unsupported var_az reader
-    # is reported before the 2-D complaint (a fesomc config typically has
-    # both problems at once; the reader restriction is the deeper one).
-    _az_active = (
-        _diff_pre.enabled and getattr(_diff_pre, "az_enabled", False)
-        and (bool(getattr(_diff_pre, "var_az", None))
-             or getattr(_diff_pre, "az_const", 0.0) > 0.0))
-    if _az_active:
-        if getattr(_diff_pre, "var_az", None) and config.mesh.type != "fesom2":
-            raise ValueError(
-                "diffusion.var_az is supported on the fesom2 reader only "
-                f"(v1); mesh.type={config.mesh.type!r} runs must use the "
-                "constant az_const source")
-        if not config.mode.Fdrift3D:
-            raise ValueError(
-                "diffusion.az_enabled requires 3-D tracking "
-                "(mode.Fdrift3D: true): the vertical Az kick is "
-                "meaningless in 2-D")
-        if _diff_pre.var_az:
-            if _diff_pre.var_az not in ds:
-                raise ValueError(
-                    f"diffusion.var_az={_diff_pre.var_az!r} not found in "
-                    f"the dataset (variables: {sorted(ds.data_vars)})")
-            # Metadata-only layout probe (no data load), so a wrong-layout
-            # Az fails BEFORE the writer creates the output file — the
-            # same promise the sample_vars probe makes.
-            from .readers.fesom2 import _az_var_is_mid_layer
-            if _az_var_is_mid_layer(ds, _diff_pre.var_az):
-                raise ValueError(
-                    f"diffusion.var_az={_diff_pre.var_az!r} lives on the "
-                    "mid-layers — Az must be interface-based (dim nz, "
-                    "same layout as w)")
-
     # -- Beaching setup (TODO 2.2) --
     # Fail fast at startup (spec): use_eta with no ssh/eta variable would
     # silently substitute zeros (FESOM2 reader) and hide all drying; a
@@ -3977,31 +5410,10 @@ def run_tracking(
     read_vars = list(user_sample_vars)
     beach_cfg = config.numerics.beaching
     if beach_cfg is not None and beach_cfg.enabled:
-        eta_names = ["ssh", "eta", "zos"]
-        cfg_eta = getattr(config.mode, "var_eta", None)
-        if cfg_eta:
-            eta_names.append(cfg_eta)
-        if (beach_cfg.use_eta and "fesom14_has_eta" in ds.attrs
-                and not int(ds.attrs["fesom14_has_eta"])):
-            # the FESOM 1.4 reader opened no sea-surface height: eta = 0
-            name = cfg_eta or "zos"
-            raise ValueError(
-                "beaching.use_eta: true needs the sea-surface height, but no "
-                f"file under data.ncinput holds {name!r} (FESOM 1.4 data "
-                "without it has eta = 0 everywhere, so eta never dries a "
-                f"node). Add the {name!r} files to data.ncinput (or set "
-                "mode.var_eta to the name the files use), or set "
-                "beaching.use_eta: false")
-        if beach_cfg.use_eta and not any(k in ds for k in eta_names):
-            raise ValueError(
-                "beaching.use_eta=true requires an ssh/eta/zos (or the "
-                "configured mode.var_eta) variable in the dataset (the "
-                "FESOM2 reader otherwise substitutes zeros, hiding all "
-                "eta-driven drying).")
+        _refuse_beaching_inputs(config, ds)
         if beach_cfg.dry_mask_var:
-            probe_idx = max(0, min(int(start_idx), n_time_total - 1))
-            reader.read_scalar_fields(
-                ds, probe_idx, mesh, [beach_cfg.dry_mask_var], config.mode)
+            _probe_scalars(reader, ds, mesh, config.mode, start_idx,
+                           n_time_total, [beach_cfg.dry_mask_var])
             if beach_cfg.dry_mask_var not in read_vars:
                 read_vars.append(beach_cfg.dry_mask_var)
         crit_csv = ",".join(beach_cfg.criteria)
@@ -4009,22 +5421,120 @@ def run_tracking(
               f"depth_min={beach_cfg.depth_min}, use_eta={beach_cfg.use_eta}, "
               f"resuspension={beach_cfg.resuspension}")
 
+    # -- statistics.variables: scalars the statistics read and the run does
+    # not read yet.  Probed one by one at the start index before any writer
+    # opens, read with every snapshot (read_vars), never written to the
+    # trajectories (not in user_sample_vars).  The bytes of one snapshot of
+    # each go to the statistics' memory estimate (the run holds two).
+    stats_added = _added_read_vars(config)
+    shared_cache = _open_shared_cache(config)
+    if shared_cache is not None:
+        resources.callback(shared_cache.close)
+    variable_bytes = {}
+    if stats_added:
+        probe_idx = max(0, min(int(start_idx), n_time_total - 1))
+        variable_bytes = _statistics_variable_bytes(
+            reader, ds, mesh, config.mode, probe_idx, stats_added, shared_cache)
+        read_vars.extend(stats_added)
+
+    # The start of every realization, once (the shift between realizations
+    # applied operation for operation); the statistics preflight and the
+    # loop read the same list.
+    starts = _realization_starts(
+        start_idx, sim_time_start, num_runs=config.time.num_runs,
+        run_interval=config.time.run_interval, file_times=file_times,
+        n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+
+    # -- Resume mode: the run record, then the checkpoint (resume: auto),
+    # checked before any output --
+    run_rec = None
+    resume_from = None
+    if resume_on:
+        run_rec, resume_from = _resume_prepare(
+            config, mesh, dests=resume_dests, output_path=output_path,
+            temporal_interp=bool(temporal_interp), time_avg=time_avg,
+            configured_dt=configured_dt, init_state=init_state,
+            particle_offset=particle_offset, max_age_steps=max_age_steps,
+            n_steps=n_steps, starts=starts, dt=dt)
+        if resume_from == "done":
+            return []
+
+    # -- In-run statistics (the statistics: section): the set of every
+    # realization built and preflighted before the first writer of any
+    # realization exists, so a refusal leaves no output.
+    stat_sets = stat_dests = None
+    if config.statistics is not None:
+        # statistics.weights: the fifth seed column, one weight per seed row;
+        # a pulsed release repeats the seed set, so its weights are tiled in
+        # the order of build_release_state.  Read only when the key is set.
+        seed_weights = None
+        if config.statistics.weights is not None:
+            from .core.release import read_seed_weights
+            seed_weights = np.tile(read_seed_weights(config.data.inicloud),
+                                   int(config.time.n_pulses))
+        seed_pairs = None
+        if config.statistics.pairs is not None:
+            from .core.release import read_seed_pairs
+            seed_pairs = np.tile(read_seed_pairs(config.data.inicloud),
+                                 int(config.time.n_pulses))
+        ahead = _background_depth(config.numerics)
+        resident_records = 2
+        if variable_bytes and n_steps > 1 and ahead and _background_reads_safe():
+            window = (1 if shared_cache is not None or on_exhausted == "cycle"
+                      else config.numerics.prefetch_size)
+            resident_records += ahead * window
+        stat_sets, stat_dests = _build_run_statistics(
+            config, mesh, ds, output_path=output_path, checkpoint_freq=checkpoint_freq,
+            init_state=init_state, particle_offset=particle_offset, n_steps=n_steps,
+            starts=starts, file_times=file_times, n_time_total=n_time_total,
+            on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt,
+            particle_weights=seed_weights, particle_pairs=seed_pairs,
+            variable_bytes=variable_bytes, resume_from=resume_from,
+            shared_cache=shared_cache, resident_records=resident_records)
+
+    if resume_on:
+        if resume_from is None:
+            # a fresh start: the partly written restarts and an old restart
+            # go now, after every refusal and right before the stores exist
+            import os as _os
+            _resume.remove_partial_files(resume_dests.restart)
+            if _os.path.lexists(resume_dests.restart):
+                _os.remove(resume_dests.restart)
+                print(f"resume: numerics.resume {config.numerics.resume}; the old "
+                      f"checkpoint {resume_dests.restart} was removed; starting at step 0")
+            else:
+                print(f"resume: no checkpoint at {resume_dests.restart}; starting at step 0")
+        else:
+            print(f"resume: continuing from {resume_dests.restart} at step "
+                  f"{resume_from['start_step_i']} (steps done "
+                  f"{resume_from['start_step_i']} of {n_steps})")
+        if config.numerics.stop_every is not None:
+            se = config.numerics.stop_every
+            unit = "step" if se == 1 else "steps"
+            b_line = f"resume: stop every {se} {unit}"
+            if budget is not None:
+                mw = budget.budget_s / 60.0
+                b_line += f", wall budget {mw:g} min"
+            print(b_line)
+
     records = []
 
     for ire in range(config.time.num_runs):
+        start_idx, sim_time_start = starts[ire]
         if verbose:
             print(f"Realization {ire + 1}/{config.time.num_runs}")
 
-        # Open writer if output_path given
+        # Open writer if output_path given.  statistics.trajectories: the
+        # number of trajectories the file holds (None = none: no file; the
+        # output path still names the default statistics store)
         writer = None
-        if output_path is not None:
+        n_traj = init_state.n_particles
+        if stat_sets is not None:
+            n_traj = stat_sets[ire].n_trajectories(particle_offset, init_state.n_particles)
+        if output_path is not None and n_traj is not None:
             from .writers import TrajectoryWriter
-            if config.time.num_runs > 1:
-                from pathlib import Path
-                p = Path(output_path)
-                out_file = str(p.with_stem(f"{p.stem}_r{ire}"))
-            else:
-                out_file = output_path
+            out_file = _realization_output_path(output_path, ire,
+                                                config.time.num_runs)
             meta = {
                 "integrator": config.numerics.integrator,
                 "dt": config.numerics.dt,
@@ -4066,6 +5576,13 @@ def run_tracking(
                 # sharding concat tool can refuse such stores (per-shard
                 # replication reorders particles; 2026-08 review).
                 meta["n_pulses"] = int(config.time.n_pulses)
+            # the maximum age and the release dates ONLY when set (runs
+            # without them carry no new attributes); max_age_steps is set by
+            # run_single_realization with the expired status flag
+            if config.time.max_age_days is not None:
+                meta["max_age_days"] = float(config.time.max_age_days)
+            if release_dates is not None:
+                meta["release_dates"] = ",".join(release_dates)
             if config.numerics.diffusion.enabled:
                 d = config.numerics.diffusion
                 # Record the *resolved* composition so metadata reflects
@@ -4150,34 +5667,57 @@ def run_tracking(
             angles = getattr(mesh, "rotation_angles", None)
             if angles is not None:
                 meta["rotation_angles"] = list(angles)
+            if stat_sets is not None:
+                # thinned selections (every_nth / sample) only: statistics_trajectories and n_particles_run
+                meta.update(stat_sets[ire].trajectory_attrs(particle_offset,
+                                                            init_state.n_particles))
+            if run_rec is not None:
+                # resume mode: the run the store belongs to (a resumed job
+                # reopens only a store of the same run)
+                meta["kelp_run_record"] = run_rec
             writer = TrajectoryWriter(
-                out_file, init_state.n_particles, metadata=meta,
+                out_file, n_traj, metadata=meta,
                 sample_var_attrs=sample_var_attrs,
                 flush_every=getattr(config.numerics, "output_flush_every", 0),
+                # record precision of the store (the writer stamps
+                # output_float32); the run itself stays float64
+                float32=bool(getattr(config.numerics, "output_float32", False)),
             )
-            writer.open()
+            if resume_from is not None:
+                # continue the store at the checkpoint's record count; the
+                # last record's label is checked bit for bit (the loop's
+                # expression: T_g0 + (n*output_freq)*dt*direction)
+                n_rec = int(resume_from["restart"]["n_records"] or 0)
+                last_time = None
+                if n_rec > 0:
+                    last_time = (resume_from["t_g0"]
+                                 + (n_rec * max(int(config.numerics.output_freq), 1))
+                                 * dt * (1 if config.mode.time_dir >= 0 else -1))
+                writer.reopen(n_rec, run_record=run_rec, last_time=last_time)
+            else:
+                writer.open()
+        if resume_from is not None:
+            # every check passed: partly written restarts are dropped
+            _resume.remove_partial_files(resume_dests.restart)
 
-        shared_cache = None
-        shared_dir = getattr(config.numerics, "shared_fields_dir", None)
-        if shared_dir:
-            try:
-                from .core.shared_fields import SharedFieldCache
-                shared_cache = SharedFieldCache(
-                    shared_dir, _shared_fields_tag(config))
-            except Exception as exc:
-                warnings.warn(
-                    f"shared_fields disabled: {exc!r} — local reads.",
-                    RuntimeWarning)
+        call_state, call_start, call_steps, call_g0 = init_state, start_idx, n_steps, 0
+        call_wet = None
+        if resume_from is not None:
+            call_state = resume_from["restart"]["state"]
+            call_start, sim_time_start = resume_from["start"]
+            call_g0 = int(resume_from["start_step_i"])
+            call_steps = n_steps - call_g0
+            call_wet = resume_from["restart"]["wet_streak"]
         try:
             rec = run_single_realization(
                 mesh=mesh,
                 ds=ds,
                 reader=reader,
-                init_state=init_state,
+                init_state=call_state,
                 mode=config.mode,
                 numerics=config.numerics,
-                start_time_idx=start_idx,
-                n_steps=n_steps,
+                start_time_idx=call_start,
+                n_steps=call_steps,
                 n_time_total=n_time_total,
                 on_exhausted=on_exhausted,
                 verbose=verbose,
@@ -4193,35 +5733,24 @@ def run_tracking(
                 sample_interp=sample_interp,
                 output_sample_vars=user_sample_vars,
                 particle_offset=particle_offset,
+                stats=(stat_sets[ire] if stat_sets is not None else None),
+                restart_path=(resume_dests.restart if resume_on else
+                              stat_dests[ire].restart if stat_dests is not None else None),
+                max_age_steps=max_age_steps,
+                **({"start_step_i": call_g0, "start_wet_streak": call_wet,
+                    "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
+                **({"run_record": run_rec, "budget": budget,
+                    "stop_every": config.numerics.stop_every,
+                    "stop_flag": stop_flag} if resume_on else {}),
             )
         finally:
             if writer is not None:
                 writer.close()
-            if shared_cache is not None:
-                shared_cache.close()
 
         records.append(rec)
+        if stat_sets is not None:
+            stat_sets[ire] = None       # a finished set is released before the next one runs
 
-        # Shift start for next realization (n_steps stays fixed).  When
-        # start_date is used with temporal_interp, also shift sim_time_start
-        # so later realizations don't replay the first one.  For cycling
-        # runs the shift must account for wrap (start_idx can exceed
-        # n_time_total); for clamped runs we clip to the valid range.
-        prev_idx = start_idx
-        start_idx += config.time.run_interval
-        if (
-            sim_time_start is not None
-            and file_times is not None
-            and n_time_total > 0
-        ):
-            sim_time_start += (
-                _index_to_sim_time(start_idx, file_times, n_time_total,
-                                   on_exhausted, dt=dt, cycle=cyc)
-                - _index_to_sim_time(prev_idx, file_times, n_time_total,
-                                     on_exhausted, dt=dt, cycle=cyc)
-            )
-
-    ds.close()
     return records
 
 
@@ -4269,6 +5798,7 @@ def track_particles(
     sample_vars: Optional[List[str]] = None,
     sample_interp: str = "leastsq",
     particle_offset: int = 0,
+    max_age_days: Optional[float] = None,
 ) -> TrajectoryRecord:
     """Simple functional interface for tracking.
 
@@ -4367,6 +5897,10 @@ def track_particles(
         dormant (no sampling).
     sample_interp : str
         Horizontal interpolation method for scalar sampling.
+    max_age_days : float or None
+        Maximum particle age (``time.max_age_days``), resolved with ``dt``
+        to a whole number of steps (refused otherwise) and passed on as
+        ``max_age_steps``.  ``None`` (default): no maximum age.
 
     Notes
     -----
@@ -4423,6 +5957,8 @@ def track_particles(
     if diffusion is not None:
         numerics_kwargs["diffusion"] = diffusion
     numerics = NumericsConfig(**numerics_kwargs)
+    from .core.release import resolve_max_age_steps
+    max_age_steps = resolve_max_age_steps(max_age_days, dt)
     return run_single_realization(
         mesh, ds, reader, init_state, mode, numerics,
         start_time_idx=actual_start,
@@ -4438,6 +5974,7 @@ def track_particles(
         sample_vars=sample_vars,
         sample_interp=sample_interp,
         particle_offset=particle_offset,
+        max_age_steps=max_age_steps,
     )
 
 

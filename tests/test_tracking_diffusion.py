@@ -523,7 +523,7 @@ time:
 # ---------------------------------------------------------------------------
 
 
-class TestPhaseBEndToEnd:
+class TestEmM1CombinedEndToEnd:
     """``run_tracking`` with em/m1 + Euler on a dataset that exposes Kh."""
 
     def test_em_combined_runs(self, tmp_path):

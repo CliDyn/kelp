@@ -1,4 +1,4 @@
-"""Phase 5a — real-store contract tests on the CORE2→HEALPix twin
+"""Real-store contract tests on the CORE2→HEALPix twin
 (docs/healpix.md §5; the twin stores are described by the AGENTS.md
 shipped next to them).
 
@@ -102,7 +102,7 @@ class TestZ6Velocities:
         assert vel.u.shape == (K - 1, mesh.n_nodes)   # 47 mid-layers
         assert vel.w.shape == (K, mesh.n_nodes)       # 48 interfaces
         # surface interface w is numerically zero (remap preserves the
-        # FESOM convention — the Phase-4 structural check)
+        # FESOM convention — the 3-D structural check)
         assert np.abs(vel.w[0]).max() < 1e-12
         assert np.abs(vel.w).max() < 0.1              # m/s
         # ...and the interior is genuinely NON-zero (review: without a

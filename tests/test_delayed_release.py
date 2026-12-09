@@ -130,6 +130,130 @@ def test_read_seeds_3col_and_4col(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# read_seed_weights: the fifth seed column (statistics.weights)
+# --------------------------------------------------------------------------
+def test_read_seed_weights(tmp_path):
+    # a header comment and a trailing "# note" on a weight row are read like by
+    # the other seed readers
+    from kelp.core.release import read_seed_weights
+
+    p = tmp_path / "w.dat"
+    p.write_text("# lon lat depth release_sec weight\n"
+                 "5 5 0 0 0.25\n"
+                 "6 6 10 3600 0.0\n"
+                 "\n"
+                 "7 7 0 0 -1.5   # note\n")
+    w = read_seed_weights(str(p))
+    assert w.dtype == np.float64
+    assert w.tolist() == [0.25, 0.0, -1.5]
+
+
+def test_read_seed_weights_names_the_first_row_without_the_column(tmp_path):
+    from kelp.core.release import read_seed_weights
+
+    p = tmp_path / "mixed.dat"
+    p.write_text("# a comment line\n"
+                 "5 5 0 0 1.0\n"
+                 "6 6 0 0\n"
+                 "7 7 0 0 2.0\n")
+    with pytest.raises(ValueError, match=r"line 3 has no fifth column") as exc:
+        read_seed_weights(str(p))
+    assert "lon lat depth release_sec weight" in str(exc.value)
+    p4 = tmp_path / "four.dat"
+    p4.write_text("5 5 0 0\n6 6 0 7200\n")
+    with pytest.raises(ValueError, match=r"line 1 has no fifth column"):
+        read_seed_weights(str(p4))
+
+
+def test_read_seed_weights_refuses_a_non_finite_weight(tmp_path):
+    from kelp.core.release import read_seed_weights
+
+    p = tmp_path / "nan.dat"
+    p.write_text("5 5 0 0 1.0\n6 6 0 0 nan\n")
+    with pytest.raises(ValueError, match=r"line 2.*not finite"):
+        read_seed_weights(str(p))
+
+
+def test_read_seeds_with_release_ignores_a_fifth_column(tmp_path):
+    # this reader ignores a fifth column: a reader that refused or reinterpreted
+    # it would break runs whose seed files carry weights
+    rows = ["# lon lat depth release_sec weight", "5.5 5.25 10 0 0.25",
+            "6.5 6.25 20 7200 -3.0", "7.5 7.25 0 3600 1e6"]
+    p5 = tmp_path / "s5.dat"
+    p5.write_text("\n".join(rows) + "\n")
+    p4 = tmp_path / "s4.dat"
+    p4.write_text("\n".join([rows[0]] + [" ".join(r.split()[:4]) for r in rows[1:]]) + "\n")
+    five = read_seeds_with_release(str(p5))
+    four = read_seeds_with_release(str(p4))
+    assert len(five) == len(four) == 4
+    for a, b in zip(five, four):
+        assert a.dtype == b.dtype == np.float64
+        assert a.tobytes() == b.tobytes()
+
+
+# --------------------------------------------------------------------------
+# read_seed_pairs: the sixth seed column (statistics.pairs)
+# --------------------------------------------------------------------------
+def test_read_seed_pairs(tmp_path):
+    from kelp.core.release import read_seed_pairs
+
+    p = tmp_path / "pairs.dat"
+    p.write_text("# c\n"
+                 "0 0 0 0 1.5 3\n"
+                 "1 1 0 0 2 3.0000000  # note\n"
+                 "\n"
+                 "2 2 0 0 0 0\n")
+    ids = read_seed_pairs(str(p))
+    assert ids.dtype == np.int64 and ids.tolist() == [3, 3, 0]
+
+    # extra columns are ignored; largest exact float64 integer (< 2**53) is accepted
+    p_hi = tmp_path / "pairs_hi.dat"
+    hi = (1 << 53) - 1
+    p_hi.write_text(f"0 0 0 0 0 {hi} 99\n")
+    assert read_seed_pairs(str(p_hi)).tolist() == [hi]
+
+    # line number counts comment lines (1-based)
+    p_cmt = tmp_path / "pairs_cmt.dat"
+    p_cmt.write_text("# header\n0 0 0 0 1\n")
+    with pytest.raises(ValueError, match=r"line 2 has no sixth column"):
+        read_seed_pairs(str(p_cmt))
+
+    q = tmp_path / "bad.dat"
+    for bad, text in (
+        ("0 0 0 0 1", "line 1 has no sixth column"),
+        ("0 0 0 0 x 1", "fifth column"),
+        ("0 0 0 0 1 2.5", "whole number >= 0"),
+        ("0 0 0 0 1 -1", "whole number >= 0"),
+        ("0 0 0 0 1 nan", "whole number >= 0"),
+        ("0 0 0 0 1 inf", "whole number >= 0"),
+        (f"0 0 0 0 1 {1 << 53}", "whole number >= 0"),
+        ("0 0 0 0 1 one", "is not a number"),
+    ):
+        q.write_text(bad + "\n")
+        with pytest.raises(ValueError, match=text):
+            read_seed_pairs(str(q))
+
+
+def test_read_seeds_with_release_ignores_the_sixth_column(tmp_path):
+    rows = [
+        "# lon lat depth release_sec weight cluster",
+        "5.5 5.25 10 0 0.25 1",
+        "6.5 6.25 20 7200 -3.0 1",
+        "7.5 7.25 0 3600 1e6 0",
+    ]
+    p6 = tmp_path / "s6.dat"
+    p6.write_text("\n".join(rows) + "\n")
+    p5 = tmp_path / "s5.dat"
+    p5.write_text("\n".join([rows[0]] + [" ".join(r.split()[:5]) for r in rows[1:]]) + "\n")
+    six = read_seeds_with_release(str(p6))
+    five = read_seeds_with_release(str(p5))
+    assert len(six) == len(five) == 4
+    for a, b in zip(six, five):
+        assert a.dtype == b.dtype == np.float64
+        assert a.tobytes() == b.tobytes()
+
+
+# --------------------------------------------------------------------------
 # Mechanism equivalence: a delayed particle, after release, follows the SAME
 # path as a normal particle (constant-in-time velocity), forward AND backward.
 # --------------------------------------------------------------------------

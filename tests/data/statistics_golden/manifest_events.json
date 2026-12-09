@@ -1,0 +1,3911 @@
+{
+ "env": {
+  "libc": [
+   "glibc",
+   "2.28"
+  ],
+  "llvmlite": "0.47.0",
+  "machine": "x86_64",
+  "numba": "0.65.1",
+  "numba_disable_jit": false,
+  "numpy": "2.4.6",
+  "numpy_avx512f": false,
+  "python": "3.13"
+ },
+ "legs": {
+  "/": {
+   "attrs": {
+    "compat": {
+     "data_stat": {
+      "sha256": "f2402502ed29876761dbc0029c143d1e6bd9919e5e645b5cd2e457dcefeaafe4",
+      "text": "{\"mesh.meshpath\":[\"missing\"]}"
+     },
+     "provenance": {
+      "sha256": "7bbea500837b0bc60702200e7c7129c702bbe116a2fd4712e04bfb56f122e24f",
+      "text": "{\"fields.f3\":\"642458db4b18d9189f1115a4f63e4fc261a92b9355e4e21fbfad0e9abb759a70\",\"labels.zones3\":\"9bdae745634de28ecba608b03f5d97986684223afda531c82570931c1f2c21c1\"}"
+     },
+     "resolved": {
+      "sha256": "4266e66cbacc2b23af539daa3bc349ef176a5b2ebb8573b56bbfe5f3d6e3d819",
+      "text": "{\"diffusion_composition\":null,\"dt\":1800.0,\"exact_nearest\":true,\"grid_hash_cell\":0.8,\"integrator\":\"rk2\",\"kelp_version\":\"<normalised>\",\"rotation_angles\":null,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"time_averaging\":\"mean\",\"track_failure_reason\":false,\"uv_interp\":\"barycentric\",\"w_interp\":\"barycentric\"}"
+     },
+     "run": {
+      "sha256": "504f55d2a6d8af5e5105df98b549e0d6fd65432065dee40aecbf1789d1106994",
+      "text": "{\"data\":{\"ncinput\":\"\",\"ncinput_eta\":\"\",\"ncinput_scalars\":\"\",\"ncinput_u\":\"\",\"ncinput_v\":\"\",\"ncinput_w\":\"\",\"time_averaging\":null,\"time_offset\":null,\"time_stamp\":null,\"time_window\":null},\"mesh\":{\"crop_bbox\":null,\"exact_nearest\":true,\"grid_hash_cell_rule\":\"occupancy\",\"grid_hash_cell_size\":null,\"healpix_geometry\":\"dual\",\"healpix_zoom\":null,\"input_rotation\":null,\"levels\":null,\"meshpath\":\"\",\"nemo_grid\":\"tpoint\",\"nemo_partial_cells\":\"shrunk\",\"r_earth\":null,\"rotation\":null,\"type\":\"fesom2\"},\"mode\":{\"Fdrift2D\":false,\"Fdrift3D\":true,\"Vpuls\":false,\"max_levels\":null,\"sample_vars\":[],\"sigma_layer\":null,\"sigma_mean\":false,\"time_dir\":1.0,\"track_failure_reason\":false,\"uv_vertical\":\"layer\",\"var_eta\":\"ssh\",\"var_u\":\"unod\",\"var_v\":\"vnod\",\"var_w\":\"w\",\"w_positive\":\"auto\"},\"numerics\":{\"Dch\":1.0,\"Dmin\":0.5,\"beaching\":{\"criteria\":[\"depth\"],\"depth_min\":0.3,\"dry_mask_var\":null,\"enabled\":true,\"min_wet_steps\":1,\"resuspension\":\"auto\",\"rewet_hysteresis\":0.1,\"seed\":null,\"t_beach\":86400.0,\"t_resuspend\":null,\"use_eta\":true,\"zone_depth\":null},\"diffusion\":{\"az_const\":0.0,\"az_enabled\":false,\"composition\":\"split\",\"dres_m\":null,\"enabled\":false,\"kh_eval_position\":\"end\",\"kh_meridional\":0.0,\"kh_zonal\":0.0,\"scheme\":\"uniform\",\"seed\":0,\"var_az\":null,\"var_kh_meridional\":null,\"var_kh_zonal\":null},\"dt\":1800.0,\"edge_leastsq_bc\":\"freeslip\",\"elem_search\":\"local\",\"file_dt\":null,\"integrator\":\"rk2\",\"periodic_lat\":null,\"periodic_lon\":null,\"rk45_h_min\":null,\"rk45_tol_m\":1.0,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"uv_interp\":\"barycentric\",\"velocity_float32\":false,\"w_interp\":\"barycentric\",\"z0b_min\":0.1},\"time\":{\"duration_days\":null,\"end_time_idx\":null,\"max_age_days\":0.625,\"n_pulses\":1,\"n_steps\":null,\"num_runs\":1,\"on_exhausted\":\"stop\",\"pulse_interval\":0.0,\"run_interval\":0,\"start_date\":null,\"start_time_idx\":0}}"
+     },
+     "statistics": {
+      "sha256": "bb094ea13085c91fa189b427e11085e611412e33776982af50025fbc64f38dfd",
+      "text": "{\"age_bins\":{},\"cohorts\":null,\"depth_bins\":{},\"fields\":{\"f3\":{\"file\":\"<tmp>/field3.nc\",\"grid\":\"fgrid\",\"var\":\"F\"}},\"grids\":{\"fgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.02],\"lon\":[4.0,6.0,0.02],\"nside\":null},\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null},\"lgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.25],\"lon\":[4.0,6.0,0.25],\"nside\":null}},\"headroom\":{\"particles\":5000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"hold\",\"level\",\"direction\",\"label\"],\"depth_bins\":null,\"grid\":null,\"labels\":\"zones3\",\"name\":\"fronts\",\"options\":{\"field\":\"f3\",\"holds\":[{\"candidate\":\"first\",\"days\":0.125,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"first\",\"days\":0.0,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"any\",\"days\":0.0625,\"hold\":\"offset\",\"log\":true,\"offset\":0.15}],\"label_per_entry\":true,\"levels\":[0.2,0.5,0.9],\"log\":true,\"log_properties\":[\"thetao\",\"so\"],\"stream\":false,\"weighted\":true},\"type\":\"field_events\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"moments\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"products\":[[\"thetao\",\"so\"]],\"quantities\":[\"thetao\",\"so\"],\"reference\":null,\"weighted\":true},\"type\":\"sums\",\"window\":null}],\"labels\":{\"zones3\":{\"boxes\":null,\"file\":\"<tmp>/labels3.nc\",\"grid\":\"lgrid\",\"polygons\":null,\"var\":\"label\"}},\"quantities\":{\"so\":{\"max\":50.0,\"quantum\":0.001},\"thetao\":{\"max\":50.0,\"quantum\":0.001}},\"variables\":[\"thetao\",\"so\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{}}"
+     },
+     "weights": {
+      "sha256": "ddf9e480ce29312e0681e57d11ba4b403516fbd811c0478827ce96b8670f8f1f",
+      "text": "{\"particles\":2500,\"quantum\":0.25,\"sha256\":\"faad3927c32bf38fcff823a83959b2024d2dcaf4c6b689c42f89c3a209122512\",\"sum_q\":15346,\"units\":\"kg\"}"
+     }
+    },
+    "covered_span": [
+     0,
+     39
+    ],
+    "direction": 1,
+    "dt": 1800.0,
+    "expected_particles": [
+     0,
+     2500
+    ],
+    "headroom_scope": [
+     5000,
+     1000
+    ],
+    "input_provenance": "{\"fields.f3\":{\"grid\":\"fgrid\",\"path\":\"<tmp>/field3.nc\",\"sha256\":\"642458db4b18d9189f1115a4f63e4fc261a92b9355e4e21fbfad0e9abb759a70\"},\"labels.zones3\":{\"grid\":\"lgrid\",\"path\":\"<tmp>/labels3.nc\",\"sha256\":\"9bdae745634de28ecba608b03f5d97986684223afda531c82570931c1f2c21c1\"}}",
+    "job": 0,
+    "jobs": [
+     {
+      "covered_steps": [
+       0,
+       39
+      ],
+      "job": 0,
+      "particle_ranges": [
+       [
+        0,
+        2500
+       ]
+      ],
+      "rebase": 0,
+      "release_fingerprint": "db24a69249c40bdc3d95d448fc9963debeb216ea8d7cb75ce96e33819266e9db",
+      "t_g0_hex": "0x0.0p+0"
+     }
+    ],
+    "kelp_statistics_format": 2,
+    "kelp_version": "<normalised>",
+    "leg_first_step": 0,
+    "legs": [
+     [
+      0,
+      16
+     ],
+     [
+      17,
+      39
+     ]
+    ],
+    "merged_from": "<normalised>",
+    "merged_kind": "legs",
+    "n_particles": 2500,
+    "n_particles_total": 2500,
+    "particle_offset": 0,
+    "particle_range": [
+     0,
+     2500
+    ],
+    "particle_ranges": [
+     [
+      0,
+      2500
+     ]
+    ],
+    "planned_steps": 40,
+    "realization": 0,
+    "release_fingerprint": "db24a69249c40bdc3d95d448fc9963debeb216ea8d7cb75ce96e33819266e9db",
+    "statistics_config": "{\"age_bins\":{},\"cohorts\":null,\"depth_bins\":{},\"fields\":{\"f3\":{\"file\":\"<tmp>/field3.nc\",\"grid\":\"fgrid\",\"var\":\"F\"}},\"grids\":{\"fgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.02],\"lon\":[4.0,6.0,0.02],\"nside\":null},\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null},\"lgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.25],\"lon\":[4.0,6.0,0.25],\"nside\":null}},\"headroom\":{\"particles\":5000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"hold\",\"level\",\"direction\",\"label\"],\"depth_bins\":null,\"grid\":null,\"labels\":\"zones3\",\"name\":\"fronts\",\"options\":{\"field\":\"f3\",\"holds\":[{\"candidate\":\"first\",\"days\":0.125,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"first\",\"days\":0.0,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"any\",\"days\":0.0625,\"hold\":\"offset\",\"log\":true,\"offset\":0.15}],\"label_per_entry\":true,\"levels\":[0.2,0.5,0.9],\"log\":true,\"log_properties\":[\"thetao\",\"so\"],\"pending_capacity\":8.0,\"stream\":false,\"weighted\":true},\"type\":\"field_events\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"moments\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"products\":[[\"thetao\",\"so\"]],\"quantities\":[\"thetao\",\"so\"],\"reference\":null,\"weighted\":true},\"type\":\"sums\",\"window\":null}],\"job\":0,\"labels\":{\"zones3\":{\"boxes\":null,\"file\":\"<tmp>/labels3.nc\",\"grid\":\"lgrid\",\"polygons\":null,\"var\":\"label\"}},\"max_memory_gb\":8.0,\"output_path\":null,\"quantities\":{\"so\":{\"max\":50.0,\"quantum\":0.001},\"thetao\":{\"max\":50.0,\"quantum\":0.001}},\"trajectories\":\"all\",\"variables\":[\"thetao\",\"so\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{}}",
+    "store_uuid": "<normalised>",
+    "t_g0": 0.0,
+    "t_g0_hex": "0x0.0p+0",
+    "time_calendar": "proleptic_gregorian",
+    "time_units": "seconds since 2001-01-31 00:00:00"
+   }
+  },
+  "gen_000001": {
+   "attrs": {}
+  },
+  "gen_000001/dense": {
+   "attrs": {}
+  },
+  "gen_000001/dense/fronts": {
+   "attrs": {
+    "direction_convention": "0 = field rises in physical time (from below c to at-or-above c), 1 = field falls in physical time",
+    "log_properties": [
+     [
+      "thetao",
+      "degC"
+     ],
+     [
+      "so",
+      "psu"
+     ]
+    ],
+    "measure": "hold events at the pass",
+    "pending_capacity_records": 20000,
+    "pending_high_water": 10382,
+    "pending_now": 829,
+    "status_kinds": [
+     "release",
+     "gap",
+     "after_gap",
+     "resuspended",
+     "beached",
+     "outside",
+     "expired"
+    ],
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/fronts/cause": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cause"
+   ],
+   "dtype": "str",
+   "sha256": "65961503c7103c8a5366a5770c1ff6239f520912aaa4bdbae51bfbc5a0d7a6d9",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/count": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "97e5fa85f33bb319df94877ea29e3fabfde3d689cd9b488aeb1039562362ab5f",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/count_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "427d39fc8b5889fd8d8b1d80581212fbee04d9a685102bc1148cbba9751a6786",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/count_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "2807c2cfd9dec12c6288a25c311549f83528b27934f5bf806b7f7454deaa2713",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/fronts/failed": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "77bc606b37183933e2ace26c7b4d8cdcebf8d2dcad409dd320fc0f462a2aa8db",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/failed_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "cfc02a686db6f13968b06e1dfcedbd0b92ad1703a9b3d750b0fefeed6a9c6db5",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/failed_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "a02ae51509464de11084e34346a86574191b861de2cb5cf064661b459c9bc9e4",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/failed_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "74b89a19e18178fe4603a901ad7f9946b027dd727b68fcb5b849ff859e692fb2",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/field": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "field"
+   ],
+   "dtype": "<i2",
+   "sha256": "90c2698921ca9fd02950be353f721888760e33ab5095a21e50f1e4360b6de1a0",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/from_start": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "f6f8b214d583d31bd87551d3b15b7fdb159e2e1d7df2accd60ac949c60e1e745",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/from_start_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "57fcb684247590a6a96df3b3149f2e1181e75ff144b62413f1f82cb7cfbfe996",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/from_start_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "a8cc88849cb302ad0beb1a78387a500bdc86e40f715dc8ad9e478900baf17476",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/from_start_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "55e87e082d6bf359327733adab812ea117269bc428557292a7b34f77eeed38f1",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "|i1",
+   "sha256": "ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_candidate": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "str",
+   "sha256": "7bf70990a4dc3f5e19dd734bc842cc6e76d1480571d4811fb3af937fea5453a6",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_days": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "<f8",
+   "sha256": "675041870f3f3b673a3e925d3bb01c3cb1ae89d3812c433c7e5e314a9e7a5548",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_kind": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "str",
+   "sha256": "c3971edadf831fd014c1fb63f8f2e4ab7032ad7f3fd07117084ad9cf470209dc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_log": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "|b1",
+   "sha256": "75c8fd04ad916aec3e3d5cb76a452b116b3d4d0912a0a485e9fb8e3d240e210c",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_offset": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "<f8",
+   "sha256": "aadf17ae026ecbb8783b5d34d9ba16b5b3fc87b8d7599f488c592ea4ef245591",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/label": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "label"
+   ],
+   "dtype": "<i4",
+   "sha256": "ad5dc1478de06a4c2728ea528bd9361a4b945e92a414bf4d180cedaaeaa5f4cc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/level": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "level"
+   ],
+   "dtype": "<f8",
+   "sha256": "40a42b7faf3150d2efd34966ab82100f9c634a1fe7117e8260fb7579d76895df",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/level_value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "level"
+   ],
+   "dtype": "<i2",
+   "sha256": "c56ac728561b83145ad6409bb4c399e9fb96455fd74d5ab27fca7c83fca38550",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/pair_level": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<i2",
+   "sha256": "9c2550b3b90b97722cf27b3b7285b3564a66d16bd05f535f853f308d826ef415",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_offset": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<f8",
+   "sha256": "0daf4093614ec1bfa777bfc02504686d4aa08f50a43fc8ff1b5b56505b6d0d66",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_sign": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "|i1",
+   "sha256": "d68f59b10ad9fddf68bbe5e14801cc28c88fcad7e751b2c3ec3acda8fbd46d7c",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<i2",
+   "sha256": "207f9bcc888a488a2330cd11ce916bb436b3076d02f3cc74702e1d109e853c39",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/unresolved": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label",
+    "cause"
+   ],
+   "dtype": "<i8",
+   "sha256": "dae1fa76ffd9005c6ca930194ac148c4d9768cdb4a64c28902fe28a5aea3581f",
+   "shape": [
+    3,
+    3,
+    2,
+    3,
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/unresolved_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "775c24216aa0eed746072427ec30c9dfc33650a97e314bc0e03061d955673ce6",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/unresolved_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "581327b8ded53b5829a1430e4ac56b8dc1885106e666671b20c6d49d670159a4",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/unresolved_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label",
+    "cause"
+   ],
+   "dtype": "<i8",
+   "sha256": "fdc2ca5a723269c12143ed9a19a3a709b174107cc5b3451ecee37b49c15bc7ad",
+   "shape": [
+    3,
+    3,
+    2,
+    3,
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "value"
+   ],
+   "dtype": "<f8",
+   "sha256": "aeef70cbf85a70a7ec960a3cb045fd7b1c310f0adcd9c06dd3808a60ac11f47a",
+   "shape": [
+    8
+   ]
+  },
+  "gen_000001/dense/fronts/weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "9eef64a48480945737284ac5a98c3b4142469a06583367cf78eb6e85a1c285bf",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/moments": {
+   "attrs": {
+    "beyond_max": "refuse",
+    "every_steps": 1,
+    "last_counted_g": null,
+    "measure": "particle-step sums",
+    "min_follow_up_days": null,
+    "quantities": {
+     "so": {
+      "max": 50.0,
+      "quantum": 0.001,
+      "units": "psu"
+     },
+     "thetao": {
+      "max": 50.0,
+      "quantum": 0.001,
+      "units": "degC"
+     }
+    },
+    "reference": null,
+    "rounding_term": {
+     "so": 8.333333333333333e-08,
+     "thetao": 8.333333333333333e-08
+    },
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/moments/beyond": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/beyond_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/invalid": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/invalid_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/n": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "6475d6c83c29aa7b2088609c05620f3290102cbb21c0bab6acc22eadbf70e1d5",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/n_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "21f2f908246c85c42876d4e47a6d8f2abcba72da6826439f025ad2d6c80cc75e",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/moments/outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/moments/sum_so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "440ebe25fd8d624760b62d55d56c4d27d039d007b29c09e6f6674db0beeacf76",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/sum_thetao": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "a8e9015de364039400e7c4cd3ba55e8b7270f9ced85ba6bf04c29a0cca81d5e6",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/sum_thetao__so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "4a0a6e6f543df1d1c7c6e6cb17877c280f3163bb17990da6e311f514f04db3d8",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "a3bd84d60f68ca853020584331a0d8dbcc24cedd5621be43808c56806c2b7dfb",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_thetao": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "91d41208654b193a1b59b397ac9a21b7dfc4b0f8c7ed91dc7fcb69af1e5cbcca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_thetao__so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "9366c63eebcfdfb7a35d6419e82ab385242048d2fa0a617008caaf9236e032b5",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/record": {
+   "attrs": {
+    "coverage": {
+     "fronts": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 16,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      },
+      {
+       "every_steps": 1,
+       "g_first": 17,
+       "g_last": 39,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "moments": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 16,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      },
+      {
+       "every_steps": 1,
+       "g_first": 17,
+       "g_last": 39,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ]
+    },
+    "covered_steps": [
+     0,
+     39
+    ],
+    "kelp_statistics_generation": 1,
+    "rows": {
+     "fronts__holds": [
+      [
+       "p00000001",
+       76977,
+       1,
+       39
+      ]
+     ]
+    },
+    "snapshot_sha256": "c47dc0397a20f69d55717142284800f26befafd31c3116f4549d50a395d7fae5",
+    "streams": {
+     "fronts__holds": {
+      "columns": [
+       [
+        "particle",
+        "<i8"
+       ],
+       [
+        "field",
+        "<i2"
+       ],
+       [
+        "level",
+        "<i2"
+       ],
+       [
+        "hold",
+        "|i1"
+       ],
+       [
+        "g",
+        "<i8"
+       ],
+       [
+        "frac",
+        "<f8"
+       ],
+       [
+        "ordinal",
+        "<i4"
+       ],
+       [
+        "direction",
+        "|i1"
+       ],
+       [
+        "kind",
+        "|i1"
+       ],
+       [
+        "at_g",
+        "<i8"
+       ],
+       [
+        "at_frac",
+        "<f8"
+       ],
+       [
+        "lon",
+        "<f8"
+       ],
+       [
+        "lat",
+        "<f8"
+       ],
+       [
+        "z",
+        "<f8"
+       ],
+       [
+        "prop_thetao",
+        "<f8"
+       ],
+       [
+        "prop_so",
+        "<f8"
+       ]
+      ],
+      "item": "fronts",
+      "step_columns": [
+       "g",
+       "at_g"
+      ],
+      "stream": "holds",
+      "subkey": [
+       "field",
+       "level",
+       "hold"
+      ]
+     }
+    },
+    "tables_sha256": "efe75b4cb6f87204b6827e9c2d38923336eaadd9586e4fa1d42a21e14acd5194"
+   }
+  },
+  "gen_000001/tables": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set/particle": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "dfda9e56518558aae6d120abcb2937f0dd540f02fce13e6c078405d6d31de8c1",
+   "shape": [
+    2500
+   ]
+  },
+  "gen_000001/tables/fronts": {
+   "attrs": {}
+  },
+  "gen_000001/tables/fronts/direction": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "|i1",
+   "sha256": "ac8ac81b4fed381bbafe87f30e86ac4a47ef75378de81f7b1a065df5e750e4a3",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/field": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i2",
+   "sha256": "be8635758d222b4bf67f48d6964c1abd94c3cfcc54a81e958f8bbcd86f412749",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/frac": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "5ac47a85583f3d3599f40de0a24f64d6743d9f3f5dcad155a08dd4d119811a27",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/g": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i8",
+   "sha256": "4f7fc1b21d72e22a494d2e0f8bc7c0d596c2f2c56662b0f5506b00a90181a2e8",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/hold": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "|i1",
+   "sha256": "6064ae77cab7a2ac5cd9186f84c7a572a0977a8606dc5dbe51eabc6e8dbcdf18",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/lat": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "dbca53adf1b0db1adff05c9563e78db3ed4e2f7efe73baed7914521e01fb7183",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/level": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i2",
+   "sha256": "7ad0ee8d8092c3f0f9203fca8047118eaf2181456b7cd24ee1c3c55938c343f6",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/lon": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "76c87a381e424f2efa4e9419aedc808f176eb84b2e53cd04ce351a7ec45e5adc",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/ordinal": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i4",
+   "sha256": "f98d9cc5cac696f1d2b651fb791d72a8488b882a455df730339421added94657",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/particle": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i8",
+   "sha256": "b8c64e7323d0aa3d03041503584edbbf1575708741f6edf16397bd9d758308d7",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/prop_so": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "d23a19564e2a6cd409d69a90021d5888256eaf7c656c37d7c90ac12932c860eb",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/prop_thetao": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "d8e924b0069008a1b99193fb63361c3dde6bdfa296677be37a2e957f7ed03c91",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/z": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "7618f33691c280afbf286c80594957b97e1e283ec1af4f4ccc115a20ab6f2cda",
+   "shape": [
+    829
+   ]
+  },
+  "rows": {
+   "attrs": {}
+  },
+  "rows/fronts__holds": {
+   "attrs": {}
+  },
+  "rows/fronts__holds/p00000001": {
+   "attrs": {}
+  },
+  "rows/fronts__holds/p00000001/at_frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "3526a6ad13f2ebb68e4a9b80ed1561771999b75da548ce8cfb16501d9812d182",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/at_g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "8ef708b8542d472bd1d155ae7191251d7411eb6be4da2972b735aef749cf8431",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/direction": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "2b15aac19712f2f5bbd4c20c095ff3bc46d00db8b2334b32f1eae66a3e6f60f9",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/field": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i2",
+   "sha256": "436caf223fc949fdc49978c0a895259aebc53fb9a7c11bc03cb036a6b18d2f11",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "7aaf4214a898c9868142960264474472bca9889d745bbfb4a0e41f1f5f011590",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "8b922da427809811c963b4306c642f615efa3fad0f0c144efee0c4ac686ad04c",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/hold": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "987d453a27450f4fa809923f775d73774c90a9c03b6178f5781b47f9ede4f906",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/kind": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "4c7b075aba185beb2be81aca9c49d67c1bd57a427810046a1db59c69e510a03c",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/lat": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "a3f2e63e85efe124a51df3615490033a14d147009e3a170991f70f87ff717bf7",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/level": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i2",
+   "sha256": "38ca3459b28d16f67a0f45f6f037a7c5607c5c2a48cb98d31decf1278c20017b",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/lon": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "12fcfa4c662801eed4135c45e56043e06401888b814f01778be7eac0e965f615",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/ordinal": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "8a4cbddac0557f79ca5ec670b001adaf30674f299cb41ef7fd90aef459f5b816",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/particle": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "6af3a3f49490dbda1a04e9ef4b36484b9b2c2d6bfe777b0b4c89515d4dd44cd7",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/prop_so": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "b5f871adad9b0822bc07c6d4280a5f541ed02889e0793961aff36a30a1280ff4",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/prop_thetao": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "d13590770a85598daa189b554dbdb26909b4bf10ed0f6dfbb755512b33fd5419",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/z": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "ffa536de39410cb7c603c80a0950ee65002deb214d1e69863e0f1d5cd5b59753",
+   "shape": [
+    76977
+   ]
+  }
+ },
+ "run": {
+  "/": {
+   "attrs": {
+    "compat": {
+     "data_stat": {
+      "sha256": "f2402502ed29876761dbc0029c143d1e6bd9919e5e645b5cd2e457dcefeaafe4",
+      "text": "{\"mesh.meshpath\":[\"missing\"]}"
+     },
+     "provenance": {
+      "sha256": "7bbea500837b0bc60702200e7c7129c702bbe116a2fd4712e04bfb56f122e24f",
+      "text": "{\"fields.f3\":\"642458db4b18d9189f1115a4f63e4fc261a92b9355e4e21fbfad0e9abb759a70\",\"labels.zones3\":\"9bdae745634de28ecba608b03f5d97986684223afda531c82570931c1f2c21c1\"}"
+     },
+     "resolved": {
+      "sha256": "4266e66cbacc2b23af539daa3bc349ef176a5b2ebb8573b56bbfe5f3d6e3d819",
+      "text": "{\"diffusion_composition\":null,\"dt\":1800.0,\"exact_nearest\":true,\"grid_hash_cell\":0.8,\"integrator\":\"rk2\",\"kelp_version\":\"<normalised>\",\"rotation_angles\":null,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"time_averaging\":\"mean\",\"track_failure_reason\":false,\"uv_interp\":\"barycentric\",\"w_interp\":\"barycentric\"}"
+     },
+     "run": {
+      "sha256": "504f55d2a6d8af5e5105df98b549e0d6fd65432065dee40aecbf1789d1106994",
+      "text": "{\"data\":{\"ncinput\":\"\",\"ncinput_eta\":\"\",\"ncinput_scalars\":\"\",\"ncinput_u\":\"\",\"ncinput_v\":\"\",\"ncinput_w\":\"\",\"time_averaging\":null,\"time_offset\":null,\"time_stamp\":null,\"time_window\":null},\"mesh\":{\"crop_bbox\":null,\"exact_nearest\":true,\"grid_hash_cell_rule\":\"occupancy\",\"grid_hash_cell_size\":null,\"healpix_geometry\":\"dual\",\"healpix_zoom\":null,\"input_rotation\":null,\"levels\":null,\"meshpath\":\"\",\"nemo_grid\":\"tpoint\",\"nemo_partial_cells\":\"shrunk\",\"r_earth\":null,\"rotation\":null,\"type\":\"fesom2\"},\"mode\":{\"Fdrift2D\":false,\"Fdrift3D\":true,\"Vpuls\":false,\"max_levels\":null,\"sample_vars\":[],\"sigma_layer\":null,\"sigma_mean\":false,\"time_dir\":1.0,\"track_failure_reason\":false,\"uv_vertical\":\"layer\",\"var_eta\":\"ssh\",\"var_u\":\"unod\",\"var_v\":\"vnod\",\"var_w\":\"w\",\"w_positive\":\"auto\"},\"numerics\":{\"Dch\":1.0,\"Dmin\":0.5,\"beaching\":{\"criteria\":[\"depth\"],\"depth_min\":0.3,\"dry_mask_var\":null,\"enabled\":true,\"min_wet_steps\":1,\"resuspension\":\"auto\",\"rewet_hysteresis\":0.1,\"seed\":null,\"t_beach\":86400.0,\"t_resuspend\":null,\"use_eta\":true,\"zone_depth\":null},\"diffusion\":{\"az_const\":0.0,\"az_enabled\":false,\"composition\":\"split\",\"dres_m\":null,\"enabled\":false,\"kh_eval_position\":\"end\",\"kh_meridional\":0.0,\"kh_zonal\":0.0,\"scheme\":\"uniform\",\"seed\":0,\"var_az\":null,\"var_kh_meridional\":null,\"var_kh_zonal\":null},\"dt\":1800.0,\"edge_leastsq_bc\":\"freeslip\",\"elem_search\":\"local\",\"file_dt\":null,\"integrator\":\"rk2\",\"periodic_lat\":null,\"periodic_lon\":null,\"rk45_h_min\":null,\"rk45_tol_m\":1.0,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"uv_interp\":\"barycentric\",\"velocity_float32\":false,\"w_interp\":\"barycentric\",\"z0b_min\":0.1},\"time\":{\"duration_days\":null,\"end_time_idx\":null,\"max_age_days\":0.625,\"n_pulses\":1,\"n_steps\":null,\"num_runs\":1,\"on_exhausted\":\"stop\",\"pulse_interval\":0.0,\"run_interval\":0,\"start_date\":null,\"start_time_idx\":0}}"
+     },
+     "statistics": {
+      "sha256": "bb094ea13085c91fa189b427e11085e611412e33776982af50025fbc64f38dfd",
+      "text": "{\"age_bins\":{},\"cohorts\":null,\"depth_bins\":{},\"fields\":{\"f3\":{\"file\":\"<tmp>/field3.nc\",\"grid\":\"fgrid\",\"var\":\"F\"}},\"grids\":{\"fgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.02],\"lon\":[4.0,6.0,0.02],\"nside\":null},\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null},\"lgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.25],\"lon\":[4.0,6.0,0.25],\"nside\":null}},\"headroom\":{\"particles\":5000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"hold\",\"level\",\"direction\",\"label\"],\"depth_bins\":null,\"grid\":null,\"labels\":\"zones3\",\"name\":\"fronts\",\"options\":{\"field\":\"f3\",\"holds\":[{\"candidate\":\"first\",\"days\":0.125,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"first\",\"days\":0.0,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"any\",\"days\":0.0625,\"hold\":\"offset\",\"log\":true,\"offset\":0.15}],\"label_per_entry\":true,\"levels\":[0.2,0.5,0.9],\"log\":true,\"log_properties\":[\"thetao\",\"so\"],\"stream\":false,\"weighted\":true},\"type\":\"field_events\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"moments\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"products\":[[\"thetao\",\"so\"]],\"quantities\":[\"thetao\",\"so\"],\"reference\":null,\"weighted\":true},\"type\":\"sums\",\"window\":null}],\"labels\":{\"zones3\":{\"boxes\":null,\"file\":\"<tmp>/labels3.nc\",\"grid\":\"lgrid\",\"polygons\":null,\"var\":\"label\"}},\"quantities\":{\"so\":{\"max\":50.0,\"quantum\":0.001},\"thetao\":{\"max\":50.0,\"quantum\":0.001}},\"variables\":[\"thetao\",\"so\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{}}"
+     },
+     "weights": {
+      "sha256": "ddf9e480ce29312e0681e57d11ba4b403516fbd811c0478827ce96b8670f8f1f",
+      "text": "{\"particles\":2500,\"quantum\":0.25,\"sha256\":\"faad3927c32bf38fcff823a83959b2024d2dcaf4c6b689c42f89c3a209122512\",\"sum_q\":15346,\"units\":\"kg\"}"
+     }
+    },
+    "direction": 1,
+    "dt": 1800.0,
+    "expected_particles": [
+     0,
+     2500
+    ],
+    "headroom_scope": [
+     5000,
+     1000
+    ],
+    "input_provenance": "{\"fields.f3\":{\"grid\":\"fgrid\",\"path\":\"<tmp>/field3.nc\",\"sha256\":\"642458db4b18d9189f1115a4f63e4fc261a92b9355e4e21fbfad0e9abb759a70\"},\"labels.zones3\":{\"grid\":\"lgrid\",\"path\":\"<tmp>/labels3.nc\",\"sha256\":\"9bdae745634de28ecba608b03f5d97986684223afda531c82570931c1f2c21c1\"}}",
+    "job": 0,
+    "kelp_statistics_format": 2,
+    "kelp_version": "<normalised>",
+    "leg_first_step": 0,
+    "n_particles": 2500,
+    "particle_offset": 0,
+    "particle_range": [
+     0,
+     2500
+    ],
+    "planned_steps": 40,
+    "realization": 0,
+    "release_fingerprint": "db24a69249c40bdc3d95d448fc9963debeb216ea8d7cb75ce96e33819266e9db",
+    "statistics_config": "{\"age_bins\":{},\"cohorts\":null,\"depth_bins\":{},\"fields\":{\"f3\":{\"file\":\"<tmp>/field3.nc\",\"grid\":\"fgrid\",\"var\":\"F\"}},\"grids\":{\"fgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.02],\"lon\":[4.0,6.0,0.02],\"nside\":null},\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null},\"lgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.25],\"lon\":[4.0,6.0,0.25],\"nside\":null}},\"headroom\":{\"particles\":5000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"hold\",\"level\",\"direction\",\"label\"],\"depth_bins\":null,\"grid\":null,\"labels\":\"zones3\",\"name\":\"fronts\",\"options\":{\"field\":\"f3\",\"holds\":[{\"candidate\":\"first\",\"days\":0.125,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"first\",\"days\":0.0,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"any\",\"days\":0.0625,\"hold\":\"offset\",\"log\":true,\"offset\":0.15}],\"label_per_entry\":true,\"levels\":[0.2,0.5,0.9],\"log\":true,\"log_properties\":[\"thetao\",\"so\"],\"pending_capacity\":8.0,\"stream\":false,\"weighted\":true},\"type\":\"field_events\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"moments\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"products\":[[\"thetao\",\"so\"]],\"quantities\":[\"thetao\",\"so\"],\"reference\":null,\"weighted\":true},\"type\":\"sums\",\"window\":null}],\"job\":0,\"labels\":{\"zones3\":{\"boxes\":null,\"file\":\"<tmp>/labels3.nc\",\"grid\":\"lgrid\",\"polygons\":null,\"var\":\"label\"}},\"max_memory_gb\":8.0,\"output_path\":null,\"quantities\":{\"so\":{\"max\":50.0,\"quantum\":0.001},\"thetao\":{\"max\":50.0,\"quantum\":0.001}},\"trajectories\":\"all\",\"variables\":[\"thetao\",\"so\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{}}",
+    "store_uuid": "<normalised>",
+    "t_g0": 0.0,
+    "t_g0_hex": "0x0.0p+0",
+    "time_calendar": "proleptic_gregorian",
+    "time_units": "seconds since 2001-01-31 00:00:00"
+   }
+  },
+  "gen_000001": {
+   "attrs": {}
+  },
+  "gen_000001/dense": {
+   "attrs": {}
+  },
+  "gen_000001/dense/fronts": {
+   "attrs": {
+    "direction_convention": "0 = field rises in physical time (from below c to at-or-above c), 1 = field falls in physical time",
+    "log_properties": [
+     [
+      "thetao",
+      "degC"
+     ],
+     [
+      "so",
+      "psu"
+     ]
+    ],
+    "measure": "hold events at the pass",
+    "pending_capacity_records": 20000,
+    "pending_high_water": 10382,
+    "pending_now": 829,
+    "status_kinds": [
+     "release",
+     "gap",
+     "after_gap",
+     "resuspended",
+     "beached",
+     "outside",
+     "expired"
+    ],
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/fronts/cause": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cause"
+   ],
+   "dtype": "str",
+   "sha256": "65961503c7103c8a5366a5770c1ff6239f520912aaa4bdbae51bfbc5a0d7a6d9",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/count": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "97e5fa85f33bb319df94877ea29e3fabfde3d689cd9b488aeb1039562362ab5f",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/count_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "427d39fc8b5889fd8d8b1d80581212fbee04d9a685102bc1148cbba9751a6786",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/count_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "2807c2cfd9dec12c6288a25c311549f83528b27934f5bf806b7f7454deaa2713",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/fronts/failed": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "77bc606b37183933e2ace26c7b4d8cdcebf8d2dcad409dd320fc0f462a2aa8db",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/failed_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "cfc02a686db6f13968b06e1dfcedbd0b92ad1703a9b3d750b0fefeed6a9c6db5",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/failed_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "a02ae51509464de11084e34346a86574191b861de2cb5cf064661b459c9bc9e4",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/failed_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "74b89a19e18178fe4603a901ad7f9946b027dd727b68fcb5b849ff859e692fb2",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/field": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "field"
+   ],
+   "dtype": "<i2",
+   "sha256": "90c2698921ca9fd02950be353f721888760e33ab5095a21e50f1e4360b6de1a0",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/from_start": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "f6f8b214d583d31bd87551d3b15b7fdb159e2e1d7df2accd60ac949c60e1e745",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/from_start_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "57fcb684247590a6a96df3b3149f2e1181e75ff144b62413f1f82cb7cfbfe996",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/from_start_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "a8cc88849cb302ad0beb1a78387a500bdc86e40f715dc8ad9e478900baf17476",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/from_start_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "55e87e082d6bf359327733adab812ea117269bc428557292a7b34f77eeed38f1",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "|i1",
+   "sha256": "ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_candidate": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "str",
+   "sha256": "7bf70990a4dc3f5e19dd734bc842cc6e76d1480571d4811fb3af937fea5453a6",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_days": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "<f8",
+   "sha256": "675041870f3f3b673a3e925d3bb01c3cb1ae89d3812c433c7e5e314a9e7a5548",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_kind": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "str",
+   "sha256": "c3971edadf831fd014c1fb63f8f2e4ab7032ad7f3fd07117084ad9cf470209dc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_log": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "|b1",
+   "sha256": "75c8fd04ad916aec3e3d5cb76a452b116b3d4d0912a0a485e9fb8e3d240e210c",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_offset": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "<f8",
+   "sha256": "aadf17ae026ecbb8783b5d34d9ba16b5b3fc87b8d7599f488c592ea4ef245591",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/label": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "label"
+   ],
+   "dtype": "<i4",
+   "sha256": "ad5dc1478de06a4c2728ea528bd9361a4b945e92a414bf4d180cedaaeaa5f4cc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/level": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "level"
+   ],
+   "dtype": "<f8",
+   "sha256": "40a42b7faf3150d2efd34966ab82100f9c634a1fe7117e8260fb7579d76895df",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/level_value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "level"
+   ],
+   "dtype": "<i2",
+   "sha256": "c56ac728561b83145ad6409bb4c399e9fb96455fd74d5ab27fca7c83fca38550",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/pair_level": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<i2",
+   "sha256": "9c2550b3b90b97722cf27b3b7285b3564a66d16bd05f535f853f308d826ef415",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_offset": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<f8",
+   "sha256": "0daf4093614ec1bfa777bfc02504686d4aa08f50a43fc8ff1b5b56505b6d0d66",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_sign": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "|i1",
+   "sha256": "d68f59b10ad9fddf68bbe5e14801cc28c88fcad7e751b2c3ec3acda8fbd46d7c",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<i2",
+   "sha256": "207f9bcc888a488a2330cd11ce916bb436b3076d02f3cc74702e1d109e853c39",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/unresolved": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label",
+    "cause"
+   ],
+   "dtype": "<i8",
+   "sha256": "dae1fa76ffd9005c6ca930194ac148c4d9768cdb4a64c28902fe28a5aea3581f",
+   "shape": [
+    3,
+    3,
+    2,
+    3,
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/unresolved_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "775c24216aa0eed746072427ec30c9dfc33650a97e314bc0e03061d955673ce6",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/unresolved_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "581327b8ded53b5829a1430e4ac56b8dc1885106e666671b20c6d49d670159a4",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/unresolved_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label",
+    "cause"
+   ],
+   "dtype": "<i8",
+   "sha256": "fdc2ca5a723269c12143ed9a19a3a709b174107cc5b3451ecee37b49c15bc7ad",
+   "shape": [
+    3,
+    3,
+    2,
+    3,
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "value"
+   ],
+   "dtype": "<f8",
+   "sha256": "aeef70cbf85a70a7ec960a3cb045fd7b1c310f0adcd9c06dd3808a60ac11f47a",
+   "shape": [
+    8
+   ]
+  },
+  "gen_000001/dense/fronts/weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "9eef64a48480945737284ac5a98c3b4142469a06583367cf78eb6e85a1c285bf",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/moments": {
+   "attrs": {
+    "beyond_max": "refuse",
+    "every_steps": 1,
+    "last_counted_g": null,
+    "measure": "particle-step sums",
+    "min_follow_up_days": null,
+    "quantities": {
+     "so": {
+      "max": 50.0,
+      "quantum": 0.001,
+      "units": "psu"
+     },
+     "thetao": {
+      "max": 50.0,
+      "quantum": 0.001,
+      "units": "degC"
+     }
+    },
+    "reference": null,
+    "rounding_term": {
+     "so": 8.333333333333333e-08,
+     "thetao": 8.333333333333333e-08
+    },
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/moments/beyond": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/beyond_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/invalid": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/invalid_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/n": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "6475d6c83c29aa7b2088609c05620f3290102cbb21c0bab6acc22eadbf70e1d5",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/n_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "21f2f908246c85c42876d4e47a6d8f2abcba72da6826439f025ad2d6c80cc75e",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/moments/outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/moments/sum_so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "440ebe25fd8d624760b62d55d56c4d27d039d007b29c09e6f6674db0beeacf76",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/sum_thetao": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "a8e9015de364039400e7c4cd3ba55e8b7270f9ced85ba6bf04c29a0cca81d5e6",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/sum_thetao__so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "4a0a6e6f543df1d1c7c6e6cb17877c280f3163bb17990da6e311f514f04db3d8",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "a3bd84d60f68ca853020584331a0d8dbcc24cedd5621be43808c56806c2b7dfb",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_thetao": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "91d41208654b193a1b59b397ac9a21b7dfc4b0f8c7ed91dc7fcb69af1e5cbcca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_thetao__so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "9366c63eebcfdfb7a35d6419e82ab385242048d2fa0a617008caaf9236e032b5",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/record": {
+   "attrs": {
+    "coverage": {
+     "fronts": {
+      "every_steps": 1,
+      "g_first": 0,
+      "g_last": 39,
+      "last_counted_g": null,
+      "phase": 0,
+      "rebase": 0
+     },
+     "moments": {
+      "every_steps": 1,
+      "g_first": 0,
+      "g_last": 39,
+      "last_counted_g": null,
+      "phase": 0,
+      "rebase": 0
+     }
+    },
+    "covered_steps": [
+     0,
+     39
+    ],
+    "kelp_statistics_generation": 1,
+    "rows": {
+     "fronts__holds": [
+      [
+       "p00000001",
+       76977,
+       1,
+       39
+      ]
+     ]
+    },
+    "snapshot_sha256": "c47dc0397a20f69d55717142284800f26befafd31c3116f4549d50a395d7fae5",
+    "streams": {
+     "fronts__holds": {
+      "columns": [
+       [
+        "particle",
+        "<i8"
+       ],
+       [
+        "field",
+        "<i2"
+       ],
+       [
+        "level",
+        "<i2"
+       ],
+       [
+        "hold",
+        "|i1"
+       ],
+       [
+        "g",
+        "<i8"
+       ],
+       [
+        "frac",
+        "<f8"
+       ],
+       [
+        "ordinal",
+        "<i4"
+       ],
+       [
+        "direction",
+        "|i1"
+       ],
+       [
+        "kind",
+        "|i1"
+       ],
+       [
+        "at_g",
+        "<i8"
+       ],
+       [
+        "at_frac",
+        "<f8"
+       ],
+       [
+        "lon",
+        "<f8"
+       ],
+       [
+        "lat",
+        "<f8"
+       ],
+       [
+        "z",
+        "<f8"
+       ],
+       [
+        "prop_thetao",
+        "<f8"
+       ],
+       [
+        "prop_so",
+        "<f8"
+       ]
+      ],
+      "item": "fronts",
+      "step_columns": [
+       "g",
+       "at_g"
+      ],
+      "stream": "holds",
+      "subkey": [
+       "field",
+       "level",
+       "hold"
+      ]
+     }
+    },
+    "tables_sha256": "efe75b4cb6f87204b6827e9c2d38923336eaadd9586e4fa1d42a21e14acd5194"
+   }
+  },
+  "gen_000001/tables": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set/particle": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "dfda9e56518558aae6d120abcb2937f0dd540f02fce13e6c078405d6d31de8c1",
+   "shape": [
+    2500
+   ]
+  },
+  "gen_000001/tables/fronts": {
+   "attrs": {}
+  },
+  "gen_000001/tables/fronts/direction": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "|i1",
+   "sha256": "ac8ac81b4fed381bbafe87f30e86ac4a47ef75378de81f7b1a065df5e750e4a3",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/field": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i2",
+   "sha256": "be8635758d222b4bf67f48d6964c1abd94c3cfcc54a81e958f8bbcd86f412749",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/frac": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "5ac47a85583f3d3599f40de0a24f64d6743d9f3f5dcad155a08dd4d119811a27",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/g": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i8",
+   "sha256": "4f7fc1b21d72e22a494d2e0f8bc7c0d596c2f2c56662b0f5506b00a90181a2e8",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/hold": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "|i1",
+   "sha256": "6064ae77cab7a2ac5cd9186f84c7a572a0977a8606dc5dbe51eabc6e8dbcdf18",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/lat": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "dbca53adf1b0db1adff05c9563e78db3ed4e2f7efe73baed7914521e01fb7183",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/level": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i2",
+   "sha256": "7ad0ee8d8092c3f0f9203fca8047118eaf2181456b7cd24ee1c3c55938c343f6",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/lon": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "76c87a381e424f2efa4e9419aedc808f176eb84b2e53cd04ce351a7ec45e5adc",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/ordinal": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i4",
+   "sha256": "f98d9cc5cac696f1d2b651fb791d72a8488b882a455df730339421added94657",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/particle": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i8",
+   "sha256": "b8c64e7323d0aa3d03041503584edbbf1575708741f6edf16397bd9d758308d7",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/prop_so": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "d23a19564e2a6cd409d69a90021d5888256eaf7c656c37d7c90ac12932c860eb",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/prop_thetao": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "d8e924b0069008a1b99193fb63361c3dde6bdfa296677be37a2e957f7ed03c91",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/z": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "7618f33691c280afbf286c80594957b97e1e283ec1af4f4ccc115a20ab6f2cda",
+   "shape": [
+    829
+   ]
+  },
+  "rows": {
+   "attrs": {}
+  },
+  "rows/fronts__holds": {
+   "attrs": {}
+  },
+  "rows/fronts__holds/p00000001": {
+   "attrs": {}
+  },
+  "rows/fronts__holds/p00000001/at_frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "3526a6ad13f2ebb68e4a9b80ed1561771999b75da548ce8cfb16501d9812d182",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/at_g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "8ef708b8542d472bd1d155ae7191251d7411eb6be4da2972b735aef749cf8431",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/direction": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "2b15aac19712f2f5bbd4c20c095ff3bc46d00db8b2334b32f1eae66a3e6f60f9",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/field": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i2",
+   "sha256": "436caf223fc949fdc49978c0a895259aebc53fb9a7c11bc03cb036a6b18d2f11",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "7aaf4214a898c9868142960264474472bca9889d745bbfb4a0e41f1f5f011590",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "8b922da427809811c963b4306c642f615efa3fad0f0c144efee0c4ac686ad04c",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/hold": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "987d453a27450f4fa809923f775d73774c90a9c03b6178f5781b47f9ede4f906",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/kind": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "4c7b075aba185beb2be81aca9c49d67c1bd57a427810046a1db59c69e510a03c",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/lat": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "a3f2e63e85efe124a51df3615490033a14d147009e3a170991f70f87ff717bf7",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/level": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i2",
+   "sha256": "38ca3459b28d16f67a0f45f6f037a7c5607c5c2a48cb98d31decf1278c20017b",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/lon": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "12fcfa4c662801eed4135c45e56043e06401888b814f01778be7eac0e965f615",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/ordinal": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "8a4cbddac0557f79ca5ec670b001adaf30674f299cb41ef7fd90aef459f5b816",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/particle": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "6af3a3f49490dbda1a04e9ef4b36484b9b2c2d6bfe777b0b4c89515d4dd44cd7",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/prop_so": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "b5f871adad9b0822bc07c6d4280a5f541ed02889e0793961aff36a30a1280ff4",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/prop_thetao": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "d13590770a85598daa189b554dbdb26909b4bf10ed0f6dfbb755512b33fd5419",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/z": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "ffa536de39410cb7c603c80a0950ee65002deb214d1e69863e0f1d5cd5b59753",
+   "shape": [
+    76977
+   ]
+  }
+ },
+ "shards": {
+  "/": {
+   "attrs": {
+    "compat": {
+     "data_stat": {
+      "sha256": "f2402502ed29876761dbc0029c143d1e6bd9919e5e645b5cd2e457dcefeaafe4",
+      "text": "{\"mesh.meshpath\":[\"missing\"]}"
+     },
+     "provenance": {
+      "sha256": "7bbea500837b0bc60702200e7c7129c702bbe116a2fd4712e04bfb56f122e24f",
+      "text": "{\"fields.f3\":\"642458db4b18d9189f1115a4f63e4fc261a92b9355e4e21fbfad0e9abb759a70\",\"labels.zones3\":\"9bdae745634de28ecba608b03f5d97986684223afda531c82570931c1f2c21c1\"}"
+     },
+     "resolved": {
+      "sha256": "4266e66cbacc2b23af539daa3bc349ef176a5b2ebb8573b56bbfe5f3d6e3d819",
+      "text": "{\"diffusion_composition\":null,\"dt\":1800.0,\"exact_nearest\":true,\"grid_hash_cell\":0.8,\"integrator\":\"rk2\",\"kelp_version\":\"<normalised>\",\"rotation_angles\":null,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"time_averaging\":\"mean\",\"track_failure_reason\":false,\"uv_interp\":\"barycentric\",\"w_interp\":\"barycentric\"}"
+     },
+     "run": {
+      "sha256": "504f55d2a6d8af5e5105df98b549e0d6fd65432065dee40aecbf1789d1106994",
+      "text": "{\"data\":{\"ncinput\":\"\",\"ncinput_eta\":\"\",\"ncinput_scalars\":\"\",\"ncinput_u\":\"\",\"ncinput_v\":\"\",\"ncinput_w\":\"\",\"time_averaging\":null,\"time_offset\":null,\"time_stamp\":null,\"time_window\":null},\"mesh\":{\"crop_bbox\":null,\"exact_nearest\":true,\"grid_hash_cell_rule\":\"occupancy\",\"grid_hash_cell_size\":null,\"healpix_geometry\":\"dual\",\"healpix_zoom\":null,\"input_rotation\":null,\"levels\":null,\"meshpath\":\"\",\"nemo_grid\":\"tpoint\",\"nemo_partial_cells\":\"shrunk\",\"r_earth\":null,\"rotation\":null,\"type\":\"fesom2\"},\"mode\":{\"Fdrift2D\":false,\"Fdrift3D\":true,\"Vpuls\":false,\"max_levels\":null,\"sample_vars\":[],\"sigma_layer\":null,\"sigma_mean\":false,\"time_dir\":1.0,\"track_failure_reason\":false,\"uv_vertical\":\"layer\",\"var_eta\":\"ssh\",\"var_u\":\"unod\",\"var_v\":\"vnod\",\"var_w\":\"w\",\"w_positive\":\"auto\"},\"numerics\":{\"Dch\":1.0,\"Dmin\":0.5,\"beaching\":{\"criteria\":[\"depth\"],\"depth_min\":0.3,\"dry_mask_var\":null,\"enabled\":true,\"min_wet_steps\":1,\"resuspension\":\"auto\",\"rewet_hysteresis\":0.1,\"seed\":null,\"t_beach\":86400.0,\"t_resuspend\":null,\"use_eta\":true,\"zone_depth\":null},\"diffusion\":{\"az_const\":0.0,\"az_enabled\":false,\"composition\":\"split\",\"dres_m\":null,\"enabled\":false,\"kh_eval_position\":\"end\",\"kh_meridional\":0.0,\"kh_zonal\":0.0,\"scheme\":\"uniform\",\"seed\":0,\"var_az\":null,\"var_kh_meridional\":null,\"var_kh_zonal\":null},\"dt\":1800.0,\"edge_leastsq_bc\":\"freeslip\",\"elem_search\":\"local\",\"file_dt\":null,\"integrator\":\"rk2\",\"periodic_lat\":null,\"periodic_lon\":null,\"rk45_h_min\":null,\"rk45_tol_m\":1.0,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"uv_interp\":\"barycentric\",\"velocity_float32\":false,\"w_interp\":\"barycentric\",\"z0b_min\":0.1},\"time\":{\"duration_days\":null,\"end_time_idx\":null,\"max_age_days\":0.625,\"n_pulses\":1,\"n_steps\":null,\"num_runs\":1,\"on_exhausted\":\"stop\",\"pulse_interval\":0.0,\"run_interval\":0,\"start_date\":null,\"start_time_idx\":0}}"
+     },
+     "statistics": {
+      "sha256": "bb094ea13085c91fa189b427e11085e611412e33776982af50025fbc64f38dfd",
+      "text": "{\"age_bins\":{},\"cohorts\":null,\"depth_bins\":{},\"fields\":{\"f3\":{\"file\":\"<tmp>/field3.nc\",\"grid\":\"fgrid\",\"var\":\"F\"}},\"grids\":{\"fgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.02],\"lon\":[4.0,6.0,0.02],\"nside\":null},\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null},\"lgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.25],\"lon\":[4.0,6.0,0.25],\"nside\":null}},\"headroom\":{\"particles\":5000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"hold\",\"level\",\"direction\",\"label\"],\"depth_bins\":null,\"grid\":null,\"labels\":\"zones3\",\"name\":\"fronts\",\"options\":{\"field\":\"f3\",\"holds\":[{\"candidate\":\"first\",\"days\":0.125,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"first\",\"days\":0.0,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"any\",\"days\":0.0625,\"hold\":\"offset\",\"log\":true,\"offset\":0.15}],\"label_per_entry\":true,\"levels\":[0.2,0.5,0.9],\"log\":true,\"log_properties\":[\"thetao\",\"so\"],\"stream\":false,\"weighted\":true},\"type\":\"field_events\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"moments\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"products\":[[\"thetao\",\"so\"]],\"quantities\":[\"thetao\",\"so\"],\"reference\":null,\"weighted\":true},\"type\":\"sums\",\"window\":null}],\"labels\":{\"zones3\":{\"boxes\":null,\"file\":\"<tmp>/labels3.nc\",\"grid\":\"lgrid\",\"polygons\":null,\"var\":\"label\"}},\"quantities\":{\"so\":{\"max\":50.0,\"quantum\":0.001},\"thetao\":{\"max\":50.0,\"quantum\":0.001}},\"variables\":[\"thetao\",\"so\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{}}"
+     },
+     "weights": {
+      "sha256": "082bc7866bdd5aa6bd3afa7f5fb1e70ec6bed6d8532806ad1d0f29844e0296c8",
+      "text": "{\"particles\":2500,\"quantum\":0.25,\"sha256\":\"15ecbba9e6d5dae4055b99c2792fedf308945ac0d0dce07355a562695a51ff29\",\"sum_q\":15346,\"units\":\"kg\"}"
+     }
+    },
+    "covered_span": [
+     0,
+     39
+    ],
+    "direction": 1,
+    "dt": 1800.0,
+    "expected_particles": [
+     0,
+     2500
+    ],
+    "headroom_scope": [
+     5000,
+     1000
+    ],
+    "input_provenance": "{\"fields.f3\":{\"grid\":\"fgrid\",\"path\":\"<tmp>/field3.nc\",\"sha256\":\"642458db4b18d9189f1115a4f63e4fc261a92b9355e4e21fbfad0e9abb759a70\"},\"labels.zones3\":{\"grid\":\"lgrid\",\"path\":\"<tmp>/labels3.nc\",\"sha256\":\"9bdae745634de28ecba608b03f5d97986684223afda531c82570931c1f2c21c1\"}}",
+    "job": 0,
+    "jobs": [
+     {
+      "covered_steps": [
+       0,
+       39
+      ],
+      "job": 0,
+      "particle_ranges": [
+       [
+        0,
+        400
+       ],
+       [
+        400,
+        2500
+       ]
+      ],
+      "rebase": 0,
+      "t_g0_hex": "0x0.0p+0"
+     }
+    ],
+    "kelp_statistics_format": 2,
+    "kelp_version": "<normalised>",
+    "leg_first_step": 0,
+    "legs": [
+     [
+      0,
+      39
+     ]
+    ],
+    "merged_from": "<normalised>",
+    "merged_kind": "shards",
+    "n_particles": 2500,
+    "n_particles_total": 2500,
+    "particle_offset": 0,
+    "particle_range": [
+     0,
+     2500
+    ],
+    "particle_ranges": [
+     [
+      0,
+      400
+     ],
+     [
+      400,
+      2500
+     ]
+    ],
+    "planned_steps": 40,
+    "realization": 0,
+    "statistics_config": "{\"age_bins\":{},\"cohorts\":null,\"depth_bins\":{},\"fields\":{\"f3\":{\"file\":\"<tmp>/field3.nc\",\"grid\":\"fgrid\",\"var\":\"F\"}},\"grids\":{\"fgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.02],\"lon\":[4.0,6.0,0.02],\"nside\":null},\"lab\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null},\"lgrid\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.25],\"lon\":[4.0,6.0,0.25],\"nside\":null}},\"headroom\":{\"particles\":5000,\"steps\":1000},\"items\":[{\"age_bins\":null,\"by\":[\"hold\",\"level\",\"direction\",\"label\"],\"depth_bins\":null,\"grid\":null,\"labels\":\"zones3\",\"name\":\"fronts\",\"options\":{\"field\":\"f3\",\"holds\":[{\"candidate\":\"first\",\"days\":0.125,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"first\",\"days\":0.0,\"hold\":\"side\",\"log\":true,\"offset\":0.15},{\"candidate\":\"any\",\"days\":0.0625,\"hold\":\"offset\",\"log\":true,\"offset\":0.15}],\"label_per_entry\":true,\"levels\":[0.2,0.5,0.9],\"log\":true,\"log_properties\":[\"thetao\",\"so\"],\"pending_capacity\":8.0,\"stream\":false,\"weighted\":true},\"type\":\"field_events\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"lab\",\"labels\":null,\"name\":\"moments\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"products\":[[\"thetao\",\"so\"]],\"quantities\":[\"thetao\",\"so\"],\"reference\":null,\"weighted\":true},\"type\":\"sums\",\"window\":null}],\"job\":0,\"labels\":{\"zones3\":{\"boxes\":null,\"file\":\"<tmp>/labels3.nc\",\"grid\":\"lgrid\",\"polygons\":null,\"var\":\"label\"}},\"max_memory_gb\":8.0,\"output_path\":null,\"quantities\":{\"so\":{\"max\":50.0,\"quantum\":0.001},\"thetao\":{\"max\":50.0,\"quantum\":0.001}},\"trajectories\":\"all\",\"variables\":[\"thetao\",\"so\"],\"weights\":{\"quantum\":0.25,\"units\":\"kg\"},\"windows\":{}}",
+    "store_uuid": "<normalised>",
+    "t_g0": 0.0,
+    "t_g0_hex": "0x0.0p+0",
+    "time_calendar": "proleptic_gregorian",
+    "time_units": "seconds since 2001-01-31 00:00:00"
+   }
+  },
+  "gen_000001": {
+   "attrs": {}
+  },
+  "gen_000001/dense": {
+   "attrs": {}
+  },
+  "gen_000001/dense/fronts": {
+   "attrs": {
+    "direction_convention": "0 = field rises in physical time (from below c to at-or-above c), 1 = field falls in physical time",
+    "log_properties": [
+     [
+      "thetao",
+      "degC"
+     ],
+     [
+      "so",
+      "psu"
+     ]
+    ],
+    "measure": "hold events at the pass",
+    "pending_capacity_records": 20000,
+    "pending_now": 829,
+    "status_kinds": [
+     "release",
+     "gap",
+     "after_gap",
+     "resuspended",
+     "beached",
+     "outside",
+     "expired"
+    ],
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/fronts/cause": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cause"
+   ],
+   "dtype": "str",
+   "sha256": "65961503c7103c8a5366a5770c1ff6239f520912aaa4bdbae51bfbc5a0d7a6d9",
+   "shape": [
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/count": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "97e5fa85f33bb319df94877ea29e3fabfde3d689cd9b488aeb1039562362ab5f",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/count_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "427d39fc8b5889fd8d8b1d80581212fbee04d9a685102bc1148cbba9751a6786",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/count_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "2807c2cfd9dec12c6288a25c311549f83528b27934f5bf806b7f7454deaa2713",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/direction": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "direction"
+   ],
+   "dtype": "|i1",
+   "sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2",
+   "shape": [
+    2
+   ]
+  },
+  "gen_000001/dense/fronts/failed": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "77bc606b37183933e2ace26c7b4d8cdcebf8d2dcad409dd320fc0f462a2aa8db",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/failed_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "cfc02a686db6f13968b06e1dfcedbd0b92ad1703a9b3d750b0fefeed6a9c6db5",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/failed_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "a02ae51509464de11084e34346a86574191b861de2cb5cf064661b459c9bc9e4",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/failed_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "74b89a19e18178fe4603a901ad7f9946b027dd727b68fcb5b849ff859e692fb2",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/field": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "field"
+   ],
+   "dtype": "<i2",
+   "sha256": "90c2698921ca9fd02950be353f721888760e33ab5095a21e50f1e4360b6de1a0",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/from_start": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "f6f8b214d583d31bd87551d3b15b7fdb159e2e1d7df2accd60ac949c60e1e745",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/from_start_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "57fcb684247590a6a96df3b3149f2e1181e75ff144b62413f1f82cb7cfbfe996",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/from_start_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "a8cc88849cb302ad0beb1a78387a500bdc86e40f715dc8ad9e478900baf17476",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/from_start_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "55e87e082d6bf359327733adab812ea117269bc428557292a7b34f77eeed38f1",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "|i1",
+   "sha256": "ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_candidate": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "str",
+   "sha256": "7bf70990a4dc3f5e19dd734bc842cc6e76d1480571d4811fb3af937fea5453a6",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_days": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "<f8",
+   "sha256": "675041870f3f3b673a3e925d3bb01c3cb1ae89d3812c433c7e5e314a9e7a5548",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_kind": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "str",
+   "sha256": "c3971edadf831fd014c1fb63f8f2e4ab7032ad7f3fd07117084ad9cf470209dc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_log": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "|b1",
+   "sha256": "75c8fd04ad916aec3e3d5cb76a452b116b3d4d0912a0a485e9fb8e3d240e210c",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/hold_offset": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "hold"
+   ],
+   "dtype": "<f8",
+   "sha256": "aadf17ae026ecbb8783b5d34d9ba16b5b3fc87b8d7599f488c592ea4ef245591",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/label": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "label"
+   ],
+   "dtype": "<i4",
+   "sha256": "ad5dc1478de06a4c2728ea528bd9361a4b945e92a414bf4d180cedaaeaa5f4cc",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/level": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "level"
+   ],
+   "dtype": "<f8",
+   "sha256": "40a42b7faf3150d2efd34966ab82100f9c634a1fe7117e8260fb7579d76895df",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/level_value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "level"
+   ],
+   "dtype": "<i2",
+   "sha256": "c56ac728561b83145ad6409bb4c399e9fb96455fd74d5ab27fca7c83fca38550",
+   "shape": [
+    3
+   ]
+  },
+  "gen_000001/dense/fronts/pair_level": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<i2",
+   "sha256": "9c2550b3b90b97722cf27b3b7285b3564a66d16bd05f535f853f308d826ef415",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_offset": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<f8",
+   "sha256": "0daf4093614ec1bfa777bfc02504686d4aa08f50a43fc8ff1b5b56505b6d0d66",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_sign": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "|i1",
+   "sha256": "d68f59b10ad9fddf68bbe5e14801cc28c88fcad7e751b2c3ec3acda8fbd46d7c",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/pair_value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "pair"
+   ],
+   "dtype": "<i2",
+   "sha256": "207f9bcc888a488a2330cd11ce916bb436b3076d02f3cc74702e1d109e853c39",
+   "shape": [
+    9
+   ]
+  },
+  "gen_000001/dense/fronts/unresolved": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label",
+    "cause"
+   ],
+   "dtype": "<i8",
+   "sha256": "dae1fa76ffd9005c6ca930194ac148c4d9768cdb4a64c28902fe28a5aea3581f",
+   "shape": [
+    3,
+    3,
+    2,
+    3,
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/unresolved_outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "775c24216aa0eed746072427ec30c9dfc33650a97e314bc0e03061d955673ce6",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/unresolved_outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "581327b8ded53b5829a1430e4ac56b8dc1885106e666671b20c6d49d670159a4",
+   "shape": []
+  },
+  "gen_000001/dense/fronts/unresolved_weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label",
+    "cause"
+   ],
+   "dtype": "<i8",
+   "sha256": "fdc2ca5a723269c12143ed9a19a3a709b174107cc5b3451ecee37b49c15bc7ad",
+   "shape": [
+    3,
+    3,
+    2,
+    3,
+    4
+   ]
+  },
+  "gen_000001/dense/fronts/value": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "value"
+   ],
+   "dtype": "<f8",
+   "sha256": "aeef70cbf85a70a7ec960a3cb045fd7b1c310f0adcd9c06dd3808a60ac11f47a",
+   "shape": [
+    8
+   ]
+  },
+  "gen_000001/dense/fronts/weight": {
+   "attrs": {
+    "coordinates": "hold_candidate hold_days hold_kind hold_log hold_offset level_value",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "hold",
+    "level",
+    "direction",
+    "label"
+   ],
+   "dtype": "<i8",
+   "sha256": "9eef64a48480945737284ac5a98c3b4142469a06583367cf78eb6e85a1c285bf",
+   "shape": [
+    3,
+    3,
+    2,
+    3
+   ]
+  },
+  "gen_000001/dense/moments": {
+   "attrs": {
+    "beyond_max": "refuse",
+    "every_steps": 1,
+    "last_counted_g": null,
+    "measure": "particle-step sums",
+    "min_follow_up_days": null,
+    "quantities": {
+     "so": {
+      "max": 50.0,
+      "quantum": 0.001,
+      "units": "psu"
+     },
+     "thetao": {
+      "max": 50.0,
+      "quantum": 0.001,
+      "units": "degC"
+     }
+    },
+    "reference": null,
+    "rounding_term": {
+     "so": 8.333333333333333e-08,
+     "thetao": 8.333333333333333e-08
+    },
+    "weight_quantum": 0.25,
+    "weight_units": "kg"
+   }
+  },
+  "gen_000001/dense/moments/beyond": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/beyond_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/cell_lat": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "beb9251c2ab93809afb6fe499b70e8df319b9e892c0077f21235f378001e243c",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/cell_lon": {
+   "attrs": {
+    "kelp_role": "coordinate"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<f8",
+   "sha256": "96189e278a0658a036191d3c6a352570e13aa045a9eb91df036a4dc23b07224f",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/invalid": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/invalid_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "38723a2e5e8a17aa7950dc008209944e898f69a7bd10a23c839d341e935fd5ca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/n": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "6475d6c83c29aa7b2088609c05620f3290102cbb21c0bab6acc22eadbf70e1d5",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/n_weight": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "21f2f908246c85c42876d4e47a6d8f2abcba72da6826439f025ad2d6c80cc75e",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/outside": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/moments/outside_weight": {
+   "attrs": {
+    "kelp_role": "dense"
+   },
+   "dims": [],
+   "dtype": "<i8",
+   "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc",
+   "shape": []
+  },
+  "gen_000001/dense/moments/sum_so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "440ebe25fd8d624760b62d55d56c4d27d039d007b29c09e6f6674db0beeacf76",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/sum_thetao": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "a8e9015de364039400e7c4cd3ba55e8b7270f9ced85ba6bf04c29a0cca81d5e6",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/sum_thetao__so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "4a0a6e6f543df1d1c7c6e6cb17877c280f3163bb17990da6e311f514f04db3d8",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "a3bd84d60f68ca853020584331a0d8dbcc24cedd5621be43808c56806c2b7dfb",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_thetao": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "91d41208654b193a1b59b397ac9a21b7dfc4b0f8c7ed91dc7fcb69af1e5cbcca",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/dense/moments/wsum_thetao__so": {
+   "attrs": {
+    "coordinates": "cell_lat cell_lon",
+    "kelp_role": "dense"
+   },
+   "dims": [
+    "cell"
+   ],
+   "dtype": "<i8",
+   "sha256": "9366c63eebcfdfb7a35d6419e82ab385242048d2fa0a617008caaf9236e032b5",
+   "shape": [
+    16
+   ]
+  },
+  "gen_000001/record": {
+   "attrs": {
+    "coverage": {
+     "fronts": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 39,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ],
+     "moments": [
+      {
+       "every_steps": 1,
+       "g_first": 0,
+       "g_last": 39,
+       "last_counted_g": null,
+       "phase": 0,
+       "rebase": 0
+      }
+     ]
+    },
+    "covered_steps": [
+     0,
+     39
+    ],
+    "kelp_statistics_generation": 1,
+    "rows": {
+     "fronts__holds": [
+      [
+       "p00000001",
+       76977,
+       1,
+       39
+      ]
+     ]
+    },
+    "snapshot_sha256": "c47dc0397a20f69d55717142284800f26befafd31c3116f4549d50a395d7fae5",
+    "streams": {
+     "fronts__holds": {
+      "columns": [
+       [
+        "particle",
+        "<i8"
+       ],
+       [
+        "field",
+        "<i2"
+       ],
+       [
+        "level",
+        "<i2"
+       ],
+       [
+        "hold",
+        "|i1"
+       ],
+       [
+        "g",
+        "<i8"
+       ],
+       [
+        "frac",
+        "<f8"
+       ],
+       [
+        "ordinal",
+        "<i4"
+       ],
+       [
+        "direction",
+        "|i1"
+       ],
+       [
+        "kind",
+        "|i1"
+       ],
+       [
+        "at_g",
+        "<i8"
+       ],
+       [
+        "at_frac",
+        "<f8"
+       ],
+       [
+        "lon",
+        "<f8"
+       ],
+       [
+        "lat",
+        "<f8"
+       ],
+       [
+        "z",
+        "<f8"
+       ],
+       [
+        "prop_thetao",
+        "<f8"
+       ],
+       [
+        "prop_so",
+        "<f8"
+       ]
+      ],
+      "item": "fronts",
+      "step_columns": [
+       "g",
+       "at_g"
+      ],
+      "stream": "holds",
+      "subkey": [
+       "field",
+       "level",
+       "hold"
+      ]
+     }
+    },
+    "tables_sha256": "efe75b4cb6f87204b6827e9c2d38923336eaadd9586e4fa1d42a21e14acd5194"
+   }
+  },
+  "gen_000001/tables": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set": {
+   "attrs": {}
+  },
+  "gen_000001/tables/_set/particle": {
+   "attrs": {},
+   "dims": [
+    "particle"
+   ],
+   "dtype": "<i8",
+   "sha256": "dfda9e56518558aae6d120abcb2937f0dd540f02fce13e6c078405d6d31de8c1",
+   "shape": [
+    2500
+   ]
+  },
+  "gen_000001/tables/fronts": {
+   "attrs": {}
+  },
+  "gen_000001/tables/fronts/direction": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "|i1",
+   "sha256": "ac8ac81b4fed381bbafe87f30e86ac4a47ef75378de81f7b1a065df5e750e4a3",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/field": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i2",
+   "sha256": "be8635758d222b4bf67f48d6964c1abd94c3cfcc54a81e958f8bbcd86f412749",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/frac": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "5ac47a85583f3d3599f40de0a24f64d6743d9f3f5dcad155a08dd4d119811a27",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/g": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i8",
+   "sha256": "4f7fc1b21d72e22a494d2e0f8bc7c0d596c2f2c56662b0f5506b00a90181a2e8",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/hold": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "|i1",
+   "sha256": "6064ae77cab7a2ac5cd9186f84c7a572a0977a8606dc5dbe51eabc6e8dbcdf18",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/lat": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "dbca53adf1b0db1adff05c9563e78db3ed4e2f7efe73baed7914521e01fb7183",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/level": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i2",
+   "sha256": "7ad0ee8d8092c3f0f9203fca8047118eaf2181456b7cd24ee1c3c55938c343f6",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/lon": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "76c87a381e424f2efa4e9419aedc808f176eb84b2e53cd04ce351a7ec45e5adc",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/ordinal": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i4",
+   "sha256": "f98d9cc5cac696f1d2b651fb791d72a8488b882a455df730339421added94657",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/particle": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<i8",
+   "sha256": "b8c64e7323d0aa3d03041503584edbbf1575708741f6edf16397bd9d758308d7",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/prop_so": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "d23a19564e2a6cd409d69a90021d5888256eaf7c656c37d7c90ac12932c860eb",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/prop_thetao": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "d8e924b0069008a1b99193fb63361c3dde6bdfa296677be37a2e957f7ed03c91",
+   "shape": [
+    829
+   ]
+  },
+  "gen_000001/tables/fronts/z": {
+   "attrs": {},
+   "dims": [
+    "pending"
+   ],
+   "dtype": "<f8",
+   "sha256": "7618f33691c280afbf286c80594957b97e1e283ec1af4f4ccc115a20ab6f2cda",
+   "shape": [
+    829
+   ]
+  },
+  "rows": {
+   "attrs": {}
+  },
+  "rows/fronts__holds": {
+   "attrs": {}
+  },
+  "rows/fronts__holds/p00000001": {
+   "attrs": {}
+  },
+  "rows/fronts__holds/p00000001/at_frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "3526a6ad13f2ebb68e4a9b80ed1561771999b75da548ce8cfb16501d9812d182",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/at_g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "8ef708b8542d472bd1d155ae7191251d7411eb6be4da2972b735aef749cf8431",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/direction": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "2b15aac19712f2f5bbd4c20c095ff3bc46d00db8b2334b32f1eae66a3e6f60f9",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/field": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i2",
+   "sha256": "436caf223fc949fdc49978c0a895259aebc53fb9a7c11bc03cb036a6b18d2f11",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/frac": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "7aaf4214a898c9868142960264474472bca9889d745bbfb4a0e41f1f5f011590",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/g": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "8b922da427809811c963b4306c642f615efa3fad0f0c144efee0c4ac686ad04c",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/hold": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "987d453a27450f4fa809923f775d73774c90a9c03b6178f5781b47f9ede4f906",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/kind": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "|i1",
+   "sha256": "4c7b075aba185beb2be81aca9c49d67c1bd57a427810046a1db59c69e510a03c",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/lat": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "a3f2e63e85efe124a51df3615490033a14d147009e3a170991f70f87ff717bf7",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/level": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i2",
+   "sha256": "38ca3459b28d16f67a0f45f6f037a7c5607c5c2a48cb98d31decf1278c20017b",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/lon": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "12fcfa4c662801eed4135c45e56043e06401888b814f01778be7eac0e965f615",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/ordinal": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i4",
+   "sha256": "8a4cbddac0557f79ca5ec670b001adaf30674f299cb41ef7fd90aef459f5b816",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/particle": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<i8",
+   "sha256": "6af3a3f49490dbda1a04e9ef4b36484b9b2c2d6bfe777b0b4c89515d4dd44cd7",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/prop_so": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "b5f871adad9b0822bc07c6d4280a5f541ed02889e0793961aff36a30a1280ff4",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/prop_thetao": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "d13590770a85598daa189b554dbdb26909b4bf10ed0f6dfbb755512b33fd5419",
+   "shape": [
+    76977
+   ]
+  },
+  "rows/fronts__holds/p00000001/z": {
+   "attrs": {},
+   "dims": [
+    "row"
+   ],
+   "dtype": "<f8",
+   "sha256": "ffa536de39410cb7c603c80a0950ee65002deb214d1e69863e0f1d5cd5b59753",
+   "shape": [
+    76977
+   ]
+  }
+ }
+}

@@ -5,10 +5,453 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-09
 
-### Added
+### Added — in-run statistics (`statistics:`)
 
+- In-run statistics: an optional `statistics:` section makes a run count, at
+  every step and for every particle, where the particles are, which status
+  changes they go through and which section lines and depth horizons they cross,
+  and write the counts into a statistics store (Zarr) beside the trajectory
+  output. Five basic item types count positions, status changes and crossings:
+  `counts` (particle-steps per HEALPix or lon-lat cell or per label, depth layer,
+  time window, release cohort and age),
+  `failures` (strandings, exits from the domain and resuspensions), `crossings`
+  (section lines, by line, segment, direction and depth, with an optional row per
+  crossing and an optional summary per particle and line that holds the number of
+  crossings, the net count in the two directions and the first and last
+  crossing), `horizon_crossings` (a depth horizon, by direction, optionally inside
+  an area) and `snapshots` (where each particle is at given ages after its
+  release, counted once at the step at which it reaches each age, which gives
+  endpoint maps and, with release-label cohorts and destination labels, the
+  connectivity matrix at a fixed age; particles that left the domain or stranded
+  are kept in separate columns, so the counts of each age and cohort add up to the
+  particles that reached that age). Directions are those of the water in physical
+  time, also in backward runs. Crossings are decided with exact arithmetic on the
+  stored coordinates. A particle that lies exactly on a section line, and a step
+  that passes exactly through a vertex of one, are counted as if the particle
+  stood an infinitesimal distance to the east, or to the north where the line runs
+  exactly east–west. With this one rule the net count over a closed line, a ring
+  around a pole included, equals the change of inside and outside for every step,
+  a step and its reverse give opposite counts, and a step through a vertex shared
+  by two pieces of a line is counted once.
+  Every count is an exact integer, so the result does not depend on the number
+  of threads, and stores written by the shards of a run, by the legs of a chain or
+  by independent jobs on one step grid are merged with
+  `utils/concat_statistics.py` into the store of the one run they stand for. A run
+  with statistics writes its checkpoints as standalone restart files beside the
+  store, and `kelp.statistics.open_statistics` reads a store with the denominators
+  (`steps_in_window`, per cohort from its release) and the end-of-store tables
+  censored at the last covered step. `statistics.trajectories` keeps every
+  trajectory, every N-th one, or none. The section is checked strictly at load,
+  and the memory the statistics need is estimated before the run starts and
+  checked against `statistics.max_memory_gb`; `kelp info` prints the items and
+  their sizes. With `-v` the timing line of every step gains a `stat=` field
+  with the time the statistics took in that step, and the mean phase times at
+  the end of the run a `stat=` entry. `utils/concat_trajectories.py` also
+  merges the thinned trajectory files of sharded runs. Runs without the section
+  are unchanged. `docs/statistics.md` describes what is counted and how to read
+  it, `docs/configuration.md` §7 lists every key, and
+  `examples/config_statistics.yaml` is a complete example.
+- Particle weights in the in-run statistics: with `statistics.weights` and
+  `weighted: true` on an item, the run also sums a weight per particle, such as a
+  volume transport or a mass, read from a fifth column of the seed file. The
+  weights are summed exactly as integer multiples of a chosen quantum, so the
+  weighted sums are as reproducible as the counts and merge in the same way over
+  shards, legs and jobs; zero and negative weights are allowed. Weights that the
+  quantum cannot represent are refused before the run starts, a resume with a
+  changed weight column is refused, and `kelp.statistics.open_statistics` returns
+  the sums in the units of the weights. The documentation also states two limits
+  of the statistics: in runs with diffusion, the gross number of crossings of a
+  line or a horizon grows as the time step shrinks while net counts do not, so net
+  counts are the ones to report; and `statistics.trajectories: {every_nth: N}` on
+  a seed file written as a regular grid selects stripes of the grid unless N has
+  no common factor with the row length or the seeds are sorted first.
+- In-run statistics: endpoint sampling, fixed-point sums, level-set events with
+  holds, event-row properties, store format 2 and post-run analysis helpers.
+  - Sampled forcing: `statistics.variables` adds forcing scalars to what the run
+    reads (for every reader, separate HEALPix scalar stores and the shared-fields
+    cache included) without writing them to the trajectory output. Items that
+    need forcing quantities at the start or end of a step get `u`, `v`, `w`
+    (z-level 3-D runs; positive down) and the listed scalars per particle,
+    blended linearly in time between the bracketing records, with vectors
+    rotated on rotated meshes, also on 2-D and 3-D NEMO C-grid runs. Runs without
+    such items keep format-1 stores and their outputs byte for byte.
+  - Fixed-point quantities (`statistics.quantities`, `statistics.beyond_max:
+    refuse | count`), static gridded scalar fields (`statistics.fields`,
+    bilinear on lon-lat grids, nearest pixel on HEALPix) and static mean
+    velocity references (`statistics.references`, int32 with per-component
+    quanta); before the run starts, every accumulator is checked for int64
+    headroom over the steps it can add up.
+  - Event-row properties (`log_properties`) on `crossings`, `horizon_crossings`
+    (which also gains `log: true`) and `field_events`, adding float64
+    `prop_<name>` columns interpolated linearly in `frac` between step-start
+    and step-end samples.
+  - `sums` item: exact fixed-point integer sums and products (`quantities`,
+    `products`, `reference` for exact integer eddy velocities `I(u) − I(u_ref)`,
+    matched validity across `n` / `invalid` / `beyond` / `outside`, weighted
+    twins `n_weight` and `wsum_*`), with `open_statistics` deriving float64
+    `mean_*`, `moment_*`, `cov_*` and weighted `wmean_*`, `wmoment_*`, `wcov_*`.
+  - `field_events` item: level sets of a static lon-lat field (threshold values
+    formed in exact decimal arithmetic so evenly spaced levels share values)
+    with in-run `(offset, days)` holds (`hold: side | offset`, `candidate:
+    first | any`, `label_per_entry: true`, pending buffer with restart and
+    window look-back, capacity stop resumable with a raised `pending_capacity`)
+    and named streams (`holds`, plus exploratory hash-sampled `values` and
+    `status`).
+  - Store format 2 (named row streams, and tables with their own row dimension,
+    such as the `pending` table of `field_events`, whose step columns are rebased
+    in `jobs` merges), bounded-memory row merging in
+    `utils/concat_statistics.py` (`--chunk-rows`), and
+    `kelp.statistics.analysis` helpers (`field_intervals`, `dt_crossings`,
+    `excursions`, `survival`, `eke`, `compare_statistics`).
+- In-run statistics: labelled regions (`regions`), fixed-point moments at listed
+  ages (`age_moments`), particle groups (`statistics.groups`, `by: group`) and
+  two-pass runs.
+  - `regions` item: entries by release, step-end exits and step-end entries for
+    `(layer, label)` regions decided from the step pair alone, with
+    `source_labels` (on the same or another grid), `entries`,
+    `first_entries` (optional competency window `first_entry_ages_days`),
+    `exits`, `stays` (`duration_bins`, binned at exit), `*_outside` arrays and
+    weighted twins; always-recorded `(particle, layer)` open-stay state and
+    end-of-store table (plus derived `open_stays` on `open_statistics`),
+    optional `(particle, region)` per-particle summary table (`per_particle:
+    true`, 50 B per particle and region) and optional unnamed row stream
+    (`log: true`, `log_properties`, 63 B + 8 B per property), with all five
+    `*_n` step columns rebased where `>= 0` in `jobs` merges.
+  - `age_moments` item: once-per-age (`ages_days` or `age_bins`, up to 4,096
+    whole distinct steps) fixed-point sums and weighted twins for
+    `displacement` (followed across the antimeridian; defaults `dx`, `dy`
+    quantum 100 m, max 5e7 m), `across` / `along` lon-lat
+    fields (selecting release entry `k0`, `by: field_index`), `velocity` (plain
+    or integer-difference eddy velocity against `reference`, release velocity
+    sampled at the start of each particle's release step with int32 sentinels)
+    and `davis` velocity–displacement cross-products, with the counts of the
+    particles left out (`no_cohort`, `no_field`, `ended`), per block
+    `n`/`invalid`/`beyond`, and derived single-quantity `mean_*` / `wmean_*` on
+    `open_statistics`.
+  - Particle groups (`statistics.groups: {file, var}`, `by: group` on every
+    dense item, including `snapshots` `outside` and `ended` so row sums hold
+    per group): read again at every start for the job's particle range (never
+    checkpointed) and verified against the file's SHA-256 provenance, the
+    settings that determine the trajectories (`trajectory_key`), the particle
+    count of each job, the clock origin and the release fingerprint (with a
+    warning on a different `kelp_version` or missing attributes); second-pass
+    trajectories are bit-for-bit identical to the first pass.
+  - Post-run `kelp.statistics.analysis` helpers: `first_stay_survival`
+    (Kaplan–Meier with open/beached/outside censoring), `stays` (with optional
+    `min_days`), `transit_times` (`which="last" | "first"`), `connectivity`
+    (`kind="first_entry" | "time" | "at_age"`), `dispersion`, `diffusivity`
+    (uneven ages, unclipped, optional `plateau_days`), `davis_diffusivity`,
+    `velocity_autocovariance` (with integral time scales to first zero
+    crossing) and `write_groups` (writing the two-pass groups NetCDF file from
+    any single, shard-merged or jobs-merged store); `compare_statistics`
+    ignores `statistics.groups`.
+- In-run statistics: per-particle records, a budget by status, hash classes and a
+  hash sample of the trajectories.
+  - `budget` item: every particle of the run at every sampled step end by its
+    status after the beaching hook (`not_released`, `alive`, `beached`,
+    `outside`), per window (`by: [window, ...]`, `window` required) and optionally
+    by cohort, class and group; the counts of each window add up to the number of
+    particles times the sampled step ends, and with `weighted: true` it is a mass
+    budget.
+  - `along_path` item: one table row per particle with the path length
+    (`path_m`, `path_vertical_m`), the extremes of `z`, `u`, `v`, `w`, sampled
+    variables and static fields with the instants at which they were met, the
+    exposure time in labelled regions with optional first-order decay
+    (`exposure_s`), and the contact with a surface layer of fixed depth or with
+    the mixed layer (`first_contact_n`, `last_contact_n`, `contact_entries`,
+    `steps_in_layer`; in a backward run `first_contact_n` is the last contact of
+    the water parcel with the surface layer). Its float64 columns are equal bit
+    for bit for any thread count, shard layout and leg cut on one platform.
+  - The end record (`statistics.end_record: true`): for every particle the
+    standing outcome (still drifting, stranded or out of the domain), its step,
+    position and failure reason, and the number of resuspensions, as columns of
+    the `_set` table; its `end_status` is a ready group value for a second pass
+    split by fate.
+  - Positions at ages (`per_particle: true` on `snapshots`): the position and
+    state of every particle at each listed age, the release columns of the
+    `_set` table, the seed lattice (`statistics.seed_grid`) and the post-run
+    helpers `positions_at_age`, `connectivity(..., kind="at_age", age_days=...,
+    sources=..., destinations=...)` for sources and destinations chosen after the
+    run, and `ftle` / `ftle_from_positions` (the finite-time Lyapunov exponent on
+    the seed lattice, NaN where it is undefined).
+  - Hash classes (`statistics.classes: {count, seed}`, `by: class` on every dense
+    item): every particle in one of 2 to 64 classes chosen by a hash of its
+    global index, its job and a seed, independent of the shard layout; the
+    helper `class_spread` gives the standard error of a total, or the jackknife
+    standard error of a ratio, from the spread between the classes.
+  - `trajectories: {sample: p, seed: s}`: a deterministic hash sample of the
+    trajectories that does not depend on the order of the seed file (no stripes
+    on gridded seeds); `utils/concat_trajectories.py` merges sampled shards.
+  - `bin_table` bins any per-particle column after the run by cohort, class,
+    group or another integer column; `compare_statistics` compares `classes`;
+    a `jobs` merge rebases the integer step columns of the new tables where they
+    are ≥ 0.
+- **Derived band labels under `statistics.labels`**:
+  - `derived: {field, band_km, combine ("side"|"label"|"2*label+side"),
+    entry_labels (optional)}` evaluates per-particle band/side labels on the fly
+    from a static signed `statistics.fields` entry with zero resident label map
+    memory. Accepted by `counts` (out-of-band skipped), `snapshots` and
+    `failures` (eligible unmatched `-1` observations placed in `outside`, plus
+    `outside_weight` when `weighted: true`), `regions`, and `along_path`
+    (`exposure.labels`); refused by `sums`, `field_events`,
+    `horizon_crossings`, `cohorts.release_label` and chained derived labels.
+- **Particle pairs and their separation (`statistics.pairs`, `pair_separation`)**:
+  - `statistics.pairs: {max_cluster: m}` (2 to 8, default 2) forms clusters from a
+    sixth seed column, `lon lat depth release_sec weight cluster` (0 = unpaired),
+    inside each pulse of a pulsed release; every two members of a cluster are a
+    pair. Clusters with one member or more than `max_cluster` members, members with
+    different release steps, cohorts or groups, and shards not cut with
+    `utils/split_seeds.py --keep-pairs` are refused at start (and by `kelp info`
+    when the seed file exists). The pair list is formed at every start and never
+    checkpointed; the compatibility record holds its digest. Without the key a
+    sixth column is ignored.
+  - The item `pair_separation` follows the great-circle separation of every pair
+    (on the sphere of 111 120 m per degree, the tracker's metric; a 6371 km sphere
+    gives 0.067 % larger separations) at every step while both members are alive;
+    a pair closes for good when a member stops being alive, with the cause
+    `outside`, `expired` (with `time.max_age_days`) or `beached`, in that order of
+    precedence. At listed ages it keeps a separation histogram and fixed-point
+    moments (`n`, `sum_d`, `sum_d__d`, `sum_dx__dx`, `sum_dy__dy`, `sum_dx__dy`,
+    quantity `separation`); with `scales_km` the first crossings of separation
+    scales (`reached`, `completed`, `sum_tau` in whole seconds, an optional
+    exit-time histogram and one row per passage with `log: true`); and an
+    end-of-store pair table. `by` takes `cohort` and `group`.
+  - `kelp.statistics.analysis.relative_dispersion`, `fsle` (the mean exit time
+    and the mean inverse exit time estimators, with the censored counts) and
+    `exit_times`; `compare_statistics` compares `pairs`.
+  - `utils/split_seeds.py --keep-pairs` moves the cuts to cluster boundaries and
+    records `keep_pairs` in `shards_meta.npz`; `utils/sort_seeds.py --keep-pairs`
+    sorts each cluster as one unit.
+- **Transports through the faces of a lon-lat grid (`face_transports`)**:
+  - The item counts, with a sign, every crossing of the faces of a lon-lat grid of
+    `statistics.grids`: `east` (faces on lines of longitude), `north` (faces on
+    lines of latitude) and `down` (the edges of a depth-bin definition); +1 toward
+    larger longitude, latitude and depth in physical time, also in a backward run.
+    Keys `grid` (required; HEALPix grids refused), `faces` (default `[east,
+    north]`), `vertical` (`{depth_bins: name}` or `{variable: name, edges: [...]}`
+    for an axis of a sampled scalar; `down` needs `vertical.depth_bins`), `window`,
+    `weighted`, `by` from `window`, `cohort`, `class`, `group`. Refused in a 2-D run
+    with `down` or `vertical.depth_bins`, and next to a periodic window.
+  - The steps of the line crossings are walked from cell to cell through the grid
+    lines between the edge counts of their two ends, so for every cell the inflow
+    minus the outflow equals the step ends minus the step starts in it, exactly in
+    integers. Crossings without a face (outside the grid or the vertical axis, or
+    with a `by` key of −1) go to the unsigned `outside` on the dim `face`. With
+    weights the twins `east_weight`, `north_weight`, `down_weight` and
+    `outside_weight` hold the weight sums. The arrays add in every merge; the item
+    keeps no per-particle state. `kelp info` and the run summary name the grid, the
+    vertical axis, the faces and the bins per family.
+  - `kelp.statistics.analysis.face_divergence`, `barotropic_streamfunction` (on the
+    grid corners, eastward transport `−∂ψ/∂y`, zero at the first corner, with a
+    `residual` that marks the open stream tubes) and `overturning_streamfunction`
+    (zero at the first vertical edge), in exact integer arithmetic and never divided
+    by a time.
+- **The first line reached (`first_of_set` on `crossings`)**: per particle the first
+  crossing of any of the item's lines, as the table columns `first_hit_line`,
+  `first_hit_g`, `first_hit_frac` and `first_hit_direction` (−1, −1, NaN and −1 for
+  no hit; 21 bytes per particle, checkpointed) and the dense `first_hit` with
+  `first_hit_outside` and their weight twins; with seeds weighted by transport, the
+  transport from the release section to each final section. Jobs merges rebase
+  `first_hit_g` where it is ≥ 0.
+- The hold rows of a `field_events` item can now describe the whole interval of
+  each event. With `log_instants: true` every row of a logged hold also carries the
+  level crossing that began the interval (its step, fraction, position and the
+  `log_properties` there), the position and properties at the decision, and
+  `max_offset`, the largest distance from the level in field units reached between the
+  crossing and the decision. The pending table at the store's end gains the crossing
+  and the largest offset so far, and jobs merges rebase the crossing step like the
+  other step columns. The key keeps 48 bytes per particle, field entry and level, plus
+  8 bytes per property, and that state is written to every restart.
+- `change_sums` on a `field_events` item sums, for every confirmed event that is
+  counted, the change of each `log_properties` name (and of depth in a 3-D run) between
+  the level crossing of its interval and its decision. The sums are fixed-point
+  integers from the two rounded ends, so they are exact and add up along a track; the
+  bound of each change is `statistics.quantities.change_<p>`, whose quantum follows
+  that of the property. The arrays `change_n`, `change_invalid`, `change_beyond`,
+  `change_sum_<p>` and their products are binned at the pass by `change_sums.by`, and
+  `open_statistics` adds the mean changes and their covariances. The events of holds
+  that log nothing are included, so a run can count these changes without writing
+  rows.
+- A third hold rule, `hold: home`, decides as `hold: side` but counts only the events
+  that change the side a particle calls home. Home is the side of the particle's first
+  finite field value and is never reset; every counted event moves it to the other
+  side, and the events that do not change it go to the new arrays `returned` and
+  `returned_outside`. A home hold beside a side hold of the same offset and duration
+  therefore gives both definitions in one run, and the rows of the `holds` stream carry
+  the column `home_change`, which marks the counted events.
+- A new item, `field_excursions`, counts every interval a particle spends on one side
+  of a level of a static field in a histogram of its duration (`duration_edges_days`)
+  and of the largest of the configured `offsets` it passed, by how the interval began
+  and ended (a level crossing, a gap in the field, a stranding, an exit from the domain
+  or expiry). Among its keys, `release_side` separates the excursions away from the
+  side where a particle was released and `label` takes the label at the start of each
+  interval. The item gives for every particle what
+  `kelp.statistics.analysis.excursions` reconstructs from a sampled stream; intervals
+  still open at the store's end are not counted, and their number is printed in the
+  item's line of the run log.
+- `statistics.derived` defines scalars computed from sampled variables. The one formula
+  so far, `sigma2_teos10`, gives the TEOS-10 potential density anomaly referenced to
+  2000 dbar from potential temperature and practical salinity, using the 75-term
+  polynomial of Roquet et al. (2015) transcribed from the GSW-C library with Reference
+  Salinity in place of Absolute Salinity. The neglected anomaly shifts sigma2 by up to
+  about 0.007 kg m-3 in the Southern Ocean, and the same equation of state is used for
+  every model, so the surfaces differ slightly from a model's own. Potential
+  temperature is accepted in kelvin or degrees Celsius according to its `units`
+  attribute, and any other unit is refused before the run starts; salinity is read as
+  practical salinity, and absolute salinity is not detected. A derived name can be used
+  wherever a variable of `statistics.variables` can, as a row property, in `sums`, in
+  `change_sums`, as an `along_path` extremum or as the vertical axis of
+  `face_transports`, and `kelp info` prints its definition.
+- A `sums` item accepts quantities `delta_<name>`, which sum the change of a variable,
+  a derived scalar or depth over each step that a particle starts and ends alive, so
+  that, for example, the mean diapycnal drift per step follows from
+  `delta_sigma2`. The changes are formed from the rounded values at both ends of the
+  step and are exact; such an item cannot mix them with plain quantities or use a
+  reference velocity, and its recorded rounding term is a sixth of the squared quantum
+  instead of a twelfth.
+- When a run has one step more than the motion of its particles under
+  `time.max_age_days`, that last step moves nothing and closes every pending pass,
+  open stay and open interval, so the statistics store holds no open state at its end;
+  the documentation now describes this layout, including releases cut by the end of
+  the forcing. A `jobs` merge now accepts stores whose maximum ages differ, as long as
+  every job sets one, and the trajectory key of a groups file records only whether the
+  maximum age is set, so a groups file written from such a merged store serves the
+  second pass of every job; legs and shards merges still require the same value.
+  Configurations without the new keys write byte-identical stores.
+- **The velocity a run reads (`kelp.statistics.sample_velocity`, `FlowSampler`)**:
+  the eastward and northward velocity a configured run reads at given points for
+  particles released at given offsets, through the run's own reader, time axis,
+  clock and refusals, equal bit for bit to the start velocity of the run's step at
+  the release step; `FlowSampler.bed_depth` gives the depth a particle is kept above
+  (z-level, sigma and NEMO C-grid meshes). Refused without `numerics.dt` or
+  `time.start_date`. Neither a run nor `kelp info` imports it.
+- **Seeds weighted by transport (`utils/seed_by_transport.py`)**: a YAML job
+  (`config`, `section`, `max_piece_km`, `depth_edges` or `thickness`, `release_sec`,
+  `max_transport`, `direction`, `output`) writes a five-column seed file along a
+  section whose weight is the magnitude of the transport each seed carries
+  (m³ s⁻¹), split so that no seed carries more than `max_transport` and clipped to
+  the run's bed, from the velocity the run reads; the run that reads it keeps
+  `time.n_pulses: 1`. Library: `kelp.statistics.seeding`.
+- **Statistics inputs shared per node (`numerics.shared_fields_dir`)**: the node-shared
+  snapshot cache (one reader per node, read-only memory maps) now also holds the
+  decoded static statistics inputs (labels, fields and references) and the result
+  of the startup size probe of `statistics.variables`.
+- `kelp info` runs the same overflow-headroom check as the run preflight, so a
+  `sums` item whose bound can reach 2⁶³ is refused there and not only when the
+  run starts.
+- A `field_events` item with several holds must name `hold` in its `by`;
+  otherwise it is refused, where before the counts of the holds were summed
+  without notice.
+- The memory estimate of a resumed leg no longer counts the base generation of
+  the statistics store twice.
+
+### Added — runs longer than one job
+
+- **Resumable runs and wall-clock budget (`kelp run --resume --max-wall`)**:
+  - `numerics.resume` (`never` | `auto`) and `numerics.max_wall_minutes` (CLI
+    `--resume` and `--max-wall <N>m|<N>h|<N>`) enable resume mode for
+    single-realization runs: checkpoints go only to one standalone restart file,
+    the trajectory store is reopened in place (records past the checkpoint, left
+    by a kill, are truncated: in place for Zarr, by a one-time copy in the same
+    directory for NetCDF), and the statistics store continues in place from the
+    checkpoint's base generation (retired only after the job's final restart).
+  - `kelp run` measures its wall budget from the moment it starts and stops
+    cleanly at a step boundary when `elapsed + margin > budget` (`margin = max(last
+    20 steps) + 1.5 × C + R + 10 s`, with `C` the longest checkpoint duration or
+    `max(60 s, 0.05 × budget)` and `R` the longest background read duration or
+    `0 s`), or on `SIGTERM`, writing a complete checkpoint and exiting with code
+    `75` (`0` on completion; with `--resume`, a further submission of a finished
+    run prints one line and exits `0` without reading the mesh or the forcing).
+    `kelp info --resume` prints the checkpoint state, `stop_every` when set, and
+    the remaining steps.
+  - `numerics.stop_every` (CLI `--stop-every N`, an integer ≥ 1) stops each job at
+    the first global step `g > start_step` that is a multiple of `N` (complete
+    standalone checkpoint, exit `75`), so all shards of a run stop together and
+    keep `shared_fields_dir` aligned across legs. It enables resume mode on its
+    own, without `--max-wall`; next to `--max-wall` the wall budget acts as an
+    emergency stop (with a warning when a leg ends off the grid, naming the next
+    multiple at which the following job realigns); `SIGTERM` stops at once also
+    without `--max-wall`; the natural end and `checkpoint_freq` are unchanged. The
+    key is operational: it may change between jobs and is left out of the run
+    record and of the statistics compatibility record.
+  - A resumed job refuses a changed run-defining key (mesh, inputs, `dt`,
+    `n_steps`, kelp version) through the run record `kelp_run_record` stored in
+    the restart and the trajectory store; the result is bit for bit that of one
+    uninterrupted run (`docs/running.md`, "Resumable runs").
+- **Background read-ahead (`numerics.prefetch_background`)**:
+  - `false`/`0` (default), `true`/`1` (one record or prefetch window ahead) or
+    `2` (two ahead) overlaps the reads of velocities and sampled scalars
+    (including resident `statistics.variables`) with the tracking steps, bit for
+    bit. Each additional record read ahead holds one extra resident snapshot
+    (each window contributes up to `prefetch_size` records). The run logs the
+    effective depth at startup. Periodic NetCDF trajectory appends and checkpoints
+    wait for reads in flight unless the input dataset is recognized as free of
+    HDF5. The read-ahead stays active under `--max-wall` (read durations enter the
+    stop margin), falls back to synchronous reads under Numba's `workqueue`
+    threading layer, and drops from depth `2` to `1` with a warning if an active
+    `shared_fields_dir` snapshot cache fails at run time.
+
+### Added — release dates, maximum age and float32 output
+
+- A maximum particle age, `time.max_age_days`, and a new particle status,
+  expired (code 5). Each particle moves for the given number of days after its
+  own release, which must be a whole number of time steps, and then stops for
+  good. A particle released at step r with a maximum age of N steps moves in the
+  steps r to r + N − 1 and is marked expired at the start of step r + N, so a
+  stranding or an exit in its last step of motion is still recorded as such. A
+  stranded particle expires too, unless resuspension is switched off. The first
+  record after the expiry shows the particle at its final position with status
+  5, and later records hold missing values, as for a particle not yet released.
+  The output then carries the attributes `max_age_days` and `max_age_steps` and
+  the status flag `5 expired`, restarts store the number of steps, and a resume
+  under another maximum age or time step is refused. The in-run statistics treat
+  expired as an end state of its own: `failures` gains the transitions
+  `alive_to_expired` and `beached_to_expired`, `snapshots` and `age_moments` an
+  `expired` end state, `field_events` and `regions` an `expired` cause, `budget`
+  an `expired` status and the end record the end status 3, and the analysis
+  helpers report stays and intervals ended by expiry as censored
+  (`censored_expired` in `first_stay_survival`). The integrators skip expired
+  particles, but in this version they keep their rows in memory and in the
+  output. `kelp info` prints the age in days and steps.
+- Release at calendar dates, `time.release_dates`: the seed set is released once
+  at each listed date on the calendar of the dataset, one pulse per date, in
+  place of a fixed pulse interval. Every date must lie a whole number of steps
+  after the start of the run and inside it; a date off the step grid is refused
+  before any output, with the two nearest valid instants in the message. The
+  dates are written to the output attribute `release_dates`, each particle's
+  `release_time` is its date, and `kelp info` prints the pulse table with the
+  release step of each date and, with a maximum age, the last step in which its
+  particles move.
+  Runs without the two keys are unchanged, bit for bit, and so are their
+  statistics stores and compatibility records.
+- **Trajectory output in float32 (`numerics.output_float32`)**: `true` writes `lon`,
+  `lat`, `z`, the velocities and the sampled fields of the trajectory file as
+  float32 (half the bytes; rounding bounds 0.85 m in longitude beyond ±128°, 0.42 m
+  in latitude beyond ±64°, 0.24 mm in depth at 4–8 km), with the global attribute
+  `output_float32 = 1`; `time`, the release variables, the restart block, the
+  standalone restart and the statistics store stay float64 and the run computes in
+  float64. Default `false` (files unchanged). A resumed run cannot change the key
+  between jobs, and `utils/concat_trajectories.py` refuses shards of different
+  precisions.
+
+### Added — HEALPix: separate stores and the vertical velocity from continuity
+
+- The HEALPix reader takes v, w and the sampled scalars from separate stores.
+  `data.ncinput` is then the store of u, `data.ncinput_v` and `data.ncinput_w`
+  each name the single store that holds v or w, and the new key
+  `data.ncinput_scalars` names one or more stores that are searched for the
+  variables of `mode.sample_vars` and for the beaching dry mask. Every separate
+  store must have the time axis, the grid and the cells of the main store, and
+  only the variables the run reads are joined. A vertical dimension whose name
+  is already used with another length is renamed, so that the check against the
+  interface table applies to it as to any other, and a joined variable without
+  data at a record the run reaches stops the run at that record instead of being
+  read as zero. `kelp info` names the store each variable comes from, and
+  `mesh.meshpath` may point at a store without v, whose wet mask then comes from
+  u alone. Until now `ncinput_v` and `ncinput_w` were refused for HEALPix; runs
+  that do not set these keys are unchanged.
 - `utils/reconstruct_w_healpix.py` reconstructs the vertical velocity from
   continuity for HEALPix stores that carry the layer velocities and the
   sea-surface height but no vertical velocity, such as ICON in the DestinE
@@ -30,20 +473,39 @@ the tracker was developed privately from 2026-06.
   about 2000 m on steep slopes, and has w = 0 imposed at the bed, and another
   resolution or product needs its own calibration. `docs/w_reconstruction.md` §6
   describes the method, the calibration and these limits.
-- The HEALPix reader takes v, w and the sampled scalars from separate stores.
-  `data.ncinput` is then the store of u, `data.ncinput_v` and `data.ncinput_w`
-  each name the single store that holds v or w, and the new key
-  `data.ncinput_scalars` names one or more stores that are searched for the
-  variables of `mode.sample_vars` and for the beaching dry mask. Every separate
-  store must have the time axis, the grid and the cells of the main store, and
-  only the variables the run reads are joined. A vertical dimension whose name
-  is already used with another length is renamed, so that the check against the
-  interface table applies to it as to any other, and a joined variable without
-  data at a record the run reaches stops the run at that record instead of being
-  read as zero. `kelp info` names the store each variable comes from, and
-  `mesh.meshpath` may point at a store without v, whose wet mask then comes from
-  u alone. Until now `ncinput_v` and `ncinput_w` were refused for HEALPix; runs
-  that do not set these keys are unchanged.
+
+### Changed
+
+- Faster statistics and HEALPix 3-D reads, with bit-identical output:
+  multi-layer `counts` accumulate their layers in parallel without per-layer
+  index arrays; large `counts` and `sums` targets are filled by parallel
+  bucketed kernels; `sums` samples its forcing scalars in one batch per step;
+  `field_events` shares one field view per step and scans its pending buffer in
+  parallel; lon-lat cell, depth-bin and HEALPix pixel lookups run in parallel
+  from 2,048 inputs. HEALPix 3-D reads of local Zarr v2 stores decode the needed
+  chunks directly and in parallel when the store is C-ordered floating point
+  with no filters and no CF transforms, one record (when there is a time axis)
+  and one level per chunk, a positive cell chunk width and a non-null fill
+  value; other stores (null fill value, filters, several records or levels per
+  chunk, CF transforms, NetCDF, kerchunk or Zarr v3) are read level by level over
+  runs of contiguous cell chunks when their chunk layout is known, and as one
+  bounding cell slice otherwise.
+- A pulsed release (`time.n_pulses > 1`, or more than one release date) is now
+  refused whenever the seed file carries a shard header or
+  `data.particle_offset` is set, also for the first shard with offset 0, which
+  used to run. A shard of a pulsed release is not a block of the full release,
+  so its random draws were keyed differently from those of the unsharded run.
+  Pulsed releases are run unsharded.
+
+### Fixed
+
+- The leg driver of the campaign template (skill `kelp-experiment`) moved the
+  records of time-mean output to the centres of their averaging windows only
+  when `data.time_averaging: mean` was written in the configuration, so a chain
+  on FESOM2 or HEALPix output that left the key unset (`mean` is the default
+  there) placed each record at the end of its window, half a window later than
+  `kelp run` does; the template now resolves the default of the mesh type
+  exactly as `kelp run` does.
 
 ## [1.2.0] - 2026-11-22
 

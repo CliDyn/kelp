@@ -64,6 +64,86 @@
 \item[Resumable chain] A long run split into consecutive batch jobs, each resuming from the previous one's
   restart; the concatenated result equals one uninterrupted run.
 \item[Shard] One contiguous block of a large release, run as a separate process and merged back afterwards.
+\item[In-run statistics] Counts made inside the run, at every step and for every particle, from the states
+  before and after the step, and written into a statistics store beside the trajectory output (\cref{ch:stats}).
+\item[Statistics item] One configured statistic of a run, of the type \code{counts}, \code{failures},
+  \code{crossings}, \code{horizon\_crossings}, \code{snapshots}, \code{sums}, \code{field\_events}, \code{regions},
+  \code{age\_moments} or \code{budget}, with the dimensions named by its \conf{by} keys, or of the type
+  \code{along\_path}, which keeps only a table with one row per particle.
+\item[Endpoint sample] A forcing velocity ($u, v, \Wvel$) or scalar of \conf{statistics.variables} interpolated
+  per particle at the start or end of a step from freshly searched anchors, linearly blended between the
+  bracket's two snapshots, and returned in geographic flow sense (\cref{sec:stats-sampler}).
+\item[Fixed-point sum] An exact \code{int64} sum of rounded integer samples $I(x)=\operatorname{rint}(x/q)$ (or
+  products $I(a)\,I(b)$) in a \code{sums} or \code{age\_moments} item, bounded by $|I(x)| \le I_{\max} < 2^{53}$
+  so that sums and products merge identically across threads, shards and legs
+  (\cref{sec:stats-quantities,sec:stats-sums,sec:stats-age-moments}).
+\item[Pending pass] A candidate offset crossing in a \code{field\_events} item with hold duration $T>0$ that is
+  waiting in the fixed-capacity pending buffer to confirm, fail or close unresolved; passes still pending at the
+  end of a store are written to its \code{pending} table and read as right-censored (\cref{sec:stats-field-events}).
+\item[Particle-step] The unit of a \code{counts} item: one particle counted at the end of one step. Divided by
+  the number of covered step ends in a window, a count of particle-steps is the mean number of particles.
+\item[Particle-sample] The unit of a \code{counts} item with \conf{every\_steps} $>1$: one particle counted at a
+  step end on the sampling grid.
+\item[Statistics store] The Zarr directory of a run's in-run statistics, by default
+  \code{<trajectory stem>\_stats.zarr}; it grows in generations of parts that are never written over.
+\item[Generation] One complete state of a statistics store: the event rows, the dense snapshot, the tables and,
+  written last, the record that makes the generation complete. Readers use one complete generation.
+\item[Standalone restart] The checkpoint of a run with statistics, a restart file beside the statistics store
+  that holds every particle and the statistics state; it always names a complete generation.
+\item[Cohort] A group of particles formed by their release --- release step or time bin, release depth, release
+  label --- computed once, at release, and never changed.
+\item[Section line] A polyline in longitude and latitude whose crossings a \code{crossings} item counts, cut
+  into pieces of at most \conf{max\_piece\_km}; its $+$ side is the left of its direction.
+\item[Snapshot at an age] The count of a \code{snapshots} item: every particle counted once for each of the
+  item's ages, at the end of the step at which its age after release reaches that age, by its position and
+  status then. Particles released too late to reach an age are not counted for it (right-censored).
+\item[Row sum] For one age and cohort of a \code{snapshots} item, the sum of \code{count} over its other
+  dimensions, \code{outside} and \code{ended}: the number of particles that reached the age within the run, and
+  the denominator of every fraction at that age.
+\item[Net count] The crossings of a line in direction 0 minus those in direction 1; per particle the column
+  \code{net} of the crossing summary. Unlike the gross count it does not depend on $\dt$ in diffusive runs.
+\item[Particle weight] A number per particle, from the fifth seed column, that weighted items sum besides the
+  counts, as exact integer multiples $q_p = \operatorname{rint}(w_p/q)$ of the quantum $q$.
+\item[Particle group] A non-negative integer assigned per particle in a NetCDF file (\conf{statistics.groups}) so
+  that a deterministic second pass can split any dense item by \code{by: group} using fates determined in pass~1
+  (\cref{sec:stats-groups}).
+\item[Trajectory key] The SHA-256 digest of the trajectory-determining compatibility fields stored in a groups
+  file (together with per-job particle counts, clock origins and release fingerprints) so a second pass verifies
+  it replays the exact trajectories of the first pass (\cref{sec:stats-groups}).
+\item[Censoring] The reading of per-particle state that is still open at the end of a store --- a crossing
+  summary, a \code{field\_events} pending pass, an open \code{regions} stay, the end record or an
+  \code{along\_path} table --- as the state at the store's
+  last covered step (per job in a jobs-merged store), after which the particle may still change.
+\item[Hash class] One of $K_{\mathrm{c}}$ random subsets of the particles, chosen by a hash of the particle's
+  global index, the job key and a seed (\conf{statistics.classes}); by \code{by: class} an item is split into
+  classes whose spread estimates the sampling error (\cref{sec:stats-classes}).
+\item[Class spread] The standard error of a total or ratio from its values in the hash classes:
+  $\sqrt{K_{\mathrm{c}}\,s^2}$ for a sum, the delete-one-class jackknife for a ratio. It measures the sampling of
+  release points and times by the particles, not the variability of the flow.
+\item[Trajectory sample] The hash subset of particles whose trajectories a run with statistics still writes
+  (\conf{trajectories: \{sample: p, seed: s\}}); unlike \conf{every\_nth} it does not depend on the layout of the
+  seed file (\cref{sec:stats-traj}).
+\item[End record] The per-particle outcome standing at the end of a store --- none, beached or outside, with its
+  step end, reason and position, and the number of resuspensions --- kept in \code{tables/\_set} with
+  \conf{statistics.end\_record} (\cref{sec:stats-end-record}).
+\item[Particle budget] The count of every particle of the run by its status at sampled step ends, in a
+  \code{budget} item; its row sum per window is the number of particles times the sampled step ends
+  (\cref{sec:stats-budget}).
+\item[Exposure time] The total time a particle spends inside a region, every return included, as opposed to
+  the residence time, which ends at the first exit; in \code{along\_path} optionally weighted by an exponential
+  decay with age (\cref{sec:stats-along-path}).
+\item[Contact episode] A run of consecutive samples of a particle within the contact depth or the mixed layer;
+  \code{contact\_entries} counts the episodes (\cref{sec:stats-along-path}).
+\item[Positions at ages] The table of a \code{snapshots} item with \conf{per\_particle: true}: the position and
+  status of every particle at each of the item's ages (\cref{sec:stats-positions}).
+\item[Seed lattice] The declared layout of the seed rows as a grid of rows and columns (and levels),
+  \conf{statistics.seed\_grid}, from which the flow-map gradient is formed (\cref{sec:stats-positions}).
+\item[FTLE] The finite-time Lyapunov exponent: the logarithmic rate of the largest stretching of a small patch of
+  water over a finite time, $\ln\sqrt{\mu_{\max}}/|\tau|$; its ridges indicate attracting or repelling material
+  lines (\cref{sec:stats-analysis}).
+\item[Follow-up cutoff] The rule \conf{min\_follow\_up\_days} of a \code{counts} item: only the step ends that
+  leave at least that many days to the planned end of the run are counted, so every counted step has the same
+  follow-up after it.
 \item[Agent skill] A packaged set of instructions, reference files and check scripts that a coding agent
   loads to carry out one kind of task on the engine (\cref{ch:skills}).
 \end{description}

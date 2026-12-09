@@ -240,8 +240,9 @@ the GLOBAL index `pid_offset + i` (`DiffusionStepArgs.pid_offset`,
 and `track_particles` take `particle_offset=`). With one common seed, a sharded
 run merged by `utils/concat_trajectories.py` equals the unsharded run bit for
 bit (`tests/test_sharding.py::TestStochasticShards`, 2026-10-04). A pulsed
-release (`time.n_pulses > 1`) replicates the seed set and cannot be sharded:
-an offset above 0 with `n_pulses > 1` is refused. The merge refuses shards whose
+release (`time.n_pulses > 1`, or more than one `time.release_dates`) replicates
+the seed set and cannot be sharded: any shard header or `data.particle_offset`
+next to it is refused, offset 0 included. The merge refuses shards whose
 offsets do not follow the merge order when they draw random numbers (output
 attribute `random_draws`, stamped by `run_single_realization`, so chain drivers
 carry it too) and only warns for deterministic shards. Shards that are independent by

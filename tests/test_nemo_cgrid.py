@@ -350,6 +350,20 @@ def test_refusals(tmp_path, name, match):
         run_tracking(_fail_case(name, tmp_path), temporal_interp=(name == "pchip"))
 
 
+def test_missing_sampled_variable_names_the_statistics_variables(tmp_path):
+    ny = nx = 6
+    (flon, flat), _ = _grid(ny, nx)
+    tmask = np.ones((ny, nx))
+    u, v = _faces(flon, flat, tmask, vx=0.1, vy=0.0)
+    gt, mm = _write(tmp_path, ny, nx, 0.0, tmask, u, v)
+    reader = get_reader("nemo")
+    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"))
+    mode = ModeConfig(Fdrift2D=True, Fdrift3D=False)
+    ds = reader.open_dataset(gt, mode_cfg=mode)
+    with pytest.raises(ValueError, match=r"'thetao'.*mode\.sample_vars or statistics\.variables"):
+        reader.read_scalar_fields(ds, 0, mesh, ["thetao"], mode)
+
+
 def test_default_nemo_grid_is_tpoint():
     assert MeshConfig(type="nemo").nemo_grid == "tpoint"
     with pytest.raises(ValueError, match="nemo_grid"):
@@ -581,10 +595,11 @@ def test_orca_mismatched_copies_refuse(tmp_path):
     with xr.open_dataset(f) as d:
         d = d.load()
     d["uo"][0, 0, 3, 0] += 1e-3                           # the E-W halo column of one face
+    # A new path, never the good file's name: a file handle still cached for
+    # that name would serve the good data again.
     d.to_netcdf(tmp_path / "bad_grid_U.nc")
-    (tmp_path / "EXP_grid_U.nc").rename(tmp_path / "good_grid_U.nc")
-    (tmp_path / "bad_grid_U.nc").rename(f)
-    ds = rd.open_dataset(cfg.data.ncinput, mode_cfg=cfg.mode)
+    ds = rd.open_dataset(cfg.data.ncinput, mode_cfg=cfg.mode,
+                         u_path=str(tmp_path / "bad_grid_U.nc"))
     with pytest.raises(ValueError, match="u: 1 halo / fold copies differ"):
         rd.read_velocities(ds, 0, mesh, mode_cfg=cfg.mode)
     ds.close()

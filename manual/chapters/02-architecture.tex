@@ -104,12 +104,15 @@ computational frame (\cref{ch:frame}). A set of probes then checks, before any o
 combinations that would fail later --- the sampled fields, the velocity layout against the interpolation scheme,
 the diffusion, beaching, periodic and adaptive-scheme settings --- so that a misconfigured run fails in
 seconds; a few remain for the first step (spatially varying diffusion in three dimensions, the adaptive
-scheme on a pixel mesh with the exact guard off). For each realization the output writer is opened with its provenance attributes (\cref{ch:output}),
+scheme on a pixel mesh with the exact guard off). With a \conf{statistics} section the in-run statistics of every
+realization are then built and checked --- their destinations, the memory estimate against
+\conf{statistics.max\_memory\_gb}, the overflow headroom and the refusals that need the run --- before the first
+writer of any realization is opened, so that a refusal leaves no output (\cref{sec:stats-memory}). For each realization the output writer is opened with its provenance attributes (\cref{ch:output}),
 the shared snapshot cache is attached when configured (\cref{sec:input-shared}), and the time loop runs.
 
 \codeanchor{The assembly order is implemented in \fn{run\_tracking}
-(\srcfile{tracking.py}); the time loop in \fn{run\_single\_realization}
-(\srcfile{tracking.py}).}
+(\srcfile{tracking.py}), the statistics preflight in \fn{\_build\_run\_statistics} there; the time loop in
+\fn{run\_single\_realization} (\srcfile{tracking.py}).}
 
 \section{The per-step loop}\label{sec:arch-loop}
 
@@ -122,14 +125,16 @@ the shared snapshot cache is attached when configured (\cref{sec:input-shared}),
   \node[flowbox,below=of int]   (fold)  {Periodic fold (if set)};
   \node[flowbox,below=of fold]  (beach) {Beaching hook (if enabled)};
   \node[flowbox,below=of beach] (clock) {Advance clock\\[1pt]\footnotesize interpolated mode: $t\leftarrow t+\tdir\,\dt$};
-  \node[flowbox,below=of clock] (rec)   {Record \& checkpoint\\[1pt]\footnotesize global step $g$: $(g{+}1)$ multiple of the cadence};
+  \node[flowbox,below=of clock] (stat)  {In-run statistics (if set)\\[1pt]\footnotesize state before $\to$ state after};
+  \node[flowbox,below=of stat]  (rec)   {Record \& checkpoint\\[1pt]\footnotesize global step $g$: $(g{+}1)$ multiple of the cadence};
 
   \draw[flowarrow] (act)--(vel);
   \draw[flowarrow] (vel)--(int);
   \draw[flowarrow] (int)--(fold);
   \draw[flowarrow] (fold)--(beach);
   \draw[flowarrow] (beach)--(clock);
-  \draw[flowarrow] (clock)--(rec);
+  \draw[flowarrow] (clock)--(stat);
+  \draw[flowarrow] (stat)--(rec);
   \draw[looparrow] (rec.east) -- ++(0.9,0) |- node[pos=0.25,sloped,below,font=\footnotesize,text=lagblue!60!black]{next step} (act.east);
 
   \node[sidebox,right=22mm of int] (sub) {%
@@ -148,8 +153,8 @@ the shared snapshot cache is attached when configured (\cref{sec:input-shared}),
 \end{tikzpicture}
 \caption{The per-step pipeline executed by \fn{run\_single\_realization}. The main loop (left) activates any
 particles whose release time has arrived, assembles the velocity for the step, integrates, folds particles
-back into periodic windows, applies the optional beaching hook, advances the clock, and records and
-checkpoints at the configured cadence. The side panel lists the operations performed for each particle
+back into periodic windows, applies the optional beaching hook, advances the clock, hands the states before and
+after the step to the optional in-run statistics, and records and checkpoints at the configured cadence. The side panel lists the operations performed for each particle
 inside the integration step; stages marked \emph{(3-D)} are present only in three-dimensional runs.}
 \label{fig:pipeline}
 \end{figure}
@@ -166,7 +171,11 @@ integration step is invoked once; the operations it performs for each particle a
 of \cref{fig:pipeline} and are the subject of \crefrange{ch:localization}{ch:integration}. Particles that left
 a periodic window are folded back, and if beaching is enabled a post-step hook evaluates the stranding and
 resuspension criteria (\cref{ch:lifecycle}). In the interpolated mode the clock advances by $\tdir\,\dt$; in the
-discrete mode the snapshot index advances by $\tdir$, one record forward or backward. The state is recorded, and checkpointed, after every step
+discrete mode the snapshot index advances by $\tdir$, one record forward or backward. With a \conf{statistics}
+section the statistics then receive the state before the step --- taken after the release activation --- and the
+state after the fold and the beaching hook, together with the global step index (and, when any item samples
+forcing quantities, a read-only record of the step's start and end forcing brackets), and accumulate from them
+without changing either (\cref{ch:stats}). The state is recorded, and checkpointed, after every step
 whose global index $g$ satisfies that $g+1$ is a multiple of \conf{output\_freq}, respectively
 \conf{checkpoint\_freq}, so that a resumed run records the same steps as an uninterrupted one
 (\cref{ch:output}); one more checkpoint follows the last executed step. A record is labelled with the time at
@@ -180,11 +189,15 @@ element --- whether it has crossed an open boundary or left a coastline --- has 
 set to \code{OUTSIDE}. Vertical limits, by contrast, are enforced by clamping rather than removal: a particle
 that would cross the surface or the local sea floor is held at that limit (\cref{ch:vertical,ch:lifecycle}).
 With the option \code{-v} the loop prints, per step, the time spent reading (\code{io=}), stepping
-(\code{step=}), beaching (\code{beach=}) and recording (\code{rec=}) (\cref{sec:perf-measure}).
+(\code{step=}), beaching (\code{beach=}), the in-run statistics (\code{stat=}) and recording (\code{rec=})
+(\cref{sec:perf-measure}). A run with statistics writes a generation of its statistics store after its last
+step and, with checkpoints, also at every checkpoint step; with checkpoints every generation is followed by a
+standalone restart beside the store (\cref{sec:stats-store,sec:stats-restart}).
 
 \codeanchor{The step sequence is the loop body of \fn{run\_single\_realization}
 (\srcfile{tracking.py}); the per-particle operations are implemented in the
-integration kernels of \srcfile{numerics/integrators.py}.}
+integration kernels of \srcfile{numerics/integrators.py}; the statistics hook is \fn{StatisticsSet.update}
+(\srcfile{statistics/collection.py}).}
 
 \section{Forward and backward integration}\label{sec:arch-direction}
 

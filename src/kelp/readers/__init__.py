@@ -187,7 +187,13 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
     diffusion block for the FESOM2
     ``var_az`` field, the stamp options (:func:`_time_option_kwargs`) and
     the beaching dry mask (:func:`_dry_mask_kwargs`) — so the other
-    readers' signatures stay untouched.  For a reader that does not resolve
+    readers' signatures stay untouched.  The mode handed to ``open_dataset``
+    is ``config.mode`` itself, or — when ``statistics.variables`` names
+    scalars the run does not read already (``added_read_vars``) — a shallow
+    copy whose ``sample_vars`` is ``mode.sample_vars`` followed by those
+    names, so a reader that opens its scalars from ``mode.sample_vars``
+    opens them too; ``config.mode`` is never changed.  For a reader that
+    does not resolve
     its record times itself the stamp options are then applied to the
     opened dataset (:func:`apply_time_options`, once: a second call shifts
     again); a refusal there closes the dataset before it propagates.
@@ -243,7 +249,7 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False):
     ds = reader.open_dataset(config.data.ncinput,
                              v_path=config.data.ncinput_v or None,
                              w_path=config.data.ncinput_w or None,
-                             mode_cfg=config.mode, **extra)
+                             mode_cfg=_open_mode(config), **extra)
     try:
         return apply_time_options(ds, config.data, config.mesh.type)
     except Exception:
@@ -548,8 +554,9 @@ _READER_OPENS_CONSUMED = ("fesom14",)
 
 def _scalar_names(config) -> list:
     """The names a run reads as scalars: ``mode.sample_vars``, then
-    ``beaching.dry_mask_var`` when beaching is enabled and it is set (the
-    read set of ``run_tracking``).
+    ``beaching.dry_mask_var`` when beaching is enabled and it is set, then
+    the names of ``statistics.variables`` not among them (the read set of
+    ``run_tracking``).
 
     Parameters
     ----------
@@ -565,7 +572,55 @@ def _scalar_names(config) -> list:
     if (beach is not None and getattr(beach, "enabled", False)
             and getattr(beach, "dry_mask_var", None)):
         names.append(str(beach.dry_mask_var))
+    names.extend(str(n) for n in _added_read_vars(config))
     return names
+
+
+def _added_read_vars(config) -> list:
+    """The names of ``statistics.variables`` the run does not read already
+    (``kelp.statistics.config.added_read_vars``); empty without a
+    ``statistics`` section, whose parser is then not imported.
+
+    Parameters
+    ----------
+    config : AppConfig
+
+    Returns
+    -------
+    list of str
+    """
+    if getattr(config, "statistics", None) is None:
+        return []
+    from ..statistics.config import added_read_vars
+    return list(added_read_vars(config))
+
+
+def _open_mode(config):
+    """The mode a run's dataset is opened with.
+
+    ``config.mode`` itself when ``statistics.variables`` adds no name to
+    the scalars the run reads; else a shallow copy whose ``sample_vars`` is
+    ``mode.sample_vars`` followed by the added names (``added_read_vars``),
+    so a reader that opens or discovers its scalars from
+    ``mode.sample_vars`` opens them too.  ``config.mode`` is never changed:
+    trajectory output and the compatibility record read it.
+
+    Parameters
+    ----------
+    config : AppConfig
+
+    Returns
+    -------
+    ModeConfig
+    """
+    added = _added_read_vars(config)
+    if not added:
+        return config.mode
+    import dataclasses
+    return dataclasses.replace(
+        config.mode,
+        sample_vars=list(getattr(config.mode, "sample_vars", None) or [])
+        + list(added))
 
 
 def _dry_mask_kwargs(config) -> Dict[str, str]:
@@ -1018,6 +1073,391 @@ def exact_cycle(ds, file_times,
         return None
     period = float(lengths.sum())
     return period, period - float(file_times[n - 1] - file_times[0])
+
+
+# ---------------------------------------------------------------------------
+# The run clock start: time averaging, start_date, the start record.  Shared
+# by run_tracking and `kelp info` (which never imports the tracking loop).
+# ---------------------------------------------------------------------------
+
+def default_time_averaging(mesh_type: str) -> str:
+    """The ``data.time_averaging`` a run assumes when it is not set.
+
+    Parameters
+    ----------
+    mesh_type : str
+        ``config.mesh.type``.
+
+    Returns
+    -------
+    str
+        ``"mean"`` for FESOM2 and HEALPix (output typically stamped at the
+        END of an averaging window), ``"instant"`` for every other reader.
+    """
+    mt = str(mesh_type).lower()
+    if "fesom2" in mt or "healpix" in mt:
+        return "mean"
+    return "instant"
+
+
+def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
+    """Shift end-of-window timestamps to midpoints of averaging windows.
+
+    For time-averaged output (e.g. monthly means), file timestamps mark
+    the *end* of each averaging window.  The effective velocity time is
+    the *midpoint* of the window ``[t_{i-1}, t_i]``.
+
+    Parameters
+    ----------
+    file_times : np.ndarray
+        Seconds-since-first-record, shape ``(N,)``.
+
+    Returns
+    -------
+    np.ndarray
+        Shifted times, same shape.  ``shifted[i] = (file_times[i-1] +
+        file_times[i]) / 2`` for ``i > 0``; ``shifted[0]`` is
+        extrapolated using the first interval.
+    """
+    shifted = np.empty_like(file_times)
+    if len(file_times) < 2:
+        return file_times.copy()
+    # i > 0: midpoint of [t_{i-1}, t_i]
+    shifted[1:] = 0.5 * (file_times[:-1] + file_times[1:])
+    # i == 0: extrapolate back by half the first interval
+    shifted[0] = file_times[0] - 0.5 * (file_times[1] - file_times[0])
+    return shifted
+
+
+def resolved_time_averaging(config) -> Tuple[str, bool]:
+    """The time averaging a run applies to the records, and whether it was
+    assumed.
+
+    A reader that resolves its record times, or the stamp options
+    (:func:`_record_time_mode`), decide first (no midpoint shift); else
+    ``data.time_averaging``; else the mesh type's default
+    (:func:`default_time_averaging`, assumed).
+
+    Returns
+    -------
+    (str, bool)
+
+    Raises
+    ------
+    ValueError
+        ``data.time_averaging`` other than ``mean`` or ``instant``.
+    """
+    resolved = _record_time_mode(config)
+    if resolved is not None:
+        return str(resolved), False
+    value = config.data.time_averaging
+    if value is None:
+        return default_time_averaging(config.mesh.type), True
+    if value not in ("mean", "instant"):
+        raise ValueError(
+            f"data.time_averaging must be 'mean' or 'instant', got '{value}'"
+        )
+    return str(value), False
+
+
+def run_record_axis(file_times: Optional[np.ndarray], file_dt_detected: Optional[float],
+                    n_time_total: int, *, time_averaging: str,
+                    file_dt: Optional[float] = None
+                    ) -> Tuple[Optional[np.ndarray], Optional[float]]:
+    """``(file_times, file_dt)`` of a run from the decoded time axis
+    (:func:`extract_time_info`).
+
+    Under ``time_averaging: mean`` with more than one record the times move
+    to the window midpoints (:func:`_shift_to_midpoints`); a configured
+    ``numerics.file_dt`` takes the place of the detected interval and, when
+    the axis could not be decoded, spaces the records by it.
+    """
+    if time_averaging == "mean" and file_times is not None and len(file_times) > 1:
+        file_times = _shift_to_midpoints(file_times)
+    if file_dt is not None:
+        if file_times is None:
+            file_times = np.arange(n_time_total, dtype=np.float64) * file_dt
+        return file_times, file_dt
+    return file_times, file_dt_detected
+
+
+def run_auto_dt(file_dt: Optional[float],
+                file_times: Optional[np.ndarray]) -> Optional[float]:
+    """The step of a run without ``numerics.dt``: the record interval
+    (:func:`run_record_axis`), else the median spacing of the record times,
+    else None."""
+    if file_dt is None and file_times is not None and len(file_times) > 1:
+        return float(np.median(np.diff(file_times)))
+    return file_dt
+
+
+def _iso_components(text: str):
+    """``(Y, M, D, h, m, s, us)`` of an ISO date string, not validated
+    against any calendar (the caller builds the date in the axis calendar)."""
+    from ..core.release import parse_iso_date
+    return parse_iso_date(text, key="start_date")
+
+
+def _resolve_start_date(ds, start_date_str: str, file_times: np.ndarray,
+                        temporal_interp: bool):
+    """Resolve a start_date string to a file index and optional sim_time.
+
+    Parameters
+    ----------
+    ds : xr.Dataset
+        Open dataset with a ``time`` dimension.
+    start_date_str : str
+        ISO-format datetime, e.g. ``"2020-01-15T00:00"``.
+    file_times : np.ndarray
+        Seconds-since-first-timestep array from ``extract_time_info``.
+    temporal_interp : bool
+        Whether temporal interpolation is enabled.
+
+    Returns
+    -------
+    (start_idx, sim_time_start)
+        ``start_idx`` — file time index to start reading from.
+        ``sim_time_start`` — float seconds offset into ``file_times`` to
+        begin the simulation.  Equals ``file_times[start_idx]`` when the
+        requested time matches a file snapshot exactly, or a between-snapshot
+        value when temporal interpolation is used.  With temporal
+        interpolation it is the requested instant itself (seconds since the
+        first raw stamp), exact stamp or not; in discrete mode (exact stamps
+        only) it is the record's time, which under ``time_averaging: mean``
+        is its window centre.
+
+    Raises
+    ------
+    ValueError
+        If ``start_date`` does not match any file time and
+        ``temporal_interp`` is False, or if the requested time is outside
+        the file time range, or if the dataset has no usable time coordinate.
+    """
+    import pandas as pd
+
+    if file_times is None or "time" not in ds.dims:
+        raise ValueError(
+            "start_date requires a dataset with an interpretable time "
+            "coordinate (extract_time_info returned None)."
+        )
+
+    file_datetimes = ds["time"].values
+    tattrs = ds["time"].attrs
+    if (np.issubdtype(file_datetimes.dtype, np.number)
+            and " since " in str(tattrs.get("units", "")).lower()):
+        # an undecoded numeric CF axis: decode it with its own units and
+        # calendar
+        import xarray as _xr
+        file_datetimes = np.asarray(_xr.coding.times.decode_cf_datetime(
+            np.asarray(file_datetimes), str(tattrs["units"]),
+            calendar=tattrs.get("calendar", "standard")))
+    # Seconds of every RAW stamp and of the target, relative to the first raw
+    # stamp, in the axis' own calendar (cftime noleap / 360_day / ...: the
+    # datetime64 path compared across calendars and raised a TypeError).
+    if np.issubdtype(file_datetimes.dtype, np.datetime64):
+        target = np.datetime64(pd.Timestamp(start_date_str))
+        raw_sec = (file_datetimes - file_datetimes[0]) / np.timedelta64(1, "s")
+        target_sec = (target - file_datetimes[0]) / np.timedelta64(1, "s")
+    elif file_datetimes.dtype == object:
+        t0 = file_datetimes[0]
+        cal = getattr(t0, "calendar", None)
+        # parse the ISO components WITHOUT Gregorian validation: 2001-02-30
+        # is a valid 360_day date
+        comps = _iso_components(start_date_str)
+        try:
+            if cal is not None:
+                import cftime
+                target = cftime.datetime(*comps, calendar=cal)
+            else:
+                import datetime as _dt
+                target = _dt.datetime(*comps)
+        except ValueError as exc:
+            raise ValueError(
+                f"start_date '{start_date_str}' does not exist in the "
+                f"dataset's '{cal}' calendar: {exc}") from exc
+        raw_sec = np.array([(v - t0).total_seconds() for v in file_datetimes])
+        target_sec = (target - t0).total_seconds()
+    else:
+        raise ValueError(
+            "start_date needs a time axis of dates (datetime64, cftime or a "
+            f"numeric CF axis '<unit> since <epoch>'); got dtype "
+            f"{file_datetimes.dtype} with units "
+            f"{tattrs.get('units', None)!r}.")
+
+    # Check exact match.  Discrete mode reads whole records: an exact stamp
+    # starts its record (at the record's time; under time_averaging: mean the
+    # window centre).  With temporal interpolation the run starts at the
+    # requested INSTANT, exact stamp or not (below): until 2026-10-04 an
+    # exact stamp started half a window before the date and a date one second
+    # later on time — a 12 h jump on daily means.
+    exact = np.where(np.asarray(raw_sec, dtype=np.float64) == float(target_sec))[0]
+    if len(exact) > 0 and not temporal_interp:
+        idx = int(exact[0])
+        return idx, file_times[idx]
+
+    # No exact match — need temporal interpolation
+    if not temporal_interp:
+        raise ValueError(
+            f"start_date '{start_date_str}' does not match any file timestep. "
+            f"Either use an exact file time or set temporal_interp: true in "
+            f"the config so the simulation can start between file snapshots."
+        )
+
+    # Offset in seconds from the first raw stamp: the physical instant (the
+    # run clock's origin).  Under time_averaging: mean the records sit at
+    # their window centres (file_times shifted) and the velocity at this
+    # instant is interpolated between them.
+    dt_offset = float(target_sec)
+    if len(exact) > 0 and dt_offset > file_times[-1]:
+        # The last stamp of time-averaged records lies past the last window
+        # centre, where nothing is left to interpolate towards: keep the
+        # record start it always had.
+        idx = int(exact[0])
+        warnings.warn(
+            f"start_date '{start_date_str}' is the last stamp of time-"
+            "averaged records: the run starts at that record's window "
+            "centre, half a record earlier (there is no later record to "
+            "interpolate towards)", RuntimeWarning, stacklevel=2)
+        return idx, file_times[idx]
+    if dt_offset < 0 or dt_offset > file_times[-1]:
+        raise ValueError(
+            f"start_date '{start_date_str}' is outside the file time range "
+            f"({file_datetimes[0]} .. {file_datetimes[-1]}); with "
+            "temporal interpolation a start must lie between the first "
+            "stamp and the last record's time (under time_averaging: mean, "
+            "the last window centre) or be the last stamp itself."
+        )
+
+    # start_idx = index of the snapshot just before the target
+    idx = int(np.searchsorted(file_times, dt_offset, side="right")) - 1
+    idx = max(0, min(idx, len(file_times) - 1))
+
+    return idx, float(dt_offset)
+
+
+def run_clock_start(config, ds, *, dt: float
+                    ) -> Tuple[Optional[np.ndarray], int, Optional[float],
+                               Optional[int]]:
+    """Where a configured run starts on the forcing time axis, resolved as
+    ``run_tracking`` resolves it, without the tracking loop.
+
+    The steps, in ``run_tracking``'s order: the record times of
+    :func:`extract_time_info`; the midpoint shift of a decoded axis of more
+    than one record when no record-time options resolved the times and
+    ``data.time_averaging`` (or, unset, :func:`default_time_averaging`) is
+    ``mean`` (an invalid value is refused with the run's message); an axis
+    that does not decode becomes ``arange(n) * numerics.file_dt`` when that
+    is set (never shifted); ``time.start_date`` through
+    :func:`_resolve_start_date` with ``n_steps`` from ``time.duration_days``
+    (``int(days * 86400 / dt)``) or :func:`~kelp.core.config.resolve_time_params`;
+    without it ``resolve_time_params`` and the legacy backward rule (a
+    backward run with ``end_time_idx`` and no ``n_steps`` starts at
+    ``end_time_idx``).  Nothing is printed and no warning is issued.
+
+    Parameters
+    ----------
+    config : AppConfig
+    ds : xr.Dataset
+        The dataset as :func:`_open_run_dataset` opens it (the record-time
+        options already applied).
+    dt : float
+        The run's step (s), as ``run_tracking`` resolves ``numerics.dt``.
+
+    Returns
+    -------
+    (file_times, start_idx, sim_time_start, n_steps)
+        ``file_times`` as the run uses them (seconds from the first raw
+        record, ``None`` when the axis is unknown); the start record;
+        ``sim_time_start`` (``None`` without ``time.start_date``); the
+        number of steps.
+
+    Raises
+    ------
+    ValueError
+        As the run raises: an invalid ``data.time_averaging``, a
+        ``start_date`` that does not resolve, a time section without
+        ``n_steps`` or ``end_time_idx``.
+    """
+    from ..core.config import resolve_time_params
+
+    file_times, _ = extract_time_info(ds)
+    n_time_total = int(ds.sizes["time"]) if "time" in ds.dims else 0
+
+    if _record_time_mode(config) is not None:
+        time_avg = None                       # the times are already resolved
+    else:
+        time_avg = config.data.time_averaging
+        if time_avg is None:
+            time_avg = default_time_averaging(config.mesh.type)
+        elif time_avg not in ("mean", "instant"):
+            raise ValueError(
+                f"data.time_averaging must be 'mean' or 'instant', got '{time_avg}'"
+            )
+    if time_avg == "mean" and file_times is not None and len(file_times) > 1:
+        file_times = _shift_to_midpoints(file_times)
+    if config.numerics.file_dt is not None and file_times is None:
+        file_times = (np.arange(n_time_total, dtype=np.float64)
+                      * config.numerics.file_dt)
+
+    t = config.time
+    sim_time_start = None
+    if t.start_date is not None:
+        start_idx, sim_time_start = _resolve_start_date(
+            ds, t.start_date, file_times, bool(config.numerics.temporal_interp))
+        if t.duration_days is not None:
+            n_steps = int(t.duration_days * 86400.0 / dt)
+        else:
+            _, n_steps = resolve_time_params(t)
+    else:
+        start_idx, n_steps = resolve_time_params(t)
+    if (t.start_date is None and t.n_steps is None
+            and t.end_time_idx is not None and config.mode.time_dir < 0):
+        start_idx = t.end_time_idx
+    return file_times, int(start_idx), sim_time_start, n_steps
+
+
+def info_release_offsets(config, ds, *, dt: float) -> Optional[np.ndarray]:
+    """The release offsets of ``time.release_dates`` for ``kelp info``.
+
+    Parameters
+    ----------
+    config : AppConfig
+    ds : xr.Dataset
+        The dataset as :func:`_open_run_dataset` opens it.
+    dt : float
+        The run's step (s).
+
+    Returns
+    -------
+    np.ndarray or None
+        ``None`` without ``time.release_dates``; else the float64 offsets
+        ``k * |dt|`` of :func:`~kelp.core.release.release_date_offsets`,
+        measured from the run clock's origin
+        (:func:`~kelp.core.release.release_clock_origin` of
+        :func:`run_clock_start`) on the calendar epoch of
+        :func:`time_axis_epoch`, along the run direction.
+
+    Raises
+    ------
+    ValueError
+        The refusals of :func:`run_clock_start`, ``release_clock_origin``
+        and ``release_date_offsets``.
+    """
+    dates = config.time.release_dates
+    if dates is None:
+        return None
+    from ..core.release import release_clock_origin, release_date_offsets
+
+    file_times, start_idx, sim_time_start, n_steps = run_clock_start(
+        config, ds, dt=dt)
+    n_time_total = int(ds.sizes["time"]) if "time" in ds.dims else 0
+    t_g0 = release_clock_origin(
+        temporal_interp=bool(config.numerics.temporal_interp),
+        sim_time_start=sim_time_start, start_idx=start_idx,
+        file_times=file_times, n_time_total=n_time_total, dt=dt)
+    return release_date_offsets(
+        dates, t_g0=t_g0, epoch=time_axis_epoch(ds), dt=dt,
+        direction=1 if config.mode.time_dir >= 0 else -1, n_steps=n_steps)
 
 
 # ---------------------------------------------------------------------------
@@ -1599,6 +2039,12 @@ __all__ = [
     "get_reader",
     "extract_time_info",
     "exact_cycle",
+    "default_time_averaging",
+    "resolved_time_averaging",
+    "run_record_axis",
+    "run_auto_dt",
+    "run_clock_start",
+    "info_release_offsets",
     "resolve_w_sign",
     "_detect_engine",
     "_read_kh_fields",

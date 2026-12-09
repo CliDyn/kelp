@@ -82,6 +82,16 @@ def test_open_dataset_merges_uvssh(tmp_path):
     assert "time" in ds.dims and ds.sizes["time"] == 4
 
 
+def test_missing_sampled_variable_names_the_statistics_variables(tmp_path):
+    gt, mm = _make_nemo(tmp_path)
+    reader = get_reader("nemo")
+    mesh = reader.load_mesh(SimpleNamespace(meshpath=mm))
+    mode = ModeConfig(Fdrift2D=True, Fdrift3D=False)
+    ds = reader.open_dataset(gt, mode_cfg=mode)
+    with pytest.raises(ValueError, match=r"'nope'.*mode\.sample_vars or statistics\.variables"):
+        reader.read_scalar_fields(ds, 0, mesh, ["nope"], mode)
+
+
 def test_read_velocities_node_layout_and_values(tmp_path):
     gt, mm = _make_nemo(tmp_path, u0=0.5, v0=-0.25)
     reader = get_reader("nemo")

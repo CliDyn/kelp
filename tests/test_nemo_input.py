@@ -161,6 +161,14 @@ def test_non_t_sample_var_refused(tmp_path):
         rd.open_dataset(str(tmp_path / "ref_grid_T.nc"), mode_cfg=ModeConfig(Fdrift3D=False, sample_vars=["uo"]))
 
 
+def test_non_t_sampled_variable_message_names_the_statistics_variables(tmp_path):
+    # a sampled variable comes from mode.sample_vars or statistics.variables
+    _files(tmp_path)
+    rd = get_reader("nemo")
+    with pytest.raises(ValueError, match=r"'uo' \(mode\.sample_vars or statistics\.variables\)"):
+        rd.open_dataset(str(tmp_path / "ref_grid_T.nc"), mode_cfg=ModeConfig(Fdrift3D=False, sample_vars=["uo"]))
+
+
 def test_t_point_path_refuses_3d_in_the_reader(tmp_path):
     _files(tmp_path)
     rd = get_reader("nemo")

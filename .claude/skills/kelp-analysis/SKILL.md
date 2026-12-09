@@ -1,18 +1,19 @@
 ---
 name: kelp-analysis
-description: Use when reading or computing anything from KELP trajectory output (a .nc or .zarr store, or a directory of part_*.zarr chain segments) — presence or +N-year maps, cohort or region fractions, section crossings and other events, comparisons of two runs, reversibility, dt ladders, cost or timing numbers from run logs — or when such a read is slow or a statistic looks wrong.
+description: Use when reading or computing anything from KELP trajectory output (a .nc or .zarr store, or a directory of part_*.zarr chain segments) or from a run's statistics store (*_stats.zarr, the statistics: section) — presence or +N-year maps, cohort or region fractions, section crossings and other events, comparisons of two runs, reversibility, dt ladders, cost or timing numbers from run logs — or when such a read is slow or a statistic looks wrong.
 ---
 
 # Reading KELP trajectory output
 
-This skill is about reading the trajectory file a run *wrote* (not the velocity
-forcing). Everything here is measured/verified, not guessed.
+This skill is about reading what a run *wrote* — the trajectory file and, for a
+run with a `statistics:` section, its statistics store (not the velocity forcing). Everything here is measured/verified, not guessed.
 
 **Reference files (read the one a section points to):**
 - [references/events-and-crossings.md](references/events-and-crossings.md) — section crossings, event counts, event age.
 - [references/timing-and-cost.md](references/timing-and-cost.md) — ranges, per-event costs, store or re-run.
 - [references/reversibility.md](references/reversibility.md) — forward → backward round trips.
 - [references/dt-ladder.md](references/dt-ladder.md) — convergence of an event statistic over dt.
+- [references/in-run-statistics.md](references/in-run-statistics.md) — a run's statistics store (`statistics:` section): store or trajectories, denominators (incl. particles at an age, weighted sums, `sums` means/EKE and drift sums, `field_events`: the hold rules incl. `hold: home`, the instants of `log_instants`, `change_sums`, `field_excursions` intervals, `regions` open stays, `age_moments` eligibility, `by: group`, `by: class`, `budget`), `rows(item, stream=)`, `table(item)` (the end record, `along_path`, positions at ages), post-run helpers (`kelp.statistics.analysis`: survival, stays, transit times, connectivity incl. at an age from positions, `positions_at_age`, `ftle`, `class_spread`, `bin_table`, dispersion, diffusivity, Davis diffusivity, velocity autocovariance, `write_groups`), particle pairs (`pair_separation`: `relative_dispersion`, `fsle`, `exit_times`, their denominators and censoring), transports through grid faces (`face_transports`: signs, the two readings, `outside`, `face_divergence`, `barotropic_streamfunction`, `overturning_streamfunction`), the first line reached (`first_of_set`), derived band labels (not a raster's numbers), a store continued by `kelp run --resume`, net vs gross crossing counts, censoring (incl. pending passes, open stays and a store closed by `time.max_age_days`), merged stores.
 
 ## The one rule: read COLUMN-major (by time), never row-major (by particle)
 
@@ -93,12 +94,28 @@ single-block stores, which is why you read column-major there. (The
 particle-axis chunking shipped 2026-08-16 — TODO 5.4; existing outputs keep
 their old layout, do NOT re-chunk them.)
 
+## A run resumed across jobs (`kelp run --resume`) is ONE store
+
+A run chained with `kelp run --resume` appends every job to the same trajectory store and
+continues the same statistics store: nothing to concatenate or merge. Read mid-run, the
+trajectory store holds the records up to the last checkpoint and possibly a few more (a
+killed job may have written past it); the next resumed job truncates those extra records
+before it appends, so a value read from the tail between jobs can change. Live-safe: read
+only the records up to the last checkpoint — `kelp info --resume <config>` prints the
+checkpoint's global step and the trajectory record count, and `load_restart(<the run's
+_restart.nc>)["n_records"]` gives it exactly; the statistics store opens at its last complete
+generation (`res.attrs["covered_steps"]`). A finished run's standalone restart carries
+`run_complete` (`load_restart(...)["run_complete"]`); until then quote the data as PARTIAL.
+
 ## Output may be a DIRECTORY of resumable-chain segments
 
-A long run writes `part_*.zarr` segments (one per checkpoint chunk) plus a
+A long run driven by a custom leg driver writes `part_*.zarr` segments (one per checkpoint chunk) plus a
 sibling `<name>_restarts/` directory. To read the whole run, concatenate along
 the record dimension (`time`; format 1 `obs`) — every segment of ONE format and
-ONE `time` `units`, asserted:
+ONE `time` `units`, asserted (a chain with a `statistics:` section
+also holds one `stats_<step>.zarr` per chunk: keep it out of the segment glob and merge
+those stores with `utils/concat_statistics.py --kind legs`, never `xr.concat` —
+[references/in-run-statistics.md](references/in-run-statistics.md)):
 
 - **Skip the segment still being written** (live-safe, partial run): keep
   segments whose start step ≤ the latest restart step (read precisely from the
@@ -151,11 +168,21 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
 (release 1.0 on); no such attribute and a record dimension `obs` = format 1 (every older store).
 
 - `lon, lat, z, status` have shape `(trajectory, time)`; `time(time)` and `trajectory(trajectory)`
-  are coordinate variables. `trajectory` holds GLOBAL ids (`particle_offset + i` in a shard).
+  are coordinate variables. `trajectory` holds GLOBAL ids (`particle_offset + i` in a shard;
+  in a file thinned by `statistics.trajectories` only the kept ids — the multiples of N for
+  `{every_nth: N}`, ids chosen by a hash for `{sample: p, seed: s}` (irregular, about
+  `p * P` of them; `statistics_trajectories = "sample:p:seed"`) — with `n_particles_run`
+  in the attributes: key per-particle data such as a seed row or a pulse by these ids,
+  never by position, and never assume a regular spacing).
 - `z` is depth, **positive-down metres** — take `abs()` if you only want magnitude.
-- `status`: **ALIVE = 1, BEACHED = 2, OUTSIDE = 3, NOT_RELEASED = 4.** Filter to
-  `status == ALIVE` for presence maps / live paths. Positions of not-yet-released particles are
-  NaN; dead and beached particles keep their frozen last position.
+- `status`: **ALIVE = 1, BEACHED = 2, OUTSIDE = 3, NOT_RELEASED = 4**, and **EXPIRED = 5** only in
+  a run with `time.max_age_days` (the store's global attribute `max_age_steps` and the
+  `flag_values` of `status` then list it). Filter to `status == ALIVE` for presence maps / live
+  paths. Positions of not-yet-released particles are NaN; dead and beached particles keep their
+  frozen last position. An expired particle is alive through age `max_age_steps` (its last step of
+  motion), shows status 5 at its final position in the first record after that, and has NaN
+  positions in every later record: take its end position from that first status-5 record (or from
+  the last finite position), never from the last record.
 - `time`: seconds since the forcing's first RAW record (with `mesh.type: fesom14` or the stamp options
   `data.time_stamp` / `time_window`: its first RESOLVED instant), at the END of the recorded step, in BOTH
   time modes; `units = "seconds since <that record>"` + `calendar`. xarray decodes it to dates by
@@ -179,6 +206,14 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   at the step's START position and time (`rk45`: at the end of its last accepted substep); NaN unless the particle was ALIVE through the whole step
   (dying record, dead, beached, not released); no `vel_w` in 2-D. Sampled fields (`sample_vars`)
   are at the record's instant (discrete mode: the forcing record at the end of the step).
+- **Precision:** a store with the global attribute `output_float32 = 1` (run with
+  `numerics.output_float32: true`) holds `lon`, `lat`, `z`, `vel_*` and the sampled fields as
+  float32, each the rounded float64 value of the run (`time`, `release_*` and `restart_*` stay
+  float64). The rounding is at most 0.85 m in longitude beyond ±128°, 0.42 m in latitude beyond
+  ±64° and 0.24 mm in depth at 4–8 km; velocities and fields keep about 7 significant digits.
+  Cast to float64 before long sums or differences, and do not read separations or
+  displacements below about a metre from such a store; the run itself and its statistics
+  store computed in float64.
 - `restart_*` variables exist only after a first checkpoint (`load_restart` raises `ValueError`
   without a valid one) — a generic reader skips them.
 - xarray loads `lat`, `lon`, `z` as COORDINATES of `status` and the sampled fields (their
@@ -256,7 +291,9 @@ The handback has a section `Defaults not used / checks skipped`, one line each:
 
 ### Cohorts are arithmetic, not bookkeeping
 
-- **Pulsed release** (`time.n_pulses`): pulses are contiguous id blocks in release
+- **Pulsed release** (`time.n_pulses`, or `time.release_dates` with one pulse per date
+  and `n_pulses` = the number of dates; the dates are the store's global attribute
+  `release_dates`, comma-joined): pulses are contiguous id blocks in release
   order, so particle `i` has `pulse = i // n_seed`, `seed = i % n_seed`
   (`n_seed` = rows of the seed file):
   ```python
@@ -312,6 +349,10 @@ The handback has a section `Defaults not used / checks skipped`, one line each:
   valid position — inside the box, it counts as "inside" unless you require
   `status == ALIVE`. `BEACHED` is the one reversible status (resuspension);
   report `ALIVE` and, when beaching was on, `ALIVE|BEACHED` as a sensitivity.
+  `EXPIRED` (status 5, runs with `time.max_age_days`) is an end of its own: the
+  particle reached its maximum age, it neither left the domain nor stranded, so
+  count it as a separate row ("expired") in a fate table, not as `outside`. A lead
+  time τ beyond the maximum age is never reached: keep τ ≤ `max_age_steps · dt`.
 - **Before any table row, fill the lines that apply to the statistic in the plan**
   (`n/a — <reason>` for one that does not apply):
   ```

@@ -61,7 +61,13 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     \conf{mesh.levels} (\cref{sec:vert-coord}). The vertical axis of each variable is found on its own,
     so the vertical velocity may lie on an axis of its own (for example \code{level\_w}) next to the
     layer variables; in three dimensions every vertical axis is checked against the full interface
-    table, and a mismatch is refused (\cref{sec:vert-coord}).
+    table, and a mismatch is refused (\cref{sec:vert-coord}). The meridional and the vertical velocity
+    may come from separate stores (\conf{data.ncinput\_v}, \conf{ncinput\_w}, one store each), and the
+    sampled scalars and the beaching dry mask from one or more stores named by
+    \conf{data.ncinput\_scalars}; \conf{data.ncinput} is then the store of $u$. Every separate store must
+    have the time axis, the grid and the cells of that store, only the variables the run reads are joined,
+    and a joined variable without data at a record the run reaches stops the run at that record.
+    \code{kelp info} names the store of each variable.
   \item[NEMO] The grid-T file is the input; the grid-U and grid-V files are found by substituting the grid
     token in its name, or given by \conf{data.ncinput\_u} and \conf{data.ncinput\_v}, and must share its
     time axis exactly; several files per grid are joined along time. The mesh file is a \code{mesh\_mask.nc}
@@ -229,6 +235,23 @@ shift, a \conf{start\_date} matched against the resolved instants (a daily mean 
 sits at 12:00), the summary line in the run and in \code{kelp info}, and
 \code{time\_averaging = "resolved\_from\_options"} in the output, next to each of the three keys that is set.
 A run without the keys is unchanged.
+
+\paragraph{The clock of the in-run statistics.} The in-run statistics of \cref{ch:stats} keep their times on the
+record clock of the trajectory output (\cref{eq:out-time}), in seconds on the forcing axis as opened --- after the
+midpoint shift, or on the resolved instants of the FESOM~1.4 reader or the stamp keys --- never on the
+accumulated simulation time (\cref{sec:stats-clock}). Two consequences follow from this section. First, the
+sampling grid of a \code{counts} item with \conf{every\_steps} $>1$ starts, unless
+\conf{every\_steps\_origin} is set, at time zero of that axis, the epoch of its time units: the first raw record,
+or the first resolved record, which for daily means stamped at the start of their day is 12:00 and not 00:00. It
+is not a calendar epoch. Runs on different datasets that will be merged as jobs, and runs under
+\conf{time\_averaging: mean} whose step equals the record interval --- their first step starts half an interval
+before the first record --- therefore set the origin explicitly, and a run whose steps are off the grid is refused
+with the nearest grid instant. Second, calendar windows and ISO origins need a time axis with a calendar epoch --- a
+datetime or calendar-aware axis, or a numeric axis with units ``\emph{unit} since \emph{epoch}'' --- while an
+axis with a bare unit, an index axis or no axis gives relative times only; a run that asks for either on such
+an axis is refused at start.
+Under \conf{time.on\_exhausted: cycle} the clock runs on through the repeated forcing, so the windows follow the
+run's own time.
 
 \codeanchor{\raggedright The record times are \fn{resolve\_axis} in \srcfile{readers/fesom14/\_timeaxis.py}, called per
 consumed variable by \fn{Fesom14Reader.open\_dataset} (\srcfile{readers/fesom14/reader.py}); for the other

@@ -499,3 +499,33 @@ def test_shared_fields_tag_unchanged_without_scalar_stores(tmp_path, monkeypatch
             setattr(old_data, k, val)
     cfg.data = old_data
     assert _shared_fields_tag(cfg) == new
+
+
+def _scalar_store_kw(tmp_path):
+    hx._WARNED.clear()
+    s = _split(tmp_path, _vstore(tmp_path / "C.nc"))
+    return s, dict(v_path=s["vst"], w_path=s["wst"], mode_cfg=MODE_3D,
+                   scalar_paths=[s["sst"]])
+
+
+def test_scalar_in_no_store_names_the_statistics_variables(tmp_path):
+    """The run reads as scalars ``mode.sample_vars`` with the names
+    ``statistics.variables`` adds: a scalar no store holds is refused naming
+    both keys."""
+    s, kw = _scalar_store_kw(tmp_path)
+    with pytest.raises(ValueError) as info:
+        HealpixReader.open_dataset(s["main"], scalar_names=["avg_foo"], **kw)
+    msg = str(info.value)
+    assert "'avg_foo'" in msg and "statistics.variables" in msg, msg
+
+
+def test_unused_scalar_stores_warning_names_the_statistics_variables(tmp_path):
+    """Scalar stores without a scalar to read: the warning names every key
+    that would give one, ``statistics.variables`` included."""
+    s, kw = _scalar_store_kw(tmp_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        ds = HealpixReader.open_dataset(s["main"], scalar_names=[], **kw)
+    ds.close()
+    text = [str(w.message) for w in caught if "reads no scalar" in str(w.message)]
+    assert len(text) == 1 and "statistics.variables" in text[0], text

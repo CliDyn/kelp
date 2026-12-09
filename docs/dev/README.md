@@ -27,9 +27,10 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
-| [tracking.md](tracking.md) | `tracking.py`, `cli/main.py` |
+| [tracking.md](tracking.md) | `tracking.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
 | [visualization.md](visualization.md) | `visualization/` |
+| [statistics.md](statistics.md) | `statistics/` (in-run statistics) |
 
 ## Modules
 
@@ -59,7 +60,8 @@ Paths are below `src/kelp/`.
   the seam-safe projection origin as the interpolators use them in
   [numerics.md](numerics.md).
 - **`core/particles.py`** — `ParticleState` (immutable: `.replace()` returns a new
-  state), `ParticleStatus` (ALIVE, BEACHED, OUTSIDE, NOT_RELEASED),
+  state), `ParticleStatus` (ALIVE, BEACHED, OUTSIDE, NOT_RELEASED, and EXPIRED,
+  which only `time.max_age_days` produces),
   `FailureReason`. A new optional per-particle array goes into `_OPTIONAL_ARRAYS`;
   split a state with `.subset()`, never field by field. Notes: [core.md](core.md).
 - **`core/particles_gen.py`** — seeding: a regular grid over the mesh, or a
@@ -70,8 +72,15 @@ Paths are below `src/kelp/`.
 - **`core/release.py`** — delayed and staggered release: particles are allocated
   up front as `NOT_RELEASED` and frozen until their release step; output masking
   of dormant particles and inactive velocities. The trivial schedule returns a
-  plain state (byte-identical runs). Notes: [core.md](core.md); the pulse keys in
-  [config.md](config.md) (`TimeConfig`); the seed-file header `# kelp particle_offset N`
+  plain state (byte-identical runs). Also the pure rules of the maximum age
+  (`resolve_max_age_steps`, `expire_aged` at the start of a step, the record mask
+  `expired_hidden`) and of the release dates (`release_clock_origin`,
+  `release_date_offsets`, `release_schedule_rows`), and the shard-offset rule
+  `resolve_particle_offset` (a pulsed release with any shard header or offset is
+  refused). Trap: code 5 must never occur without the key — every statistics
+  branch tests it unconditionally. Notes: [core.md](core.md); the pulse, date and
+  age keys in [config.md](config.md) (`TimeConfig`); the call sites in
+  [tracking.md](tracking.md); the seed-file header `# kelp particle_offset N`
   and its checks in [numerics.md](numerics.md) (diffusion, "Shards").
 - **`core/io.py`** — `VelocityField` (u/v on elements or nodes, `w` positive down
   at interfaces, optional Kh, Az and sampled scalars; `uv_vertical`, the vertical
@@ -258,9 +267,12 @@ Paths are below `src/kelp/`.
   [integrators.md](integrators.md); the lazy payload in [core.md](core.md)
   (`core/io.py`); the `comment` the sampled variables get in [writers.md](writers.md);
   the surface elevation of the sigma step and the cache's rule for an all-NaN W
-  record in [readers.md](readers.md).
+  record in [readers.md](readers.md); the in-run statistics hook (`stats.begin`,
+  `stats.update`, the statistics checkpoints, the trajectory selection) in
+  [tracking.md](tracking.md) and [statistics.md](statistics.md).
 - **`writers.py`** — trajectory output, format 2 (CF trajectory; NetCDF4 or Zarr by
-  file extension), checkpoints and standalone restart files. A NetCDF file is
+  file extension), checkpoints and standalone restart files (with the in-run
+  statistics' state when given: `restart_stats__<item>__<name>`). A NetCDF file is
   locked while open; `numerics.output_flush_every` makes it readable mid-run. Notes:
   [writers.md](writers.md).
 - **`w_reconstruct.py`** — offline W from u, v and ssh (FESOM2 z-level only),
@@ -283,6 +295,52 @@ Paths are below `src/kelp/`.
   importing `tracking.py`. Notes:
   [tracking.md](tracking.md); what `kelp info` applies and prints (the grid-hash
   cell) in [config.md](config.md) and [mesh.md](mesh.md).
+
+### statistics/
+
+In-run statistics (the optional `statistics:` section): counts, failures, section
+and horizon crossings, positions at given ages, fixed-point sums and products
+(`sums`), level-set crossings with holds (`field_events`), labelled-region
+entries/exits/stays (`regions`), fixed-point moments at listed ages
+(`age_moments`), particle groups (`groups`, `by: group`) and properties on event
+rows (`log_properties`) accumulated at every step into a Zarr statistics store
+(format 1 or 2), optionally with exact sums of particle weights, bounded-memory
+merges, reader and post-run analysis helpers. `statistics/config.py` (strict
+parser, `store_format`, `added_read_vars`, destinations, memory estimates,
+`kelp info` lines; imports nothing heavy), `base.py` (item contract `Statistic`,
+`StepFields`, `Bracket`, `StreamSpec`, `StepView` with `cell0`/`label0`/`sample`,
+`check_headroom` with `step_bound`), `item_types.py` (registers every item type
+for runs, merges, readers and `kelp info`), `clock.py`, `quantities.py`,
+`fields.py` (static fields and int32 velocity references; bilinear kernel),
+`hashing.py` (`splitmix64` particle hash), `grids.py`, `lines.py`, `sampler.py`
+(`EndpointSampler`, loaded lazily only when items sample forcing quantities),
+`items.py`, `sums.py`, `field_events.py`, `regions.py`, `age_moments.py`,
+`excursions.py` (`field_excursions`: intervals on one side of a level by duration
+and largest offset passed), `eos.py` (`sigma2_teos10`, the TEOS-10 sigma2 of
+`statistics.derived`), `budget.py` (particles by status at every sampled step
+end), `along_path.py` (table-only: per-particle path length, extrema, exposure,
+contact), `records.py` (`SetRecords`: the end record and release columns of the
+`_set` table), `groups.py`, `weights.py`, `pairs.py`, `pair_separation.py`,
+`face_walk.py` (`find_face_crossings`: the lon-lat grid faces a step crosses, in
+order), `face_transports.py` (`face_transports`: signed crossings of grid faces),
+`velocity.py` (`sample_velocity`, `FlowSampler`: the velocity a configured run
+reads; never imported by a run), `seeding.py` (seeds weighted by their share of
+the transport through a section; `utils/seed_by_transport.py`), `collection.py` (`build_statistics_set`,
+`StatisticsSet`), `store.py` (generations, named streams, bounded-memory row
+merge), `merge.py` (`concat_statistics`; CLI `utils/concat_statistics.py`),
+`read.py` (`open_statistics`), `analysis.py` (`field_intervals`, `dt_crossings`,
+`excursions`, `survival`, `first_stay_survival`, `stays`, `transit_times`,
+`connectivity`, `dispersion`, `diffusivity`, `davis_diffusivity`,
+`velocity_autocovariance`, `eke`, `relative_dispersion`, `fsle`, `exit_times`,
+`face_divergence`, `barotropic_streamfunction`, `overturning_streamfunction`,
+`write_groups`, `compare_statistics`; never
+imported by a run).
+Trap: without the section nothing of the package may run or be imported — the
+dormant baseline pins outputs bit for bit, and format-1 configurations stay
+byte-identical (`tests/test_statistics_golden.py`). Notes:
+[statistics.md](statistics.md); the hook sites and read set in
+[tracking.md](tracking.md) and [readers.md](readers.md); the restart variables in
+[writers.md](writers.md); user doc [../statistics.md](../statistics.md).
 
 ### visualization/
 

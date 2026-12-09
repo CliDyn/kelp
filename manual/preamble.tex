@@ -17,6 +17,7 @@
 % --- mathematics ---
 \usepackage{amsmath}
 \usepackage{amssymb}
+\usepackage{amsthm}
 \usepackage{mathtools}
 \usepackage{bm}
 \usepackage{siunitx}
@@ -89,6 +90,9 @@
 \usepackage[colorlinks=true,linkcolor=lagblue,citecolor=laggreen,%
   urlcolor=lagblue,breaklinks=true]{hyperref}
 \usepackage[capitalise,noabbrev]{cleveref}
+
+% --- statements with a proof (after cleveref, so references name them) ---
+\newtheorem{proposition}{Proposition}[chapter]
 
 % --- index ---
 \usepackage{makeidx}

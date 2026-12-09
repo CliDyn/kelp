@@ -18,7 +18,10 @@ A Python Lagrangian particle tracker for unstructured ocean meshes, reimplementi
 - **Offline W reconstruction** (`w_reconstruct.py`) from u, v, ssh, and for HEALPix stores without w (`w_reconstruct_healpix.py` + `utils/reconstruct_w_healpix.py`, 2026-11): top-down continuity on the full NEST pixel grid (finite volumes, linear edge velocities, an optional conservative filter, coastal ring fill, w = 0 at the bed), positive up, written in the DestinE layout for `data.ncinput_w`, resumable per record; the 13-km filter is calibrated for ICON on the DestinE nside-1024 stores (`docs/w_reconstruction.md` §6, with the limits).
 - **Per-particle FailureReason diagnostics** — why each particle died.
 - **Beaching model** (TODO 2.2) — 4 combinable criteria (depth/coastal_element/on_failure/stochastic), tidal resuspension (never/auto/stochastic/auto_or_stochastic), Fortran fix_* freeze via the alive-mask.
+- **Delayed release, release dates and maximum age** (TODO 2.5) — every particle preallocated, frozen as `NOT_RELEASED` until its release step (the seed file's 4th column, `time.n_pulses` × `pulse_interval`, or `time.release_dates`: one pulse per calendar date, each a whole number of steps from the record-clock origin `T_g0`, refused otherwise); `time.max_age_days` (a whole number `N` of steps) retires a particle released at step `r` at the start of step `r + N`, before the integrator, as `EXPIRED = 5` (irreversible; BEACHED too unless `resuspension: never`), its final position written once, then NaN; the status code, the flag attribute and every statistics end state `expired` exist only with the key; restarts store `max_age_steps` (no new per-particle array); a pulsed release with any shard header or `data.particle_offset` (0 included) is refused.
 - **Field sampling along trajectories** (TODO 2.4) — T/S/any node-based scalar sampled at record points, written to trajectory output; standalone `sample_field` API.
+- **In-run statistics** (`statistics:` section, package `statistics/`, `docs/statistics.md`, 2026-12) — `counts` / `failures` / `crossings` (section lines; `net` = direction 0 minus direction 1, 58 B per particle and line; `log_properties`) / `horizon_crossings` (with `log` and `log_properties`) / `snapshots` (each particle counted once at each age of `ages_days`, whole steps of `dt`: `count` / `outside` / `ended` / `no_cohort`, row sum is the denominator — late releases are censored; at-age connectivity = `by: [cohort, label]`; `group` also on `outside` and `ended`) / `sums` (fixed-point integer sums and products of `u`, `v`, `w`, `z`, `age`, `u_eddy`, `v_eddy` and `statistics.variables`; matched validity `n` / `invalid` / `beyond` / `outside`; `statistics.quantities` + `beyond_max: refuse | count`; `statistics.references` int32 mean velocity; decoded float64 `mean_*`, `moment_*`, `cov_*` and weighted `wmean_*`, `wmoment_*`, `wcov_*`; `delta_<name>` quantities sum the change of a variable, a derived scalar or depth over each step a particle starts and ends alive, exact from the rounded ends, never mixed with plain quantities or a reference, rounding term q²/6) / `field_events` (level sets of a static lon-lat `statistics.fields` entry formed in exact decimal arithmetic, in-run `(offset, days)` holds with `hold: side | offset`, `candidate: first | any`, `label_per_entry: true`, pending buffer + restart + window look-back + resumable `pending_capacity` stop, named streams `holds`, `values`, `status` with `splitmix64` hash subsampling; `hold: home` counts only the events that change the side a particle calls home (first finite side, never reset; the others in `returned`); `log_instants: true` adds to every hold row the level crossing that began the interval, the state at the decision and `max_offset`, also in the pending table and the restart, crossing step rebased in jobs merges; `change_sums` sums per counted event the change of each `log_properties` name (and depth in 3-D) between the crossing and the decision, fixed point from the two rounded ends, bound `statistics.quantities.change_<p>`) / `field_excursions` (`excursions.py`: every interval on one side of a level of a static lon-lat field in a histogram of duration (`duration_edges_days`) and largest passed `offsets`, by begin and end kind (crossing, gap, stranding, exit, expiry), optional `release_side` and `label`; intervals open at the store's end are not counted, their number is printed) / `statistics.derived` (`eos.py`: `sigma2_teos10`, TEOS-10 sigma2 at 2000 dbar from potential temperature (K or °C by `units`, else refused) and practical salinity, Reference Salinity in place of Absolute Salinity; a derived name is usable wherever a `statistics.variables` name is) / `regions` (entries, first entries with optional `first_entry_ages_days`, exits, stays binned at exit, `(particle, layer)` open-stay state/table + derived `open_stays`, optional `(particle, region)` per-particle table 50 B/P/R, optional unnamed row stream 63 B + 8 B/prop, `source_labels`, `window_rule = "event"`) / `age_moments` (once-per-age fixed-point sums up to 4,096 ages for `displacement` with int16 antimeridian `turns`, `across`/`along` lon-lat fields with release `k0` and `by: field_index`, `velocity` with int32 release velocity sentinels and optional `reference`, and `davis`, `step_bound = 1`) / `groups` (`statistics.groups: {file, var}`, `by: group` on every dense item, two-pass workflow verified by `trajectory_key` and format-2 `release_fingerprint`, never checkpointed) / `budget` (every particle at every sampled step end by post-hook status `not_released`/`alive`/`beached`/`outside`, `by: [window, ...]` with `window` required; row sum = `P` × sampled step ends) / `along_path` (table-only, one row per particle: `path_m`, `path_vertical_m`, `min_/max_<q>` with `min_n_/max_n_<q>`, `exposure_s` `(particle, region, decay)` with `exp(-γ·age)·dt`, `first_contact_n`/`last_contact_n`/`contact_entries`/`steps_in_layer`; per-particle compiled kernels with pinned scalar expressions, so float64 columns are bit-identical across threads, shards and legs on one platform; −1 = none, entry rule `last_contact_n < 0 or != n − 1`) / `snapshots` `per_particle: true` (positions table `(particle, snapshot_age)` 25 B/P/age, release columns `release_lon/lat/z/n` in `_set` formed every leg, never checkpointed; `statistics.seed_grid` lattice → `analysis.ftle`) / the end record (`statistics.end_record: true`: `end_n`, `end_status` 0/1/2 (3 expired with `time.max_age_days`), `end_reason`, `end_lon/lat/z`, `resuspensions` in `_set`, 38 B/P, cleared on resuspension; `end_status` → `write_groups` for a fate split) / hash classes (`statistics.classes: {count 2–64, seed}`, `by: class` on every dense item but `pair_separation`, uint8 recomputed every start, never checkpointed; `analysis.class_spread` sum SE and delete-one-class jackknife) / particle pairs (`statistics.pairs: {max_cluster 2–8}`, cluster ids in the sixth seed column, clusters per pulse, pair list recomputed every start and never checkpointed, digest in the compat record; shards only from `split_seeds.py --keep-pairs` (manifest key `keep_pairs`); `pair_separation`: great-circle separation on the 111 120 m/° sphere, active while both members ALIVE, permanent closure with cause outside > expired > beached, `hist` / fixed-point moments (`separation` quantity) at `ages_days`, first crossings of `scales_km` (`reached`, `completed`, `sum_tau`, `hist_tau`, rows with `log`), pair table sorted by `(a, b)`, `by` cohort/group only; `analysis.relative_dispersion`, `fsle`, `exit_times`) / derived band labels (`statistics.labels.<name>.derived`, evaluated per particle from a signed field) / `face_transports` (signed int64 crossings of the faces of a lon-lat grid: `east` `(…, [vertical,] lat, lon_edge)`, `north` `(…, [vertical,] lat_edge, lon)`, `down` `(…, depth_edge, lat, lon)`, unsigned `outside` on `face`; +1 toward larger lon/lat/depth in physical time, also backward; the face walk (`face_walk.py`) moves one cell per crossed line from the edge counts of the two ends, the transverse index always the walk's, so inflow − outflow = step ends − step starts per cell exactly; `M = nlon` full turn / `nlon + 1` regional (one pseudo-column); vertical axis `{depth_bins}` (walk bin with `down`, else at the crossing) or `{variable, edges}`; no per-particle state, 48 B/P scratch; HEALPix grids and periodic windows refused; helpers `face_divergence`, `barotropic_streamfunction` (u = −∂ψ/∂y, ψ = 0 at the first corner, `residual` = horizontal divergence south-west of each corner), `overturning_streamfunction` (zero at the first configured edge), exact int64, never divided by time) / `first_of_set` on `crossings` (first kept crossing per particle: `first_hit_line/g/frac/direction`, −1/−1/NaN/−1 for none, 21 B/P checkpointed; dense `first_hit` + `first_hit_outside` and weight twins; `first_hit_g` rebased where ≥ 0 in jobs merges) / `kelp.statistics.sample_velocity` / `FlowSampler` (the velocity a configured run reads at points and release offsets, through the run's own reader, clock and refusals, bit for bit the run's step-start velocity; `bed_depth`; lazy, never imported by a run or `kelp info`) / `utils/seed_by_transport.py` + `statistics/seeding.py` (seeds along a section with weight `|T|` of their sub-cell, `N × N` split so `|T|/N² ≤ max_transport`, cells clipped to the bed, `n_pulses: 1`) accumulated at EVERY step from pre-step and post-hook states (`stats.update(prev, state, g, fields=...)` after the beaching hook and time advance; endpoint sampler evaluates forcing quantities per particle linearly in time, never mutating snapshots or state) into a Zarr statistics store of generations (`<trajectory stem>_stats.zarr`, format 1 or 2; format-1 configs stay byte-identical); particle weights (`statistics.weights: {quantum, units}` + `weighted: true`, fifth seed column `q_p = rint(w / quantum)`, int64 twins and `wsum_*`); strict parser; standalone restart beside the store (`load_restart(...)["statistics"]`); bounded-memory merges `legs` → `shards` → `jobs` (`utils/concat_statistics.py --chunk-rows`); `open_statistics` (`rows(item, stream=)`, `table(item)` with `last_covered_step` along `table_row_dim`) and post-run `kelp.statistics.analysis` (`field_intervals`, `dt_crossings`, `excursions`, `survival`, `first_stay_survival`, `stays`, `transit_times`, `connectivity`, `dispersion`, `diffusivity`, `davis_diffusivity`, `velocity_autocovariance`, `eke`, `write_groups`, `positions_at_age`, `ftle`, `ftle_from_positions`, `class_spread`, `bin_table`, `relative_dispersion`, `fsle`, `exit_times`, `face_divergence`, `barotropic_streamfunction`, `overturning_streamfunction`, `compare_statistics`); `statistics.trajectories` all / none / every_nth / `{sample: p, seed: s}` (hash sample, no stripes on gridded seeds); jobs merges rebase integer step columns of tables where ≥ 0, float64 per-particle columns concatenate; memory estimate (incl. sampler scratch, item scratch and resident snapshots of `statistics.variables`) against `max_memory_gb` before any output; without the section nothing runs (dormant baseline).
+- **Resumable runs** (`resume.py`, `kelp run --resume --max-wall <N>m --stop-every N`; `numerics.resume` / `max_wall_minutes` / `stop_every`, single realization) — resume mode writes one standalone restart (`<store>_restart.nc` with statistics, else `<trajectory>_restart.nc`), appends to the same trajectory store (extra records past the checkpoint truncated: Zarr in place, NetCDF by one copy) and continues the same statistics store from the checkpoint's base generation; `WallBudget` stops at a step boundary when `elapsed + margin > budget` (`margin = max(last 20 steps) + 1.5·C + R + 10 s`), `--stop-every N` at the first global step `g > start` with `g % N == 0` (shards stay aligned), `SIGTERM` at the next step boundary: complete checkpoint, exit 75; a completed run exits 0 without work on `--resume`; the canonical run record `kelp_run_record` (restart + trajectory store) refuses a changed run, the operational keys are free; no lock file (one job per shard); bit for bit the uncut run (`docs/running.md` "Resumable runs"). Background read-ahead `numerics.prefetch_background` (0/1/2, bit-identical). Trajectory records in float32 with `numerics.output_float32` (`lon`, `lat`, `z`, velocities, sampled fields; `time`, release, restart and statistics stay float64; attribute `output_float32 = 1`; recorded as `trajectory_dtype` in the run record, so a resumed job cannot flip it; concat refuses mixed precisions).
 - **Rotated-frame tracking** (FESOM2 + HEALPix + FESOM 1.4, opt-in `mesh.rotation`) — Euler-rotated sphere (default `None` byte-identical; `"fesom2"` = (50,15,−90)); transpolar-capable, geographic output, frame-validated restart.
 - **FESOM-style elemental interpolation + element tracking** (reviewer items, 2026-07) — `uv_interp: edge_leastsq` (LSQ over the containing element + its edge neighbors; boundary ghosts per `edge_leastsq_bc: freeslip|noslip`); `elem_search: walk` (containing element searched ONCE at release, then tracked across edges; verdict-identical to the per-step scan, unfused paths, ~3.6× faster containment); quad vertex weights = guard-free product-form Wachspress (convex quads are a mesh contract).
 - Streaming trajectory output (NetCDF **and Zarr**, both readable mid-run — Zarr is lock-free, NetCDF via `numerics.output_flush_every`; **output format 2**: CF trajectory layout with a calendar `time`, release positions/times, velocities NaN outside ALIVE steps) with restart checkpoints, temporal velocity interpolation, installable package (`pip install -e .`), `kelp` CLI (`run` / `info`).
@@ -38,8 +41,8 @@ capabilities from the source — the mechanics are already written down:
   region cropping): the order-of-operations (isolate clone → crop+validate →
   wait-for-extraction → probe → load-probe → resumable dependency chain) and the
   setup pitfalls to avoid. The other skills: **`kelp-nemo`** (NEMO input adaptation: variable names per version, mesh_mask vs domain_cfg, halo/fold/crop pitfalls), **`kelp-analysis`** (reading
-  trajectory output at the writer's chunking; cohort statistics, denominators,
-  censoring, timing numbers), **`kelp-visualize`** (figures, montages,
+  trajectory output at the writer's chunking and the statistics store of a run with
+  a `statistics:` section; cohort statistics, denominators, censoring, timing numbers), **`kelp-visualize`** (figures, montages,
   videos; the figure contract), **`kelp-diagnose`** (a run slower than
   documented, silent, or scaling oddly — the diagnosis path BEFORE any code or
   config change), and **`kelp-bench`** (the portable benchmark row per
@@ -55,12 +58,20 @@ capabilities from the source — the mechanics are already written down:
   (3D, W + T/S sampling), `config_nemo.yaml` / `config_nemo_cgrid_3d.yaml` (NEMO exact C-grid, 2-D / 3-D),
   `config_healpix_2d.yaml` / `config_healpix_3d.yaml` (HEALPix stores),
   `config_fesom14_levelwise.yaml` (3-D on FESOM 1.4 level-wise output, the mesh
-  from the files' cell polygons). Copy and set the paths.
+  from the files' cell polygons), `config_statistics.yaml` (3-D HEALPix run with
+  a `statistics:` section: maps, strip counts by cohort and age, strandings, a
+  section line, a depth horizon, positions at three ages, a budget by status and
+  hash class, per-particle path records, the end record, the first line reached,
+  face transports by month). Copy and set the paths.
 - **Tools** — `utils/extract_fesom_region.py` (crop a region/years → Zarr; the
   memory lever for big meshes so 3D / 4-snapshot reconstruction fits in RAM);
   `utils/reconstruct_w.py` (offline W when a dataset lacks vertical velocity);
   `utils/reconstruct_w_healpix.py` (the same for a HEALPix store, e.g. ICON in
   the DestinE stores; the result goes to `data.ncinput_w`);
+  `utils/concat_statistics.py` (merge the statistics stores of legs, shards or
+  jobs of a run with a `statistics:` section);
+  `utils/seed_by_transport.py` (a seed file along a section weighted by the
+  transport each seed carries, for weighted crossings and `face_transports`);
   the full list is in `utils/README.md`.
 - **Mesh ≠ data**: the mesh diagnostic (`fesom.mesh.diag*.nc` / dir / Zarr) and
   the model output normally live in *different* directories — set both.
@@ -111,14 +122,15 @@ kelp/                     ← repo root
 │                                grid_hash_cell_rule_table.md, single_node/ (the kelp-bench row)
 ├── gallery/                  ← figure helpers for the README gallery
 ├── .claude/skills/kelp-*/    ← agent skills (run, config, experiment, analysis, visualize,
-│                                diagnose, bench)
+│                                diagnose, bench, nemo)
 ├── src/kelp/
 │   ├── core/                 ← primitives, no domain logic
 │   │   ├── geometry.py       ← spherical math, physical constants
 │   │   ├── mesh.py           ← Mesh dataclass, grid-hash/KD-tree search, containment, edge walk
 │   │   ├── particles.py      ← ParticleState, ParticleStatus, FailureReason
 │   │   ├── particles_gen.py  ← grid + around-point seeding
-│   │   ├── release.py        ← delayed/staggered release (TODO 2.5), seed-file readers
+│   │   ├── release.py        ← delayed/staggered release (TODO 2.5), release dates, maximum age
+│   │   │                        (expire_aged, expired_hidden), shard offset, seed-file readers
 │   │   ├── io.py             ← VelocityField container + lerp, LazyLerpField
 │   │   ├── rotation.py       ← Euler rotated-frame primitives (pole-safe tracking)
 │   │   ├── shared_fields.py  ← node-shared snapshot cache (TODO 6.9)
@@ -144,16 +156,41 @@ kelp/                     ← repo root
 │   │                             healpix.py = HEALPix dual/pixel mesh builder + native reader, 2-D and 3-D — docs/healpix.md;
 │   │                             fesom14/ = FESOM 1.4 package: reader.py + _ascii_mesh, _polygons (triangles from cell
 │   │                             polygons), _layout (the two data forms, the validity predicate), _timeaxis (record times))
+│   ├── statistics/           ← in-run statistics (`statistics:` section): config.py (strict parser,
+│   │                            store_format, added_read_vars, destinations, estimates, `kelp info` lines),
+│   │                            base.py (item contract, StepFields, StreamSpec, StepView), item_types.py,
+│   │                            clock.py, quantities.py, fields.py (static fields, int32 references,
+│   │                            bilinear kernel), hashing.py (splitmix64), grids.py, lines.py,
+│   │                            sampler.py (EndpointSampler, lazy), items.py (counts, failures,
+│   │                            crossings, horizon_crossings, snapshots; log_properties), sums.py,
+│   │                            field_events.py, excursions.py (field_excursions), eos.py (derived
+│   │                            sigma2), regions.py, age_moments.py, budget.py,
+│   │                            along_path.py (table-only per-particle item), records.py (the end
+│   │                            record and release columns of the _set table), groups.py, weights.py,
+│   │                            pairs.py (clusters → pair list), pair_separation.py (pair item),
+│   │                            face_walk.py (the face walk), face_transports.py (face item),
+│   │                            velocity.py (FlowSampler, sample_velocity; lazy),
+│   │                            seeding.py (seeds weighted by transport),
+│   │                            collection.py (StatisticsSet), store.py (Zarr generations, named streams,
+│   │                            bounded merge), merge.py (concat_statistics), read.py (open_statistics),
+│   │                            analysis.py (field_intervals, dt_crossings, excursions, survival,
+│   │                            first_stay_survival, stays, transit_times, connectivity, dispersion,
+│   │                            diffusivity, davis_diffusivity, velocity_autocovariance, eke,
+│   │                            write_groups, positions_at_age, ftle, class_spread, bin_table,
+│   │                            relative_dispersion, fsle, exit_times, face_divergence,
+│   │                            barotropic_streamfunction, overturning_streamfunction,
+│   │                            compare_statistics)
 │   ├── visualization/        ← matplotlib 2D/3D plots, animation, stats
 │   ├── tracking.py           ← orchestration: run_tracking, run_single_realization, track_particles
 │   ├── writers.py            ← trajectory writer (NetCDF4 / Zarr v3) + checkpoints + restart files
+│   ├── resume.py             ← resume mode: run record, checkpoint discovery, WallBudget, stop flag
 │   ├── w_reconstruct.py      ← offline W reconstruction (FESOM2 z-level only)
 │   ├── w_reconstruct_healpix.py ← offline w on HEALPix NEST pixels (driver: utils/reconstruct_w_healpix.py)
 │   └── cli/main.py           ← `kelp run|info`, argparse subcommands
 ├── examples/                 ← runnable YAML configs only (genericized real runs):
 │      config_global_2d_10yr.yaml, config_global_2d_1yr.yaml,
 │      config_weddell_3d.yaml, config_nemo.yaml, config_nemo_cgrid_3d.yaml, config_healpix_2d.yaml,
-│      config_healpix_3d.yaml, config_fesom14_levelwise.yaml
+│      config_healpix_3d.yaml, config_fesom14_levelwise.yaml, config_statistics.yaml
 ├── utils/                    ← README.md (what each tool is for),
 │                               extract_fesom_region.py (region → Zarr subset),
 │                               extract_healpix_region.py (HEALPix pixel subset → self-describing Zarr),
@@ -167,7 +204,10 @@ kelp/                     ← repo root
 │                               split_seeds.py + concat_trajectories.py (particle sharding:
 │                               contiguous shards → parallel runs → order-preserving merge,
 │                               bit-identical to the unsharded run incl. stochastic runs — each
-│                               shard file carries `# kelp particle_offset N`), + example yamls
+│                               shard file carries `# kelp particle_offset N`),
+│                               concat_statistics.py (merge statistics stores: legs → shards → jobs),
+│                               seed_by_transport.py (seeds weighted by section transport; YAML job),
+│                               + example yamls
 └── tests/                    ← pytest suite; one file per module + feature suites
        (test_vertical.py, test_vertical_sigma.py, test_w_reconstruct.py,
         test_w_spatial_interp.py, test_3d_analytical.py, test_analytical_3d_benchmarks.py,
@@ -177,7 +217,8 @@ kelp/                     ← repo root
         test_integrators_time_aware.py, test_temporal_interp.py, test_failure_reason.py,
         test_regression.py, test_real_mesh.py, test_visualization.py, test_cli.py,
         test_parcels_comparison.py, test_parcels_diffusion_parity.py,
-        test_parcels_diffusion_comparison.py, test_healpix_*.py, test_fesom14_*.py, ...)
+        test_parcels_diffusion_comparison.py, test_healpix_*.py, test_fesom14_*.py,
+        test_statistics_*.py, test_seed_by_transport.py, test_output_float32_*.py, ...)
 ```
 
 ## Module notes (`docs/dev/`)
@@ -202,9 +243,10 @@ this file:
 | [`docs/dev/writers.md`](docs/dev/writers.md) | `writers.py` |
 | [`docs/dev/numerics.md`](docs/dev/numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [`docs/dev/integrators.md`](docs/dev/integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
-| [`docs/dev/tracking.md`](docs/dev/tracking.md) | `tracking.py`, `cli/main.py` |
+| [`docs/dev/tracking.md`](docs/dev/tracking.md) | `tracking.py`, `resume.py`, `cli/main.py` |
 | [`docs/dev/readers.md`](docs/dev/readers.md) | `readers/` |
 | [`docs/dev/visualization.md`](docs/dev/visualization.md) | `visualization/` |
+| [`docs/dev/statistics.md`](docs/dev/statistics.md) | `statistics/` (in-run statistics) |
 
 ## Test patterns
 
@@ -222,7 +264,7 @@ python -m pytest tests/ -m slow  # Parcels comparison + data-gated HEALPix-twin 
 `@slow` tests: `test_parcels_comparison.py` (kinematic benchmarks vs v4 reference CSVs) and `test_parcels_diffusion_comparison.py` (cross-system moment comparison vs v4 reference) need a sibling Parcels repo (its benchmark outputs directory, see the test docstrings; own venv); `test_healpix_native_twin.py` and `test_w_sign_contract.py` need the HEALPix twin / native data (`KELP_TEST_DATA`, `KELP_TEST_NATIVE_DATA`); `test_fesom14_published_lr.py` needs the published FESOM 1.4 LR output (`KELP_TEST_FESOM14_DATA`; ~0.7 GB of temporary files — use `--basetemp` on a scratch file system); `test_golden_3d_runs.py::test_golden_bitwise_numba_off` re-runs the golden cases with the Numba JIT off. `test_parcels_diffusion_parity.py` (Parcels' two diffusion benchmarks re-run natively: Brownian moments, spatially-varying Kh skewness) is NOT slow and runs in the default suite.
 
 
-**Validation suites get a mutation/honesty pass** (HEALPix Phase 5, 2026-08): after pinning measured tolerances, perturb the code or data in ~10 deliberate ways — including a UNIFORM time-axis offset, which statistics-only pins cannot see — and check that each pin fails; pin the ORDERING too (finer resolution → closer to the reference), the claim a broken remap would violate.
+**Validation suites get a mutation/honesty pass** (HEALPix validation, 2026-08): after pinning measured tolerances, perturb the code or data in ~10 deliberate ways — including a UNIFORM time-axis offset, which statistics-only pins cannot see — and check that each pin fails; pin the ORDERING too (finer resolution → closer to the reference), the claim a broken remap would violate.
 
 **Numba cache and concurrency (2026-09-12):** two processes compiling the SAME kernels into one on-disk cache (the suite plus a benchmark, a reviewer subagent, or a second worktree sharing `src/**/__pycache__`) corrupt each other's index and crash with `NRT_adapt_ndarray_to_python: 'descr' is NULL` or stale-callee results — give every concurrent process its own `NUMBA_CACHE_DIR` (under `./.tmp/`), and wipe `src/**/__pycache__` after editing a callee that is inlined across files (mesh.py → integrators.py). Same rule for campaign clones after a `git pull`.
 

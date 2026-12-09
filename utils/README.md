@@ -12,9 +12,11 @@ arguments (`--help`).
 | `reconstruct_w.py` | YAML (`--config`) | Reconstruct Cartesian vertical velocity W from u, v, ssh when the model output has no W. |
 | `reconstruct_w_healpix.py` | YAML (positional) | Reconstruct the vertical velocity w from layer u, v and the sea-surface height of a HEALPix store (whole sphere, NEST) into a store in the DestinE layout that the HEALPix reader takes through `data.ncinput_w`; resumable, one flag per record (docs/w_reconstruction.md §6). |
 | `check_grid_hash_cell.py` | a run config | Report nodes per grid-hash window and widened anchors for candidate cells, at the seeds and the element centres. |
-| `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. |
-| `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. |
+| `sort_seeds.py` | arguments | Sort a seed file by (HEALPix NEST cell, depth) for memory locality — sort first, then shard. Rows are moved whole, so extra columns such as the release offset and the weight stay with their particle. `--keep-pairs` sorts every cluster of the sixth column (`statistics.pairs`) as one unit by the key of its first row, which also gathers a cluster whose rows are scattered; without the flag the output is unchanged. A sorted seed file is no longer in lattice order: do not declare `statistics.seed_grid` for it (sort, or declare the lattice, not both). |
+| `split_seeds.py` | arguments | Split a seed file into contiguous shards; each shard file carries `# kelp particle_offset N`. Rows are copied whole, so every shard keeps the extra columns (the weight column of `statistics.weights` included). `--keep-pairs` (needed for the shards of a run with `statistics.pairs`) moves every cut forward to a row where no cluster of the sixth column is open, refuses a file whose clusters are not runs of consecutive rows (sort it first with `sort_seeds.py --keep-pairs`), and records `keep_pairs` in the `shards_meta.npz` manifest; every check is made before a file is written or removed. Without the flag the output is unchanged. Sort first, then split. Do not shard a pulsed release (`time.n_pulses > 1`, or more than one `time.release_dates`): the tool reads only the seed file and cannot refuse it, but `kelp run` and `kelp info` refuse a pulsed configuration next to any shard header, the first shard with offset 0 included. |
 | `concat_trajectories.py` | arguments | Merge shard Zarr outputs in shard order; equals the unsharded run bit for bit. Reads output format 2 and format 1; refuses mixed formats (see below). |
+| `concat_statistics.py` | arguments | Merge in-run statistics stores: the shards of one run, the legs of one particle set (a killed store and its resumed store included) or independent jobs on a common step grid; the result equals the store of the one run it stands for (see below). |
+| `seed_by_transport.py` | YAML job (positional) | Write a seed file along a section whose fifth column is the volume transport each seed carries (m³ s⁻¹), from the velocity the run of a configuration reads; for weighted crossings and `face_transports` items (see below). |
 | `fetch_nemo_test_data.py` | arguments | Download the public ORCA05 / eORCA025 / ORCA2 sources and write the crops of the data-gated NEMO tests (`KELP_TEST_NEMO_DATA`), idempotent, `--verify`. |
 
 ---
@@ -223,6 +225,143 @@ trajectory output formats (`docs/io_and_time.md` §5):
   `time` — the merge compares the time values, and equal numbers on different
   epochs are not the same instants. Every other run-defining attribute must
   agree as well.
+- **Thinned shards** (`statistics.trajectories: {every_nth: N}` or `{sample: p,
+  seed: s}`, attribute `n_particles_run`): each shard holds only its selected
+  particles, under their global ids. The order and overlap checks use each
+  shard's full particle range, the merged store keeps those ids and carries
+  `n_particles_run` summed over the shards, and a shard without a selected
+  particle is accepted. `statistics_trajectories` (`"every_nth:N"` or
+  `"sample:<p>:<seed>"`) must be equal in all shards. A hash sample keeps the
+  same particles in a shard as in the unsharded run, so the merge equals the
+  thinned file of the unsharded run.
+- **Resumed shards** (`kelp run --resume`): the attribute `kelp_run_record`,
+  which identifies the resumable run of one shard (its particle offset and seed
+  file), differs between the shards; the merge leaves it out of the comparison
+  and does not copy it into the merged store, which is not itself a resumable run.
+- **Precision** (`numerics.output_float32`): every per-record variable must have
+  one dtype in all shards; shards written with and without the key are refused,
+  and the message names the variable. A merge of float32 shards is float32 and
+  keeps the attribute `output_float32 = 1`.
+
+---
+
+## `seed_by_transport.py` — seeds weighted by transport
+
+```bash
+python utils/seed_by_transport.py job.yaml [--force]
+```
+
+Cuts a section into pieces and depth cells, splits each cell into `N × N` sub-cells
+(along the piece only in 2-D) so that no seed carries more than `max_transport`,
+and writes one seed per sub-cell centre with the weight `|T|`, the magnitude of
+the transport through the sub-cell computed from the velocity the run of `config`
+reads there at each release instant (`kelp.statistics.sample_velocity`). The sign
+of the transport is never in the weight: a run that reads the file with
+`statistics.weights` gets it from the direction in which each particle crosses a
+line or a face. The job file (example with comments:
+`seed_by_transport_example.yaml`; paths relative to the job file; unknown keys
+refused):
+
+- **`config`** (required) — the run configuration; it needs `time.start_date`
+  and `numerics.dt`, and is refused with `time.n_pulses` other than 1,
+  `time.release_dates` or `time.num_runs` above 1 (the release instants are rows of
+  the file). A 3-D NEMO C-grid run with `mesh.nemo_partial_cells: porous` is refused
+  before any data are opened, because the depth of a partial bottom cell then spans
+  the full reference layer and would overstate its transport; use `shrunk`, which
+  carries the same fluxes.
+- **`section`** (required) — `{file: path.geojson}` or `{inline: [{name, coords}]}`
+  as `crossings.lines`; a line with `depth_range` is refused.
+- **`max_piece_km`** (default `5.0`) — the longest piece of the section.
+- **`depth_edges`** (3-D, required there) — at least two depths ≥ 0, strictly
+  increasing; each depth cell is clipped to the run's bed at each column. On a
+  FESOM-C sigma mesh that bed is the deepest interface the run keeps, so it follows
+  `mode.max_levels`.
+- **`thickness`** (2-D, required there) — the layer thickness in metres.
+- **`release_sec`** (required) — the release offsets, each a whole number of
+  steps of `numerics.dt`, two never on one step, before the run's last step.
+- **`max_transport`** (required) — the largest transport of one seed, m³ s⁻¹
+  (write `10000.0` or `1.0e+4`: YAML reads `1e4` as text).
+- **`direction`** (default `both`) — `positive`, `negative` or `both`: keep the
+  sub-cells whose transport goes toward the `+` side of the section (the left of
+  its vertex order), away from it, or both.
+- **`output`** (required) — the seed file (five columns `lon lat depth
+  release_sec weight`, comment lines with the job keys and, per release instant,
+  the rows, the sum of the weights and the net transport toward the `+` side); an
+  existing file needs `--force`.
+
+The file can be sorted with `sort_seeds.py` and sharded with `split_seeds.py`.
+The weights are a quadrature of the run's interpolated velocity, not the model's
+own face transports. The quadrature, the bed clipping, what remains of the
+quadrature error and the refusals are described in `docs/statistics.md` §6.19.
+
+---
+
+## `concat_statistics.py` — merging statistics stores
+
+```bash
+python utils/concat_statistics.py --kind shards merged_stats.zarr s0_stats.zarr s1_stats.zarr ...
+python utils/concat_statistics.py --kind legs   job_stats.zarr segments/stats_*.zarr
+python utils/concat_statistics.py --kind jobs   all_stats.zarr jobA_stats.zarr jobB_stats.zarr
+```
+
+Merges the statistics stores of `statistics:` runs into one store of the same
+format, with one generation. Inputs may be given in any order; every check runs
+before anything is written, and a refusal names the input and the field.
+
+- **`--kind shards`** — the stores of the particle shards of one run. They must
+  agree in configuration, `statistics.job`, realization, clock and covered
+  steps; their particle ranges must be disjoint and together equal the full
+  range: the stores' own expected range, `--expected-particles N` (counted from
+  the first particle of the inputs) or `--manifest shards_meta.npz` (from
+  `split_seeds.py`); every source given must agree. Dense arrays are added,
+  tables concatenated in particle order, rows merged in canonical order; the
+  result equals the unsharded run's store bit for bit (rotated meshes are the
+  exception: their shard trajectories already differ at round-off).
+- **`--kind legs`** — the consecutive legs of one particle set, sorted by their
+  first step. Every leg but the last is read through its complete generation
+  that ends at the step before the next leg starts, so a killed store and the
+  store resumed from its checkpoint merge without a duplicate or a gap. A gap,
+  an overlap, an input given twice and a superseded leg (two inputs that start
+  at the same step) are refused, the last two with the path to drop.
+- **`--kind jobs`** — independent runs of one experiment (equal configuration
+  except the time window and `statistics.job`; distinct job keys; a calendar
+  time axis; whole-second `t_g0` and `dt`). Each job's steps move onto the step
+  grid of the first job in run order (`rebase`); rows and tables get a `job`
+  column, and every table row the `last_covered_step` of its own job, where a
+  particle of a job that ended earlier is censored.
+- **Order:** the kinds compose — `legs` per shard and per job, then `shards` per
+  job, then `jobs`.
+- **Headroom:** the merged particles and the covered step span must fit the
+  smallest `statistics.headroom` scope of the inputs, per axis. A run's default
+  scope is its planned steps times its expected particle range: the whole
+  release for a shard with `shards_meta.npz` beside its seed file, else its own
+  particles. A merge that grows beyond that (a `jobs` merge, shards without the
+  manifest) needs the merged scope declared in every run.
+- **Weights:** stores of runs with `statistics.weights` carry a `weights` section in
+  their compatibility record (quantum, units, particle count, the exact sum of the
+  integer weights, a digest of them). `--kind legs` compares it whole and keeps it;
+  `--kind shards` and `--kind jobs` compare only the quantum and the units and write
+  a merged record (the particle counts and sums added; for shards a digest of the
+  inputs' offsets, counts and digests in particle order, for jobs none). That shards
+  digest depends on how the shards are grouped: merge the shards of every leg the
+  same way. The weight twins are added like the counts.
+- **Per-particle tables:** the end record and the release columns of the `_set`
+  table, the `along_path` tables and the positions tables are kept from the last
+  leg and concatenated across shards and jobs, never added; a `--kind jobs` merge
+  rebases their integer step columns (`end_n`, `release_n`, `min_n_*`, `max_n_*`,
+  `first_contact_n`, `last_contact_n`) where they are ≥ 0, leaving −1 ("none")
+  alone. Dense arrays split by `class` are added class by class.
+- **`--chunk-rows N`** — merge event rows (of every unnamed and named stream)
+  in particle ranges of at most about `N` rows (default `4,000,000`, four times
+  the part flush size), keeping memory bounded at roughly three times the bytes
+  of `N` rows plus a small coarse index per part, independent of the total row
+  count. The output does not depend on `N`, but read volume does: each part is
+  one chunk read whole by every range that overlaps it, so raw run parts are
+  read roughly `2 × rows / N` times and already-merged parts (1,000,000 rows in
+  canonical order) roughly `1 + 2,000,000 / N` times (about 1.5 at the default).
+  Raise `--chunk-rows` when merging very large raw row streams if memory allows.
+- An existing non-empty output is replaced only with `--force`; the output may
+  not be one of the inputs.
 
 ---
 

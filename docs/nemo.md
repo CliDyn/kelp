@@ -154,8 +154,8 @@ Names are exact (`thetao`, `thetao_con`, `so`, `so_abs`, `votemper`, ...).
 |---|---|
 | s-coordinates (`VertCoord` other than zco/zps, `e3t_0 != e3t_1d` above the bottom cell) | reader |
 | ice-shelf cavities (`top_level > 1`, `misf > 1`, `isfdraft > 0` at wet columns, `IsfCav`) | reader |
-| `sample_vars` on non-T points | reader |
-| `Fdrift3D` with `nemo_grid: tpoint` | reader / tracking |
+| `sample_vars` (and `statistics.variables`) on non-T points | reader |
+| `Fdrift3D` with `nemo_grid: tpoint` | reader / `tracking._refuse_nemo_3d_tpoint` |
 | `rk45`, `temporal_reconstruction` other than linear, `em`/`m1` diffusion | `tracking._refuse_nemo_cgrid_unsupported` |
 | any diffusion in 3-D (2-D: uniform only), beaching | same |
 | `elem_search: walk` in 3-D | same |

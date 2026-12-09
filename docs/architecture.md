@@ -5,7 +5,7 @@
 > **Does not cover:** the method internals (see `localization.md`,
 > `velocity_interpolation.md`, `time_integration.md`, `vertical.md`,
 > `diffusion.md`, `beaching.md`, `coordinate_frame.md`, `field_sampling.md`,
-> `io_and_time.md`); config keys (see `configuration.md`).
+> `io_and_time.md`, `statistics.md`); config keys (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
 > `src/kelp/tracking.py:run_single_realization`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
@@ -26,7 +26,8 @@ A run is driven by a configuration object and assembled in one place,
 `run_tracking` (`src/kelp/tracking.py:run_tracking`). The configuration is
 an `AppConfig` produced by `load_config` from a YAML file; it groups the run
 into five sections — `mode`, `numerics`, `mesh`, `data`, `time` — each parsed
-into its own small dataclass. (Every key is documented in
+into its own small dataclass, plus the optional `statistics` section, parsed
+strictly by `kelp.statistics.config.parse_statistics`. (Every key is documented in
 `configuration.md`; this overview only names the ones the pipeline acts on.)
 
 `run_tracking` builds the run in the following order.
@@ -72,9 +73,16 @@ into its own small dataclass. (Every key is documented in
    engine keeps no record of what a mesh was prepared for.
 
 4. **Load the seed particles.** `read_seeds_with_release(config.data.inicloud)`
-   reads the initial positions (`lon lat [depth] [release_sec]`); once `dt` is
+   reads the initial positions (`lon lat [depth] [release_sec]`; a fifth column,
+   the particle weight, is read separately by `read_seed_weights` only when
+   `statistics.weights` is set); once `dt` is
    known the `ParticleState` is built by `build_release_state` (delayed-release
-   aware — not-yet-released particles start frozen as `NOT_RELEASED`).
+   aware — not-yet-released particles start frozen as `NOT_RELEASED`). With
+   `time.release_dates` the dates are first turned into pulse offsets on the
+   record clock (`release_clock_origin`, `release_date_offsets`), and with
+   `time.max_age_days` the age is resolved to a whole number of steps
+   (`resolve_max_age_steps`); both are refused here, before any output, when
+   they do not fit the step grid.
    On a rotated mesh these geographic seed coordinates are rotated into the
    mesh's own frame here (`_maybe_rotate_seeds`); on an ordinary geographic
    mesh this is a no-op and the state object is returned unchanged.
@@ -96,13 +104,46 @@ into its own small dataclass. (Every key is documented in
    `start_date` / `duration_days` request is converted to a start index and
    step count here.
 
-6. **Run the realizations.** The simulation may consist of several independent
-   realizations (`time.num_runs`), each starting `time.run_interval` snapshots
-   later than the last. For each one, `run_tracking` optionally opens a
-   `TrajectoryWriter` for the output file (`.nc` for NetCDF, `.zarr` for Zarr;
-   multi-realization runs get a `_rN` suffix per realization), stamps the run
-   metadata onto it, and calls `run_single_realization` to execute the step
-   loop. The writer is always closed afterwards, even on error.
+6. **Run the realizations (and resume mode).** The simulation may consist of
+   several independent realizations (`time.num_runs`), each starting
+   `time.run_interval` snapshots later than the last. For each one,
+   `run_tracking` optionally opens a `TrajectoryWriter` for the output file
+   (`.nc` for NetCDF, `.zarr` for Zarr; multi-realization runs get a `_rN`
+   suffix per realization), stamps the run metadata onto it, and calls
+   `run_single_realization` to execute the step loop. The writer is always
+   closed afterwards, even on error. With a `statistics:` section the
+   statistics of every realization are built and checked first
+   (`_build_run_statistics`: destinations, memory, the resume rules), before
+   the first writer of any realization exists, so a refusal leaves no output
+   (`statistics.md`). Outside the run, `kelp.statistics.sample_velocity` /
+   `FlowSampler` read the velocity a configuration's run would read at given
+   points and release offsets through the same reader, clock and refusals,
+   without stepping (`statistics.md` §6.18); `utils/seed_by_transport.py` uses it
+   to weight seeds by transport.
+
+   In **resume mode** (`numerics.resume: auto`, `numerics.max_wall_minutes`
+   or `numerics.stop_every` set, `src/kelp/resume.py:resume_mode`),
+   `run_tracking` enforces `time.num_runs == 1`,
+   `n_steps >= 1`, and at least one destination. With `resume: auto`, it
+   performs a fast mesh-free check on the standalone checkpoint first: if the
+   checkpoint is marked `restart_run_complete` and agrees on the mesh-free run
+   record (`run`, `data_stat`, `outputs`), `run_tracking` prints one line and
+   returns immediately without reading the mesh or forcing. Otherwise, after
+   loading the mesh and resolving time, it validates the full run record,
+   reopens the trajectory store (truncating any extra records past the
+   checkpoint) and continues the statistics store in place (`continue_store=True`),
+   passing the restored state, exact `sim_time` / `t_g0` clock and `WallBudget`
+   into `run_single_realization`. At every step boundary (except the last) the
+   loop checks, in this order: a `SIGTERM` request (`WallBudget` or, without a
+   wall budget, `resume.StopFlag`), the fixed-length leg end of
+   `numerics.stop_every: N` (the first global step `g > start_step` with
+   `g % N == 0`, unless the forcing is already exhausted for the next step
+   under `on_exhausted: stop`, which then ends the run normally), and
+   `budget.should_stop(g)`; on stop it writes a complete standalone
+   checkpoint (flush trajectory → commit statistics → fsync & replace restart →
+   retire base generation), marks `record.stopped_by_budget = True`, and the CLI
+   exits with status `75`. On normal completion it writes the final standalone
+   checkpoint and marks it complete (`mark_restart_complete`).
 
 Each realization is the loop inside `run_single_realization`
 (`src/kelp/tracking.py:run_single_realization`); its per-step structure is
@@ -137,12 +178,18 @@ driver that calls `load_mesh` directly must apply them itself.
 
 `run_single_realization` advances the particle state one tracking step at a
 time. Every step does the same things in order: release the particles whose
-delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE), get
+delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE),
+retire the particles whose maximum age is reached (`expire_aged`: ALIVE, or
+BEACHED when resuspension is possible, → EXPIRED; only with
+`time.max_age_days`, after the pre-step state is kept and before the
+integrator, so an expired particle does not move in that step), get
 the velocity for this moment, move the particles, fold them back into the
-periodic window (when configured), optionally apply the beaching rules, and —
-on output steps — sample any requested scalar fields and append the snapshot to
-the writer (still-dormant particles written as NaN positions,
-`mask_dormant_for_record`; velocities of particles not alive through the whole
+periodic window (when configured), optionally apply the beaching rules, hand
+the step to the in-run statistics (when configured), and — on output steps —
+sample any requested scalar fields and append the snapshot to the writer
+(still-dormant particles, and expired particles after their last record,
+written as NaN positions, `mask_dormant_for_record` with `expired_hidden`;
+velocities of particles not alive through the whole
 step written as NaN, `mask_inactive_velocity`; the record labelled with the time
 at the end of the step — output format 2, `io_and_time.md` §5).
 
@@ -203,12 +250,32 @@ BEACHED, and may release previously beached particles back to ALIVE. When
 beaching is disabled the hook is skipped entirely and the path is unchanged.
 See `beaching.md`.
 
+**In-run statistics.** With a `statistics:` section the loop keeps the state
+of each step before the integrator (after the delayed releases of that step,
+before the maximum-age retirement, so an expiry is seen as a status change of
+the step)
+and, after the beaching hook and the time advance, calls
+`stats.update(before, after, global_step, fields=...)` (`StatisticsSet.update`).
+When no item samples forcing quantities, `fields` is `None` and nothing extra is
+built; otherwise the loop passes a read-only `StepFields` record of the step's
+start and end forcing brackets (including any scalars listed in
+`statistics.variables`, which enter the internal read set without being written
+to trajectory output), and the set's endpoint sampler interpolates only the
+requested quantities and particles without mutating snapshots or the cache. The
+items never change the particle state, so the trajectories are those of the run
+without statistics. `stats.begin` runs once before the loop, when the record
+clock origin is known; after the loop (and at every checkpoint step) the set
+commits a generation of its store, and with checkpoints writes a standalone
+restart beside it. Without the section none of this runs. See `statistics.md`.
+
 **Recording.** Output is emitted every `output_freq` steps. On an output step,
 any requested scalar fields are sampled at the post-step particle positions
 (`_sample_record_fields`); on a rotated mesh the positions and velocity
 diagnostics are un-rotated back to geographic on a copy for output
 (`_geo_view_for_record`) while the working state stays in the mesh frame. The
-snapshot is then handed to `writer.append`. Restart checkpoints are written at
+snapshot is then handed to `writer.append` (which casts the record variables
+to float32 only with `numerics.output_float32`; the run itself stays float64,
+`io_and_time.md` §5). Restart checkpoints are written at
 the configured interval. Field sampling is covered in `field_sampling.md` and
 the rotated frame in `coordinate_frame.md`.
 
@@ -222,16 +289,20 @@ sequenceDiagram
     participant W as TrajectoryWriter
     loop each step
         L->>L: activate_released (delayed release)
+        L->>L: expire_aged (time.max_age_days only)
         L->>V: velocity for this time
         V-->>L: VelocityField or LazyLerpField (+vel_next, dt_to_next)
         L->>S: step(state, vel, mesh, dt, time_dir, ...)
         S-->>L: new ParticleState (interp → integrate → diffusion kick)
         L->>B: beaching hook (if enabled)
         B-->>L: state, wet_streak
+        opt statistics section
+            L->>L: stats.update(state before, state after, global step[, fields])
+        end
         alt output step
             L->>P: sample scalars at record point
             P-->>L: sampled dict
-            L->>L: mask_dormant_for_record (NaN for NOT_RELEASED)
+            L->>L: mask_dormant_for_record (NaN for NOT_RELEASED and hidden EXPIRED)
             L->>W: append(state, time, sampled)
         end
     end
@@ -326,7 +397,7 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 |---|---|---|
 | `lon`, `lat` | `(P,)` | particle positions, degrees |
 | `z` | `(P,)` | depth, metres positive-down (zero in 2D) |
-| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE / BEACHED / OUTSIDE / NOT_RELEASED (delayed release — frozen until its step, written as a gap) |
+| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE / BEACHED / OUTSIDE / NOT_RELEASED (delayed release — frozen until its step, written as a gap) / EXPIRED (code 5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle was not alive through the step; no `w` in 2-D) |
 | `failure_reason` | `(P,)` int8 or `None` | per-particle reason a particle died (populated by all integrator paths — fused kernels included since 2026-08) |
@@ -361,6 +432,10 @@ names the boundaries; the depth lives there.
   scalar along trajectories.
 - **`io_and_time.md`** — time-coordinate handling, the snapshot cache, the time
   bracketing and lazy blending, and the trajectory writer / restart format.
+- **`statistics.md`** — in-run statistics: counts, failures, section and horizon
+  crossings, snapshots, fixed-point sums and products, level-set crossings with
+  holds and row properties accumulated at every step into a statistics store; its
+  merges, reading and post-run analysis helpers.
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

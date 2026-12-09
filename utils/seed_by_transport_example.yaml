@@ -1,0 +1,23 @@
+# Example job for utils/seed_by_transport.py: seeds along a section, weighted
+# by their share of the volume transport through it (m3 s-1), on the velocity
+# the run of `config` reads. Every key is checked; paths are relative to this
+# file.
+#
+# Usage:
+#   python utils/seed_by_transport.py utils/seed_by_transport_example.yaml [--force]
+#
+# The seed file has the columns lon lat depth release_sec weight; each weight is
+# the magnitude of the transport the seed carries (never negative): the sign of a
+# transport comes from the direction in which the particle crosses. Read it with
+# data.inicloud and statistics.weights (weighted items); keep time.n_pulses at 1
+# (the release instants are rows), without time.release_dates and with one
+# realization.
+
+config: run.yaml                 # the run configuration: mesh, data, time (with start_date), numerics (with dt), mode
+section: {file: section.geojson} # or {inline: [{name: gate, coords: [[lon, lat], ...]}]}, as crossings.lines (no depth_range)
+max_piece_km: 5.0                # the section is cut into pieces of at most this length (default 5.0)
+depth_edges: [0, 50, 100, 200]   # a 3-D run; a 2-D run takes  thickness: 50.0  instead
+release_sec: [0, 86400, 172800]  # offsets from the run's start; whole steps of numerics.dt, before the run's last step
+max_transport: 1.0e+4            # m3 s-1: the largest |weight| of a seed where the split is exact at the cell centre (YAML reads 1e4 and 1.0e4 as text: write 1.0e+4 or 10000.0)
+direction: both                  # positive | negative | both: toward the + side of the section (the left of its vertex order)
+output: seeds_by_transport.dat

@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -14,6 +14,11 @@ If this config is one piece of a **big / long / multi-job experiment** (millions
 of particles, a run that outlives one allocation, or a mesh needing regional
 cropping), set it up with the **kelp-experiment** skill — it owns the
 campaign order-of-operations and the setup pitfalls.
+
+**Reference files (read the one a section points to):**
+- [references/statistics.md](references/statistics.md) — the `statistics:` section (keys, refusals, fixed-point quanta, static fields, `sums` and drift sums (`delta_<name>`), derived scalars (`sigma2`), `field_events` (incl. `hold: home`, `log_instants`, `change_sums`), `field_excursions`, `regions`, `age_moments`, `groups` and two-pass checks, hash classes, the end record, `budget`, `along_path`, positions at ages and `seed_grid`, derived band labels, particle pairs and `pair_separation`, transports through the faces of a lon-lat grid (`face_transports`), the first line reached (`first_of_set`), runs with a maximum age, the trajectory sample, `log_properties`, particle weights, the restart in resume mode, `kelp info`, memory with background reads and the shared cache).
+- [references/beaching.md](references/beaching.md) — coastal beaching criteria, rim/seed counts, revert-and-retry.
+- [references/continuation.md](references/continuation.md) — continuing a finished run or moving a restart to another mesh (resuming the SAME run across jobs is `kelp run --resume`, below).
 
 ## Core principles
 
@@ -123,7 +128,7 @@ campaign order-of-operations and the setup pitfalls.
      need `meshpath` = the `fesom.mesh.diag.nc` FILE (its `nlevels`/`zbar_e_bottom`; a mesh directory loads the
      ASCII mesh and is refused); `fesom14` refuses `linear` — leave the key unset there (its u/v are always linear on the levels). Assert it in
      `validate.py`; after a run the output attribute `uv_vertical = "linear"` proves it. Rules:
-     `docs/configuration.md` (`uv_vertical` row, §8 item 5).
+     `docs/configuration.md` (`uv_vertical` row, §9 item 5).
    - `max_levels` is a RAM lever that inserts an artificial bottom; a depth
      study keeps it `null` (full column).
    - Multi-year exact layout works for `.zarr` stores too (the tail must be
@@ -153,18 +158,37 @@ campaign order-of-operations and the setup pitfalls.
      else:                                     # backward: the records BEFORE the start
          assert START_IDX + 1 >= need, (START_IDX, need)
      ```
+     With `time.release_dates` the last pulse starts at the last date: replace
+     `(c.time.n_pulses - 1) * c.time.pulse_interval` by the seconds from the run start
+     to the last date (`kelp info` prints its release step `k_last`; then
+     `exp = k_last + DRIFT_S / c.numerics.dt`). With `time.max_age_days` set
+     `DRIFT_S = c.time.max_age_days * 86400`: every particle moves exactly that long,
+     so steps beyond the last release plus the maximum age move no particle.
    - `start_date` must hit a file timestamp exactly unless
      `temporal_interp: true`; with `time_averaging: mean` give the raw
      end-of-window timestamp from the file, not the midpoint; with
      `data.time_stamp`/`time_window` (and for `fesom14`) give the RESOLVED
      instant, the window centre of a mean (a daily mean at 12:00 — `kelp info`
      prints the first and last one).
-   - `checkpoint_freq` does nothing without `data.output_path`. It only ever
-     keeps the **latest** checkpoint (resume from where the run stopped). A run
-     too long for one compute job's wall clock instead needs the driver-level
-     **resumable-chain** pattern (`write_restart_file` → segment outputs +
-     numbered kept restarts + resubmit + concat) — that is a small run script,
-     not a config key; see `docs/running.md` and `docs/io_and_time.md` §6.
+   - `checkpoint_freq` does nothing without a destination (`data.output_path`, or a
+     `statistics:` section). It only ever keeps the **latest** checkpoint. A run too long
+     for one compute job's wall clock runs as repeated jobs of the same command,
+     `kelp run config.yaml --resume --max-wall <budget>` (config keys `numerics.resume: auto`,
+     `max_wall_minutes`; with several shards in one job also `--stop-every N` /
+     `numerics.stop_every`): each job stops at a step boundary before its budget with a
+     complete checkpoint and exit status **75**, the next job continues the same trajectory
+     and statistics stores, and a job after the end exits 0 without work. Any one of the
+     three keys turns on resume mode: checkpoints then go only to the standalone restart
+     (`<statistics store>_restart.nc`, else `<trajectory>_restart.nc`), a stop writes one even
+     with `checkpoint_freq: 0`, and `time.num_runs > 1` or a run with no output is refused.
+     A job without `--resume` / `resume: auto` starts again at step 0. A resumed job refuses
+     any change of a run-defining key (mesh, input files by size and modification time,
+     `dt`, `n_steps`, the kelp version, the statistics definitions); free to change between
+     jobs: `resume`, `max_wall_minutes`, `stop_every`, `checkpoint_freq`, `output_flush_every`,
+     `prefetch_size`, `prefetch_background` and the shared-cache keys. `kelp info --resume
+     config.yaml` prints the checkpoint and the steps left. A custom driver with numbered
+     kept restarts and per-chunk segments (`write_restart_file`) stays for chains that need
+     them (kelp-experiment). Rules: `docs/running.md` ("Resumable runs"), `docs/io_and_time.md` §6.
 5. **Verify, don't assume — and never launch.** `load_config` and `kelp info`
    are free (the mesh loads, the data open as in a run — `ncinput_v`/`ncinput_w`
    and the HEALPix `ncinput_scalars` included, HEALPix lists the store of each
@@ -194,10 +218,15 @@ numerics:
   dt: 3600.0              # seconds; omit for auto-detect from the file
   integrator: rk2         # euler / rk2 / rk4
   prefetch_size: 8        # >= 2 keeps reads overlapped on multi-year / 3-D input; pchip needs >= 4; shared_fields_dir forces 1
+  # prefetch_background: 1  # read the next record (window) on a helper thread while steps run: for io= spikes on read steps; +1 resident snapshot per depth step; bit-identical
   output_freq: 1           # record every N steps
   # STORAGE = n_steps / output_freq × n_seeds × n_pulses × 66 B = <TBD> GB vs QUOTA <TBD> GB  ← compute it HERE; raise output_freq ONLY if the brief leaves the cadence free — a cadence the brief fixes is never coarsened silently: put both numbers in the launch gate for the owner; no key drops vel_* (strip in post-processing)
+  # output_float32: false  # true: lon/lat/z, vel_* and sampled fields written in float32 (4 B less per variable and record; rounding at most 0.85 m in lon beyond ±128°, 0.42 m in lat beyond ±64°, 0.24 mm in z at 4-8 km); the run, restarts and statistics stay float64
   temporal_interp: false  # false = DISCRETE: one step per file record, dt MUST equal the file step and n_steps counts RECORDS; true → dt may be smaller than the file step
   checkpoint_freq: 100    # > 0 when the run may outlive its job or is costly to repeat (needs data.output_path); a run of minutes may keep 0 = off
+  # resume: auto           # with max_wall_minutes (or CLI --resume --max-wall 55m): a run longer than one job, exit 75 = continue
+  # max_wall_minutes: 55.0 # the job's budget in minutes, sized from your own probe (docs/running.md)
+  # stop_every: 2000       # several shards in one job: stop all at the same global step (multiples of N)
   # uv_interp: leastsq       # leastsq (element-layout) / barycentric (node-layout) / edge_leastsq (element + edge neighbors, FESOM-style)
   # w_interp: leastsq        # 3D node-layout + rk2: set barycentric/nearest explicitly to engage the fused 3-D kernel
   # edge_leastsq_bc: freeslip # edge_leastsq coastal ghosts: freeslip / noslip
@@ -224,8 +253,8 @@ data:
   # ncinput_w: path/to/w.fesom.1958.nc    # 3D only
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
-  # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars and beaching.dry_mask_var
-  inicloud:   particles.dat                # lon lat [depth] [release_sec]
+  # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var and statistics.variables
+  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster]   (weight: statistics.weights only; cluster: statistics.pairs only)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
 
@@ -237,6 +266,8 @@ time:
   num_runs: 1
   # n_pulses: 5           # delayed release: re-release the seed set 5 times ...
   # pulse_interval: 86400 #   ... pulse_interval seconds apart (total = seeds*n_pulses)
+  # release_dates: ["2005-01-01T12:00", "2005-03-01T12:00"]   # OR one pulse per calendar instant (no n_pulses / pulse_interval)
+  # max_age_days: 30      # stop each particle 30 d after its own release (status 5 expired); a whole number of steps of dt
 ```
 
 Delayed/staggered release (one place, many times → a pulsed source): set
@@ -247,6 +278,105 @@ start). The two add up; `n_pulses=1` + no column = off (byte-identical). Frozen
 particles are written as NaN with status `not_released` until they activate.
 Size the window: `n_steps · dt` must cover the LAST release time plus the drift
 you want after it, or late pulses never activate (the run warns).
+
+**Release dates** (`time.release_dates: [ISO, ...]`): one pulse of the whole seed
+set per calendar instant, in place of a fixed interval. Quote the dates
+(`"2005-03-01T12:00"`); unquoted YAML dates are read too. `n_pulses` becomes the
+number of dates, so leave `n_pulses` and `pulse_interval` unset: the config refuses
+`release_dates` next to `n_pulses > 1`, next to any `pulse_interval` other than 0,
+and next to `num_runs > 1`. Each date is an instant on the dataset's own calendar
+(`noleap`, `360_day`, ...; a time axis without a calendar epoch is refused), strictly
+ordered along the run direction (decreasing in a backward run), inside the run window
+(steps `0 .. n_steps − 1`), and a whole number of steps of `dt` from the run start
+`T_g0`. `T_g0` is the `start_date` instant with `temporal_interp: true`, else the time
+of the start record, which under `time_averaging: mean` is the window centre: daily
+means start at 12:00, so midnight dates are refused at `dt` = 1 d. A date off the
+step grid is refused before any output, and the message names the two nearest valid
+instants. The 4th seed column still adds its offset to every pulse. The dates are
+stamped as the output attribute `release_dates`.
+
+**Maximum age** (`time.max_age_days`, default `null` = off): each particle stops
+moving `max_age_days` after its OWN release and gets status 5 `expired`, which no
+later step undoes. The value must be a whole number of steps of `dt` (at least one),
+else the run is refused with the two nearest valid values. A particle moves exactly
+`N = max_age_days · 86400 / dt` steps and is still alive at age `N` (a record at
+that age shows it alive); the first later record shows status 5 at the final
+position with NaN velocities and samples, and every record after that has NaN
+positions. A beached particle expires too when
+`beaching.resuspension` is not `never`; a particle that left the domain stays
+`outside`. A recommendation, not a rule: use the key when a long pulsed release
+needs only a fixed follow-up per pulse (e.g. 365 d per pulse over a decade), since
+expired particles leave the integration kernels; they still hold memory and output
+rows, so the key does not shrink a run's memory. A resume needs the same
+`max_age_days` and `dt` as the run that wrote the restart; any other value, or the
+key added or removed, is refused. A pulsed release (`n_pulses > 1`, or more than one
+release date) is refused with any shard header or `data.particle_offset`, offset 0
+included: run it unsharded. `kelp info config.yaml` prints the resolved maximum age
+in days and steps and the pulse table (release step and last step of motion per
+pulse), and refuses an off-grid date or age the same way the run does: check it
+before launching. Rules: `docs/configuration.md` (`max_age_days`, `release_dates`).
+
+## In-run statistics (`statistics:`)
+
+An optional sixth section, `statistics:`, accumulates ensemble diagnostics at
+every step without writing every trajectory: presence maps (`counts`),
+strandings (`failures`), section and depth-horizon crossings (`crossings`,
+`horizon_crossings`), positions at fixed ages (`snapshots`), binned means,
+covariances and EKE (`sums`, also of the change over each step with
+`delta_<name>`), static-field level-set crossings with holds, their instants,
+property changes and the home rule (`field_events`), the durations and largest
+offsets of excursions beyond a level (`field_excursions`), labelled-region
+entries, exits and stays (`regions`),
+displacement, cross-field, velocity and Davis moments by age (`age_moments`),
+particle counts by status over time (`budget`), per-particle path length,
+extrema, exposure and surface contact (`along_path`), per-particle positions at
+ages (`snapshots` with `per_particle`), relative dispersion, FSLE and exit
+times of particle pairs (`pair_separation` with `pairs`), signed crossings of the
+faces of a lon-lat grid for transports and streamfunctions (`face_transports`), the
+first of several section lines each particle reaches (`crossings` with
+`first_of_set`), plus sampled event
+properties (`log_properties`), particle `weights`, two-pass particle `groups`
+(`by: group`), hash `classes` for a sampling error (`by: class`), the
+per-particle `end_record`, band or side labels computed from a signed field
+without a raster (`labels` with `derived`), derived scalars such as TEOS-10
+`sigma2` (`statistics.derived`), and a hash `sample` of the written
+trajectories. In a run with `time.max_age_days` every item counts `expired` as
+an end state of its own. Unlike the other
+five sections it refuses every unknown key, wrong type and explicit `null` at
+load.
+
+```yaml
+statistics:
+  trajectories: {sample: 0.02, seed: 1}  # all (default) | none | {every_nth: N} | {sample: p, seed: s}
+  grids:
+    box_grid: {lonlat: {lon: [-40.0, 0.0, 0.25], lat: [50.0, 70.0, 0.25]}}   # cell EDGES
+  items:
+    - name: presence
+      type: counts
+      by: [cell]
+      grid: box_grid
+```
+
+- **Store and restart:** output goes to `<trajectory stem>_stats.zarr` (set
+  `statistics.output_path`, ending in `.zarr`, with `trajectories: none`); with
+  `checkpoint_freq > 0`, and always in resume mode, the standalone restart
+  `<store without .zarr>_restart.nc` lies beside it (`kelp run --resume` finds it from the
+  statistics destination, so change that too when you start a separate run). Check bins, quanta, inputs and ages with `kelp info config.yaml`
+  before launching; the run refuses peak statistics memory above
+  `statistics.max_memory_gb` (8 GiB by default).
+- **Read [references/statistics.md](references/statistics.md)** whenever you
+  write or review a `statistics:` section — it holds the key rules, refusals,
+  fixed-point quanta (`sums` scalars and `age_moments` `across`/`along` fields),
+  `field_events` holds (`hold: home`, `log_instants`, `change_sums`) and
+  `pending_capacity`, `field_excursions`, `delta_<name>` and `statistics.derived`,
+  closing a run's open state with `time.max_age_days`, `regions`, `age_moments`,
+  `groups` and two-pass verification, `classes`, `end_record`, `budget`,
+  `along_path`, positions at ages with `seed_grid` and the seed order it needs,
+  `face_transports` (the lon-lat grid, faces, vertical axis) and `first_of_set`,
+  the trajectory sample, `log_properties`, particle weights, and
+  `kelp info` / memory sizing (authoritative schema: `docs/configuration.md`
+  §7; reading guide: `docs/statistics.md`; template:
+  `examples/config_statistics.yaml`).
 
 ## Beaching on a coastal mesh
 
@@ -268,7 +398,17 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
    `assert c.numerics.temporal_interp or c.numerics.dt == FILE_DT, "discrete mode: dt must equal the file step"`
    + (coastal beaching) the rim/seed block of references/beaching.md + the storage assert
    `gb = c.time.n_steps / c.numerics.output_freq * n_seeds * c.time.n_pulses * 66 / 1e9;
-   assert gb < QUOTA_GB, f"{gb:.0f} GB of trajectory output vs quota {QUOTA_GB} GB — raise output_freq only if the brief leaves the cadence free, else ask the owner"`.
+   assert gb < QUOTA_GB, f"{gb:.0f} GB of trajectory output vs quota {QUOTA_GB} GB — raise output_freq only if the brief leaves the cadence free, else ask the owner"`
+   (`c.time.n_pulses` is the number of dates under `time.release_dates`, and expired
+   particles keep their output rows, so the formula holds with both keys; with
+   `numerics.output_float32: true` subtract 4 B per float record variable — `lon`, `lat`,
+   `z`, `vel_u`, `vel_v`, `vel_w` and every sampled field — from the 66 B, and say so).
+   With `time.max_age_days`, assert the whole-step rule in `validate.py`
+   (`from kelp.core.release import resolve_max_age_steps;
+   N = resolve_max_age_steps(c.time.max_age_days, c.numerics.dt)`, which raises off
+   the grid); with `time.release_dates`, paste the `Release pulses` lines of
+   `kelp info config.yaml` into `SUMMARY.md` (it refuses an off-grid date as the run
+   does).
    For a CONTINUATION of a finished run, `validate.py` is required and also asserts
    against the original config:
    ```python
@@ -279,6 +419,8 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
    assert isinstance(c.numerics.dt, float) and isinstance(c.time.start_time_idx, int)
    assert c.mesh.rotation == o.mesh.rotation and c.data.time_averaging == o.data.time_averaging
    assert all(getattr(c.data, k) == getattr(o.data, k) for k in ("time_stamp", "time_window", "time_offset"))
+   assert c.time.max_age_days == o.time.max_age_days                      # added, removed or changed: the resume is refused
+   assert o.time.max_age_days is None or c.numerics.dt == o.numerics.dt   # the maximum age counts steps of dt
    ```
 3. `SUMMARY.md` — one line per decision with the rule that drove it (quoted) or
    "own judgement"; its last line is the launch-gate line below (a gate stated
@@ -292,7 +434,8 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
 
 ## Review checklist (when checking an existing config)
 
-- Every key spelled exactly as in `docs/configuration.md`? (silent-drop risk)
+- Every key spelled exactly as in `docs/configuration.md`? (silent-drop risk; the
+  `statistics:` section refuses unknown keys instead)
 - All five sections present, empty ones as `{}`?
 - Files pinned explicitly, or is directory discovery intentional and the
   directory clean?

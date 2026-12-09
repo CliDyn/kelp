@@ -25,19 +25,21 @@ step that needs it names it. Two checks are shipped as runnable programs under \
 (\cref{sec:skills-scripts}). An agent therefore reads a short entry file for every task and the
 detail only for the task at hand.
 
-\codeanchor{The seven skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
+\codeanchor{\raggedright The eight skills are \srcfile{.claude/skills/kelp-run/}, \srcfile{kelp-config/},
 \srcfile{kelp-experiment/}, \srcfile{kelp-analysis/}, \srcfile{kelp-visualize/},
-\srcfile{kelp-diagnose/} and \srcfile{kelp-bench/}, each with a \srcfile{SKILL.md}; reference files in
-their \srcfile{references/} subdirectories; the two check scripts in
+\srcfile{kelp-diagnose/}, \srcfile{kelp-bench/} and \srcfile{kelp-nemo/}, each with a \srcfile{SKILL.md}; reference files in
+their \srcfile{references/} subdirectories (the statistics store in
+\srcfile{kelp-analysis/references/in-run-statistics.md}, the leg driver in
+\srcfile{kelp-experiment/references/campaign-templates.md}); the two check scripts in
 \srcfile{kelp-run/scripts/}. The figure helpers the visualisation skill relies on are in
 \srcfile{gallery/figure\_helpers.py}.}
 
-\section{The seven skills}\label{sec:skills-seven}
+\section{The eight skills}\label{sec:skills-seven}
 
 \Cref{tab:skills} lists the skills with the request that triggers each and what it hands back.
 They divide the work along the life of a study: setting up one run, writing its configuration,
-organising a campaign of many jobs, reading the output, drawing it, diagnosing performance, and
-benchmarking a machine.
+organising a campaign of many jobs, reading the output, drawing it, diagnosing performance,
+benchmarking a machine, and adapting NEMO output to a configuration.
 
 \begin{table}[t]
 \centering\footnotesize\setlength{\tabcolsep}{4pt}
@@ -59,7 +61,7 @@ for generated or campaign configurations, a decision summary \\
 long (beyond one job's wall clock), on a large mesh that may need cropping, or a speed and memory
 showcase & a campaign folder with its rules file, report skeleton, ledger, config generator and
 config check, job scripts, the resumable chain driver \\
-\code{kelp-analysis} & anything is read or computed from trajectory output (maps, cohort fractions,
+\code{kelp-analysis} & anything is read or computed from trajectory output or a statistics store (maps, cohort fractions,
 section crossings, run comparisons, reversibility, time-step ladders, costs from logs) & an
 analysis script with the reading pattern, masks and denominators, and a plan whose numbers are
 placeholders until the script prints them \\
@@ -71,6 +73,10 @@ milliseconds per particle, or a proposed speed fix needs vetting & a diagnosis a
 and the measurement legs that decide it \\
 \code{kelp-bench} & a machine is benchmarked or compared with the reference rows & one table row
 from the self-contained single-node benchmark \\
+\code{kelp-nemo} & NEMO output is to be tracked (ORCA family, regional configurations, crops), or a
+NEMO run is refused, opens the wrong variable or loses particles at the edge & the input checklist
+(\code{mesh\_mask} or \code{domain\_cfg}, variable names, halos, folds, crops, partial cells) and a
+minimal configuration \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -81,7 +87,35 @@ YAML mechanics to \code{kelp-config}; \code{kelp-experiment} sits above both and
 campaign order of operations; \code{kelp-analysis} owns the reading of trajectory output, which
 \code{kelp-visualize} uses for its caches; \code{kelp-diagnose} is entered from the phase timings
 that a verbose run prints and compares them with the measured rows of \srcfile{docs/performance.md}, and
-\code{kelp-bench} produces one machine's row of the portable benchmark (\srcfile{benchmarks/single\_node/}).
+\code{kelp-bench} produces one machine's row of the portable benchmark (\srcfile{benchmarks/single\_node/});
+\code{kelp-nemo} adapts NEMO output (variable names, mesh files, halo, fold and crop) before
+\code{kelp-run} sets up the run (\srcfile{docs/nemo.md}).
+
+\paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats} in detail. The
+configuration skill has a section on the \conf{statistics} block: when to use it (maps, section crossings,
+horizon crossings, strandings or the positions at given ages of many particles, counted at every step without
+writing every trajectory), the
+strict validation, the rule that every reference goes with its \conf{by} key, a short template, the cell-edge
+convention of lon-lat grids with the half-step example of \cref{sec:stats-where}, the keys that need a
+three-dimensional run, the refusal of crossing items with periodic windows, the whole-step ages of a
+\code{snapshots} item, the particle weights with their fifth seed column and the choice of the quantum, the
+striping of \conf{every\_nth} on a gridded seed file, the destination of the store and its restart, and
+\code{kelp info} as the check. The analysis skill has a reference file on reading a statistics
+store: when the store and when the trajectories answer a question, the denominators (\code{steps\_in\_window},
+per cohort from its release, particle-samples, the \code{outside} counter, the row sum of the particles at an
+age, the decoded weight sums), age bins and calendar days, net against gross crossing counts and the reason to
+report net counts from diffusive runs, censoring of the per-particle tables, and merged stores keyed by job and
+particle. The experiment skill's leg
+driver builds a statistics set for every leg, reads the weight column again on every leg when the run sums
+weights, writes one store per leg next to the segments, carries the statistics state through the numbered
+restarts, and leaves the legs to be merged with
+\code{utils/concat\_statistics.py --kind legs}; its sharding reference merges the stores of the shards
+with \code{--kind shards}, its load probe adds the \code{stat=} phase to the steady step and the
+statistics' memory estimate to the memory table. Elsewhere the skills point to them where a task meets them: the run
+skill sends counts fixed before the run to the section, the diagnosis skill sends a dominant \code{stat=}
+phase to the cost of the items, the visualization skill takes gridded maps from a store, and the
+configuration skill's continuation and beaching references say what a resume keeps and what a
+\code{failures} item adds.
 
 \begin{figure}[t]
 \centering
@@ -94,7 +128,7 @@ that a verbose run prints and compares them with the measured rows of \srcfile{d
              inner sep=3pt,text width=112mm,font=\footnotesize},
   lk/.style={-{Stealth[length=4pt]},line width=0.7pt,draw=lagblue!70}]
   \node[req] (req) {a request: ``set up this run'' \;/\; ``plan this campaign'' \;/\; ``read this output''
-    \;/\; ``draw this'' \;/\; ``why is it slow''\\[-1pt]
+    \;/\; ``draw this'' \;/\; ``why is it slow'' \;/\; ``track this NEMO output''\\[-1pt]
     \textit{matched against each skill's description (when to use), not its content}};
   \node[sk, below left=9mm and 26mm of req.south] (exp) {\code{kelp-experiment}\\\footnotesize campaign layer};
   \node[sk, below=of exp] (run) {\code{kelp-run}\\\footnotesize one run};
@@ -103,18 +137,23 @@ that a verbose run prints and compares them with the measured rows of \srcfile{d
   \node[sk, below=of ana] (viz) {\code{kelp-visualize}\\\footnotesize figures, videos};
   \node[sk, below right=9mm and 26mm of req.south] (dia) {\code{kelp-diagnose}\\\footnotesize performance};
   \node[sk, below=of dia] (ben) {\code{kelp-bench}\\\footnotesize one machine};
+  \node[sk, left=4mm of exp] (nem) {\code{kelp-nemo}\\\footnotesize NEMO input};
   \node[doc, below=8mm of cfg] (d1) {\srcfile{docs/configuration.md}};
   \node[doc, below=8mm of viz] (d2) {\srcfile{gallery/} helpers};
   \node[doc, below=8mm of ben] (d4) {\srcfile{benchmarks/single\_node}};
   \node[doc, below=4mm of d4] (d3) {\srcfile{docs/performance.md}};
+  \node[doc, below=4mm of d1] (d5) {\srcfile{docs/nemo.md}};
   \draw[lk] (req.south) -- ++(0,-3mm) -| (exp.north);
   \draw[lk] (req.south) -- (ana.north);
   \draw[lk] (req.south) -- ++(0,-3mm) -| (dia.north);
+  \draw[lk] (req.south) -- ++(0,-3mm) -| (nem.north);
   \draw[lk] (exp) -- (run);  \draw[lk] (run) -- (cfg);
+  \draw[lk] ([xshift=4mm]nem.south) |- (run.west);
   \draw[lk] (ana) -- (viz);
   \draw[lk,dashed] (cfg) -- (d1); \draw[lk,dashed] (viz) -- (d2); \draw[lk,dashed] (ben) -- (d4);
   \draw[lk,dashed] (dia.east) -- ++(5mm,0) |- (d3.east);
   \draw[lk,dashed] (exp.east) to[out=0,in=180] (d3.west);
+  \draw[lk,dashed] ([xshift=-4mm]nem.south) |- (d5.west);
 \end{tikzpicture}
 \caption{How requests reach the skills. A request is matched against the skills' descriptions; the
 selected \srcfile{SKILL.md} then points to the neighbouring skill it builds on (solid) and to the
@@ -195,7 +234,8 @@ forcing signal needs hours of records to develop --- skipping one record is not 
 The skills are procedure; the documentation is reference. Option semantics, defaults and validation
 rules are authoritative in \srcfile{docs/configuration.md}; the pipeline in
 \srcfile{docs/architecture.md}; costs and sizing in \srcfile{docs/performance.md}; the restart
-mechanics in \srcfile{docs/io\_and\_time.md}. A skill cites these rather than restating them, so that
+mechanics in \srcfile{docs/io\_and\_time.md}; what the in-run statistics count and how a store is read in
+\srcfile{docs/statistics.md}. A skill cites these rather than restating them, so that
 a change in the engine is documented once. Where a skill and the documentation disagree, the
 documentation and --- behind it --- the source take precedence, as throughout this manual.
 

@@ -25,8 +25,9 @@ switched on in the configuration.
 
 Every particle carries a **status**, a small integer (`ParticleStatus` in
 `src/kelp/core/particles.py`). Three of its values matter for beaching (a
-fourth, `NOT_RELEASED`, is used only by delayed release and never produced or
-consumed here):
+fourth, `NOT_RELEASED`, is used only by delayed release, and a fifth,
+`EXPIRED`, only by `time.max_age_days`; beaching never produces or consumes
+either):
 
 - **ALIVE** — the particle is in the water and the integrator moves it each step.
 - **BEACHED** — the particle has stranded; the integrator no longer moves it, but
@@ -39,6 +40,15 @@ OUTSIDE is *sticky*: once a particle goes OUTSIDE it never comes back.
 can return to ALIVE when the water comes back. (NOT_RELEASED, the waiting state of
 a delayed release, turns ALIVE once, at its release step; `io_and_time.md`.) This single reversible transition is the whole point of
 the beaching layer.
+
+With `time.max_age_days` a particle that reaches its maximum age becomes
+EXPIRED at the start of the next step, for good. A BEACHED particle expires
+too, but only when it could still re-float, that is when `resuspension` is not
+`never`; under `never` a stranded particle stays BEACHED, so the beached count
+keeps every stranding. A particle that strands in its last step of motion is
+recorded as stranded in that step and expires at the start of the following
+one. The beaching hook leaves EXPIRED particles alone, so expiry cannot be
+undone (`configuration.md` §6).
 
 Beaching is a **post-step decision layer**, not part of the numerical integrator.
 The integrator advances every ALIVE particle by one time step using the resolved

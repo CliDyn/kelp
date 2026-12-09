@@ -100,6 +100,64 @@ cost ÷ 30 (`docs/localization.md` §3). The chooser itself costs one exact batc
 once per run. `utils/check_grid_hash_cell.py` remains the tool for an explicit
 candidate and for the seed positions (the rule samples the mesh, not the seeds).
 
+### In-run statistics (the `statistics:` section)
+
+The statistics phase (` stat=…ms` in the verbose step line) runs after each step;
+the HEALPix pixel lookup, the crossing search, the integer accumulation of the
+dense arrays, the scalar endpoint sampling and, in a rotated frame, the conversion
+to geographic positions are parallel loops (when the rows below were measured, the
+NumPy binning and the accumulation still ran on one thread). Measured on one 128-core node, 1.55 M particles, the 3-D
+single-node benchmark (`benchmarks/single_node/statistics_cost.md`, 2026-12-03, every
+file on the node's local storage); the two numbers of each cell are 128 and 16 threads:
+
+| item | stat= per particle-step, geographic frame | stat= per particle-step, rotated frame |
+|---|---|---|
+| `counts` map (HEALPix nside 128 × depth × day) | 28–32 ns | 30–40 ns |
+| `counts` by label, cohort, age | 30–32 ns | 44–52 ns |
+| `failures` | 3–6 ns | 8–18 ns |
+| `crossings`, one 20,000-km line of 4,004 pieces, per particle and log | 11–24 ns | 18–40 ns |
+| `horizon_crossings` with an area | 6 ns | 10–20 ns |
+| `snapshots` at eight ages by cohort and label | 40–41 ns | 45–61 ns |
+| the five above `snapshots` together | 64–77 ns (21 % of the step at 128 threads, +8 % at 16) | 78–99 ns (15 % of the step at 128 threads, +11 % at 16) |
+| the five, weighted | 79–91 ns | 88–111 ns |
+| all six together | 100–114 ns | 114–132 ns |
+
+At 16 threads the percentages are the measured slowdown of the total steady step.
+At 128 threads they are the statistics phase over the step of the run without
+statistics: there the integrator phase of single runs alternated between two
+levels (about 165–180 and 213–236 ms) with or without statistics, so the
+slowdown of a single run scatters by 10–20 %.
+
+The `crossings` row comes from a second job on the same kind of node, with the
+crossing rule exact at the vertices of a line and at the closure of a ring; in
+that job the rule before it, measured beside it, cost 6–10 % less (1–2 ns per
+particle-step). The rows of the sets of items were measured before the change.
+
+In a rotated frame the conversion of the positions to geographic coordinates
+before and after each step, done once per step for all items together, adds about
+5 ns per particle-step at 128 threads and 12 ns at 16 threads; before it became a
+parallel kernel it cost about 300 ns on one thread. In these measurements the
+binning and the accumulation ran on one thread, so the phase shrank little with
+threads (by about a fifth from 16 to 128) and its share of the step grew with the
+thread count. A `snapshots` item costs 59–82 ns per particle-step at a step where every
+particle reaches an age and 8–29 ns at the other steps, where it only tests each
+particle's age; weights (`statistics.weights`, `weighted: true`) on all five items
+add 11–24 % to their statistics phase.
+
+**[The rows of `along_path` with the end record, positions at ages, a `counts` map
+split by hash classes and `budget` (runs (p), (q), (r) and (v) of
+`benchmarks/single_node/statistics_cost.py`) are not yet measured; they will be
+added here from the cost benchmark.]** The rows above were measured with the
+binning and the accumulation on one thread. In this version the integer
+accumulation of the dense arrays and the scalar endpoint sampling also run as
+parallel loops (the stored bytes are unchanged); the rows have not been measured
+again since.
+
+**[The cost of a `face_transports` item and of `first_of_set` on a `crossings` item
+is not yet measured; it will be added here from the cost benchmark.]** What their
+memory is follows from the item shapes and is printed by `kelp info` and the run
+(`statistics.md` §6.15, §6.17, §11).
+
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
   256 GB; nextGEMS ng5 HEALPix ocean stores — zooms 7 and 9 from the archive, the other zooms
@@ -167,10 +225,17 @@ candidate and for the seed positions (the rule samples the mesh, not the seeds).
   ~free; avoid rk4's ×3.4). A 1-day step is already adequate in calm interiors.
 - **Localized / zoom study**: **extract the region** with `utils/extract_fesom_region.py` (one year,
   only the roles you need — e.g. u/v/ssh for 2-D). ~140× less I/O + better core scaling.
-- **Continuous / staggered release**: `time.n_pulses` + `pulse_interval` re-release the seed set.
-  Frozen (not-yet-released) particles cost **nothing** (kernel skips them; cost ∝ ALIVE). Caveat: the
-  writer stores the **full pre-allocated array** (incl. NaN not-released) every record → `n_pulses`
-  inflates output size and write time.
+- **Continuous / staggered release**: `time.n_pulses` + `pulse_interval` (or `time.release_dates`)
+  re-release the seed set; all `n_pulses × seeds` particles are allocated at the start. The
+  integrator kernels skip frozen (not-yet-released), stranded, dead and expired particles, so the
+  kernel arithmetic grows with the ALIVE particles only. The rest of a step does not: the release
+  activation, the beaching hook, the per-step array copies around the kernels and the record masks
+  run over all `P` particles every step, and the writer stores the **full pre-allocated array**
+  (incl. NaN rows) at every record. These terms are small next to the kernel while most particles
+  move, and they set the floor of a long pulsed run in which most particles are frozen or expired.
+  `time.max_age_days` stops the motion and the kernel cost of each pulse after its age; in this
+  version it frees no memory and no output rows (an expired particle keeps its row, written as NaN
+  after its last record).
 - **T/S sampling** (`sample_vars: [temp, salt]`) **≈ doubles wall time** (two extra 3-D field reads
   per snapshot; the sampling kernel itself is negligible). Omit unless you need T/S along tracks.
 - **Threads**: always set `NUMBA_NUM_THREADS` (else numba grabs every logical CPU and small kernels
@@ -221,7 +286,10 @@ candidate and for the seed positions (the rule samples the mesh, not the seeds).
   process — per NUMA domain within a node (each socket has its own memory
   channels: 2-8 pinned processes/node ≈ multiply the effective bandwidth) and
   across nodes (strictly linear) — then merge outputs with
-  `utils/concat_trajectories.py`. For DETERMINISTIC `n_pulses=1` runs the
+  `utils/concat_trajectories.py`. A pulsed release (`time.n_pulses > 1`, or `time.release_dates`
+  with more than one date) cannot be sharded through the seed file: the run refuses any shard header
+  or `data.particle_offset` next to it, shard 0 included, because the release replicates the seed
+  set and a shard's particles are not a block of the full release. For DETERMINISTIC `n_pulses=1` runs the
   merged store is **data-identical** to the unsharded run (every variable's
   values bit for bit; container chunk layout may differ; pinned by
   tests/test_sharding.py) — stochastic runs included since 2026-10-04: each
@@ -253,6 +321,75 @@ candidate and for the seed positions (the rule samples the mesh, not the seeds).
   re-disables the parallel **linear** lerp by dtype (measured 0.05 s → 0.25 s per core2-size blend;
   the 4-snapshot PCHIP blend upcasts first and keeps its fast path) — on a big temporal-interp run
   weigh the halved snapshot RAM against serial per-step lerps.
+- **Background read-ahead (`numerics.prefetch_background`):** `false`/`0` (off), `true`/`1` (one
+  record or prefetch window ahead), or `2` (two ahead). Queued helper reads are serialized (each
+  queued read waits for the previous one) and read velocities plus every sampled scalar (including
+  resident `statistics.variables`) while steps run. Each additional **record** read ahead holds one
+  extra resident snapshot in memory, and each prefetch window contributes up to `prefetch_size`
+  records. Periodic NetCDF trajectory appends and checkpoints fence (`settle`) reads in flight
+  unless the dataset is recognized as HDF5-free (`_hdf5_free`, which treats unrecognized backends
+  and dask wrappers conservatively); final cleanup joins the active helper for every backend. Stays
+  enabled under `--max-wall` (the longest background read measured in the job is added to
+  `WallBudget.margin()`, and no new read is queued after a stop request). Under Numba's `workqueue`
+  layer it falls back to synchronous reads with a warning; if an active `shared_fields_dir` snapshot
+  cache fails at runtime while depth is `2`, depth drops to `1` with a warning.
+  - *Local synthetic measurement* (Zarr forcing, NetCDF output, 4 steps/model day, alternating 15 ms
+    and 105 ms scalar-read delays): off `0.1706 s/day` (boundary I/O max `123.1 ms`), depth `1`
+    `0.1113 s/day` (`28.7 ms`), depth `2` `0.0995 s/day` (`1.8 ms`).
+  - *Synthetic 3-D HEALPix measurement* (zoom-8, 200k particles, 11 statistics items, 32 threads,
+    `rk2 + pchip`, 48 steps): day-boundary read dropped from `1,339 ms` (default) to `17 ms` with
+    `prefetch_background: true` (`9.8` → `7.9 s/model day`, peak RSS `10.6` → `10.7 GB`, outputs
+    bit-identical).
+- **Node-shared snapshots and statistics inputs (`numerics.shared_fields_dir`):** when the cache
+  opens with a valid generation (`shared_fields_generation`), one co-resident process publishes
+  each velocity+scalar snapshot, the startup variable-size probe (`probe<index>`), and the decoded
+  static statistics inputs (labels, fields, references via `_SharedInputs`) with atomic rename;
+  siblings attach read-only memory maps (`mmap_mode="r"`). Matching root, namespace tag (which
+  includes added `statistics.variables` when non-empty) and generation permit reuse across
+  processes or jobs; set a fresh generation for a separate run or an in-place input rewrite. Static
+  input keys are left intact by record `gc()`. Files in a directory on a node-local tmpfs count
+  against the job's cgroup memory limit, mapped pages can also appear in each process's RSS, and
+  the cache imposes no size cap: shards of one run that drift apart (e.g. each stopping on its own
+  wall budget) map separate record windows and lose the sharing.
+  - *Local synthetic measurement* (4 co-resident processes): private built 8 resident snapshots
+    (per-process RSS `314.9–316.6 MiB`, per-process PSS `213.0–214.2 MiB`, total PSS `853.8 MiB`);
+    shared built 2 snapshots (per-process RSS `291.8–316.6 MiB`, per-process PSS `155.4–167.7 MiB`,
+    total PSS `641.0 MiB`, outputs bit-identical).
+- **HEALPix 3-D compact reads (`readers/healpix.py`):** `_compact_3d` checks `_unwrap_direct_zarr_v2`
+  for local Zarr-v2 arrays (`LocalStore`, C-order float32/float64, no filters, no CF
+  scale/offset/fill transform, 1-record time chunks when a time axis is present, 1-level chunks,
+  positive cell chunk width, and a non-null `fill_value`), then runs `_read_zarr_v2_direct_3d` to
+  decode only the cell chunks containing tracked nodes in parallel (`ThreadPoolExecutor`, 1-thread
+  Blosc per worker) directly into the compact `float64` target. Stores with `fill_value=None`
+  (null-fill Zarr v2), filters, multi-record time chunks, multi-level chunks, CF transforms,
+  NetCDF, kerchunk or Zarr v3 take the xarray fallback (level-blocked reads over coalesced
+  cell-chunk runs when usable cell chunk metadata is available, or a single bounding cell slice
+  otherwise). A chunk layout `(1, 1, C)` aligned to latitude caps skips unused caps without reading
+  or decompressing them.
+  - *Synthetic measurement* (`nside=1024`, 12.58M cells, 69 levels, southern subset, Blosc-zstd
+    Zarr v2, 32 threads): `_compact_3d` dropped from `3.747 s` (baseline full-sphere float64 read
+    plus `np.take`) to `0.165 s` (**22.7×**, bit-identical).
+- **In-run statistics kernels (`statistics/`):**
+  - Multi-layer `counts` (both gridded `Labels` and `DerivedLabels`) accumulate directly per layer
+    in parallel via `_add_label_layers` (`prange(n_layers)` with a shared `_base_index`), avoiding
+    `(n_layers, P)` index materialisation.
+  - Large-target `counts` (`_scatter_add_striped_kernel`) and `sums` (`_sums_scatter_striped_kernel`)
+    use 2-pass bucket-partitioned parallel scatter instead of `O(n_threads × P)` striped rescans;
+    `Sums.update` batches forcing scalars via `StepView.sample_many`; `FieldEvents` uses a shared
+    `StepView.field_end_all` view and a high-water-bounded parallel pending-end scan; `LonLatGrid.cell_of`,
+    `DepthBins.index` and `HealpixGrid.cell_of` run parallel Numba kernels for at least 2,048
+    eligible inputs.
+  - *Synthetic measurements* (`P = 3.57M`, 17 layers, 32 threads): 17-layer band `counts`
+    `2,454.3 ms` → `38.2 ms` (**64.2×**); `LonLatGrid.cell_of` `516–702 ms` → `1.8–2.0 ms`;
+    `Regions.update` `1,054.6 ms` → `12.2 ms`; `3 × FieldEvents.update` `3,851–4,634 ms` → `321.5 ms`;
+    `Counts` scatter (78.5M bins) `153.5 ms` → `75.4 ms`; `Sums` scatter (4.36M bins) `243.2 ms` →
+    `174.9 ms`.
+  - *Real-data 4-shard measurement* (4 shards × 32 threads on one 240 GiB node, 14.27M total
+    particles, `dt = 1 h`, 48 steps, `rk2 + pchip`, 12 statistics items, synchronous reads):
+    job elapsed `09:59` → `06:27` (48-step loop `445.7–451.1 s` → `238.9–245.5 s`), mean `io`
+    `2,455–2,545 ms` → `358–440 ms`, warm non-6h `stat` `2,119–2,330 ms` → `339–397 ms`, warm 6h
+    `stat` `7,791–8,169 ms` → `1,508–1,629 ms`, peak job RSS `182.32` → `180.98 GiB`, all 4 shards
+    bit-identical to baseline.
 
 ## 4. Output / writers
 - **Backend by extension**: `.zarr` (Zarr v3 — **lock-free, readable mid-run; the flushed chunks
@@ -268,6 +405,52 @@ candidate and for the seed positions (the rule samples the mesh, not the seeds).
 - **Output size ∝ tracers × records.** e.g. 1.5 M particles × 730 records (`output_freq 5`, 10 yr)
   ≈ 17 GB. Choose `output_freq` for the cadence you need; `checkpoint_freq` ≈ yearly is plenty for
   restart safety on multi-hour runs.
+- **float32 records (`numerics.output_float32: true`).** The record variables (`lon`, `lat`, `z`,
+  the velocities and the sampled fields) are written as float32: 4 bytes per value instead of 8,
+  so these variables take half the space on disk before compression and half the memory when read
+  back; `time`, the release variables, the restart block and the statistics store stay float64.
+  The Zarr chunk shapes are those of the float64 store, so each chunk holds half the bytes (about
+  2 MB instead of 4 MB). How much a compressed store shrinks depends on the data and has not been
+  measured. The tracking itself is unchanged (it computes in float64). The rounding bounds of a
+  stored position (0.85 m in longitude beyond ±128°, 0.42 m in latitude beyond ±64°, 0.24 mm in
+  depth at 4–8 km) rule the key out for analyses of sub-metre position differences
+  (`io_and_time.md` §5.1).
+- **Resumable runs (`--resume` / `--max-wall` / `--stop-every`):**
+  - **Fixed-length legs.** `--stop-every N` stops every job at the first global step after its
+    start that is a multiple of `N`, so the shards of a run stop at the same step and their next
+    jobs read the same records: a node-shared snapshot cache (`shared_fields_dir`) stays shared,
+    where shards that each stop on their own wall budget drift apart and map separate record
+    windows into a node-local tmpfs. Choose `N` from your own measured start-up, step and
+    checkpoint times so that the slowest shard finishes `N` steps well inside `--max-wall`, which
+    then only guards against an unexpectedly slow job.
+  - **Wall-budget margin.** `WallBudget` stops at a step boundary when `elapsed + margin > budget`,
+    where `margin = max(last 20 step durations) + 1.5 × C + R + 10 s`, `C` is the longest checkpoint
+    duration measured in this job (or `max(60 s, 0.05 × budget)` before the first checkpoint), and
+    `R` is the longest background read duration measured in this job (or `0 s` before the first
+    background read or when `prefetch_background` is off). The clock starts when `kelp run` starts
+    (mesh loading and JIT are inside the budget). Size the gap between the scheduler's wall-time
+    limit and `--max-wall` from your own measured pre-command startup and checkpoint times so the
+    gap covers everything outside the budget clock (`running.md`).
+  - **Checkpoint cost.** Each resume-mode checkpoint flushes buffered trajectory records, commits a
+    statistics generation (when configured), and writes + fsyncs + renames the standalone NetCDF
+    restart file (all `P` particles plus any statistics state). Setting a periodic `checkpoint_freq`
+    bounds lost work on a hard kill and also gives `WallBudget` a measured `C` early in the job,
+    avoiding the fallback `max(60 s, 0.05 × budget)` margin; set it sparingly enough that checkpoint
+    I/O stays a small fraction of step time.
+  - **Copy-truncate cost of a killed NetCDF run.** HDF5/netCDF-4 cannot shrink an unlimited
+    dimension in place. After a normal budget exit the file holds exactly `n` records and reopens in
+    append mode with no copy. Only when a NetCDF run is killed *after* writing extra records past
+    its last checkpoint (`M > n`), the next `--resume` copies `[:, :n]` into a same-directory
+    temporary file, fsyncs and replaces it (cost proportional to the current file size, and
+    temporary peak disk space ≈ `2×` the file size). Zarr truncates in place without copying; for
+    large multi-job trajectory stores prefer `.zarr`.
+  - **Statistics base generation.** While a resumed job runs, the checkpoint's statistics generation
+    `G` stays on disk until the job's final restart is committed (then retired), and every commit
+    folds into `G`; preflight adds the base generation's dense-array bytes once to the working memory estimate
+    checked against `statistics.max_memory_gb` (each commit adds the job's counts into the arrays
+    it reads, in place; arrays with a `window` dim, which grow by the job's windows, count their
+    bytes in the base and in the job again; the base's per-particle tables are read and checked
+    one array at a time and not kept, so the largest of them counts when it exceeds that growth).
 
 ## 5. SLURM operations
 - **Partition**: a whole **exclusive** node gives clean, repeatable timing; a **shared** node can run

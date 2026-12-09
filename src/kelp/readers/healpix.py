@@ -66,11 +66,32 @@ out via wet_mask):
 from __future__ import annotations
 
 import json
+import threading
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import List, Optional, Sequence, Union
 
 import numpy as np
+
+try:
+    from numba import get_num_threads, njit, prange
+    HAS_NUMBA = True
+except ImportError:  # pragma: no cover
+    HAS_NUMBA = False
+
+    def njit(*args, **kwargs):
+        def decorator(func):
+            return func
+        return decorator
+
+    def prange(*args, **kwargs):
+        return range(*args)
+
+    def get_num_threads() -> int:
+        return 1
+
+_BLOSC_LOCK = threading.Lock()
 
 from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
@@ -564,7 +585,7 @@ def build_healpix_pixel_mesh(nside: int, *,
 
 
 # ---------------------------------------------------------------------------
-# Native HEALPix reader (Phase 2: 2-D surface, direct whole-store mode)
+# Native HEALPix reader: the mesh and the fields read directly from the whole store
 # ---------------------------------------------------------------------------
 #
 # Three store carriers (docs/healpix.md §2): plain Zarr, NetCDF, and
@@ -641,7 +662,7 @@ def _install_reference_na_shim():
     ng5 stores) surfaces as pandas ``NA`` and crashes ``_cat_common``.
     Correct missing-chunk semantics: raise ``FileNotFoundError`` so zarr
     fills the chunk with ``_FillValue``.  Idempotent process-wide patch;
-    drop once fixed upstream (verified against the Phase-0 probes).
+    drop once fixed upstream (verified on the ng5 stores' absent chunks).
     """
     global _NA_SHIM_INSTALLED
     if _NA_SHIM_INSTALLED:
@@ -1154,7 +1175,8 @@ def _join_separate_stores(ds, v_path, w_path, scalar_paths, scalar_names,
                 elif nm not in ds.variables:
                     raise ValueError(
                         f"healpix reader: {nm!r} (mode.sample_vars / "
-                        "beaching.dry_mask_var) is in none of the stores "
+                        "statistics.variables / beaching.dry_mask_var) is in "
+                        "none of the stores "
                         f"searched: data.ncinput {str(main_path)!r}, "
                         f"data.ncinput_scalars {list(scalar_paths)!r}.")
         # the joined names must be the ones the reads resolve: an alias of
@@ -1225,20 +1247,422 @@ def describe_stores(ds, mesh, mode_cfg, main_path, read_names=()) -> list:
     return lines
 
 
+@njit(cache=True, nogil=True)
+def _gather_1d_f64_contig(src, local_idx, out_row, p0):
+    """Gather ``out_row[p0 + j] = float64(src[local_idx[j]])`` (serial, nogil)."""
+    for j in range(local_idx.shape[0]):
+        out_row[p0 + j] = np.float64(src[local_idx[j]])
+
+
+@njit(cache=True, nogil=True)
+def _gather_1d_f64_scatter(src, local_idx, out_pos, out_row):
+    """Gather ``out_row[out_pos[j]] = float64(src[local_idx[j]])`` (serial, nogil)."""
+    for j in range(local_idx.shape[0]):
+        out_row[out_pos[j]] = np.float64(src[local_idx[j]])
+
+
+@njit(parallel=True, cache=True)
+def _gather_2d_f64_contig(src, local_idx, out_blk, p0):
+    """Gather ``out_blk[k, p0 + j] = float64(src[k, local_idx[j]])`` in parallel."""
+    n_k = out_blk.shape[0]
+    n_j = local_idx.shape[0]
+    for k in range(n_k):
+        for j in prange(n_j):
+            out_blk[k, p0 + j] = np.float64(src[k, local_idx[j]])
+
+
+@njit(parallel=True, cache=True)
+def _gather_2d_f64_scatter(src, local_idx, out_pos, out_blk):
+    """Gather ``out_blk[k, out_pos[j]] = float64(src[k, local_idx[j]])`` in parallel."""
+    n_k = out_blk.shape[0]
+    n_j = local_idx.shape[0]
+    for k in range(n_k):
+        for j in prange(n_j):
+            out_blk[k, out_pos[j]] = np.float64(src[k, local_idx[j]])
+
+
+@njit(parallel=True, cache=True)
+def _zero_nonfinite_1d(arr):
+    """Set every non-finite element of a 1-D float array to 0.0 in parallel."""
+    for i in prange(arr.shape[0]):
+        if not np.isfinite(arr[i]):
+            arr[i] = 0.0
+
+
+def _zero_nonfinite_inplace(arr: np.ndarray) -> None:
+    """Zero non-finite entries in place (parallel Numba with NumPy fallback)."""
+    if (HAS_NUMBA and arr.flags.c_contiguous
+            and arr.dtype in (np.float32, np.float64) and arr.size >= 4096):
+        _zero_nonfinite_1d(arr.reshape(-1))
+    else:
+        arr[~np.isfinite(arr)] = 0.0
+
+
+def _gather_1d_into(src: np.ndarray, local_idx: np.ndarray, out_row: np.ndarray,
+                    is_contig: bool, out_pos) -> None:
+    """Gather and cast a 1-D chunk slice into ``out_row`` (bit-equal to float64 take)."""
+    if HAS_NUMBA and src.flags.c_contiguous and src.dtype in (np.float32, np.float64):
+        if is_contig:
+            _gather_1d_f64_contig(src, local_idx, out_row, int(out_pos))
+        else:
+            _gather_1d_f64_scatter(src, local_idx, out_pos, out_row)
+    else:
+        vals = np.take(src, local_idx, mode="clip").astype(np.float64, copy=False)
+        if is_contig:
+            p0 = int(out_pos)
+            out_row[p0:p0 + local_idx.size] = vals
+        else:
+            out_row[out_pos] = vals
+
+
+def _gather_2d_into(src: np.ndarray, local_idx: np.ndarray, out_blk: np.ndarray,
+                    is_contig: bool, out_pos) -> None:
+    """Gather and cast a 2-D ``(n_k, span)`` slice into ``out_blk``."""
+    if HAS_NUMBA and src.flags.c_contiguous and src.dtype in (np.float32, np.float64):
+        if is_contig:
+            _gather_2d_f64_contig(src, local_idx, out_blk, int(out_pos))
+        else:
+            _gather_2d_f64_scatter(src, local_idx, out_pos, out_blk)
+    else:
+        vals = np.take(src, local_idx, axis=1, mode="clip").astype(np.float64, copy=False)
+        if is_contig:
+            p0 = int(out_pos)
+            out_blk[:, p0:p0 + local_idx.size] = vals
+        else:
+            out_blk[:, out_pos] = vals
+
+
+def _is_contiguous_range(pos: np.ndarray) -> bool:
+    """True when ``pos`` is a non-empty contiguous ascending range ``p0..p1-1``."""
+    n = int(pos.size)
+    if n == 0:
+        return False
+    if n == 1:
+        return True
+    return (int(pos[-1]) - int(pos[0]) + 1 == n
+            and bool(np.all(pos[1:] - pos[:-1] == 1)))
+
+
+def _cell_chunk_table(mesh, ncells: int, cell_chunk: int):
+    """Cached per-chunk and coalesced-run gather index tables for ``mesh._healpix_data_idx``.
+
+    Returns ``(chunk_entries, run_entries)`` where each chunk entry is
+    ``(cid, c_lo, c_hi, is_contig, p0_or_pos, local_idx)`` and each run entry is
+    ``(c_lo, c_hi, is_contig, p0_or_pos, local_idx)``.
+    """
+    idx = mesh._healpix_data_idx
+    cache = getattr(mesh, "_healpix_chunk_tables", None)
+    key = (id(idx), int(ncells), int(cell_chunk))
+    if cache is not None and key in cache:
+        return cache[key]
+    if idx.size == 0:
+        res = ([], [])
+    else:
+        cids = np.unique(idx // cell_chunk)
+        chunks = []
+        for cid in cids:
+            c_lo = int(cid) * cell_chunk
+            c_hi = min(c_lo + cell_chunk, ncells)
+            pos = np.flatnonzero((idx >= c_lo) & (idx < c_hi)).astype(np.int64)
+            lidx = np.ascontiguousarray(idx[pos] - c_lo, dtype=np.int64)
+            if _is_contiguous_range(pos):
+                chunks.append((int(cid), c_lo, c_hi, True, int(pos[0]), lidx))
+            else:
+                chunks.append((int(cid), c_lo, c_hi, False,
+                               np.ascontiguousarray(pos, dtype=np.int64), lidx))
+        # Coalesce adjacent hit chunks into contiguous cell slices for xarray reads
+        runs = []
+        r0 = int(cids[0])
+        r1 = r0
+        for cid in cids[1:]:
+            ci = int(cid)
+            if ci == r1 + 1:
+                r1 = ci
+            else:
+                runs.append((r0 * cell_chunk, min((r1 + 1) * cell_chunk, ncells)))
+                r0 = r1 = ci
+        runs.append((r0 * cell_chunk, min((r1 + 1) * cell_chunk, ncells)))
+        run_entries = []
+        for c_lo, c_hi in runs:
+            pos = np.flatnonzero((idx >= c_lo) & (idx < c_hi)).astype(np.int64)
+            lidx = np.ascontiguousarray(idx[pos] - c_lo, dtype=np.int64)
+            if _is_contiguous_range(pos):
+                run_entries.append((c_lo, c_hi, True, int(pos[0]), lidx))
+            else:
+                run_entries.append((c_lo, c_hi, False,
+                                    np.ascontiguousarray(pos, dtype=np.int64), lidx))
+        res = (chunks, run_entries)
+    if cache is None:
+        cache = {}
+        try:
+            mesh._healpix_chunk_tables = cache
+        except Exception:
+            return res
+    cache[key] = res
+    return res
+
+
+def _cell_chunk_size(da, cell_dim: str, ds=None, name: Optional[str] = None) -> Optional[int]:
+    """Return the storage chunk length along ``cell_dim``, or None when unknown."""
+    # Prefer dask chunks if present
+    if getattr(da, "chunks", None) is not None and cell_dim in da.dims:
+        ch = da.chunks[da.dims.index(cell_dim)]
+        if ch:
+            return int(ch[0])
+    # xarray encoding stores chunks in the original variable's dimension order
+    src = ds[name] if (ds is not None and name is not None and name in ds.variables) else da
+    enc = getattr(src, "encoding", None) or {}
+    pref = enc.get("preferred_chunks")
+    if isinstance(pref, dict) and cell_dim in pref:
+        val = pref[cell_dim]
+        if isinstance(val, (tuple, list)):
+            val = val[0]
+        return int(val)
+    raw_ch = enc.get("chunks") or enc.get("chunksizes")
+    if raw_ch is not None and cell_dim in src.dims and len(raw_ch) == len(src.dims):
+        return int(raw_ch[src.dims.index(cell_dim)])
+    return None
+
+
+def _unwrap_direct_zarr_v2(da, lev_dim: str, cell_dim: str):
+    """Unwrap a plain local Zarr-v2 array with no CF transform and 1-level chunks.
+
+    Returns ``(za, root_dir, sep, t_axis, t_idx, lev_axis, cell_axis, cell_chunk,
+    compressor, fill_val)`` when direct parallel chunk decoding is exact and safe,
+    else ``None`` (the caller then uses chunk-sliced xarray reads).
+    """
+    var = getattr(da, "_variable", None)
+    if var is None:
+        return None
+    obj = getattr(var, "_data", None)
+    indexer = None
+    while obj is not None:
+        tname = type(obj).__name__
+        if tname in ("MemoryCachedArray", "CopyOnWriteArray"):
+            obj = getattr(obj, "array", None)
+        elif tname == "LazilyIndexedArray":
+            if indexer is not None:
+                return None
+            key = getattr(obj, "key", None)
+            if type(key).__name__ != "BasicIndexer":
+                return None
+            indexer = key.tuple
+            obj = getattr(obj, "array", None)
+        elif tname == "ZarrArrayWrapper":
+            if not hasattr(obj, "get_array"):
+                return None
+            za = obj.get_array()
+            break
+        else:
+            # _ElementwiseFunctionArray (CF mask/scale/offset), dask, NetCDF4, numpy, etc.
+            return None
+    else:
+        return None
+
+    meta = getattr(za, "metadata", None)
+    if meta is None or getattr(meta, "zarr_format", None) != 2:
+        return None
+    if type(getattr(za, "store", None)).__name__ != "LocalStore":
+        return None
+    if getattr(meta, "order", "C") != "C":
+        return None
+    if getattr(meta, "filters", None):
+        return None
+    if za.dtype.kind != "f" or za.dtype.itemsize not in (4, 8):
+        return None
+
+    # Map da.dims (after time isel, before transpose) to za axes via indexer
+    ndim = za.ndim
+    if indexer is None:
+        indexer = (slice(None),) * ndim
+    if len(indexer) != ndim:
+        return None
+    t_axis = None
+    t_idx = None
+    kept_axes = []
+    for ax, k in enumerate(indexer):
+        if isinstance(k, (int, np.integer)):
+            if t_axis is not None:
+                return None
+            t_axis = ax
+            t_idx = int(k)
+            if t_idx < 0:
+                t_idx += int(za.shape[ax])
+            if not (0 <= t_idx < int(za.shape[ax])):
+                return None
+        elif isinstance(k, slice) and k == slice(None):
+            kept_axes.append(ax)
+        else:
+            return None
+    if len(kept_axes) != len(da.dims) or len(da.dims) != 2:
+        return None
+    lev_pos = da.dims.index(lev_dim)
+    cell_pos = da.dims.index(cell_dim)
+    lev_axis = kept_axes[lev_pos]
+    cell_axis = kept_axes[cell_pos]
+    chunks = za.chunks
+    if t_axis is not None and int(chunks[t_axis]) != 1:
+        return None
+    if int(chunks[lev_axis]) != 1:
+        return None
+    cell_chunk = int(chunks[cell_axis])
+    if cell_chunk <= 0:
+        return None
+
+    compressor = getattr(meta, "compressor", None)
+    if compressor is not None and not hasattr(compressor, "decode"):
+        return None
+    sep = getattr(meta, "dimension_separator", ".") or "."
+    root_dir = Path(za.store.root) / za.path
+    if not root_dir.is_dir():
+        return None
+    fv = za.fill_value
+    if fv is None or getattr(meta, "fill_value", None) is None:
+        return None
+    fill_val = float(fv)
+    return (za, root_dir, sep, t_axis, t_idx, lev_axis, cell_axis,
+            cell_chunk, compressor, fill_val)
+
+
+def _read_zarr_v2_direct_3d(info, mesh, ncells: int, n_keep: int,
+                            check_last: bool, k_last: int,
+                            out: np.ndarray) -> Optional[int]:
+    """Read hit chunks of a local Zarr-v2 3-D array in parallel directly into ``out``.
+
+    Returns the non-NaN count on ``k_last`` when ``check_last`` is True, else None.
+    """
+    (za, root_dir, sep, t_axis, t_idx, lev_axis, cell_axis,
+     cell_chunk, compressor, fill_val) = info
+    chunk_entries, _ = _cell_chunk_table(mesh, ncells, cell_chunk)
+    if not chunk_entries:
+        return 0 if check_last else None
+
+    dtype = za.dtype
+    ndim = za.ndim
+    is_blosc = (compressor is not None
+                and type(compressor).__name__ == "Blosc")
+    if is_blosc:
+        import numcodecs.blosc as _blosc
+
+    def _chunk_path(k: int, cid: int) -> Path:
+        coords = [0] * ndim
+        if t_axis is not None:
+            coords[t_axis] = t_idx
+        coords[lev_axis] = k
+        coords[cell_axis] = cid
+        return root_dir / sep.join(str(c) for c in coords)
+
+    def _decode_chunk(fpath: Path, expected_min: int) -> Optional[np.ndarray]:
+        try:
+            with open(fpath, "rb") as fh:
+                raw = fh.read()
+        except FileNotFoundError:
+            return None
+        if compressor is None:
+            buf = raw
+        elif is_blosc:
+            buf = _blosc.decompress(raw)
+        else:
+            buf = compressor.decode(raw)
+        arr = np.frombuffer(buf, dtype=dtype)
+        if arr.size < expected_min:
+            raise ValueError(
+                f"healpix reader: truncated Zarr chunk {fpath} "
+                f"({arr.size} < {expected_min} elements).")
+        return arr
+
+    work_items = [
+        (k, cid, c_hi - c_lo, is_contig, p0_or_pos, lidx)
+        for k in range(n_keep)
+        for cid, c_lo, c_hi, is_contig, p0_or_pos, lidx in chunk_entries
+    ]
+    last_items = (
+        [(k_last, cid, c_hi - c_lo, lidx)
+         for cid, c_lo, c_hi, _, _, lidx in chunk_entries]
+        if check_last else []
+    )
+
+    def _do_level_chunk(item):
+        k, cid, span, is_contig, p0_or_pos, lidx = item
+        arr = _decode_chunk(_chunk_path(k, cid), span)
+        if arr is None:
+            if is_contig:
+                p0 = int(p0_or_pos)
+                out[k, p0:p0 + lidx.size] = fill_val
+            else:
+                out[k, p0_or_pos] = fill_val
+            return
+        _gather_1d_into(arr, lidx, out[k], is_contig, p0_or_pos)
+
+    def _do_last_chunk(item):
+        k, cid, span, lidx = item
+        arr = _decode_chunk(_chunk_path(k, cid), span)
+        if arr is None:
+            return 0 if np.isnan(fill_val) else int(lidx.size)
+        return int((~np.isnan(arr[lidx])).sum())
+
+    n_total = len(work_items) + len(last_items)
+    n_workers = min(max(1, int(get_num_threads())), 32, n_total)
+    n_last: Optional[int] = None
+
+    def _run_pool():
+        nonlocal n_last
+        if n_workers <= 1:
+            for item in work_items:
+                _do_level_chunk(item)
+            if check_last:
+                n_last = sum(_do_last_chunk(it) for it in last_items)
+        else:
+            with ThreadPoolExecutor(max_workers=n_workers) as pool:
+                for _ in pool.map(_do_level_chunk, work_items):
+                    pass
+                if check_last:
+                    n_last = sum(pool.map(_do_last_chunk, last_items))
+
+    if is_blosc:
+        with _BLOSC_LOCK:
+            old_nt = _blosc.get_nthreads()
+            _blosc.set_nthreads(1)
+            try:
+                _run_pool()
+            finally:
+                _blosc.set_nthreads(old_nt)
+    else:
+        _run_pool()
+    return n_last
+
+
 def _compact_to_nodes(da, mesh, name: str, mode_cfg=None) -> np.ndarray:
     """One (…, cell) DataArray at one timestep -> (N,) node values."""
     da = _pick_level(da, mode_cfg)
-    full = np.asarray(da.values, dtype=np.float64).reshape(-1)
     ncells = getattr(mesh, "_healpix_data_ncells",
                      mesh.metadata["healpix_npix"])
-    if full.size != ncells:
+    if int(da.size) != ncells:
         raise ValueError(
-            f"healpix reader: variable {name!r} has {full.size} cells but "
+            f"healpix reader: variable {name!r} has {int(da.size)} cells but "
             f"the mesh was built for a {ncells}-cell store (nside "
             f"{mesh.metadata['healpix_nside']}) — the data store and "
             "mesh.meshpath disagree on the zoom level or on being the "
             "same extract.")
-    return full[mesh._healpix_data_idx]
+    idx = mesh._healpix_data_idx
+    if idx.size == 0:
+        return np.empty(0, dtype=np.float64)
+    if da.ndim == 1:
+        cell_dim = da.dims[0]
+        c_chunk = _cell_chunk_size(da, cell_dim)
+        if c_chunk is not None and 0 < c_chunk < ncells:
+            _, runs = _cell_chunk_table(mesh, ncells, c_chunk)
+        else:
+            c_lo = int(idx.min())
+            c_hi = int(idx.max()) + 1
+            runs = [(c_lo, c_hi, True, 0, np.ascontiguousarray(idx - c_lo, dtype=np.int64))]
+        out = np.empty(int(idx.size), dtype=np.float64)
+        for c_lo, c_hi, is_contig, p0_or_pos, lidx in runs:
+            raw = np.asarray(da.isel({cell_dim: slice(c_lo, c_hi)}).values).reshape(-1)
+            _gather_1d_into(raw, lidx, out, is_contig, p0_or_pos)
+        return out
+    full = np.asarray(da.values).reshape(-1)
+    return np.take(full, idx, mode="clip").astype(np.float64, copy=False)
 
 
 def _compact_3d(da, mesh, name: str, n_keep: int,
@@ -1269,67 +1693,62 @@ def _compact_3d(da, mesh, name: str, n_keep: int,
                            ds=ds)
     check_last = has_last and last == "refuse"
     k_last = int(da.sizes[lev_dim]) - 1      # index of the K-th plane
-    da = da.transpose(lev_dim, cell_dim)
     ncells = getattr(mesh, "_healpix_data_ncells",
                      mesh.metadata["healpix_npix"])
-    # np.take gathers directly in C order — the fancy form ``arr[:, idx]``
-    # returns a FORTRAN-ordered array (the parallel whole-field time blends
-    # gate on C-contiguity, so it silently cost ~10x the step at nside 256),
-    # and ascontiguousarray on top of it would pay a second full copy.
-    # take(mode='raise') matches fancy indexing for negative and
-    # out-of-range indices (2026-08 review, measured 4x + half the
-    # transient at nside 256).
-    # The read is LEVEL-BLOCKED: materializing the whole (n_keep, ncells)
-    # float64 sphere before the gather peaked at ~28 GB per variable on a
-    # zoom-11 store (OOM on a 256-GB node even single-process); reading
-    # _LEVEL_BLOCK levels at a time caps the transient at block/n_keep of
-    # that, and the values are bit-identical — np.take per block equals
-    # one np.take of the whole array, dtypes and operation order
-    # unchanged.  A contiguous row slice of a C array is C-contiguous, so
-    # ``out=`` writes in place with no extra copy.
     idx = mesh._healpix_data_idx
-    # bounds validated ONCE here so the per-block take can use
-    # mode="clip": with mode="raise" numpy buffers the result even when
-    # ``out=`` is given (an extra (block, N) temp — the thing this loop
-    # exists to avoid); with in-range indices "clip" is value-identical
-    # and writes into ``out`` directly (review 2026-08).
     if idx.ndim != 1 or (idx.size and
                          (int(idx.min()) < 0 or int(idx.max()) >= ncells)):
         raise ValueError(
             f"healpix reader: node->cell index map is invalid for "
             f"variable {name!r} (ncells={ncells}) — mesh/store mismatch.")
     out = np.empty((n_keep, int(idx.size)), dtype=np.float64)
-    n_last = None                    # data count of the K-th plane
-    for k0 in range(0, n_keep, _LEVEL_BLOCK):
-        k1 = min(k0 + _LEVEL_BLOCK, n_keep)
-        # the K-th plane right below the last block is read WITH it (one
-        # read; a Zarr chunk access less); its row is counted, the
-        # block's own rows go through the take as before
-        k_end = k1 + 1 if (check_last and k1 == n_keep == k_last) else k1
-        blk = np.asarray(
-            da.isel({lev_dim: slice(k0, k_end)}).values, dtype=np.float64)
-        if k_end > k1:
-            n_last = _last_plane_count(blk[k1 - k0], mesh)
-            blk = blk[:k1 - k0]
-        np.take(blk, idx, axis=1, out=out[k0:k1], mode="clip")
-        del blk
-    if check_last:
-        if n_last is None:
-            # a mode.max_levels cut keeps fewer layers: the plane alone
-            n_last = _last_plane_count(np.asarray(
-                da.isel({lev_dim: k_last}).values,
-                dtype=np.float64).reshape(-1), mesh)
-        if n_last:
-            _refuse_last_plane(name, lev_dim, n_last, mesh, table=table,
-                               record=record, ds=ds)
+    n_last: Optional[int] = None
+
+    # Fast path for local Zarr-v2 stores with no CF transform and 1-level chunks:
+    # decodes only hit chunks in parallel and gathers+casts directly into out.
+    direct = _unwrap_direct_zarr_v2(da, lev_dim, cell_dim)
+    if direct is not None:
+        n_last = _read_zarr_v2_direct_3d(
+            direct, mesh, ncells, n_keep, check_last, k_last, out)
+    else:
+        c_chunk = _cell_chunk_size(da, cell_dim, ds=ds, name=name)
+        da = da.transpose(lev_dim, cell_dim)
+        if idx.size == 0:
+            runs = []
+        elif c_chunk is not None and 0 < c_chunk < ncells:
+            _, runs = _cell_chunk_table(mesh, ncells, c_chunk)
+        else:
+            c_lo = int(idx.min())
+            c_hi = int(idx.max()) + 1
+            runs = [(c_lo, c_hi, True, 0,
+                     np.ascontiguousarray(idx - c_lo, dtype=np.int64))]
+        for k0 in range(0, n_keep, _LEVEL_BLOCK):
+            k1 = min(k0 + _LEVEL_BLOCK, n_keep)
+            k_end = k1 + 1 if (check_last and k1 == n_keep == k_last) else k1
+            for c_lo, c_hi, is_contig, p0_or_pos, lidx in runs:
+                raw = np.ascontiguousarray(
+                    da.isel({lev_dim: slice(k0, k_end),
+                             cell_dim: slice(c_lo, c_hi)}).values)
+                if k_end > k1:
+                    n_last = (n_last or 0) + int(
+                        (~np.isnan(raw[k1 - k0, lidx])).sum())
+                    raw = raw[:k1 - k0]
+                _gather_2d_into(raw, lidx, out[k0:k1], is_contig, p0_or_pos)
+                del raw
+        if check_last and n_last is None:
+            n_last = 0
+            for c_lo, c_hi, _, _, lidx in runs:
+                plane_run = np.asarray(
+                    da.isel({lev_dim: k_last,
+                             cell_dim: slice(c_lo, c_hi)}).values).reshape(-1)
+                n_last += int((~np.isnan(plane_run[lidx])).sum())
+
+    if check_last and n_last:
+        _refuse_last_plane(name, lev_dim, n_last, mesh, table=table,
+                           record=record, ds=ds)
     if check_prefix and ("prefix", name) not in _WARNED:
-        # FIRST-READ structural gate (once per variable per process,
-        # like the drift warning): scoped to the TRACKED node columns —
-        # untracked land cells with stray values must not kill a run.
         _WARNED.add(("prefix", name))
         fin = np.isfinite(out)
-        # a column violates the prefix shape iff a finite value appears
-        # BELOW a non-finite one
         below_gap = (~fin[:-1] & fin[1:]).any(axis=0)
         if below_gap.any():
             raise ValueError(
@@ -1562,26 +1981,45 @@ def _warn_old_extract(ds, mesh, names) -> None:
         f"{big_k + 1} or more keeps that layer).")
 
 
-def _ffill_columns(arr: np.ndarray) -> np.ndarray:
-    """Forward-fill NaNs DOWN each column of a (K, N) array (returns a copy).
+@njit(parallel=True, cache=True)
+def _ffill_columns_inplace(arr: np.ndarray) -> None:
+    """Forward-fill non-finite values downward along each column in place."""
+    K = arr.shape[0]
+    N = arr.shape[1]
+    for j in prange(N):
+        has_val = False
+        last = np.nan
+        for k in range(K):
+            v = arr[k, j]
+            if np.isfinite(v):
+                last = v
+                has_val = True
+            elif has_val:
+                arr[k, j] = last
+            else:
+                arr[k, j] = np.nan
+
+
+def _ffill_columns(arr: np.ndarray, *, inplace: bool = False) -> np.ndarray:
+    """Forward-fill NaNs DOWN each column of a (K, N) array.
 
     Extends the deepest finite value to the bottom — the clamp-consistent
     treatment for sampled scalars (T/S keep bottom-water properties below
-    the variable's own last finite level; the ng5 u- and w-family bottoms
+    the variable's own last finite level; the u- and w-family bottoms can
     disagree per cell, so sampled columns can be shorter than the mesh
-    bathymetry).  Leading (surface) NaNs stay NaN.
+    bathymetry).  Leading (surface) non-finite values stay NaN.
+
+    When ``inplace=True`` and *arr* is already a C-contiguous floating array,
+    it is filled in place without allocating a copy; otherwise a C-contiguous
+    copy is allocated and filled in place.
     """
-    mask = np.isfinite(arr)
-    idx = np.where(mask, np.arange(arr.shape[0])[:, None], 0)
-    np.maximum.accumulate(idx, axis=0, out=idx)
-    filled = arr[idx, np.arange(arr.shape[1])[None, :]]
-    seen = np.maximum.accumulate(mask, axis=0)
-    filled[~seen] = np.nan
-    # Defence-in-depth: the broadcast fancy index above PRESERVES the input
-    # order (C in -> C out), and _compact_3d now always feeds C — so this is
-    # a no-op today; it pins the helper's own C-order contract for any
-    # future F-ordered caller (parallel time blends gate on C-contiguity).
-    return np.ascontiguousarray(filled)
+    dtype = arr.dtype if np.issubdtype(arr.dtype, np.floating) else np.float64
+    if inplace and arr.flags.c_contiguous and arr.dtype == dtype:
+        out = arr
+    else:
+        out = np.array(arr, dtype=dtype, order="C", copy=True)
+    _ffill_columns_inplace(out)
+    return out
 
 
 def _rotate_uv_blocked(u, v, c_n, s_n):
@@ -1613,7 +2051,7 @@ def _rotate_uv_blocked(u, v, c_n, s_n):
 
 @register("healpix")
 class HealpixReader:
-    """Reader for HEALPix-gridded ocean products (2-D surface, Phase 2)."""
+    """Reader for HEALPix-gridded ocean products (2-D and 3-D)."""
 
     @staticmethod
     def load_mesh(mesh_cfg, mode_cfg=None) -> Mesh:
@@ -2010,8 +2448,8 @@ class HealpixReader:
         ``v_path`` / ``w_path`` (``data.ncinput_v`` / ``ncinput_w``, one
         store each) hold v / w; ``scalar_paths`` (``data.ncinput_scalars``:
         one store or a list) are searched for ``scalar_names``, the names
-        the run reads as scalars (``mode.sample_vars``, the beaching dry
-        mask).  Each separate store is checked against the main store and
+        the run reads as scalars (``mode.sample_vars`` with the names
+        ``statistics.variables`` adds, the beaching dry mask).  Each separate store is checked against the main store and
         its variable joined (:func:`_join_separate_stores`).  w is not
         opened in a 2-D run (one warning); scalar stores without names are
         not opened (one warning).  Without any of them the dataset is
@@ -2032,8 +2470,8 @@ class HealpixReader:
             _warn_once(("unused-scalars", tuple(scalar_paths)),
                        "healpix reader: data.ncinput_scalars is set, but the "
                        "run reads no scalar (no mode.sample_vars, no "
-                       "beaching.dry_mask_var) — the scalar stores are not "
-                       "opened")
+                       "statistics.variables, no beaching.dry_mask_var) — the "
+                       "scalar stores are not opened")
             scalar_paths = []
         ds, stores, eta_source = HealpixReader._open_main(path, mode_cfg,
                                                           eta_path)
@@ -2264,10 +2702,10 @@ class HealpixReader:
                     "healpix pixel geometry is 2-D only in v1")
             if sample_vars:
                 raise NotImplementedError(
-                    "healpix pixel geometry v1 does not support "
-                    "sample_vars (sampled scalars live at pixel centres; "
-                    "the corner-node sampling path is staged) — use the "
-                    "dual geometry for T/S sampling.")
+                    "healpix pixel geometry v1 does not support sampled "
+                    "scalars (mode.sample_vars, statistics.variables; they "
+                    "live at pixel centres; the corner-node sampling path is "
+                    "staged) — use the dual geometry for T/S sampling.")
             if (diffusion is not None
                     and getattr(diffusion, "enabled", False)
                     and getattr(diffusion, "scheme", "uniform")
@@ -2405,10 +2843,10 @@ class HealpixReader:
         # healpix products (finite-prefix columns), and the u- vs w-family
         # bottoms disagree per cell (ng5 remap quirk) — zero flow in the
         # ground is the correct clamped behaviour.
-        u[~np.isfinite(u)] = 0.0
-        v[~np.isfinite(v)] = 0.0
+        _zero_nonfinite_inplace(u)
+        _zero_nonfinite_inplace(v)
         if w is not None:
-            w[~np.isfinite(w)] = 0.0
+            _zero_nonfinite_inplace(w)
 
         eta = np.zeros(mesh.n_nodes, dtype=np.float64)
         # soft: eta is optional here — open_dataset already enforced a set
@@ -2485,8 +2923,9 @@ class HealpixReader:
             # (sampling, beaching dry_mask) — fail fast (2026-08 review).
             raise NotImplementedError(
                 "healpix pixel geometry v1 does not support node-based "
-                "scalar reads (sample_vars / beaching.dry_mask_var) — "
-                "scalars live at pixel centres; use the dual geometry.")
+                "scalar reads (mode.sample_vars / statistics.variables / "
+                "beaching.dry_mask_var) — scalars live at pixel centres; use "
+                "the dual geometry.")
         is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D",
                                                  False)
         out = {}
@@ -2537,7 +2976,7 @@ class HealpixReader:
                                   family="layers", table=table,
                                   record=record, last=last, ds=ds)
                 _refuse_empty_joined(ds, nm, arr, record)
-                out[nm] = _ffill_columns(arr)
+                out[nm] = _ffill_columns(arr, inplace=True)
             else:
                 out[nm] = _compact_to_nodes(da, mesh, nm, mode_cfg)
                 _refuse_empty_joined(ds, nm, out[nm], timestep)

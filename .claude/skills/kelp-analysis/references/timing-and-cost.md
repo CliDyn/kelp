@@ -25,6 +25,21 @@ Read when quoting a range or a speed number, splitting a phase per event, or ans
   `t_write / t_reread`, and the answer quotes that line, never a ratio from this skill.
   Re-running saves the writing and the storage: it pays for large releases asked few
   questions; small releases, or several analyses of one archive, favour storing.
+- **A third option when the questions are known before the run** and are statistics the
+  in-run statistics make (maps, section or horizon crossings, strandings, positions at
+  given ages, binned means/covariances/EKE with `sums`, static-field level sets with
+  `field_events`, labelled-region stays/connectivity with `regions`, dispersion and
+  diffusivity by age with `age_moments`, properties at events with `log_properties`,
+  the fate of each particle with `end_record`, path length, extrema, exposure and
+  surface contact with `along_path`, positions at ages per particle (connectivity for
+  regions chosen later, FTLE), status budgets with `budget`, relative dispersion and FSLE
+  of seeded pairs with `pair_separation`, a sampling error with
+  `classes`, and fate-conditioned splits via two-pass `groups`):
+  a `statistics:` section answers them in the first run for a `stat=` phase per step (cost
+  per item in `docs/statistics.md` §11), and `statistics.trajectories: none`,
+  `{sample: p, seed: s}` or `{every_nth: N}` removes the write term or cuts it to about
+  `p` or 1/N. A question decided after the
+  run still needs stored records or a re-run.
 - **Compare costs in measured TIME per event, never in bytes.** The terms scale
   differently: reading the velocity fields costs a fixed time per snapshot (independent
   of the particles), tracking and writing cost per particle, re-reading a stored

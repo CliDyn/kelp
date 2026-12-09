@@ -470,7 +470,7 @@ class TestBathymetryJump3D:
         )
 
 
-class TestPhaseBGuards:
+class TestEmM1DispatchGuards:
     """Dispatch: em/m1 on RK + em/m1 with split composition."""
 
     def test_em_with_split_composition_raises(self, grid_wide):

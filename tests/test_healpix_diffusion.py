@@ -1,4 +1,4 @@
-"""em/m1 spatially-varying Kh diffusion on HEALPix pixels (Phase 5b).
+"""em/m1 spatially-varying Kh diffusion on HEALPix pixels.
 
 The split_rk composition (em/m1 + RK2/RK4) never depended on the u/v
 layout — the Kh kick machinery reads only `vel.kh_zonal/kh_meridional/

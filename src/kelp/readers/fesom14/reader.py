@@ -675,18 +675,19 @@ class Fesom14Reader:
         for name in varnames:
             if name not in ds.data_vars:
                 raise ValueError(
-                    f"fesom14: the variable {name!r} (mode.sample_vars, or "
+                    f"fesom14: the variable {name!r} ({_SAMPLE_KEY}, or "
                     "beaching.dry_mask_var) is not in the dataset; open_dataset "
-                    "opens only the variables of mode.sample_vars and the dry "
+                    "opens only the variables of mode.sample_vars (the names "
+                    "statistics.variables adds included) and the dry "
                     "mask named by its dry_mask_var argument, so open the data "
                     "with the run's mode and dry mask, and check that a file "
                     f"under data.ncinput holds {name!r}")
             layout = _classify(tuple(ds[name].dims), levelwise)
             if layout == "2d":
-                out[name] = _record_2d(ds, name, "mode.sample_vars", timestep,
+                out[name] = _record_2d(ds, name, _SAMPLE_KEY, timestep,
                                        st, record)
                 continue
-            full = _record_kn(ds, name, "mode.sample_vars", timestep, st,
+            full = _record_kn(ds, name, _SAMPLE_KEY, timestep, st,
                               record)
             filled = _filled(full, st)
             if is_3d:
@@ -1254,6 +1255,11 @@ def _header(path: str) -> _Head:
                  schedule=None if schedule is None else str(schedule))
 
 
+#: The configuration keys of a sampled variable in the messages: a run opens
+#: ``mode.sample_vars`` together with the names ``statistics.variables`` adds.
+_SAMPLE_KEY = "mode.sample_vars / statistics.variables"
+
+
 def _consumed_roles(mode_cfg: Optional["ModeConfig"],
                     dry_mask_var: Optional[str] = None) -> List[_Role]:
     """The variables the run consumes, u first, each name once; the
@@ -1271,7 +1277,7 @@ def _consumed_roles(mode_cfg: Optional["ModeConfig"],
     roles.append(_Role(str(eta or DEFAULT_VAR_ETA), "mode.var_eta", "eta",
                        bool(eta), eta=True))
     for name in cfg("sample_vars") or ():
-        roles.append(_Role(str(name), "mode.sample_vars", "sample", True))
+        roles.append(_Role(str(name), _SAMPLE_KEY, "sample", True))
     if dry_mask_var:
         roles.append(_Role(str(dry_mask_var), "beaching.dry_mask_var", "mask",
                            True))
@@ -1710,11 +1716,11 @@ def _role_hint(role: _Role, velocities: str = "") -> str:
                 "data.ncinput (the sea-surface height is then 0), or give it the "
                 "records of the velocities")
     if role.kind == "sample" and role.eta:
-        return (f"Remove {role.name!r} from mode.sample_vars and leave its files "
+        return (f"Remove {role.name!r} from {_SAMPLE_KEY} and leave its files "
                 "out of data.ncinput (the sea-surface height is then 0), or give "
                 "it the records of the velocities")
     if role.kind == "sample":
-        return (f"Remove {role.name!r} from mode.sample_vars, or give it the "
+        return (f"Remove {role.name!r} from {_SAMPLE_KEY}, or give it the "
                 "records of the velocities")
     if role.kind == "mask" and role.eta:
         return ("Remove beaching.dry_mask_var or set it to another variable, "

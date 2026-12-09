@@ -15,11 +15,18 @@ the per-step I/O lighter (and on very large 3D meshes it is what makes the
 **Big-mesh I/O knobs** (`numerics`, both default off → byte-identical; the
 I/O lever when reading a snapshot dwarfs a step): `velocity_float32: true`
 keeps `u`/`v`/`w` float32 (halves snapshot memory/read; a MEMORY knob — the
-step itself is 15–20 % slower), and
+step itself is 15–20 % slower; not `numerics.output_float32`, which changes only the
+precision the trajectory store is written in: positions, velocities and sampled fields, for
+storage, never the computation), and
 `prefetch_size: N` bulk-reads N snapshots per disk read instead of
 one-per-step. Pair them (float32 halves the prefetch window's RAM); size N so
 ~N snapshots fit in memory (global 3D u/v/w float32 ≈ 0.28 GB/snapshot →
-N≈8 ≈ 2.2 GB). With `temporal_reconstruction: pchip` set `prefetch_size >= 4` —
+N≈8 ≈ 2.2 GB). When the log still shows a long `io=` on the read steps,
+`prefetch_background: 1` (or `2`) reads the next record or window on a helper thread
+while the steps run — bit-identical, one more resident snapshot (window) per depth step;
+with NetCDF or HDF5 inputs the NetCDF trajectory appends and the checkpoints wait for a read
+in flight (Zarr inputs never wait; `docs/performance.md` §3).
+With `temporal_reconstruction: pchip` set `prefetch_size >= 4` —
 which is why pchip and the shared snapshot cache (`shared_fields_dir`, forces
 `prefetch_size: 1`) exclude each other, and pchip also leaves the fused 3-D
 RK2 kernel: on a kerchunk/HEALPix multi-process campaign take the cache and

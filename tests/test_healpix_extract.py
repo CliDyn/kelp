@@ -1,4 +1,4 @@
-"""HEALPix regional extractor (Phase 3): self-describing subsets, the
+"""HEALPix regional extractor: self-describing subsets, the
 reader's extract mode, and the §4b equivalence requirement — tracking on
 an extract == tracking on the whole store, up to sector-leavers.
 """

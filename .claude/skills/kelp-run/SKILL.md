@@ -35,7 +35,7 @@ gate (ask, then wait for an explicit yes) holds for every run.
 
 **Reference files and scripts (read the one a step points to):**
 - [references/data-and-io.md](references/data-and-io.md) — big meshes, regional subsets, multi-year directories, I/O knobs, PCHIP.
-- [references/seeds.md](references/seeds.md) — other seed shapes, sorting, release over time.
+- [references/seeds.md](references/seeds.md) — other seed shapes, sorting, release over time, weights (seeds weighted by the transport through a section).
 - [references/grid-hash-cell.md](references/grid-hash-cell.md) — the optional nearest-node cell check.
 - `scripts/w_sign.py`, `scripts/record0.py` — the vertical-velocity sign and record-0 checks (step 4).
 
@@ -50,11 +50,26 @@ gate (ask, then wait for an explicit yes) holds for every run.
    | "surface" / "at depth" / "3D" | `mode.Fdrift2D` vs `Fdrift3D` (+ `max_levels`) |
    | "backtrack" / "where did it come from" | `mode.time_dir: -1.0` |
    | "with turbulent spreading / eddy diffusion" | `numerics.diffusion` (scheme below) |
-   | "temperature/salinity along the path" | `mode.sample_vars: [temp, salt]` |
+   | "temperature/salinity along the path" | `mode.sample_vars: [temp, salt]` when wanted on stored trajectory records; if needed only for in-run statistics (`sums` or `log_properties`), put the names in `statistics.variables` instead so trajectory files stay untouched |
    | "how many strand / wash up / reach the coast" | `numerics.beaching` — the counting setup in kelp-config `references/beaching.md` (what fires on THIS mesh, the seeds in rim elements, coast versus open sea) |
+   | counts or statistics the task fixes before the run — presence maps (`counts`), section (`crossings`) or depth-horizon (`horizon_crossings`) crossings, strandings (`failures`), positions at given ages (`snapshots`), by release cohort or particle weight | by default a `statistics:` section (counted at every step for every particle, exact integers; `kelp-config` `references/statistics.md`; template `examples/config_statistics.yaml`); add `trajectories: none` when the tracks themselves are not needed, or a thinned file — by default `{sample: p, seed: s}` (a hash sample, no stripes on gridded seeds), `{every_nth: N}` when exactly every N-th particle is wanted — a question decided after the run still needs the trajectories |
+   | flow or scalar properties (T, S, u, v, w) at section, depth-horizon, static-field or region events | `crossings`, `horizon_crossings`, `field_events` or `regions` with `log: true` and `log_properties: [...]` (list dataset scalars in `statistics.variables`; interpolated linearly to `(g, frac)` on crossings/horizons/field events, start sample for release entry and step-end sample otherwise on `regions`, in physical flow sign) |
+   | binned means, variances, covariances, or eddy kinetic energy (mean u/v/w/z/T/S/age, EKE about a reference mean or the bin's Lagrangian mean) | `sums` item (`quantities`, `products`, and `reference` for `u_eddy`/`v_eddy`; declare `{quantum, max}` under `statistics.quantities` for every scalar of `statistics.variables`; set `every_steps` when sub-step sampling is not needed) |
+   | crossings of static-field contours / fronts / SSH or bathymetry level sets with minimum hold times, or excursion / threshold sweeps | `field_events` item (`statistics.fields` on a `lonlat` grid, `levels`, `holds` for in-run confirmed counts/rows with `pending_capacity` sized above simultaneous active holds, and/or `stream: {sample: p, seed: s}` for post-run sweeps via `kelp.statistics.analysis`) |
+   | residence times, first entry/exit, region-to-region connectivity, or transit times between labelled regions | `regions` item (`labels`, optional `source_labels`, `duration_bins`, `first_entries` / `first_entry_ages_days`, `per_particle: true` for Kaplan–Meier `first_stay_survival` without logging rows — check `50 B * P * R` against `max_memory_gb` — or `log: true` for all `stays` and `transit_times`; pair with `counts` by `[label, cohort]` for `connectivity(kind="time")` and `snapshots` by `[cohort, label]` for `connectivity(kind="at_age")`; open stays and `beached`/`outside` exits are right-censored; size the domain/crop larger than the regions when measuring exposure so particles can leave and return) |
+   | single-particle dispersion, cross-front/cross-stream spreading, Lagrangian diffusivity, velocity autocovariance, or Davis (1991) diffusivity by age | `age_moments` item (`ages_days` or `age_bins`, whole steps of `dt`, cap 4096; `displacement: true` for `(dx, dy)` and finite-difference `diffusivity`, `across` / `along` static `lonlat` fields with `{quantum, max}` declared under `statistics.quantities`, `velocity: true` + optional `reference` for eddy `velocity_autocovariance`, and `davis: true` for `davis_diffusivity`) |
+   | a question about each particle that the run can answer without stored tracks | by default an in-run statistic (`kelp-config` `references/statistics.md`): **fate of each particle** (beached, left the domain, still alive; where and when) → `statistics.end_record: true` (columns in `tables/_set`); **path length and extremes** (deepest point, warmest temperature, fastest speed and when) → `along_path` with `path_length: true` and `extrema: [...]`; **time spent in a region, optionally with a decay** (exposure, residence weighted by age) → `along_path` `exposure: {labels, decay_per_day: [0.0, ...]}`; **last contact with the surface or mixed layer** → `along_path` `surface_contact: {depth}` or `{mld}` (3-D; in a backward run the last contact in physical time is `first_contact_n`); **positions at given ages, per particle** (connectivity for regions chosen after the run, FTLE) → `snapshots` with `per_particle: true`, plus `statistics.seed_grid` on a lattice of seeds for `ftle`; **particle or mass budget in time** (how many alive, beached, outside, not yet released per window) → `budget` item (`weighted: true` for mass); **uncertainty from the finite number of particles** → `statistics.classes: {count: K, seed: s}` and `class` in `by`, then `class_spread` after the run (it measures the particle sampling, not the flow's variability) |
+   | how fast neighbouring particles separate — relative dispersion, separation histograms, FSLE, exit times between separation scales | `pair_separation` item with `statistics.pairs` (`ages_days` + `separation_bins_km` / `moments: true`, `scales_km` + optional `tau_bins_days` and `log: true`); the seeds carry a cluster id in a sixth column (references/seeds.md), read after the run with `relative_dispersion`, `fsle`, `exit_times` (`kelp-config` `references/statistics.md`) |
+   | volume transport through grid faces from particles — where the water from a section goes, the barotropic or the overturning streamfunction of the particles' flow | `face_transports` item on a lon-lat grid (edges on the meridians, parallels and depths that matter; `faces`, `vertical`, `weighted: true`) with seeds weighted by transport from `utils/seed_by_transport.py` (references/seeds.md: weights ≥ 0, the sense of each crossing gives the sign, `time.n_pulses: 1`); read with `face_divergence`, `barotropic_streamfunction`, `overturning_streamfunction` (`kelp-config` `references/statistics.md`, kelp-analysis); one pass sums the tracks still under way at the end too — for complete paths or a split by fate add a second pass with `statistics.groups` |
+   | which of several sections each particle reaches first, or the transport from each source to each first section | `crossings` item with `first_of_set: true` (per-particle `first_hit_*` columns, dense `first_hit` with the item's `by` keys, e.g. `[cohort, line]` with cohorts by release label and `weighted: true` for the source-by-section matrix) (`kelp-config` `references/statistics.md`) |
+   | counts in a band on either side of a front or contour, without a label raster | `labels` with `derived: {field, band_km, combine}` on a signed-distance field (not bit-identical to a raster: the particle's interpolated value is classified, not its cell; `kelp-config` `references/statistics.md`) |
+   | a split of any in-run statistic by a particle fate or property known only after tracking (e.g. which particles ever reached a region, crossed a section, or stranded) | two-pass run with `statistics.groups`: pass 1 records the fate (`statistics.end_record: true` for beached / outside / alive, `per_particle: true` or rows for regions and sections), write the groups file with `kelp.statistics.analysis.write_groups`, then pass 2 sets `statistics.groups: {file, var}` and adds `group` to `by` on any dense item (same flow setup, verified by trajectory key, clock origin, particle count and release fingerprint; `kelp-config` `references/statistics.md`, `kelp-experiment`) |
    | a release point/region + count | the **seeds** (step 2) |
    | "released over time / every N days / a continuous source" | `time.n_pulses` + `pulse_interval` (or a per-seed `release_sec` column) — see step 2 |
+   | "released on these dates" / at calendar instants that are not evenly spaced (the 1st of each month, chosen days) | `time.release_dates: [ISO, ...]` — one pulse per date on the dataset calendar, each a whole number of steps of `dt` from the run start; leave `n_pulses` / `pulse_interval` unset (`kelp-config`; seeds.md) |
+   | "follow each particle for N days" / a fixed follow-up per pulse in a long pulsed run | `time.max_age_days` — every particle stops N days after its own release (status 5 `expired`), a whole number of steps of `dt`; by default set it when a pulsed run lasts much longer than the follow-up it needs |
    | a duration + cadence | `dt`, `n_steps`, `temporal_interp`, `on_exhausted` |
+   | a run longer than one job's wall clock | the same command in repeated jobs: `kelp run config.yaml --resume --max-wall <budget>` (exit 75 = stopped with a checkpoint, run again; 0 = done); several shards in one job add `--stop-every N` (step 3, "Run longer than one job's wall clock") |
    | which velocity layout the data has | ELEMENT layout (FESOM2 `u`/`v`, FESOM-C `u2d`/`v2d`/`u`/`v` on the element dim) → `uv_interp: leastsq` (the default, fused; it reproduces the legacy Fortran tracker's scheme); NODE layout (FESOM2 `unod`/`vnod`, HEALPix pixels) → `barycentric` (required); NEMO → `mesh.nemo_grid: cgrid` (skill `kelp-nemo`). Decide from the variable's DIMENSION in `ncdump -h` (`elem` vs `nod2`/`node`), never from the name (`kelp info` prints mesh sizes and the first/last time stamp, not the layout). On 2-D node layout pair `barycentric` with `elem_search: local` — `walk` disables the ~×9 fused barycentric kernel |
    | node-layout data (`unod`/`vnod`) or a coastal boundary-condition study | `numerics.uv_interp` (`barycentric` for node layout; `edge_leastsq` + `edge_leastsq_bc` for FESOM-style elemental interpolation) — `elem_search`: `local` on node layout (the 2-D fused barycentric kernels and the 3-D RK2 fused kernel need it); `walk` (identical results, faster containment) pays off on the unfused element-layout paths (`barycentric`/`edge_leastsq` on element layout) |
    | an idealized periodic channel / doubly-periodic box | `numerics.periodic_lon` / `periodic_lat` `[lo, hi]` — the mesh must carry a ghost band past the window (docs/configuration.md; incompatible with `mesh.rotation`; window strictly inside ±180/±90) |
@@ -106,7 +121,9 @@ gate (ask, then wait for an explicit yes) holds for every run.
    Then `python -m py_compile make_seeds.py` and run it. For a large or 3-D run, also
    `python utils/sort_seeds.py seeds.dat -o seeds_sorted.dat` and point
    `data.inicloud` at the SORTED file (+17 % on the fused 3-D step); a small 2-D run
-   may keep the unsorted file. A lon/lat box instead of a cloud:
+   may keep the unsorted file. Never sort a seed lattice declared in
+   `statistics.seed_grid`: the sort destroys its order and no check sees it. With particle
+   pairs (`statistics.pairs`, the sixth column) sort with `--keep-pairs`. A lon/lat box instead of a cloud:
    `rng = np.random.default_rng(42); lon = rng.uniform(W, E, N_OVER); lat = rng.uniform(S, N, N_OVER)`
    in place of `generate_around_point`; on a rotated mesh test the box in the mesh frame
    (`mlon, mlat = rotate_lonlat(lon, lat, R)`, then `find_nearest_nodes`/`find_containing_elements`
@@ -129,8 +146,9 @@ gate (ask, then wait for an explicit yes) holds for every run.
      coastal loss is physics, step-size independent, and a regional crop's open
      boundary kills like a coastline.
    - **Other seed shapes** (a cloud around a point, seeds at depth, a regular grid), **spatial
-     sorting** for large or 3-D runs and **release over time** (pulses, a per-seed release column):
-     [references/seeds.md](references/seeds.md).
+     sorting** for large or 3-D runs and **release over time** (pulses, release dates, a per-seed
+     release column, a maximum age per particle), **weights** (seeds weighted by the volume
+     transport through a section, `utils/seed_by_transport.py`): [references/seeds.md](references/seeds.md).
 
 3. **Write the config** following the `kelp-config` skill and
    `configuration.md`. Decision guide for the knobs that need judgement:
@@ -200,7 +218,9 @@ gate (ask, then wait for an explicit yes) holds for every run.
      Nordic Seas release qualifies, a 60 °N Iceland Basin release is the
      boundary case (set it); output stays geographic.
    - **Output:** `.nc` (NetCDF) or `.zarr`; long runs → add `checkpoint_freq`
-     (resumable restart). **If you want to watch a long run's output as it
+     (resumable restart; for runs across jobs `--resume`, below). For a large multi-job
+     run prefer `.zarr`: a NetCDF store killed past its last checkpoint is copied once to
+     truncate it on the next resume, Zarr truncates in place. **If you want to watch a long run's output as it
      grows, or it might be interrupted:** a plain `.nc` is HDF5-locked and
      unreadable by other processes until it closes — use `.zarr` (lock-free,
      readable mid-run) or `numerics.output_flush_every: N` (buffered NetCDF,
@@ -215,17 +235,23 @@ gate (ask, then wait for an explicit yes) holds for every run.
      depth (`SURFACE_HIT`/`BOTTOM_HIT` are reserved, unimplemented) — detect
      it from `z` vs local bathymetry, never from `status`.
    - **Run longer than one job's wall clock** (a multi-decade run vs. an 8-hour
-     compute limit): `checkpoint_freq` alone resumes from the *latest* embedded
-     checkpoint, but a chained run wants a **kept history** of restarts it
-     manages itself. The building block is `kelp.writers.write_restart_file`
-     (a standalone, numbered NetCDF restart per checkpoint, read back by the same
-     `load_restart`). The **resumable-chain** pattern around it: run in chunks,
-     write one trajectory segment + one numbered restart per chunk, resume from
-     the latest restart, chain the legs with `--dependency=afterany` (a wall-killed
-     job cannot resubmit itself), then concatenate the segments
-     — a no-change resume is bit-for-bit identical to one uninterrupted run. This
-     lives in a small run driver, not in the CLI; see
-     [`docs/io_and_time.md`](../../../docs/io_and_time.md) §6 for the recipe.
+     compute limit): submit the same command as a chain of jobs,
+     `kelp run config.yaml --resume --max-wall <budget>` (jobs chained with
+     `--dependency=afterany`, or one job name with `--dependency=singleton` — never
+     `afterok`: a budget stop exits 75). Each job stops at a step boundary before its
+     budget with a complete checkpoint and exit status 75; the next continues the same
+     trajectory store and statistics store from it, bit for bit like one uninterrupted
+     run; a job after the end prints one line and exits 0. The budget clock starts with
+     the command (mesh load and compilation count), so size `--max-wall` from the job's
+     `--time` minus what runs before `kelp` starts and your headroom, from your own
+     measured times (`docs/running.md`, "Sizing"). Several shards in one job: by default
+     add `--stop-every N` so all stop at the same global step. A job without `--resume`
+     starts again at step 0; a resumed job refuses a changed run-defining key (mesh,
+     inputs, `dt`, `n_steps`, kelp version). Keep `checkpoint_freq` for hard kills. A
+     custom driver with numbered kept restarts and per-chunk segments
+     (`write_restart_file`) stays for chains that need them (kelp-experiment); see
+     [`docs/running.md`](../../../docs/running.md) "Resumable runs" and
+     [`docs/io_and_time.md`](../../../docs/io_and_time.md) §6.
 
 4. **Verify before the real run** (cheap):
    ```bash
@@ -340,5 +366,19 @@ forward for a month."*
 via `time.n_pulses: 7`, `pulse_interval: 86400` (→ 1400 particles, a pulse per
 day; pulses on days 0…6, last release at day 6); `n_steps` set so `n_steps·dt`
 covers the last release (day 6) + 30 days of drift = 36 d, i.e. `n_steps = ((7 − 1)·86400 + 30·86400)/3600 = 864`. Frozen particles read
-as NaN until their day. Ready template (continuous pulsed release):
-`examples/config_global_2d_10yr.yaml`.
+as NaN until their day. Adding `time.max_age_days: 30` (720 steps of 3600 s) stops
+every pulse after exactly 30 days, so all seven pulses get the same follow-up
+instead of the first pulse drifting 36 days. Ready template (continuous pulsed
+release): `examples/config_global_2d_10yr.yaml`.
+
+Request: *"release 200 particles near 5°E 60°N on the 1st of March, June and
+September 2005 and follow each release for 60 days."*
+→ as above, with `time.release_dates: ["2005-03-01T00:00", "2005-06-01T00:00",
+"2005-09-01T00:00"]` (no `n_pulses`, no `pulse_interval`: three dates are three
+pulses, 600 particles) and `time.max_age_days: 60`; the run starts at or before
+the first date (`start_date: "2005-03-01"`), and `n_steps` reaches the last date
+plus 60 days: `(92 + 92 + 60)·24 = 5,856` steps of 3600 s. With
+`temporal_interp: true` the run starts at the `start_date` instant, so whole-hour
+dates are on the grid; in discrete mode with `time_averaging: mean` the run starts
+at a window centre (12:00 for daily means) and the dates must be at 12:00. Check
+the pulse table with `kelp info config.yaml` before the launch.

@@ -13,8 +13,8 @@ values depend on the hardware and the mesh; the structure of the budget does not
 \section{The per-step budget}\label{sec:perf-model}
 
 A step consists of four phases, and \code{kelp run --verbose} prints each of them for every step
-(\code{io=}, \code{step=}, \code{beach=} when beaching is enabled, \code{rec=}) together with their
-means at the end of the run:
+(\code{io=}, \code{step=}, \code{beach=} when beaching is enabled, \code{stat=} with in-run statistics,
+\code{rec=}) together with their means at the end of the run:
 \begin{equation}\label{eq:perf-model}
   t_{\text{step}} \approx t_{\text{read}} + t_{\text{blend}} + N\,c_{\text{kernel}} + t_{\text{record}},
 \end{equation}
@@ -24,10 +24,17 @@ the particle count and of where the particles are. The \emph{blend} term forms t
 step's time from the bracketing snapshots (\cref{ch:temporal}); it is paid only for the fields a
 consumer actually reads, because the payload of a step blends a field on its first access and not
 before. The \emph{kernel} term is the tracking itself --- locate, interpolate, advance --- and grows
-with the number of live particles; dead and not-yet-released particles cost nothing. The
+with the number of live particles: the kernels skip dead, stranded, not-yet-released and expired particles.
+The rest of a step does not shrink with them: the release activation, the beaching hook, the per-step array
+copies around the kernels and the record masks run over every allocated particle, and the record writes them
+all, so a long pulsed release in which most particles are frozen or expired keeps a floor proportional to
+the allocated, not the live, particles. A maximum age (\cref{sec:life-maxage}) stops the kernel cost of each
+pulse after its age but, in this version, frees no memory. The
 \emph{record} term writes a trajectory record every \conf{output\_freq} steps. The phases inside the
 kernel are not separable in the fused kernels (\cref{ch:fused}); the verbose split is the finest
-the engine reports.
+the engine reports. A run with in-run statistics adds a fifth term, the statistics hook after each step,
+whose cost grows with the number of particles and shrinks little with the thread count
+(\cref{sec:perf-stats}).
 
 Two consequences follow. A step that reads no snapshot and writes no record measures the kernel
 alone; the \emph{steady step} of a run is therefore defined as the median, over the steps after
@@ -334,7 +341,9 @@ fitted through one-node releases of $10^{9}$ (\SI{230}{GiB}) and $4\times10^{9}$
 \SI{166.2}{GiB} was measured. Below about $4\times10^{8}$ particles per process the snapshot read,
 not the particles, sets the peak (122--146 GiB on this mesh). A small probe therefore measures the
 read, not the cost per particle; a new configuration is sized from two releases large enough for the
-particles to dominate.
+particles to dominate. The in-run statistics estimate their own memory part by part before any output exists
+and refuse a run above \conf{statistics.max\_memory\_gb} (\cref{sec:stats-memory}); in the measurement of
+\cref{sec:perf-stats} five items added \SI{0.2}{GB}.
 
 \section{Input and output}\label{sec:perf-io}
 
@@ -351,24 +360,170 @@ the run, reduces the input volume by about two orders of magnitude and improves 
 because the smaller field fits in cache. The read-ahead (\cref{sec:temp-prefetch}) amortizes the
 per-read overhead; it is forced to one snapshot when snapshots are shared between processes or when
 the forcing is cycled. Several processes on one node can share one copy of each processed snapshot
-(\conf{numerics.shared\_fields\_dir}): one process, elected by a file lock, publishes each snapshot
-with an atomic rename and the others map it read-only. Every measurement placed the cache on the
-parallel file system: shared within one node it was nearly free and removed the per-process replication
-(\SI{16}{GB} to \SI{10}{GB} per process in one layout); shared by several nodes it slowed every step,
-because remote nodes fault pages in while stepping. Node-local memory has not been measured. The outputs are bit-for-bit identical with and without the shared
-cache, and any failure of the shared layer falls back to local reads.
+(\conf{numerics.shared\_fields\_dir}): when the cache opens with a valid generation
+(\conf{shared\_fields\_generation}), one process, elected by a file lock (\code{flock}), publishes each
+processed velocity+scalar snapshot (including resident \conf{statistics.variables}), the start-up statistics
+variable-size probe (\code{probe<index>}), and the decoded static statistics inputs (labels, fields and references,
+kept intact across record garbage collection) via an atomic rename, and sibling processes map the bytes read-only.
+Matching root, namespace tag (which includes the added \conf{statistics.variables} read set when non-empty) and
+generation permit reuse across processes or jobs; set a fresh generation for a separate run or after an in-place
+input rewrite. Every earlier large-scale measurement placed the cache on the parallel file system: shared within
+one node it was nearly free and removed the per-process replication (\SI{16}{GB} to \SI{10}{GB} per process in
+one layout); shared by several nodes it slowed every step, because remote nodes fault pages in while stepping.
+When pointing the cache at a directory on a node-local tmpfs, note that tmpfs files count against the job's memory
+limit (cgroup), mapped pages can also appear in each process's RSS, and the cache imposes no size cap: shards of
+one run that drift apart (for example, each stopping on its own wall budget) map separate record windows and lose
+the sharing. In a local synthetic four-process measurement, sharing reduced built snapshots from eight to two,
+per-process RSS from \SIrange{314.9}{316.6}{MiB} to \SIrange{291.8}{316.6}{MiB}, and total PSS from
+\SI{853.8}{MiB} to \SI{641.0}{MiB} (per-process PSS \SIrange{213.0}{214.2}{MiB} to \SIrange{155.4}{167.7}{MiB}).
+The outputs are bit-for-bit identical with and without the shared cache; startup fallback (such as a missing
+generation) and static-input fallback fall back independently to local reads/decoding, while an active
+snapshot-cache failure during tracking falls back to local reads and drops \conf{prefetch\_background: 2} to
+\code{1} with a warning.
+
+\paragraph{Background read-ahead and HEALPix 3-D compact reads.} Overlapping reads with steps via
+\conf{numerics.prefetch\_background} (\cref{sec:temp-prefetch}) hides up to one record interval of I/O latency per
+record read ahead. In a local synthetic Zarr-forcing / NetCDF-output test (four steps per model day, alternating
+\SI{15}{ms} and \SI{105}{ms} scalar delays), wall time per model day dropped from \SI{0.1706}{s} (off) to
+\SI{0.1113}{s} (depth 1) and \SI{0.0995}{s} (depth 2), and largest boundary I/O from \SI{123.1}{ms} to
+\SI{28.7}{ms} and \SI{1.8}{ms}. For three-dimensional HEALPix stores, \fn{\_compact\_3d} detects local Zarr-v2
+arrays (\code{LocalStore}, C-order floating-point data, no filters, no CF scale/offset/fill transform, 1-record
+time chunks when a time axis is present, 1-level chunks, positive cell chunk width and a non-null
+\code{fill\_value}), and decodes only the cell chunks containing tracked nodes in parallel directly into the compact
+\code{float64} target; null-fill Zarr-v2 stores (\code{fill\_value=None}), filtered stores, multi-record time
+chunks, multi-level chunks, CF-transformed stores, NetCDF, kerchunk and Zarr-v3 stores take the xarray fallback
+(level-blocked reads over coalesced cell-chunk runs when usable cell chunk metadata is available, or a single
+bounding cell slice otherwise). In a synthetic \code{nside=1024} (69-level, southern subset, 32-thread)
+measurement, \fn{\_compact\_3d} dropped from \SI{3.747}{s} (full-sphere \code{float64} read plus \fn{np.take}) to
+\SI{0.165}{s} ($22.7\times$, bit-identical).
+
+\paragraph{Parallel statistics kernels.} Multi-layer \code{counts} items (both gridded \fn{Labels} and
+\fn{DerivedLabels}) accumulate per layer in parallel (\fn{\_add\_label\_layers}) without materialising
+$(\text{layers}, P)$ index arrays; large-target \code{counts} and \code{sums} scatter use two-pass
+bucket-partitioned parallel kernels instead of $O(\text{threads}\times P)$ striped rescans; \code{sums} batches
+forcing scalars via \fn{StepView.sample\_many}; \code{field\_events} uses a shared per-step field view and a
+high-water-bounded parallel pending scan. In synthetic $P=\num{3.57e6}$, 32-thread measurements, 17-layer band
+\code{counts} dropped from \SI{2454.3}{ms} to \SI{38.2}{ms} ($64.2\times$), 78.5M-bin \code{counts} scatter from
+\SI{153.5}{ms} to \SI{75.4}{ms}, and 4.36M-bin \code{sums} scatter from \SI{243.2}{ms} to \SI{174.9}{ms}. On a
+real-data four-shard leg (four shards $\times$ 32 threads on one \SI{240}{GiB} node, \num{14.27e6} total particles,
+48 hourly steps, RK2+PCHIP, 12 statistics items, synchronous reads), combined HEALPix 3-D reads and statistics
+kernels reduced job elapsed time from \code{09:59} to \code{06:27}, mean \code{io} from
+\SIrange{2455}{2545}{ms} to \SIrange{358}{440}{ms}, warm non-6h \code{stat} from \SIrange{2119}{2330}{ms} to
+\SIrange{339}{397}{ms}, and warm 6h \code{stat} from \SIrange{7791}{8169}{ms} to \SIrange{1508}{1629}{ms} with
+bit-identical outputs across all four shards.
 
 \paragraph{Output.} The volume grows with the number of particles and records: at most about \SI{66}{B} per
 particle and record uncompressed (positions, status, velocity diagnostics and two sampled fields, the
 velocity diagnostics some 40\,\%), and about \SI{37}{B} on disk in the one measured compressed store
 (six million particles, one year); \conf{output\_freq} is the
-lever, and sampled variables add their own columns. A pulsed release stores the whole pre-allocated
-array at every record, released or not.
+lever, and sampled variables add their own columns. \conf{numerics.output\_float32} writes the positions, velocities
+and sampled fields in single precision, which halves their bytes uncompressed (\cref{sec:out-schema}). A pulsed release stores the whole pre-allocated
+array at every record, released, expired or not.
+
+\paragraph{Resumable runs.} A run continued with \code{kelp run --resume} (\cref{sec:out-restart}) pays for its
+checkpoints and, after a kill, for one repair. Each checkpoint flushes the buffered trajectory records, commits a
+statistics generation when the run has statistics, and writes, \code{fsync}s and renames the standalone restart
+file with the state of all particles and of the statistics items; a periodic \conf{checkpoint\_freq} bounds the
+work lost on a hard kill and gives the wall budget a measured checkpoint time $C$ early in the job, in place of
+the fallback $\max(\SI{60}{s}, 0.05\times\text{budget})$ in its margin, so set it sparingly enough that the
+checkpoint input and output stay a small part of the step time. After a stop by the budget or by
+\code{--stop-every} the trajectory store holds exactly the checkpoint's records and reopens without a copy. Only
+when a NetCDF run was killed after writing records past its last checkpoint does the next \code{--resume} copy the
+first records into a temporary file beside it and replace the file, at a cost proportional to the file size and
+with about twice the file size on disk for a moment, because netCDF-4 cannot shrink an unlimited dimension in
+place; Zarr truncates in place, so prefer \code{.zarr} for large trajectory stores written over many jobs. While a
+resumed job runs, the statistics generation of its checkpoint stays on disk until the job's last restart is
+written, and the memory estimate checked against \conf{statistics.max\_memory\_gb} adds the dense-array
+bytes of that base generation once (each commit adds the job's counts into them in place; arrays with a
+\code{window} dimension count again what they gain from the job; the base's per-particle tables are read and
+checked one array at a time and not kept, so the largest of them counts when it exceeds that gain).
 
 \codeanchor{Read window and shared snapshots: \fn{\_VelCache} in \srcfile{tracking.py},
 \fn{SharedFieldCache} in \srcfile{core/shared\_fields.py}; region extraction:
 \srcfile{utils/extract\_fesom\_region.py} and \srcfile{utils/extract\_healpix\_region.py}; sharding:
-\srcfile{utils/sort\_seeds.py}, \srcfile{utils/split\_seeds.py}, \srcfile{utils/concat\_trajectories.py}.}
+\srcfile{utils/sort\_seeds.py}, \srcfile{utils/split\_seeds.py}, \srcfile{utils/concat\_trajectories.py};
+resumable runs: \fn{WallBudget} in \srcfile{resume.py}.}
+
+\section{In-run statistics}\label{sec:perf-stats}
+
+The statistics of \cref{ch:stats} add the \code{stat=} phase to every step. Its cost was measured with the
+single-node benchmark of \cref{sec:perf-measure} --- its synthetic three-dimensional HEALPix store (a zonal flow of
+\SI{0.3}{m/s}), zoom 8 with \num{1548988} particles at \SI{100}{m} and \SI{500}{m}, fused RK2 with temporal
+interpolation and barycentric velocities, twelve steps of six hours --- run once without a \conf{statistics}
+section, once with each of six items alone, with the first five together, weighted and unweighted, and with all
+six together, every run a fresh process after a warm-up process, on one exclusive node with two AMD EPYC 7763
+processors, with the code, the store and every output on the node's local storage (December 2026).
+\Cref{tab:perf-stats} gives the \code{stat=} phase per particle-step, the mean over the last five steps divided by
+the particles; the benchmark runs in the rotated frame, and a second set of runs without \conf{mesh.rotation}
+gives the geographic frame.
+
+\begin{table}[t]
+\centering\footnotesize\setlength{\tabcolsep}{3.5pt}
+\caption{Cost of the in-run statistics: the \code{stat=} phase per particle-step in nanoseconds, in the
+geographic and in the rotated frame at 128 and 16 threads; the share of the step without statistics that the
+phase of the first five items takes, and the slowdown of the total steady step they caused; \num{1548988}
+particles, two AMD EPYC 7763 processors. Repeated runs without statistics differed by $-2.0$ to $+0.2$\,\%; at
+128 threads the integrator phase of single runs alternated between two levels, so the slowdown there scatters
+and the share is the measurement. The \code{crossings} row comes from a second job with the crossing rule exact
+at the vertices of a line and at the closure of a ring, which cost 6--10\,\% more than the rule before it in the
+same job; the sets of items were measured before that change.}
+\label{tab:perf-stats}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X rrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{geographic} & \multicolumn{2}{c@{}}{rotated} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+item & 128 thr. & 16 thr. & 128 thr. & 16 thr. \\
+\midrule
+\code{counts} by cell, depth, window (HEALPix nside 128, six layers, days) & 28.3 & 31.9 & 30.0 & 39.9 \\
+\code{counts} by label, cohort, age (seven boxes; release time and depth; daily ages to 365 days) & 30.3 & 31.5 & 43.5 & 51.7 \\
+\code{failures} by cell, window & 2.8 & 6.1 & 7.7 & 18.3 \\
+\code{crossings} of one \SI{20000}{km} line of \num{4004} pieces by line, direction, window, per particle and log & 11.5 & 23.8 & 17.6 & 39.5 \\
+\code{horizon\_crossings} at \SI{100}{m} in an area, by label, direction, window & 6.3 & 6.0 & 10.3 & 19.7 \\
+\code{snapshots} at eight ages by cohort, label & 39.8 & 41.4 & 44.6 & 60.7 \\
+\midrule
+the first five together & 63.7 & 76.6 & 78.0 & 99.4 \\
+the first five, weighted & 79.2 & 91.4 & 88.3 & 110.5 \\
+all six together & 100.3 & 113.6 & 114.3 & 132.1 \\
+\midrule
+first five: phase over the step without statistics & 20.8\,\% & 9.3\,\% & 14.9\,\% & 10.0\,\% \\
+first five: slowdown of the total steady step & +20.8\,\% & +8.3\,\% & +9.0\,\% & +10.8\,\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Five readings follow. At 16 threads the first five items together add 8.3\,\% (geographic frame) and 10.8\,\%
+(rotated frame) to the total steady step. At 128 threads the step is shorter while the phase shrinks only by about a
+fifth, so the phase takes 20.8\,\% and 14.9\,\% of the step without statistics; there the integrator phase of
+single runs alternated between about 165--180 and 213--236~ms with or without statistics, so a single run's
+slowdown scatters (for a cheap item it can come out negative) and the \code{stat=} column is the measurement. In a
+rotated frame the conversion of the positions before and after each step to geographic coordinates, done once per
+step for all items together, adds about 5~ns per particle-step at 128 threads and 12~ns at 16 threads (before it
+became a parallel loop it cost about \SI{0.3}{\micro s} on one thread). In these measurements the binning and the
+accumulation ran on one thread, so the phase shrank little with the thread count (by about a fifth from 16 to 128
+threads, while the integrator phase shrank 4.2- to 5.5-fold) and its share of the step grew with the threads. Since
+then the integer accumulation, the per-layer binning of multi-layer \code{counts} items and the scalar endpoint
+sampling have become parallel loops, while the flat bin index of the other items is still formed with whole-array
+NumPy operations on one thread; the stored bytes are unchanged, and the rows have not been measured again. And a
+\code{snapshots} item costs 59--82~ns per particle-step at a step where every particle reaches an age and 8--29~ns
+at the other steps, where it only tests each particle's age, while weights on the first five items add 11--24\,\%
+to their phase. Two items of this workload measure the per-step test rather than
+the cost per event: few particles change status, and the vertical velocity depends on depth only, so all the
+particles at \SI{100}{m} cross the horizon in the first step and none later. All five items together raised the
+peak resident memory by \SI{0.2}{GB} (2.33 against \SI{2.12}{GB} in the geographic frame at 16 threads), and
+weights by 0.07 to \SI{0.09}{GB} more. The
+per-step numbers leave out the decoding of the inputs at the start and the final generation of the store; this
+configuration wrote no checkpoints, and with checkpoints each statistics checkpoint falls into the \code{rec=}
+phase of its step.
+
+% COST-ROWS-PLACEHOLDER: replace the next sentence with the measured rows of runs (p), (q), (r)
+% and (v) of statistics_cost.py: along_path, positions at ages, an item by class, budget and the end record.
+\textbf{[The cost of the per-particle tables (\code{along\_path}, positions at ages, the end record), of
+\code{budget} and of an item split by hash classes is not yet measured on this node; its rows will be added
+here from the same benchmark.]}
+
+\codeanchor{\raggedright \srcfile{benchmarks/single\_node/statistics\_cost.py} and its rows in
+\srcfile{benchmarks/single\_node/statistics\_cost.md}; the phase timing is the verbose branch of
+\fn{run\_single\_realization} (\srcfile{tracking.py}).}
 
 \section{Sharding a release}\label{sec:perf-shard}
 
@@ -379,7 +534,9 @@ per process; and the per-process outputs are merged in shard order afterwards. A
 with a single release, sharded and merged, is data-identical to the unsharded run, stochastic features
 included: the splitting tool writes each shard's position in the full release into the shard file, and
 the engine keys every random draw by the particle's index in the full release (\cref{sec:diff-rng}).
-All shards therefore use the same seeds.
+All shards therefore use the same seeds. A pulsed release cannot be sharded this way, because its pulses
+replicate the whole seed set and a shard is then not a block of the full release: the run refuses a shard
+header or particle offset next to more than one pulse, the first shard included.
 
 \section{Measuring the cost}\label{sec:perf-measure}
 

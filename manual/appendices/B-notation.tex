@@ -33,5 +33,28 @@ $s$ & Sigma fraction $z/H_p$ of the particle's column, clipped to $[0,1]$ (\cref
 $\bwt{i}^{+}$ & Barycentric weight counted as zero when negative, in the wall rule (\cref{eq:vert-uv-bary}). \\
 $\alpha_0,\ \alpha_k$ & Bracket fraction of a lazy blend and stage fraction of a stage blend (\cref{ch:temporal}). \\
 $A_k,\ C_k$ & Doubled fan- and corner-triangle areas in the Wachspress weights (\cref{eq:wachspress}). \\
+$g$ & Global step index, zero for the run's first step and counted on across restarts (\cref{eq:out-time}). \\
+$\tau_{\text{run}}$ & Start of global step zero on the forcing time axis (the store attribute \code{t\_g0}), \cref{eq:out-time,eq:stats-time}. \\
+$f$ & Fraction of a step at which an event of the in-run statistics lies, $f\in[0,1]$ (\cref{eq:stats-time}). \\
+$r,\ a$ & Release step of a particle and its age, \cref{eq:stats-age}. \\
+$n_{\mathrm{d}},\ n_{\mathrm{s}},\ D_{\mathrm{f}}$ & Length of a fixed window in days, the sampling interval \conf{every\_steps} and the follow-up cutoff in days (\cref{sec:stats-clock}). \\
+$d(u,v),\ e(V)$ & Side function of a line piece, and side of a vertex of the piece against the step (\cref{eq:stats-side,eq:stats-vertex}). \\
+$z_{\mathrm{h}}$ & Depth of a horizon of the in-run statistics (\cref{eq:stats-horizon}). \\
+$P_s,\ S_s$ & Particle and step scope of the int64 overflow check (\cref{eq:stats-headroom}). \\
+$m_{\text{turn}}$ & Signed antimeridian turn counter (\code{turns}) of a particle in \code{age\_moments} (\cref{eq:stats-disp}). \\
+$\Delta x,\ \Delta y$ & Physical zonal and meridional displacement from release in metres (\cref{eq:stats-disp}). \\
+$k_0$ & Release field entry index minimizing $|F_k(\pos_r)|$ in \code{age\_moments} (\cref{sec:stats-age-moments}). \\
+$K_k$ & Finite-difference Lagrangian diffusivity at listed age $t_k$ (\cref{eq:stats-diffusivity}). \\
+$K^{\text{end}}_{ij},\ K^{\text{release}}_{ij}$ & Davis (1991) Lagrangian diffusivity tensors (\cref{eq:stats-davis}). \\
+$R_{ab},\ \rho_{ab},\ T_{L,a}$ & Lagged velocity autocovariance, autocorrelation and integral time scale (\cref{eq:stats-velac}). \\
+$K_{\mathrm{c}},\ c_p$ & Number of hash classes (\conf{statistics.classes.count}) and the class of particle $p$ (\cref{eq:stats-class}). \\
+$\operatorname{SE},\ R_{(k)}$ & Standard error across hash classes and the delete-one-class ratio of the jackknife (\cref{eq:stats-class-sum,eq:stats-class-ratio}). \\
+$S_w$ & Sampled step ends of window $w$ covered by a store, \code{steps\_in\_window} (\cref{eq:stats-budget}). \\
+$n$ & Instant of a per-particle sample: $n=r$ at the release, $n=g+1$ at the end of step $g$ (\cref{sec:stats-along-path}). \\
+$\ell,\ \operatorname{w}$ & Tangent-plane length of a step segment at its mean latitude, and the longitude difference wrapped into $(-180^\circ,180^\circ]$ (\cref{eq:stats-path}). \\
+$E_{\rho,d},\ \gamma_d,\ a_n$ & Exposure time in region $\rho$ at decay rate $\gamma_d$ (per day), and the age in days at instant $n$ (\cref{eq:stats-exposure}). \\
+$z_c,\ h$ & Contact depth and sampled mixed-layer depth of \conf{surface\_contact} (\cref{eq:stats-contact}). \\
+$\mathsf{F},\ \mathsf{C},\ \mu_{\max}$ & Flow-map gradient on the seed lattice, the Cauchy--Green tensor $\mathsf{F}^{\mathsf{T}}\mathsf{F}$ and its largest eigenvalue (\cref{eq:stats-ftle}). \\
+$\Lambda,\ \tau$ & Finite-time Lyapunov exponent (s$^{-1}$) and its integration time, the age (\cref{eq:stats-ftle}). \\
 \bottomrule
 \end{longtable}

@@ -26,7 +26,7 @@ Safety rules (2026-08 review):
   and the ``time`` units/calendar (a mixture is refused); merged float
   arrays keep the shards' fill value (NaN in format 2) and the merged
   ``trajectory`` IDs are the first shard's ``particle_offset`` +
-  ``0..n-1`` (global IDs);
+  ``0..n-1`` (global IDs; thinned shards keep their own, below);
 - the ``time`` axes and the VARIABLE SETS of all shards must be
   identical, with ONE exception: ``vel_*`` may be absent from a shard
   whose particles stayed ``NOT_RELEASED`` for the whole run (the
@@ -44,6 +44,19 @@ Safety rules (2026-08 review):
 - shards that draw random numbers must carry ``particle_offset`` values that
   follow the merge order (``utils/split_seeds.py`` headers), unless
   ``independent_shards``;
+- thinned shards (``statistics.trajectories: every_nth``) hold only their
+  selected particles and carry ``n_particles_run``: the offset-order and the
+  overlap checks use each shard's full particle range ``[particle_offset,
+  particle_offset + n_particles_run)``, the rows are copied at the
+  cumulative row counts, the merged ``trajectory`` IDs are the shards' own
+  (the selected global IDs), a shard without a selected particle is
+  accepted, and the merged store carries ``n_particles_run`` = the sum over
+  the shards (``statistics_trajectories`` must be equal in all shards);
+- every record variable must have the same dtype in every shard that
+  holds it: shards written with different ``numerics.output_float32``
+  (float32 and float64 records) are refused, naming the variable — never
+  converted; the merged store keeps the shards' dtype (and their
+  ``output_float32`` attribute);
 - every shard variable must have exactly ``(count, n_obs)`` /
   ``(count,)`` shape (a truncated store — e.g. a killed job — raises
   instead of being broadcast);
@@ -78,7 +91,8 @@ TARGET_CHUNK_BYTES = 4_000_000
 #: provenance/bookkeeping attrs excluded from the cross-shard equality
 #: check — EVERYTHING else must match (blocklist, not allowlist: the
 #: writer keeps growing run-defining attrs; review 2026-08 round 3)
-_ATTR_IGNORE = ("history", "Conventions", "sharded_from", "particle_offset")
+_ATTR_IGNORE = ("history", "Conventions", "sharded_from", "particle_offset",
+                "n_particles_run", "kelp_run_record")
 
 
 def _run_attrs(a):
@@ -233,6 +247,29 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                 "different epochs")
     rec_dim = dim0[0]
 
+    # record precision (numerics.output_float32): every (trajectory, record)
+    # variable must have one dtype across the shards that hold it — a
+    # float64 shard would otherwise be rounded into a float32 merge, or
+    # float32 values presented as float64.  Checked before the attribute
+    # comparison so the message names the variable.
+    first_dtype = {}
+    for p, g in zip(shard_paths, groups):
+        keys = sorted(g.array_keys(),
+                      key=lambda k: (("lon", "lat", "z").index(k)
+                                     if k in ("lon", "lat", "z") else 3, k))
+        for name in keys:
+            if name.startswith("restart_") or g[name].ndim != 2:
+                continue
+            dt = np.dtype(g[name].dtype)
+            if name not in first_dtype:
+                first_dtype[name] = dt
+            elif dt != first_dtype[name]:
+                raise ValueError(
+                    f"shard {p}: variable {name} is {dt.name}, the first "
+                    f"shard's {first_dtype[name].name} — the shards were "
+                    "written with different numerics.output_float32; merge "
+                    "shards of one configuration")
+
     attrs0 = dict(groups[0].attrs)
     for p, g in zip(shard_paths, groups):
         a = dict(g.attrs)
@@ -293,8 +330,19 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                 "means the shard configs differed")
     names0 = union
 
+    # the rows each shard holds, copied at the cumulative row counts
     counts = [int(g["lon"].shape[0]) for g in groups]
     offsets = np.concatenate([[0], np.cumsum(counts)[:-1]]).astype(int)
+    # Thinned shards (statistics.trajectories: every_nth) hold only their
+    # selected particles and carry n_particles_run, the particles the shard
+    # ran: its full particle range [particle_offset, particle_offset +
+    # n_particles_run) — not its rows — places it in the release, so the
+    # offset and overlap checks use these spans.  Other shards: spans = rows
+    # (the run-attrs check above already requires one statistics_trajectories).
+    n_run = [g.attrs.get("n_particles_run") for g in groups]
+    thinned = all(r is not None for r in n_run)
+    spans = [int(r) for r in n_run] if thinned else list(counts)
+    span_offsets = np.concatenate([[0], np.cumsum(spans)[:-1]]).astype(int)
     # Each shard keyed its random draws by its place in the full release
     # (particle_offset, from utils/split_seeds.py): the merge order must be
     # that place, or particles would be paired with another particle's noise
@@ -314,7 +362,7 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                 "some shards carry a particle_offset and some do not — they "
                 "were not written by the same engine version")
         base = int(stamped[0])
-        expect = [base + int(o) for o in offsets]
+        expect = [base + int(o) for o in span_offsets]
         got = [int(o) for o in stamped]
         if got != expect:
             if len(set(got)) == 1:
@@ -351,7 +399,7 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
         # same seeds whose particle indices overlap would repeat each other's
         # kicks particle by particle
         base = [int(o) if o is not None else 0 for o in stamped]
-        span = [(b, b + c) for b, c in zip(base, counts)]
+        span = [(b, b + c) for b, c in zip(base, spans)]
         known = [_seeds_known(dict(g.attrs)) for g in groups]
         for a in range(len(groups)):
             for b in range(a + 1, len(groups)):
@@ -380,8 +428,11 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                         OBS_CHUNK_MAX, max(n_obs, 1)))
 
     out = zarr.open_group(str(out_path), mode="w")
+    # kelp_run_record identifies one shard's resumable run (offset, seed
+    # file): it differs between the shards and describes none of the merge
     out.attrs.update({k: v for k, v in attrs0.items()
-                      if not k.startswith("restart_")})
+                      if not k.startswith("restart_")
+                      and k != "kelp_run_record"})
     out.attrs["sharded_from"] = [str(p) for p in shard_paths]
     if independent_shards:
         # shard-major order and per-shard noise: the scalar offset and seeds
@@ -396,6 +447,8 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
         out.attrs["shard_seeds"] = shard_seeds
     elif stamped[0] is not None:
         out.attrs["particle_offset"] = int(stamped[0])
+    if thinned:
+        out.attrs["n_particles_run"] = int(sum(spans))
 
     for name in sorted(names0):
         first_i = next(i for i, names in enumerate(per_names)
@@ -417,6 +470,17 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
             arr = out.create_array("time", shape=time0.shape,
                                    dtype=a0.dtype, **dim_kw)
             arr[:] = time0
+        elif name == "trajectory" and thinned:
+            # thinned shards: the selected global IDs, copied
+            arr = out.create_array("trajectory", shape=(n_total,),
+                                   dtype=a0.dtype, **dim_kw)
+            for p, g, off, cnt in zip(shard_paths, groups, offsets, counts):
+                src = g["trajectory"]
+                if src.shape != (cnt,):
+                    raise ValueError(
+                        f"shard {p}: variable 'trajectory' has shape "
+                        f"{src.shape}, expected ({cnt},)")
+                arr[off:off + cnt] = np.asarray(src)
         elif name == "trajectory":
             arr = out.create_array("trajectory", shape=(n_total,),
                                    dtype=a0.dtype, **dim_kw)

@@ -19,7 +19,7 @@
 > shipped 2026-07/08.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
-## 1. The dual mesh (Phase 1)
+## 1. The dual mesh
 
 HEALPix provides ONE data location — pixel centres on iso-latitude rings,
 12·nside² equal-area curvilinear-quad pixels. `build_healpix_dual_mesh`
@@ -106,7 +106,7 @@ being the most accurate on the smooth analytic flow (40 m vs 46 m over
 accuracy. Dual-vs-pixel divergence (0.9 km median over the year) stays
 well below the remap-vs-native error.
 
-## 2. The native reader (Phases 2+4 — 2-D and 3-D, direct whole-store mode)
+## 2. The native reader (2-D and 3-D, direct whole-store mode)
 
 `@register("healpix")`. The mesh is derived FROM the data store
 (`mesh.meshpath` points at the store carrying u/v): nside/ordering from the
@@ -144,7 +144,8 @@ a store of their own. `data.ncinput` is then u's store, the main store whose
 time axis and cells the others must match; `data.ncinput_v` holds v and
 `data.ncinput_w` holds w (one store each, a list is refused), and
 `data.ncinput_scalars` (one store or a list) is searched for the variables the
-run reads as scalars: `mode.sample_vars` and, with beaching enabled,
+run reads as scalars: `mode.sample_vars`, the variables a `statistics:` section
+reads (`statistics.variables`) and, with beaching enabled,
 `beaching.dry_mask_var`. Without these keys the dataset is exactly that of the
 main store (plus the eta store), and runs are unchanged. The rules:
 
@@ -232,7 +233,7 @@ joined dataset, and a refusal names both stores. `kelp info` prints the first
 and last resolved instant; compare them with a record whose window you know.
 The options are described in `configuration.md` §5 and `io_and_time.md` §3.
 
-**3-D** (`mode.Fdrift3D`, Phase 4): the vertical conventions were
+**3-D** (`mode.Fdrift3D`): the vertical conventions were
 verified on the real ng5 store — u/v sit on the **K−1 layer mids** (the
 K-th GRIB level is all-NaN padding), `avg_wo` sits **ON the K
 interfaces** (K data levels, surface interface w ≈ 0, finite-prefix
@@ -274,7 +275,7 @@ per-step read as before):
 | variables | accepted entries on the vertical axis |
 |---|---|
 | w (`mode.var_w`, else the w aliases) | exactly K (the interfaces) |
-| u, v and every scalar read in 3-D (`mode.sample_vars`, `beaching.dry_mask_var`) | K−1 (the layer mids), or K with the K-th level empty at every tracked node column |
+| u, v and every scalar read in 3-D (`mode.sample_vars`, `statistics.variables`, `beaching.dry_mask_var`) | K−1 (the layer mids), or K with the K-th level empty at every tracked node column |
 
 Any non-NaN value counts as data, `0.0` and `inf` included; the tracked
 node columns are the store cells the mesh carries, so stray values on
@@ -290,7 +291,8 @@ depth of another interface and dropped the deepest layer of u and v
 without a message. Velocities on the interfaces (u and v with data in
 their K-th level) are not supported: the rule refuses them.
 
-**Fail-fasts:** the pixel geometry (§1b) refuses 3-D, `sample_vars` and
+**Fail-fasts:** the pixel geometry (§1b) refuses 3-D, sampled scalars
+(`mode.sample_vars`, `statistics.variables`) and
 `em`/`m1` spatial Kh (`NotImplementedError`; the dual mesh supports all
 three), the separate-store refusals above (until 2026-11 `ncinput_v` /
 `ncinput_w` were refused, u, v and w had to live in one store), zoom mismatch
@@ -436,7 +438,7 @@ zone — runs alive (`tests/test_healpix_rotation.py`, real-store leg).
 Residual limits without rotation: avoid releasing near the poles, or
 crop the caps away with `mesh.crop_bbox`.
 
-## 4. Regional extracts (Phase 3)
+## 4. Regional extracts
 
 `utils/extract_healpix_region.py` (YAML-driven CLI, see
 `utils/extract_healpix_example.yaml`) cuts a **pixel-index subset** out of
@@ -552,13 +554,13 @@ extractor and a `region.max_levels` of at least one more than the old
 extract's table (K + 1). The same layout without the v1.0 attribute — a
 raw store, or a v1.1 extract cut without a table — is refused.
 
-## 5. Validation against the native FESOM twin (Phase 5, 2026-08-16)
+## 5. Validation against the native FESOM twin (2026-08-16)
 
 The CORE2 twin dataset
 (described by a dataset README kept with the stores, not in this
 repository: the
 native CORE2 run's 2005 output remapped to nside 64/128/256 combined
-stores with daily node `uo/vo/wo/ssh/temp/salt`) closed the Phase-5
+stores with daily node `uo/vo/wo/ssh/temp/salt`) closed the
 validation. Same 200 seeds, 30 daily RK2 steps, North Atlantic
 (38–50°N), native FESOM2 vs the HEALPix remaps — all runs
 **deterministic** (verified bit-identical across 1–64 numba threads),

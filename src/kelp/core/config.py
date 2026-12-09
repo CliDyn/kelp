@@ -8,9 +8,12 @@ import math
 import numbers
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, List, Optional, Tuple, Union
 
 import yaml
+
+if TYPE_CHECKING:  # the section's parser is imported only when a config has one
+    from ..statistics.config import StatisticsConfig
 
 
 @dataclass
@@ -273,6 +276,7 @@ class NumericsConfig:
     file_dt: Optional[float] = None  # file time step in seconds (None = auto-detect from time coord)
     output_freq: int = 1                   # output interval (every output_freq steps)
     output_flush_every: int = 0    # NetCDF only: buffer N record points in RAM, then open(append)/write-batch/close so the file is unlocked & readable mid-run (0 = keep file open + sync each append, current/byte-identical behaviour; Zarr ignores this — it is already lock-free)
+    output_float32: bool = False   # write the trajectory record variables (positions, velocities, sampled fields) in float32; default float64 (byte-identical)
     Dmin: float = 0.5              # minimum water depth (m)
     z0b_min: float = 0.1           # bottom roughness length scale (m)
     Dch: float = 1.0               # search radius for nearest node (degrees)
@@ -290,6 +294,7 @@ class NumericsConfig:
     temporal_reconstruction: str = "linear"  # time blend between snapshots: linear (default, byte-identical) / pchip (4-snapshot monotone cubic)
     velocity_float32: bool = False  # keep u/v/w in float32 (native FESOM2 dtype) to halve snapshot memory/IO; default float64 (byte-identical). TODO 5.3
     prefetch_size: int = 1          # bulk-read this many velocity snapshots per disk read (1 = per-timestep, byte-identical). Cuts I/O on big meshes. TODO 5.2
+    prefetch_background: Union[bool, int] = False  # read the next record (velocities and every sampled scalar, statistics.variables included) in a helper thread while the steps run; the same reads, so byte-identical; true / 1: one record (prefetch window) more in memory, 2: the next two records, read one after the other (two more in memory)
     shared_fields_generation: Optional[str] = None  # namespace generation of the shared cache (default: $KELP_SHARED_FIELDS_GENERATION, else the SLURM array/job id): shards of one run share it, separate runs never reuse each other's snapshots
     shared_fields_dir: Optional[str] = None  # node-shared snapshot cache root: ONE co-resident process reads+publishes each processed snapshot, sibling shard processes attach the same bytes read-only (mmap). Point at node tmpfs or a run dir on the shared FS. None = off (byte-identical); incompatible knobs fail open with a warning. TODO 6.9
     checkpoint_freq: int = 0       # write restart checkpoint every N steps (0 = off)
@@ -303,6 +308,15 @@ class NumericsConfig:
     periodic_lat: Optional[Tuple[float, float]] = None
     diffusion: DiffusionConfig = field(default_factory=DiffusionConfig)
     beaching: BeachingConfig = field(default_factory=BeachingConfig)
+    # Resume mode (kelp.resume): "auto" continues from the latest complete
+    # checkpoint of this run; "never" (default) always starts at step 0.
+    resume: str = "never"
+    # Wall-clock budget in minutes: stop at a step boundary before it with a
+    # complete checkpoint (exit code 75). None = no budget.
+    max_wall_minutes: Optional[float] = None
+    # Fixed-length leg stop: stop at the first global step g > start_step_i
+    # with g % stop_every == 0 (exit code 75). Integer >= 1; None = off.
+    stop_every: Optional[int] = None
 
     def __post_init__(self) -> None:
         # Allow ``diffusion`` to be passed as a plain dict (from YAML) and
@@ -440,6 +454,12 @@ class NumericsConfig:
                 "numerics.prefetch_size must be an integer >= 1, got "
                 f"{self.prefetch_size!r}"
             )
+        if not (isinstance(self.prefetch_background, bool)
+                or (isinstance(self.prefetch_background, int)
+                    and self.prefetch_background in (0, 1, 2))):
+            raise ValueError(
+                "numerics.prefetch_background must be true, false, 0, 1 or 2 "
+                f"(records read ahead), got {self.prefetch_background!r}")
         # Reject bool / non-int / negative (0 = disabled = keep-file-open).
         if (isinstance(self.output_flush_every, bool)
                 or not isinstance(self.output_flush_every, int)
@@ -448,6 +468,34 @@ class NumericsConfig:
                 "numerics.output_flush_every must be an integer >= 0 "
                 f"(0 = disabled), got {self.output_flush_every!r}"
             )
+        # A string or an int would read as truthy: only a YAML boolean.
+        if not isinstance(self.output_float32, bool):
+            raise ValueError(
+                "numerics.output_float32 must be true or false, got "
+                f"{self.output_float32!r}")
+        if not isinstance(self.resume, str) or self.resume not in ("never", "auto"):
+            raise ValueError(
+                "numerics.resume must be 'never' or 'auto', got "
+                f"{self.resume!r}"
+            )
+        # Reject bool / non-number / non-finite / <= 0; an int is stored as float.
+        if self.max_wall_minutes is not None:
+            mw = self.max_wall_minutes
+            if (isinstance(mw, bool) or not isinstance(mw, numbers.Real)
+                    or not math.isfinite(float(mw)) or float(mw) <= 0.0):
+                raise ValueError(
+                    "numerics.max_wall_minutes must be a finite number of "
+                    f"minutes > 0 (or null), got {mw!r}"
+                )
+            self.max_wall_minutes = float(mw)
+        # Reject bool / non-int / < 1 (None = stop at any step boundary).
+        if self.stop_every is not None:
+            se = self.stop_every
+            if isinstance(se, bool) or not isinstance(se, int) or se < 1:
+                raise ValueError(
+                    "numerics.stop_every must be an integer >= 1 (or null), "
+                    f"got {se!r}"
+                )
 
 
 #: mesh.grid_hash_cell_rule values (== core.mesh.GRID_HASH_CELL_RULES, pinned by test)
@@ -765,6 +813,8 @@ class TimeConfig:
     # n_steps or duration_days; end_time_idx alone is refused.
     start_date: Optional[str] = None         # e.g. "2020-01-01T00:00"
     duration_days: Optional[float] = None    # e.g. 27.9
+    max_age_days: Optional[float] = None     # maximum particle age in days (None = off)
+    release_dates: Optional[List[str]] = None  # explicit calendar release instants (ISO)
 
     def __post_init__(self) -> None:
         # resolve_time_params checked on_exhausted, but the start_date +
@@ -796,6 +846,55 @@ class TimeConfig:
                 "time.end_time_idx cannot set the length of a run that starts "
                 "at time.start_date; use time.duration_days or time.n_steps "
                 "with time.start_date")
+        if self.max_age_days is not None:
+            ma = self.max_age_days
+            if (isinstance(ma, bool) or not isinstance(ma, numbers.Real)
+                    or not math.isfinite(float(ma)) or float(ma) <= 0.0):
+                raise ValueError(
+                    "time.max_age_days must be a finite number of days > 0, "
+                    f"got {ma!r}")
+            self.max_age_days = float(ma)
+        if self.release_dates is not None:
+            import datetime as _dt
+            from .release import parse_iso_date
+            raw = self.release_dates
+            if not isinstance(raw, (list, tuple)) or len(raw) == 0:
+                raise ValueError(
+                    "time.release_dates must be a non-empty list of ISO dates, "
+                    f"got {raw!r}")
+            normalized: List[str] = []
+            for i, item in enumerate(raw):
+                if isinstance(item, bool) or not isinstance(item, (str, _dt.date)):
+                    raise ValueError(
+                        f"time.release_dates[{i}] must be an ISO date string, "
+                        f"got {type(item).__name__} {item!r}")
+                text = str(item).strip()
+                parse_iso_date(text, key=f"time.release_dates[{i}]")
+                normalized.append(text)
+            if isinstance(self.pulse_interval, bool):
+                raise ValueError(
+                    "time.pulse_interval must be a number of seconds, got "
+                    f"{self.pulse_interval!r}; omit it next to time.release_dates")
+            if self.pulse_interval and float(self.pulse_interval) != 0.0:
+                raise ValueError(
+                    "time.release_dates cannot be combined with "
+                    f"time.pulse_interval != 0 (got {self.pulse_interval!r})")
+            if isinstance(self.n_pulses, bool):
+                raise ValueError(
+                    "time.n_pulses must be an integer, got "
+                    f"{self.n_pulses!r}; omit it next to time.release_dates (it "
+                    "is set from the number of release dates)")
+            if self.n_pulses not in (1, len(normalized)):
+                raise ValueError(
+                    f"time.n_pulses = {self.n_pulses!r} does not equal the number "
+                    f"of time.release_dates ({len(normalized)}); omit "
+                    "time.n_pulses so it is set from the number of release dates")
+            if self.num_runs > 1:
+                raise ValueError(
+                    "time.release_dates cannot be combined with "
+                    f"time.num_runs > 1 (got num_runs={self.num_runs!r})")
+            self.n_pulses = len(normalized)
+            self.release_dates = normalized
 
 
 @dataclass
@@ -806,6 +905,9 @@ class AppConfig:
     mesh: MeshConfig = field(default_factory=MeshConfig)
     data: DataConfig = field(default_factory=DataConfig)
     time: TimeConfig = field(default_factory=TimeConfig)
+    # the optional ``statistics:`` section (strictly validated by
+    # ``kelp.statistics.config.parse_statistics``); None = no in-run statistics
+    statistics: Optional[StatisticsConfig] = None
 
     def __post_init__(self):
         # the exact C-grid scheme needs its own interpolator: ``mesh.nemo_grid:
@@ -916,12 +1018,35 @@ def load_config(path: str) -> AppConfig:
         raise ValueError(
             "mesh.nemo_grid: cgrid uses numerics.uv_interp: nemo_cgrid (set "
             f"automatically); got {named!r}")
+    # TimeConfig.__post_init__ allows n_pulses == len(release_dates) so
+    # dataclasses.replace works; refuse explicit n_pulses > 1 or any non-zero
+    # pulse_interval alongside release_dates on the raw YAML mapping.
+    raw_time = data.get("time")
+    if isinstance(raw_time, dict) and raw_time.get("release_dates") is not None:
+        raw_np = raw_time.get("n_pulses")
+        if (raw_np is not None and not isinstance(raw_np, bool)
+                and isinstance(raw_np, numbers.Real) and raw_np > 1):
+            raise ValueError(
+                "time.release_dates cannot be combined with time.n_pulses > 1 "
+                f"(got n_pulses={raw_np!r}); omit time.n_pulses so it is set "
+                "from the number of release dates")
+        raw_pi = raw_time.get("pulse_interval")
+        if (raw_pi is not None and not isinstance(raw_pi, bool)
+                and isinstance(raw_pi, numbers.Real) and float(raw_pi) != 0.0):
+            raise ValueError(
+                "time.release_dates cannot be combined with "
+                f"time.pulse_interval != 0 (got pulse_interval={raw_pi!r})")
+    statistics = None
+    if "statistics" in data:  # strict parser, imported only when the section is there
+        from ..statistics.config import parse_statistics
+        statistics = parse_statistics(data["statistics"], config_path.parent)
     cfg = AppConfig(
         mode=_build_section(ModeConfig, data, "mode"),
         numerics=_build_section(NumericsConfig, data, "numerics"),
         mesh=_build_section(MeshConfig, data, "mesh"),
         data=_build_section(DataConfig, data, "data"),
         time=_build_section(TimeConfig, data, "time"),
+        statistics=statistics,
     )
     _resolve_paths(cfg, config_path.parent)
     return cfg
@@ -962,6 +1087,33 @@ def resolve_time_params(time_cfg: TimeConfig) -> Tuple[int, int]:
     raise ValueError("TimeConfig must specify either 'n_steps' or 'end_time_idx'")
 
 
+def resolve_n_steps(time_cfg: TimeConfig, dt: float) -> int:
+    """The number of steps of a run that starts at ``time.start_date``.
+
+    ``int(duration_days * 86400 / dt)`` when ``time.duration_days`` is set,
+    else the ``n_steps`` of :func:`resolve_time_params`.
+
+    Parameters
+    ----------
+    time_cfg : TimeConfig
+    dt : float
+        The run's step (s).
+
+    Returns
+    -------
+    int
+
+    Raises
+    ------
+    ValueError
+        As :func:`resolve_time_params`, when neither ``duration_days`` nor a
+        step count is set.
+    """
+    if time_cfg.duration_days is not None:
+        return int(time_cfg.duration_days * 86400.0 / dt)
+    return resolve_time_params(time_cfg)[1]
+
+
 __all__ = [
     "ModeConfig",
     "NumericsConfig",
@@ -973,4 +1125,5 @@ __all__ = [
     "AppConfig",
     "load_config",
     "resolve_time_params",
+    "resolve_n_steps",
 ]

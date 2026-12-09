@@ -82,6 +82,21 @@ class TestSplit:
         np.testing.assert_array_equal(np.vstack(rows),
                                       [[1, 2], [3, 4], [5, 6]])
 
+    def test_shards_keep_the_weight_column(self, tmp_path):
+        """A five-column seed file (``lon lat depth release_sec weight``):
+        the shards keep the weight of every row, in order."""
+        from kelp.core.release import read_seed_weights
+        p, arr = self._seedfile(tmp_path, n=10, cols=4)
+        w = 0.25 * np.arange(10) - 1.0                 # distinct, signed
+        np.savetxt(p, np.column_stack([arr, w]), fmt="%.6f")
+        files = split_seeds(p, 3, outdir=tmp_path / "sh")
+        back = np.vstack([np.loadtxt(f, ndmin=2) for f in files])
+        assert back.shape == (10, 5)
+        np.testing.assert_array_equal(back, np.loadtxt(p, ndmin=2))
+        np.testing.assert_array_equal(
+            np.concatenate([read_seed_weights(str(f)) for f in files]),
+            read_seed_weights(str(p)))
+
     def test_more_shards_than_rows_raises(self, tmp_path):
         p, _ = self._seedfile(tmp_path, n=2)
         with pytest.raises(ValueError, match="shards"):
@@ -535,11 +550,32 @@ class TestShardOffsetRoundTwo:
         with pytest.raises(ValueError, match="draw random numbers"):
             concat_trajectories(outs, tmp_path / "m.zarr")
 
-    def test_pulsed_release_with_offset_zero_is_allowed(self, tmp_path):
+    def test_pulsed_release_with_offset_zero_is_refused(self, tmp_path):
+        """A pulsed release with any shard marker is refused, offset 0
+        included: shard 0 of a pulsed release is no block of the full release
+        either.  Red on a check that refuses offsets > 0 only."""
         from kelp.tracking import _resolve_particle_offset
         seeds = self._seeds(tmp_path, n=4)
         cfg = self._cfg("unused", seeds, tmp_path / "p.zarr", particle_offset=0)
         cfg.time.n_pulses = 2
+        with pytest.raises(ValueError, match="cannot be sharded"):
+            _resolve_particle_offset(cfg)
+        # the shard header of offset 0 without data.particle_offset
+        rows = np.loadtxt(seeds)
+        head = tmp_path / "shard0.dat"
+        with open(head, "w") as fh:
+            fh.write("# kelp particle_offset 0\n")
+            np.savetxt(fh, rows, fmt="%.6f")
+        cfg = self._cfg("unused", head, tmp_path / "q.zarr")
+        cfg.time.n_pulses = 2
+        with pytest.raises(ValueError, match="cannot be sharded"):
+            _resolve_particle_offset(cfg)
+        # without a marker the pulsed release runs unsharded; with one pulse
+        # the header of offset 0 is a plain shard
+        cfg = self._cfg("unused", seeds, tmp_path / "r.zarr")
+        cfg.time.n_pulses = 2
+        assert _resolve_particle_offset(cfg) == 0
+        cfg = self._cfg("unused", head, tmp_path / "s.zarr")
         assert _resolve_particle_offset(cfg) == 0
 
 
@@ -966,3 +1002,121 @@ def test_a_spaced_header_is_refused_not_read_as_zero(tmp_path):
     p.write_text("# kelp particle offset 500\n1 2\n")
     with pytest.raises(ValueError, match="malformed"):
         read_particle_offset(p)
+
+
+def _data_rows(path):
+    return [ln for ln in Path(path).read_text(encoding="utf-8-sig").splitlines()
+            if ln.strip() and not ln.lstrip().startswith("#")]
+
+
+def _data_body(path):
+    return "\n".join(_data_rows(path)) + "\n"
+
+
+def _write_paired_seeds(path, ids):
+    lines = [f"{i * 0.5:.4f} {i * 0.25:.4f} 0.0 0 1.0 {cid}" for i, cid in enumerate(ids)]
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+class TestSplitKeepPairs:
+    def test_keep_pairs_never_cuts_a_cluster(self, tmp_path):
+        # 10 rows, nominal cuts 4, 7 -> cuts 6, 7 (rows 4 and 5 belong to cluster 2)
+        p = _write_paired_seeds(tmp_path / "seeds.dat", [0, 1, 1, 2, 2, 2, 0, 3, 3, 0])
+        out = tmp_path / "sh"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            files = split_seeds(p, 3, out, keep_pairs=True)
+        assert [len(_data_rows(f)) for f in files] == [6, 1, 3]
+        meta = np.load(out / "shards_meta.npz")
+        assert meta["offsets"].tolist() == [0, 6, 7]
+        assert meta["counts"].tolist() == [6, 1, 3]
+        assert bool(meta["keep_pairs"]) is True
+        assert "".join(_data_body(f) for f in files) == _data_body(p)
+
+    def test_keep_pairs_refuses_scattered_clusters(self, tmp_path):
+        p = _write_paired_seeds(tmp_path / "scattered.dat", [1, 0, 1])
+        with pytest.raises(ValueError, match=r"cluster 1.*rows 1 and 3"):
+            split_seeds(p, 2, tmp_path / "sh", keep_pairs=True)
+
+    def test_keep_pairs_refuses_shards_it_cannot_cut(self, tmp_path):
+        all_one = _write_paired_seeds(tmp_path / "all_one.dat", [1, 1, 1, 1])
+        with pytest.raises(ValueError, match="non-empty shards without cutting a cluster"):
+            split_seeds(all_one, 2, tmp_path / "sh1", keep_pairs=True)
+
+        # second cut would repeat the first (at row 5)
+        five_one = _write_paired_seeds(tmp_path / "five_one.dat", [1, 1, 1, 1, 1, 0])
+        with pytest.raises(ValueError, match="non-empty shards without cutting a cluster"):
+            split_seeds(five_one, 3, tmp_path / "sh2", keep_pairs=True)
+
+    def test_keep_pairs_needs_the_sixth_column(self, tmp_path):
+        p = tmp_path / "five.dat"
+        p.write_text("0 0 0 0 1\n1 1 0 0 2\n")
+        with pytest.raises(ValueError, match="sixth column"):
+            split_seeds(p, 2, tmp_path / "sh", keep_pairs=True)
+
+        p_bad = tmp_path / "bad6.dat"
+        p_bad.write_text("0 0 0 0 1 2.5\n1 1 0 0 2 0\n")
+        with pytest.raises(ValueError, match="whole number >= 0"):
+            split_seeds(p_bad, 2, tmp_path / "sh2", keep_pairs=True)
+
+    def test_split_without_the_flag_is_unchanged(self, tmp_path):
+        p = _write_paired_seeds(tmp_path / "seeds.dat", [0, 1, 1, 2, 2, 2, 0, 3, 3, 0])
+        out = tmp_path / "sh"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            files = split_seeds(p, 3, out)
+        assert [len(_data_rows(f)) for f in files] == [4, 3, 3]
+        meta = np.load(out / "shards_meta.npz")
+        assert meta["offsets"].tolist() == [0, 4, 7]
+        assert meta["counts"].tolist() == [4, 3, 3]
+        assert sorted(meta.files) == ["counts", "first_offset", "n_total", "offsets", "source"]
+
+    def test_keep_pairs_with_cuts_already_clean_writes_the_nominal_shards(self, tmp_path):
+        p = _write_paired_seeds(tmp_path / "clean.dat", [1, 1, 2, 2, 3, 3])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            f_plain = split_seeds(p, 3, tmp_path / "plain")
+            f_pairs = split_seeds(p, 3, tmp_path / "pairs", keep_pairs=True)
+        assert len(f_plain) == len(f_pairs) == 3
+        for a, b in zip(f_plain, f_pairs):
+            assert a.read_bytes() == b.read_bytes()
+        assert bool(np.load(tmp_path / "pairs" / "shards_meta.npz")["keep_pairs"]) is True
+        assert "keep_pairs" not in np.load(tmp_path / "plain" / "shards_meta.npz").files
+
+    def test_split_cli_keep_pairs(self, tmp_path):
+        p = _write_paired_seeds(tmp_path / "seeds.dat", [0, 1, 1, 2, 2, 2, 0, 3, 3, 0])
+        out = tmp_path / "cli_sh"
+        r = subprocess.run(
+            [sys.executable, str(REPO / "utils" / "split_seeds.py"),
+             str(p), "--shards", "3", "--outdir", str(out), "--keep-pairs"],
+            capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        files = sorted(out.glob("seeds_shard*.dat"))
+        assert [len(_data_rows(f)) for f in files] == [6, 1, 3]
+        assert bool(np.load(out / "shards_meta.npz")["keep_pairs"]) is True
+
+    def test_refused_keep_pairs_split_removes_nothing(self, tmp_path):
+        good = _write_paired_seeds(tmp_path / "good.dat", [1, 1, 2, 2, 3, 3])
+        out = tmp_path / "sh"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            split_seeds(good, 3, out)
+        before = {p.name: p.read_bytes() for p in sorted(out.iterdir())}
+        assert sorted(before) == [
+            "seeds_shard000.dat", "seeds_shard001.dat", "seeds_shard002.dat",
+            "shards_meta.npz",
+        ]
+
+        scattered = _write_paired_seeds(tmp_path / "scattered.dat", [1, 0, 1, 2, 2, 0])
+        with pytest.raises(ValueError, match="cluster 1"):
+            split_seeds(scattered, 2, out, overwrite=True, keep_pairs=True)
+        after_scattered = {p.name: p.read_bytes() for p in sorted(out.iterdir())}
+        assert after_scattered == before
+
+        five_col = tmp_path / "five.dat"
+        five_col.write_text("0 0 0 0 1\n1 1 0 0 2\n2 2 0 0 3\n")
+        with pytest.raises(ValueError, match="sixth column"):
+            split_seeds(five_col, 2, out, overwrite=True, keep_pairs=True)
+        after_five = {p.name: p.read_bytes() for p in sorted(out.iterdir())}
+        assert after_five == before

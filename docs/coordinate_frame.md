@@ -204,7 +204,10 @@ the entire internal particle state — every position the integrator touches —
 lives in the rotated frame for the whole run. (The per-realization driver
 `run_single_realization` does *not* re-rotate: it treats its incoming state as
 already in-frame, which is also why a restart state, saved in-frame, resumes
-correctly.)
+correctly.) The velocity sampler outside a run, `kelp.statistics.sample_velocity` /
+`FlowSampler`, keeps the same contract: its geographic points go through
+`_maybe_rotate_seeds` like a run's seeds, and the velocity it returns is turned
+back to geographic east/north components (`statistics.md` §6.18).
 
 **Geographic out.** At every point where a trajectory is recorded,
 `_geo_view_for_record` (`src/kelp/tracking.py:_geo_view_for_record`)

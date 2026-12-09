@@ -217,15 +217,20 @@ Once read, the fields ride along on the velocity payload as
 snapshots are blended in time, the scalars are interpolated only when both sides
 carry the identical set of keys (a key or shape mismatch raises). See
 `io_and_time.md` for the velocity-field container and the time blending.
+The payload may carry more scalars than `mode.sample_vars`: the variables a
+`statistics:` section reads (`statistics.variables`, `statistics.md`) ride along
+with every snapshot, but a record point samples and writes only the
+`mode.sample_vars` names (`_sample_record_fields(..., names=...)`), so they never
+appear in the trajectory output.
 
 ## §6 What is called when
 
 At each record point, with sampling switched on:
 
-1. `_sample_record_fields(state, mesh, vel, sample_interp, Dmin)` is invoked with the
-   post-step particle state and the resolved (discrete or re-interpolated)
-   field snapshot `vel`.
-2. For each scalar variable in `vel.scalars`, it calls
+1. `_sample_record_fields(state, mesh, vel, sample_interp, Dmin, names)` is invoked with the
+   post-step particle state, the resolved (discrete or re-interpolated)
+   field snapshot `vel` and the `mode.sample_vars` names.
+2. For each scalar variable in `vel.scalars` that is one of `names`, it calls
 
    ```
    sample_field(values, mesh, state.lon, state.lat,
@@ -244,6 +249,7 @@ At each record point, with sampling switched on:
    value per particle (`NaN` for dead/invalid particles).
 4. The resulting `{variable_name: (P,) array}` is written into the trajectory
    output as a per-particle, per-record column next to the positions: a
-   `(trajectory, time)` float64 variable with NaN as fill value, the source
+   `(trajectory, time)` float64 variable (float32 with
+   `numerics.output_float32`, `io_and_time.md` §5.1) with NaN as fill value, the source
    variable's `units` and `long_name`, `coordinates = "lat lon z"` and a
    `comment` on the sampling instant (`io_and_time.md` §5.5).

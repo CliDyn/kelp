@@ -1,0 +1,351 @@
+# =========================================================================
+# Example: in-run statistics on a 3-D HEALPix run.
+#
+# The tracking part is a copy of config_healpix_3d.yaml (read the comments
+# there for the HEALPix keys: mesh.levels, the vertical axes, the w sign).
+# The statistics: section below makes the run count, at every step, where
+# its particles are and what they cross, and write the result into a
+# statistics store beside the trajectory output
+# (tracks_statistics_stats.zarr for the output_path below).  The run keeps
+# a hash sample of about 1 % of the trajectories; the statistics see every
+# particle.  The sample does not depend on the order of the seed file, so a
+# seed file written as a regular grid keeps no stripes of it.  The older
+# {every_nth: N} keeps the particles whose index is a multiple of N: on a
+# gridded seed file choose N without a common factor with the row length.
+#
+# The run also keeps, for every particle, its end record (still drifting,
+# stranded or out of the domain, when, where) in the _set table, and puts
+# every particle into one of eight hash classes, so that the sampling error
+# of an item split by class can be estimated after the run
+# (kelp.statistics.analysis.class_spread).
+#
+# Items:
+#   presence     - particle-steps per HEALPix cell, depth layer and month
+#   strip_age    - particle-steps per strip (two boxes), release cohort and
+#                  weekly age bin
+#   strandings   - status changes (beached, left the domain, resuspended)
+#                  per cell and month
+#   section      - crossings of one section line, per direction and depth
+#                  layer, with a first/last crossing summary per particle and
+#                  the first crossing of each particle (first_of_set: true;
+#                  with several lines, the first line reached)
+#   thermocline  - crossings of the 200 m horizon, per direction and month,
+#                  with logged crossing rows carrying temperature and salinity
+#   where_after  - particles per HEALPix cell and release cohort at three
+#                  ages (30, 90 and 270 days after the release); each age
+#                  must be a whole number of steps (dt = 1 day here); with
+#                  per_particle: true also the position of every particle
+#                  at each age (kelp.statistics.analysis.positions_at_age)
+#   flow_stats   - fixed-point sums and products of u, v, eddy velocities
+#                  (against a static mean-velocity reference) and temperature
+#                  and salinity, per cell, depth layer and month
+#   drift        - the change of sigma2 over each step (delta_sigma2) and
+#                  its square, per cell and month: the diapycnal drift
+#   fronts       - crossings of three level sets of a static lon-lat field
+#                  with a 7-day hold (logged with temperature, salinity and
+#                  sigma2, and with the level crossing and the decision
+#                  position of every row: log_instants), a 0-day
+#                  sensitivity hold (not logged) and a 7-day home hold that
+#                  counts only the events that change the side a particle
+#                  calls home; the sums of the changes of temperature,
+#                  sigma2 and depth across every confirmed event
+#                  (change_sums); plus a 2 % exploratory stream
+#   excursions   - every interval a particle spends on one side of a level,
+#                  by duration, the largest offset passed, how it began and
+#                  how it ended, per level, side and side at release
+#   strip_stays  - entries, first entries, exits, weekly stay durations, open
+#                  stays, per-particle summary table and entry/exit rows for
+#                  the two strip regions
+#   dispersion   - fixed-point moments of displacement, cross-field distance,
+#                  eddy velocity and Davis velocity-displacement products at
+#                  four ages (1, 5, 10 and 30 days)
+#   fates        - every particle at every step end by status (not released,
+#                  alive, beached, outside), per month and hash class
+#   paths        - one row per particle: path length, the shallowest and
+#                  deepest depth and the extremes of temperature, the time
+#                  spent in each strip (plain and with a decay of 0.1 per
+#                  day), and the contact with the upper 20 m
+#   pair_spread  - the separation of particle pairs: its histogram and
+#                  fixed-point moments at four ages, and the first crossings
+#                  of seven separation scales with their exit times, for
+#                  relative dispersion and the finite-size Lyapunov exponent
+#                  (kelp.statistics.analysis.relative_dispersion, fsle)
+#   transports   - signed crossings of the faces of the 0.25-degree lon-lat
+#                  grid per month: east and north faces per depth layer and
+#                  the depth faces between the layers (+1 toward east, north
+#                  and deeper, in physical time); with seeds weighted by
+#                  transport (utils/seed_by_transport.py, weighted: true and
+#                  statistics.weights) these are volume transports, from which
+#                  kelp.statistics.analysis.face_divergence,
+#                  barotropic_streamfunction and overturning_streamfunction
+#                  follow after the run
+#
+# Particle pairs: statistics.pairs forms clusters from a sixth column of
+# the seed file, "lon lat depth release_sec weight cluster" (write depth,
+# release_sec and weight, 0 allowed; cluster 0 = unpaired, the particles
+# with the same positive cluster id form a cluster of 2 to max_cluster
+# members, released together).  Every two members of a cluster are a pair.
+# Shards of such a run are cut with utils/split_seeds.py --keep-pairs
+# (docs/statistics.md section 6.14).
+#
+# Positions at ages and the FTLE: when the seed file is a regular lattice
+# in C order (columns fastest), declare it with
+#   seed_grid: {shape: [rows, columns]}
+# and kelp.statistics.analysis.ftle gives the finite-time Lyapunov exponent
+# from the positions table of where_after (docs/statistics.md section 6.11).
+# A seed file sorted with utils/sort_seeds.py is no longer in lattice order.
+#
+# Particle groups (not used here): for a two-pass run split by post-run fates,
+# write a groups file from a first-pass store with
+#   kelp.statistics.analysis.write_groups("fates.nc", res, values, var="fate")
+# then add
+#   groups: {file: fates.nc, var: fate}
+# to the statistics: section and group to any item's by list
+# (docs/statistics.md section 6.8).
+#
+# Particle weights (not used here): to sum a weight per particle, such as
+# a transport in Sv, add
+#   weights: {quantum: 0.001, units: Sv}
+# to the statistics: section, weighted: true to the items that should sum
+# it, and a fifth column to the seed file: "lon lat depth release_sec
+# weight" (write depth and release_sec, 0 allowed).  Each item then gets
+# exact weighted twins of its counts (weight, outside_weight, ...);
+# docs/statistics.md section 6.2.
+#
+# Derived density: statistics.derived computes sigma2 (TEOS-10, 2000 dbar,
+# kg m-3) from avg_thetao and avg_so at every sample; the units attribute
+# of avg_thetao must say K or degC, and avg_so is taken as practical
+# salinity (docs/statistics.md section 6.3).
+#
+# Closing every open interval inside the run: pending passes, open stays
+# and open intervals at the end of the store stay open (right-censored).
+# With one release at step 0, time.max_age_days: 299 (299 steps of 1 day)
+# and n_steps: 300 retire every particle in the last step and close them
+# all; with a release cut by the end of the data, max_age_days = the whole
+# days available - 1 (docs/statistics.md section 4).
+#
+# In runs with diffusion, report net crossing counts (direction 0 minus
+# direction 1): gross counts grow as dt shrinks (docs/statistics.md
+# section 12).
+#
+# Reference: docs/statistics.md (what is counted, the store, merging,
+# reading) and docs/configuration.md section 7 (every key).
+# Read the result with
+#   from kelp.statistics import open_statistics
+#   res = open_statistics("tracks_statistics_stats.zarr")
+#
+# Paths are placeholders -- edit for your machine.
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: avg_uoe
+  var_v: avg_von
+  var_w: avg_wo
+  var_eta: avg_zos
+
+numerics:
+  dt: 86400.0
+  integrator: rk2
+  uv_interp: barycentric      # REQUIRED for node-layout HEALPix velocities
+  w_interp: barycentric
+  temporal_interp: true
+  velocity_float32: true
+  checkpoint_freq: 30         # with statistics: a standalone restart beside the store
+                              # (tracks_statistics_stats_restart.nc) every 30 steps
+
+mesh:
+  type: healpix
+  meshpath: path/to/healpix_3d_store.zarr
+  levels: path/to/aux3d.out   # the interface depths of the model's levels
+
+data:
+  ncinput: path/to/healpix_3d_store.zarr
+  inicloud: seeds_3d.dat      # "lon lat depth release_sec weight cluster" per line
+                              # (depth in metres, positive down; the weight is ignored
+                              # without statistics.weights; cluster ids for statistics.pairs)
+  output_path: tracks_statistics.zarr
+  time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 300
+  on_exhausted: stop
+
+statistics:
+  max_memory_gb: 8            # the run is refused before it starts when the estimate is larger
+  trajectories: {sample: 0.01, seed: 3}   # about 1 % of the trajectories, chosen by hash
+  classes: {count: 8, seed: 11}           # eight hash classes for the sampling error
+  end_record: true                        # the end record of every particle in tables/_set
+  pairs: {max_cluster: 2}                 # pairs from the sixth seed column
+  variables: [avg_thetao, avg_so]
+  derived:
+    sigma2: {formula: sigma2_teos10, theta: avg_thetao, salinity: avg_so}
+  quantities:
+    avg_thetao: {quantum: 0.01, max: 50.0}
+    avg_so:     {quantum: 0.01, max: 50.0}
+    sigma2:     {quantum: 1.0e-5, max: 50.0}
+    cross_dist: {quantum: 100.0, max: 5.0e+6}
+    change_avg_thetao: {max: 20.0}    # the largest change across a hold
+    change_avg_so:     {max: 5.0}
+    change_sigma2:     {max: 0.5}     # i_max 50000: its square fits a run of millions of particles
+    delta_sigma2:      {max: 0.04}    # the largest change over one step
+  beyond_max: count
+  grids:
+    hp64: {healpix: 64}                                     # global, NEST pixels
+    strip_grid: {healpix: 256, box: [-30.0, 10.0, 40.0, 70.0]}
+    ll25: {lonlat: {lon: [-30.0, 10.0, 0.25], lat: [40.0, 70.0, 0.25]}}
+  labels:
+    strips:
+      grid: strip_grid
+      boxes:                  # rasterised by cell centre; the first box that holds a centre wins
+        west: [-30.0, -10.0, 40.0, 70.0]
+        east: [-10.0, 10.0, 40.0, 70.0]
+  depth_bins:
+    layers: [0.0, 100.0, 500.0, 1000.0, 6000.0]   # metres, positive down
+  age_bins:
+    weekly: {every_days: 7.0, max_days: 280.0}
+  windows:
+    month: {every: 1M}        # calendar months: needs a calendar time axis
+    day:   {every: 1D}        # calendar days
+  fields:
+    ssh_mean:   {grid: ll25, file: path/to/mean_ssh.nc, var: zos}
+    cross_dist: {grid: ll25, file: path/to/cross_dist.nc, var: dist_m}
+  references:
+    mean_uv:
+      grid: hp64
+      depth_bins: layers
+      file: path/to/mean_uv.nc
+      u: u_mean
+      v: v_mean
+  cohorts:
+    by: [release_time]        # one cohort per release step
+  items:
+    - name: presence
+      type: counts
+      by: [cell, depth, window]
+      grid: hp64
+      depth_bins: layers
+      window: month
+    - name: strip_age
+      type: counts
+      by: [label, cohort, age]
+      labels: strips
+      age_bins: weekly
+    - name: strandings
+      type: failures
+      by: [cell, window]
+      grid: hp64
+      window: month
+    - name: section
+      type: crossings
+      by: [line, direction, depth]
+      depth_bins: layers
+      lines:
+        inline:
+          - name: ridge
+            coords: [[-25.0, 60.0], [-15.0, 61.0], [-5.0, 62.0]]
+      per_particle: true
+      first_of_set: true      # first_hit_* columns and first_hit (21 B per particle)
+    - name: thermocline
+      type: horizon_crossings
+      by: [direction, window]
+      window: month
+      depth: 200.0
+      log: true
+      log_properties: [avg_thetao, avg_so]
+    - name: where_after       # where the particles are 30, 90 and 270 days after their release
+      type: snapshots
+      by: [cell, cohort]
+      grid: hp64
+      ages_days: [30.0, 90.0, 270.0]   # whole steps of dt = 86400 s
+      per_particle: true               # the positions table (particle, snapshot_age)
+    - name: flow_stats
+      type: sums
+      by: [cell, depth, window]
+      grid: hp64
+      depth_bins: layers
+      window: month
+      quantities: [u, v, u_eddy, v_eddy, avg_thetao, avg_so, age]
+      products: [[u_eddy, u_eddy], [v_eddy, v_eddy], [u_eddy, v_eddy]]
+      reference: mean_uv
+      every_steps: 1
+    - name: drift
+      type: sums
+      by: [cell, window]
+      grid: hp64
+      window: month
+      quantities: [delta_sigma2]
+      products: [[delta_sigma2, delta_sigma2]]
+    - name: fronts
+      type: field_events
+      field: ssh_mean
+      levels: [-0.5, 0.0, 0.5]
+      holds:
+        - {offset: 0.10, days: 7.0, hold: side, candidate: first, log: true}
+        - {offset: 0.10, days: 0.0, log: false}
+        - {offset: 0.10, days: 7.0, hold: home, log: false}
+      by: [hold, level, direction, window]
+      window: day
+      pending_capacity: 4.0
+      log: true
+      log_properties: [avg_thetao, avg_so, sigma2]
+      log_instants: true
+      change_sums:
+        by: [hold, level, direction]
+        products: [[avg_thetao, avg_thetao], [sigma2, sigma2], [z, z], [avg_thetao, sigma2]]
+      stream: {sample: 0.02, seed: 7}
+    - name: excursions
+      type: field_excursions
+      field: ssh_mean
+      levels: [-0.5, 0.0, 0.5]
+      offsets: [0.05, 0.10, 0.20]
+      duration_edges_days: [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 300]
+      by: [level, side, release_side]
+    - name: strip_stays
+      type: regions
+      labels: strips
+      source_labels: strips
+      by: [cohort]
+      duration_bins: weekly
+      first_entries: true
+      first_entry_ages_days: [2.0, 60.0]
+      per_particle: true
+      log: true
+      log_properties: [avg_thetao, avg_so]
+    - name: dispersion
+      type: age_moments
+      ages_days: [1.0, 5.0, 10.0, 30.0]
+      by: [cohort, field_index]
+      displacement: true
+      across: cross_dist
+      velocity: true
+      reference: mean_uv
+      davis: true
+    - name: fates             # every particle by status at every step end, per month and class
+      type: budget
+      by: [window, class]
+      window: month
+    - name: paths             # one row per particle
+      type: along_path
+      path_length: true
+      extrema: [z, avg_thetao]
+      exposure: {labels: strips, decay_per_day: [0.0, 0.1]}
+      surface_contact: {depth: 20.0}
+    - name: pair_spread       # separation of the pairs of statistics.pairs
+      type: pair_separation
+      by: [cohort]
+      ages_days: [1.0, 5.0, 10.0, 30.0]        # whole steps of dt = 86400 s
+      separation_bins_km: [0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0]
+      moments: true
+      scales_km: [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0]
+      tau_bins_days: [0.0, 1.0, 2.0, 5.0, 10.0, 30.0, 100.0]
+      log: true                                 # one row per scale passage
+    - name: transports        # signed crossings of the faces of a lon-lat grid
+      type: face_transports
+      by: [window]
+      window: month
+      grid: ll25                                # a lon-lat grid; HEALPix grids are refused
+      faces: [east, north, down]                # down needs vertical: {depth_bins: ...}
+      vertical: {depth_bins: layers}            # the depth faces are the edges of layers

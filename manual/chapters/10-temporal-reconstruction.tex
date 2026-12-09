@@ -163,6 +163,25 @@ bit-identical either way. Read-ahead is disabled under cyclic forcing, where the
 otherwise thrash the cache, and when snapshots are shared between processes through
 \conf{shared\_fields\_dir} (\cref{ch:input}).
 
+\paragraph{Background read-ahead (\conf{numerics.prefetch\_background}).} Setting \conf{prefetch\_background} to
+\code{true}/\code{1} (one record or prefetch window ahead) or \code{2} (two ahead) overlaps input reads ---
+velocities and every sampled scalar, including resident \conf{statistics.variables} --- with tracking steps;
+queued helper reads are serialized (each queued read waits for the previous one) and outputs remain bit-identical.
+Each additional \emph{record} read ahead keeps one extra resident snapshot in memory, and each prefetch window
+contributes up to \conf{prefetch\_size} records (accounted for in the statistics memory preflight as
+$\text{depth}\times\text{window}$). At start-up the run logs
+\code{prefetch\_background: <depth> record(s)|window(s) read ahead} (with \code{; NetCDF writes wait for input
+reads} unless the input dataset is recognized as HDF5-free) or
+\code{prefetch\_background: off (Numba threading layer)}. Because NetCDF/HDF5 is not thread-safe, periodic NetCDF
+trajectory appends and checkpoints fence reads in flight unless the input dataset is recognized as HDF5-free
+(\fn{\_hdf5\_free}, which treats unrecognized backends and dask wrappers conservatively); final cleanup joins the
+active helper for every backend. Background read-ahead stays active under \code{--max-wall}: the longest
+background read measured in the job enters \fn{WallBudget.margin()}, no new read is queued after a stop is
+requested, and any active read is joined before checkpointing. Under Numba's \code{workqueue} threading layer it
+falls back to synchronous reads with a warning; if an active \conf{shared\_fields\_dir} snapshot cache fails and
+disables at runtime while depth is \code{2}, depth drops to \code{1} with a warning noting the private-copy memory
+consequence.
+
 \codeanchor{The reconstructions are in \srcfile{numerics/temporal\_reconstruct.py} (the slopes
 \fn{\_fc\_slope}, the Hermite evaluation and the parallel whole-field blend \fn{\_pchip\_blend4}); the
 lazy linear view \fn{LazyLerpField} and its blend are in \srcfile{core/io.py}; the stage fields of the

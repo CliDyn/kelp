@@ -21,10 +21,10 @@ On-disk layout: ``<root>/<tag>/<key>/{<name>.npy, manifest.json}``.
 bytes); ``key`` is typically the snapshot's time index. Writers build in
 ``<key>.tmp.<pid>`` and ``os.rename`` it into place — atomic within one
 filesystem, so ``attach`` can never observe a half-written snapshot.
-Writer election is a blocking ``flock`` on ``<root>/<tag>/.lock``:
+Writer election uses ``flock`` on ``<root>/<tag>/.lock``:
 losers wake up, re-check, and attach what the winner published. Stale
 ``.tmp`` dirs from crashed writers are swept by the next lock holder.
-``gc(keep=...)`` drops published keys outside the caller's window —
+``gc(keep=..., prefix=...)`` drops published keys outside the caller's window —
 safe even while other processes still map them (POSIX keeps unlinked
 pages alive until the last unmap); a process that still needs a
 collected key simply rebuilds it through ``get_or_publish``.
@@ -51,7 +51,9 @@ import os
 import shutil
 import socket
 import uuid
+from concurrent.futures import CancelledError
 from pathlib import Path
+from threading import Event
 from typing import Any, Callable, Dict, Iterable, Optional, Tuple
 
 import numpy as np
@@ -65,6 +67,19 @@ _MANIFEST = "manifest.json"
 
 #: (arrays, meta) as produced by a builder / returned by attach
 Snapshot = Tuple[Dict[str, np.ndarray], Dict[str, Any]]
+
+
+def _lock_exclusive(lf, cancel: Optional[Event]) -> None:
+    if cancel is None:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        return
+    while not cancel.is_set():
+        try:
+            fcntl.flock(lf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            cancel.wait(0.02)
+    raise CancelledError()
 
 
 class SharedFieldCache:
@@ -179,19 +194,21 @@ class SharedFieldCache:
 
     # -- write side --------------------------------------------------
     def get_or_publish(self, key: str,
-                       builder: Callable[[], Snapshot]
+                       builder: Callable[[], Snapshot], *,
+                       cancel: Optional[Event] = None,
                        ) -> Tuple[Snapshot, bool]:
         """Attach ``key``, or win the writer lock, build and publish.
 
         Returns ``(snapshot, was_published)``; the winner also gets the
         MAPPED view (not its private build), so every process consumes
-        the shared bytes.
+        the shared bytes. If ``cancel`` is set while waiting for the
+        lock or before the build starts, raise ``CancelledError``.
         """
         got = self.attach(key)
         if got is not None:
             return got, False
         with open(self.root / ".lock", "w") as lf:
-            fcntl.flock(lf, fcntl.LOCK_EX)
+            _lock_exclusive(lf, cancel)
             try:
                 got = self.attach(key)      # a sibling won the race
                 if got is not None:
@@ -204,6 +221,8 @@ class SharedFieldCache:
                     # drop it, or the publish rename below would fail
                     # (review 2026-08)
                     self._destroy(target)
+                if cancel is not None and cancel.is_set():
+                    raise CancelledError()
                 arrays, meta = builder()
                 tmp = self.root / f"{key}.tmp.{os.getpid()}"
                 shutil.rmtree(tmp, ignore_errors=True)
@@ -221,9 +240,13 @@ class SharedFieldCache:
                     {"arrays": sorted(arrays), "meta": meta}))
                 os.rename(tmp, d := self.root / key)
                 assert d.exists()
+                # map it BEFORE the unlock: a sibling further ahead may
+                # collect the key the moment the lock is free (its gc
+                # window need not cover this record); mapped pages
+                # survive the unlink
+                att = self.attach(key)
             finally:
                 fcntl.flock(lf, fcntl.LOCK_UN)
-        att = self.attach(key)
         if att is None:                 # pragma: no cover - fs failure
             raise OSError(
                 f"shared_fields: snapshot {key!r} vanished right after "
@@ -232,14 +255,18 @@ class SharedFieldCache:
         return att, True
 
     # -- maintenance -------------------------------------------------
-    def gc(self, keep: Iterable[str]) -> None:
-        """Remove published snapshots whose key is not in ``keep``."""
+    def gc(self, keep: Iterable[str], prefix: str = "", *,
+           cancel: Optional[Event] = None) -> None:
+        """Remove published snapshots whose key starts with ``prefix`` and
+        is not in ``keep`` (other keys, e.g. the static inputs a run maps
+        for its whole length, stay)."""
         keep = set(keep)
         with open(self.root / ".lock", "w") as lf:
-            fcntl.flock(lf, fcntl.LOCK_EX)
+            _lock_exclusive(lf, cancel)
             try:
                 for d in self.root.iterdir():
                     if (d.is_dir() and d.name not in keep
+                            and d.name.startswith(prefix)
                             and ".tmp." not in d.name
                             and not d.name.startswith(".")):
                         self._destroy(d)

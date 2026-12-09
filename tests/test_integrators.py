@@ -526,7 +526,7 @@ class TestEuler3D:
         )
 
     def test_unfused_3d_helpers_receive_vertical_kwargs(self, grid3x3_3d, monkeypatch):
-        """Phase-0 plumbing: Dmin/z0b_min reach the 3D helper layer."""
+        """Plumbing: Dmin/z0b_min reach the 3D helper layer."""
         vel = _const_vel_3d(grid3x3_3d, u=0.0, v=0.0, w_val=0.0)
         state = make_state(
             lon=np.array([5.0]), lat=np.array([5.0]), z=np.array([20.0])

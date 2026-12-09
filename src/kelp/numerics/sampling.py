@@ -27,10 +27,12 @@ so the module is importable without Numba (tests run either way).
 """
 from __future__ import annotations
 
+from typing import Sequence
+
 import numpy as np
 
 try:
-    from numba import njit
+    from numba import get_num_threads, get_thread_id, njit, prange
     HAS_NUMBA = True
 except ImportError:  # pragma: no cover
     HAS_NUMBA = False
@@ -40,10 +42,21 @@ except ImportError:  # pragma: no cover
             return func
         return decorator
 
+    def prange(*args, **kwargs):
+        return range(*args)
+
+    def get_num_threads() -> int:
+        return 1
+
+    def get_thread_id() -> int:
+        return 0
+
 
 from ..core.mesh import Mesh, find_nearest_nodes, _polygon_weights, _seam_safe_lon0
 from .vertical import (
+    _MAX_NEIGHBOURS,
     _collect_neighbour_nodes,
+    _collect_neighbour_nodes_into,
     interp_w_spatial,
 )
 from .vertical_sigma import interp_w_sigma_spatial
@@ -376,11 +389,331 @@ def _combine_horizontal(
     return fallback
 
 
+@njit(cache=True)
+def _wachspress_weights_quad_into(
+    px: float,
+    py: float,
+    x_n: np.ndarray,
+    y_n: np.ndarray,
+    out: np.ndarray,
+) -> None:
+    """Product-form Wachspress weights for a convex quad, written into *out*."""
+    a0 = (x_n[0] - px) * (y_n[1] - py) - (x_n[1] - px) * (y_n[0] - py)
+    a1 = (x_n[1] - px) * (y_n[2] - py) - (x_n[2] - px) * (y_n[1] - py)
+    a2 = (x_n[2] - px) * (y_n[3] - py) - (x_n[3] - px) * (y_n[2] - py)
+    a3 = (x_n[3] - px) * (y_n[0] - py) - (x_n[0] - px) * (y_n[3] - py)
+
+    c0 = (x_n[0] - x_n[3]) * (y_n[1] - y_n[3]) - (x_n[1] - x_n[3]) * (y_n[0] - y_n[3])
+    c1 = (x_n[1] - x_n[0]) * (y_n[2] - y_n[0]) - (x_n[2] - x_n[0]) * (y_n[1] - y_n[0])
+    c2 = (x_n[2] - x_n[1]) * (y_n[3] - y_n[1]) - (x_n[3] - x_n[1]) * (y_n[2] - y_n[1])
+    c3 = (x_n[3] - x_n[2]) * (y_n[0] - y_n[2]) - (x_n[0] - x_n[2]) * (y_n[3] - y_n[2])
+
+    w0 = c0 * a1 * a2
+    w1 = c1 * a2 * a3
+    w2 = c2 * a3 * a0
+    w3 = c3 * a0 * a1
+
+    s = 0.0
+    s += w0
+    s += w1
+    s += w2
+    s += w3
+
+    out[0] = w0 / s
+    out[1] = w1 / s
+    out[2] = w2 / s
+    out[3] = w3 / s
+
+
+@njit(cache=True)
+def _combine_horizontal_scratch(
+    node_vals: np.ndarray,
+    neigh: np.ndarray,
+    n_neigh: int,
+    lon_p: float,
+    lat_p: float,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+    nn: int,
+    method_code: int,
+    elem_nodes: np.ndarray,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+    verts: np.ndarray,
+    vx: np.ndarray,
+    vy: np.ndarray,
+    wts: np.ndarray,
+) -> float:
+    """Allocation-free twin of :func:`_combine_horizontal` using caller scratch."""
+    SLM = 111120.0
+    DEG2R = 0.017453292519943295
+
+    fallback = node_vals[0]
+
+    if method_code == S_NEAREST:
+        return fallback
+
+    if method_code == S_IDW:
+        z0 = np.cos(lat_p * DEG2R) * SLM
+        if z0 < 1.0:
+            z0 = 1.0
+
+        sum_w = 0.0
+        sum_wv = 0.0
+        for i in range(n_neigh):
+            nd = neigh[i]
+            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+            dx = dlon * z0
+            dy = (nodes_lat[nd] - lat_p) * SLM
+            d2 = dx * dx + dy * dy
+
+            if d2 < 1e-12:
+                return node_vals[i]
+
+            if not np.isfinite(node_vals[i]):
+                continue
+
+            w = 1.0 / d2
+            sum_w += w
+            sum_wv += w * node_vals[i]
+
+        if sum_w < 1e-30:
+            return fallback
+        return sum_wv / sum_w
+
+    if method_code == S_BARYCENTRIC:
+        R = 6371000.0
+        n_elems = int(node_to_elems_count[nn])
+        max_v = elem_nodes.shape[1]
+
+        for k in range(n_elems):
+            e = int(node_to_elems[nn, k])
+            if e < 0:
+                continue
+
+            n_valid = 0
+            for v in range(max_v):
+                nd = int(elem_nodes[e, v])
+                if nd < 0:
+                    continue
+                if n_valid > 0 and nd == verts[0]:
+                    continue
+                verts[n_valid] = nd
+                n_valid += 1
+
+            if n_valid < 3:
+                continue
+
+            lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
+            lat0 = 0.0
+            for v in range(n_valid):
+                lat0 += nodes_lat[verts[v]]
+            lat0 /= n_valid
+
+            cos_lat0 = np.cos(lat0 * DEG2R)
+
+            for v in range(n_valid):
+                dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
+                dlat = nodes_lat[verts[v]] - lat0
+                vx[v] = dlon * DEG2R * R * cos_lat0
+                vy[v] = dlat * DEG2R * R
+
+            dlon_p = ((lon_p - lon0 + 180.0) % 360.0) - 180.0
+            dlat_p = lat_p - lat0
+            px = dlon_p * DEG2R * R * cos_lat0
+            py = dlat_p * DEG2R * R
+
+            for t in range(n_valid - 2):
+                i0 = 0
+                i1 = t + 1
+                i2 = t + 2
+
+                ax, ay = vx[i0], vy[i0]
+                bx, by = vx[i1], vy[i1]
+                cx, cy = vx[i2], vy[i2]
+
+                denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+                if abs(denom) < 1e-14:
+                    continue
+
+                w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
+                w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
+                w3 = 1.0 - w1 - w2
+
+                eps = -1e-6
+                if w1 >= eps and w2 >= eps and w3 >= eps:
+                    if n_valid == 4:
+                        _wachspress_weights_quad_into(px, py, vx, vy, wts)
+                        acc = 0.0
+                        ok = True
+                        for vi in range(4):
+                            nvtx = verts[vi]
+                            vval = node_vals[0]
+                            fnd = False
+                            for j in range(n_neigh):
+                                if neigh[j] == nvtx:
+                                    vval = node_vals[j]
+                                    fnd = True
+                                    break
+                            if not fnd or not np.isfinite(vval):
+                                ok = False
+                                break
+                            acc += wts[vi] * vval
+                        if ok:
+                            return acc
+                        return fallback
+
+                    n0v = verts[i0]
+                    n1v = verts[i1]
+                    n2v = verts[i2]
+
+                    val0 = node_vals[0]
+                    val1 = node_vals[0]
+                    val2 = node_vals[0]
+                    found0 = False
+                    found1 = False
+                    found2 = False
+                    for j in range(n_neigh):
+                        if neigh[j] == n0v:
+                            val0 = node_vals[j]
+                            found0 = True
+                        if neigh[j] == n1v:
+                            val1 = node_vals[j]
+                            found1 = True
+                        if neigh[j] == n2v:
+                            val2 = node_vals[j]
+                            found2 = True
+
+                    if not (found0 and found1 and found2):
+                        return fallback
+                    if not (np.isfinite(val0) and np.isfinite(val1)
+                            and np.isfinite(val2)):
+                        return fallback
+
+                    return w1 * val0 + w2 * val1 + w3 * val2
+
+        return fallback
+
+    if method_code == S_LEASTSQ:
+        if n_neigh < 3:
+            return fallback
+
+        z0 = np.cos(lat_p * DEG2R) * SLM
+        if z0 < 1.0:
+            z0 = 1.0
+
+        a11 = 0.0; a12 = 0.0; a13 = 0.0
+        a22 = 0.0; a23 = 0.0; a33 = 0.0
+        f0 = 0.0; f1 = 0.0; f2 = 0.0
+
+        n_fin = 0
+        for i in range(n_neigh):
+            nd = neigh[i]
+            val = node_vals[i]
+            if not np.isfinite(val):
+                continue
+            n_fin += 1
+
+            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+            ex = dlon * z0
+            ey = (nodes_lat[nd] - lat_p) * SLM
+
+            a11 += 1.0
+            a12 += ex
+            a13 += ey
+            a22 += ex * ex
+            a23 += ex * ey
+            a33 += ey * ey
+            f0 += val
+            f1 += val * ex
+            f2 += val * ey
+
+        if n_fin < 3:
+            return fallback
+
+        a21 = a12; a31 = a13; a32 = a23
+
+        det = (a11 * a22 * a33
+               + a12 * a23 * a31
+               + a13 * a21 * a32
+               - a13 * a22 * a31
+               - a12 * a21 * a33
+               - a11 * a23 * a32)
+
+        if abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+            return fallback
+
+        inv = 1.0 / abs(det)
+        b11 = a22 * a33 - a23 * a32
+        b12 = a13 * a32 - a12 * a33
+        b13 = a12 * a23 - a13 * a22
+
+        a0 = (b11 * f0 + b12 * f1 + b13 * f2) * inv
+        return a0
+
+    return fallback
+
+
 # ---------------------------------------------------------------------------
 # 2D loop over all particles
 # ---------------------------------------------------------------------------
 
-@njit(cache=True)
+@njit(parallel=True, cache=True)
+def _loop_sample_2d_jit(
+    values: np.ndarray,
+    lons: np.ndarray,
+    lats: np.ndarray,
+    nearest: np.ndarray,
+    alive: np.ndarray,
+    method_code: int,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+    elem_nodes: np.ndarray,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+    out: np.ndarray,
+    n_threads: int,
+) -> None:
+    """Parallel 2D sampling kernel with preallocated per-thread scratch."""
+    P = lons.shape[0]
+    nt = n_threads if n_threads > 0 else 1
+    mv = elem_nodes.shape[1]
+    if mv < 1:
+        mv = 1
+    sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
+    sc_vals = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+    sc_verts = np.empty((nt, mv), dtype=np.int32)
+    sc_vx = np.empty((nt, mv), dtype=np.float64)
+    sc_vy = np.empty((nt, mv), dtype=np.float64)
+    sc_wts = np.empty((nt, 4), dtype=np.float64)
+
+    for i in prange(P):
+        if not alive[i] or nearest[i] < 0:
+            out[i] = np.nan
+            continue
+
+        tid = get_thread_id()
+        buf = sc_buf[tid]
+        node_vals = sc_vals[tid]
+        nn = int(nearest[i])
+        count = _collect_neighbour_nodes_into(
+            nn, node_to_elems, node_to_elems_count, elem_nodes, buf
+        )
+
+        # Gather scalar values for neighbours
+        for k in range(count):
+            node_vals[k] = values[buf[k]]
+
+        out[i] = _combine_horizontal_scratch(
+            node_vals, buf, count,
+            lons[i], lats[i],
+            nodes_lon, nodes_lat, nn,
+            method_code,
+            elem_nodes, node_to_elems, node_to_elems_count,
+            sc_verts[tid], sc_vx[tid], sc_vy[tid], sc_wts[tid],
+        )
+
+
 def _loop_sample_2d(
     values: np.ndarray,
     lons: np.ndarray,
@@ -400,34 +733,46 @@ def _loop_sample_2d(
     Dead particles (``alive[i]=False``) or invalid nearest nodes
     (``nearest[i] < 0``) produce ``NaN`` in ``out``.
     """
-    P = lons.shape[0]
-    for i in range(P):
-        if not alive[i] or nearest[i] < 0:
-            out[i] = np.nan
-            continue
-
-        nn = int(nearest[i])
-        buf, count = _collect_neighbour_nodes(
-            nn, node_to_elems, node_to_elems_count, elem_nodes
-        )
-
-        # Gather scalar values for neighbours
-        node_vals = np.empty(count, dtype=np.float64)
-        for k in range(count):
-            node_vals[k] = values[buf[k]]
-
-        out[i] = _combine_horizontal(
-            node_vals, buf, count,
-            lons[i], lats[i],
-            nodes_lon, nodes_lat, nn,
-            method_code,
-            elem_nodes, node_to_elems, node_to_elems_count,
-        )
+    _loop_sample_2d_jit(
+        values, lons, lats, nearest, alive, method_code,
+        nodes_lon, nodes_lat, elem_nodes, node_to_elems, node_to_elems_count,
+        out, max(1, int(get_num_threads())),
+    )
 
 
 # ---------------------------------------------------------------------------
 # 3D z-level mid-layer: vertical linear interp then horizontal combine
 # ---------------------------------------------------------------------------
+
+@njit(cache=True)
+def _mid_z_bracket(z_mids: np.ndarray, z: float) -> tuple[int, float]:
+    """Vertical bracket ``(k, w)`` matching :func:`_interp_mid_linear_single`.
+
+    Returns ``(-1, -1.0)`` when ``z_mids`` is empty; ``(k, -1.0)`` when the
+    level ``k`` is taken directly (clamp, single layer, or degenerate dz);
+    otherwise ``(k, w)`` with ``0 <= w < 1`` for linear interpolation between
+    ``k`` and ``k + 1``.
+    """
+    K1 = z_mids.shape[0]
+    if K1 == 0:
+        return -1, -1.0
+    if K1 == 1 or z <= z_mids[0]:
+        return 0, -1.0
+    if not (z < z_mids[K1 - 1]):
+        return K1 - 1, -1.0
+    lo = 0
+    hi = K1 - 2
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        if z < z_mids[mid + 1]:
+            hi = mid
+        else:
+            lo = mid + 1
+    dz = z_mids[lo + 1] - z_mids[lo]
+    if dz < 1e-12:
+        return lo, -1.0
+    return lo, (z - z_mids[lo]) / dz
+
 
 @njit(cache=True)
 def _interp_mid_linear_single(
@@ -484,7 +829,82 @@ def _interp_mid_linear_single(
     return field[K1 - 1, node]
 
 
-@njit(cache=True)
+@njit(parallel=True, cache=True)
+def _loop_sample_mid_3d_jit(
+    field: np.ndarray,
+    z_mids: np.ndarray,
+    zs: np.ndarray,
+    lons: np.ndarray,
+    lats: np.ndarray,
+    nearest: np.ndarray,
+    alive: np.ndarray,
+    method_code: int,
+    node_depths: np.ndarray,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+    elem_nodes: np.ndarray,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+    out: np.ndarray,
+    n_threads: int,
+) -> None:
+    """Parallel 3D mid-layer sampling kernel with preallocated per-thread scratch."""
+    P = lons.shape[0]
+    nt = n_threads if n_threads > 0 else 1
+    mv = elem_nodes.shape[1]
+    if mv < 1:
+        mv = 1
+    sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
+    sc_vals = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+    sc_verts = np.empty((nt, mv), dtype=np.int32)
+    sc_vx = np.empty((nt, mv), dtype=np.float64)
+    sc_vy = np.empty((nt, mv), dtype=np.float64)
+    sc_wts = np.empty((nt, 4), dtype=np.float64)
+
+    for i in prange(P):
+        if not alive[i] or nearest[i] < 0:
+            out[i] = np.nan
+            continue
+
+        tid = get_thread_id()
+        buf = sc_buf[tid]
+        node_vals = sc_vals[tid]
+        nn = int(nearest[i])
+        z_p = zs[i]
+
+        count = _collect_neighbour_nodes_into(
+            nn, node_to_elems, node_to_elems_count, elem_nodes, buf
+        )
+
+        kp = -2
+        wp = -1.0
+        for k in range(count):
+            nd = buf[k]
+            d_nd = node_depths[nd]
+            if z_p < d_nd:
+                if kp == -2:
+                    kp, wp = _mid_z_bracket(z_mids, z_p)
+                kj = kp
+                wj = wp
+            else:
+                kj, wj = _mid_z_bracket(z_mids, d_nd)
+            if kj < 0:
+                node_vals[k] = 0.0
+            elif wj < 0.0:
+                node_vals[k] = field[kj, nd]
+            else:
+                node_vals[k] = (1.0 - wj) * field[kj, nd] + wj * field[kj + 1, nd]
+
+        out[i] = _combine_horizontal_scratch(
+            node_vals, buf, count,
+            lons[i], lats[i],
+            nodes_lon, nodes_lat, nn,
+            method_code,
+            elem_nodes, node_to_elems, node_to_elems_count,
+            sc_verts[tid], sc_vx[tid], sc_vy[tid], sc_wts[tid],
+        )
+
+
 def _loop_sample_mid_3d(
     field: np.ndarray,
     z_mids: np.ndarray,
@@ -508,40 +928,95 @@ def _loop_sample_mid_3d(
     z-clamping per neighbour, vertically interpolate ``field`` at each
     neighbour's clamped depth, then combine horizontally.
     """
-    P = lons.shape[0]
-    for i in range(P):
-        if not alive[i] or nearest[i] < 0:
-            out[i] = np.nan
-            continue
-
-        nn = int(nearest[i])
-        z_p = zs[i]
-
-        buf, count = _collect_neighbour_nodes(
-            nn, node_to_elems, node_to_elems_count, elem_nodes
-        )
-
-        node_vals = np.empty(count, dtype=np.float64)
-        for k in range(count):
-            nd = buf[k]
-            # Bottom-aware clamping per neighbour
-            z_eval = z_p if z_p < node_depths[nd] else node_depths[nd]
-            node_vals[k] = _interp_mid_linear_single(field, z_mids, z_eval, nd)
-
-        out[i] = _combine_horizontal(
-            node_vals, buf, count,
-            lons[i], lats[i],
-            nodes_lon, nodes_lat, nn,
-            method_code,
-            elem_nodes, node_to_elems, node_to_elems_count,
-        )
+    _loop_sample_mid_3d_jit(
+        field, z_mids, zs, lons, lats, nearest, alive, method_code,
+        node_depths, nodes_lon, nodes_lat, elem_nodes, node_to_elems,
+        node_to_elems_count, out, max(1, int(get_num_threads())),
+    )
 
 
 # ---------------------------------------------------------------------------
 # 3D sigma mid-layer: per-column sigma-aware vertical interp then combine
 # ---------------------------------------------------------------------------
 
-@njit(cache=True)
+@njit(parallel=True, cache=True)
+def _loop_sample_mid_sigma_jit(
+    field: np.ndarray,
+    sigma_lev: np.ndarray,
+    zs: np.ndarray,
+    lons: np.ndarray,
+    lats: np.ndarray,
+    nearest: np.ndarray,
+    alive: np.ndarray,
+    method_code: int,
+    node_depths: np.ndarray,
+    eta_nodes: np.ndarray,
+    Dmin: float,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+    elem_nodes: np.ndarray,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+    out: np.ndarray,
+    n_threads: int,
+) -> None:
+    """Parallel 3D sigma mid-layer sampling kernel with per-thread scratch."""
+    K1 = field.shape[0]  # K-1 mid-layers
+    P = lons.shape[0]
+    nt = n_threads if n_threads > 0 else 1
+    mv = elem_nodes.shape[1]
+    if mv < 1:
+        mv = 1
+    k_cap = K1 if K1 > 0 else 1
+    sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
+    sc_vals = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+    sc_zmids = np.empty((nt, k_cap), dtype=np.float64)
+    sc_verts = np.empty((nt, mv), dtype=np.int32)
+    sc_vx = np.empty((nt, mv), dtype=np.float64)
+    sc_vy = np.empty((nt, mv), dtype=np.float64)
+    sc_wts = np.empty((nt, 4), dtype=np.float64)
+
+    for i in prange(P):
+        if not alive[i] or nearest[i] < 0:
+            out[i] = np.nan
+            continue
+
+        tid = get_thread_id()
+        buf = sc_buf[tid]
+        node_vals = sc_vals[tid]
+        z_mids_col = sc_zmids[tid, :K1]
+        nn = int(nearest[i])
+        z_p = zs[i]
+
+        count = _collect_neighbour_nodes_into(
+            nn, node_to_elems, node_to_elems_count, elem_nodes, buf
+        )
+
+        for k in range(count):
+            nd = buf[k]
+            H = node_depths[nd] + eta_nodes[nd]
+            if H < Dmin:
+                H = Dmin
+            z_eval = z_p if z_p < H else H
+
+            for m in range(K1):
+                sig_mid = 0.5 * (sigma_lev[m] + sigma_lev[m + 1])
+                z_mids_col[m] = (1.0 - sig_mid) * H
+
+            node_vals[k] = _interp_mid_linear_single(
+                field, z_mids_col, z_eval, nd
+            )
+
+        out[i] = _combine_horizontal_scratch(
+            node_vals, buf, count,
+            lons[i], lats[i],
+            nodes_lon, nodes_lat, nn,
+            method_code,
+            elem_nodes, node_to_elems, node_to_elems_count,
+            sc_verts[tid], sc_vx[tid], sc_vy[tid], sc_wts[tid],
+        )
+
+
 def _loop_sample_mid_sigma(
     field: np.ndarray,
     sigma_lev: np.ndarray,
@@ -566,51 +1041,945 @@ def _loop_sample_mid_sigma(
     For each neighbour node: compute local column depth H, sigma mid-layer
     depths, clamp z to H, then vertically interpolate ``field``.
     """
-    K1 = field.shape[0]  # K-1 mid-layers
-    P = lons.shape[0]
+    _loop_sample_mid_sigma_jit(
+        field, sigma_lev, zs, lons, lats, nearest, alive, method_code,
+        node_depths, eta_nodes, Dmin, nodes_lon, nodes_lat, elem_nodes,
+        node_to_elems, node_to_elems_count, out, max(1, int(get_num_threads())),
+    )
 
-    for i in range(P):
-        if not alive[i] or nearest[i] < 0:
-            out[i] = np.nan
+
+# ---------------------------------------------------------------------------
+# Fused bracketed multi-scalar sampling (shared geometry + vertical bracket)
+# ---------------------------------------------------------------------------
+
+@njit(cache=True)
+def _leastsq_from_coords(
+    node_vals: np.ndarray,
+    ex: np.ndarray,
+    ey: np.ndarray,
+    count: int,
+) -> float:
+    """Planar least-squares fit given precomputed local coordinates ``(ex, ey)``."""
+    fallback = node_vals[0]
+    if count < 3:
+        return fallback
+    a11 = 0.0; a12 = 0.0; a13 = 0.0
+    a22 = 0.0; a23 = 0.0; a33 = 0.0
+    f0 = 0.0; f1 = 0.0; f2 = 0.0
+    n_fin = 0
+    for j in range(count):
+        val = node_vals[j]
+        if not np.isfinite(val):
+            continue
+        n_fin += 1
+        x = ex[j]
+        y = ey[j]
+        a11 += 1.0
+        a12 += x
+        a13 += y
+        a22 += x * x
+        a23 += x * y
+        a33 += y * y
+        f0 += val
+        f1 += val * x
+        f2 += val * y
+    if n_fin < 3:
+        return fallback
+    a21 = a12; a31 = a13; a32 = a23
+    det = (a11 * a22 * a33
+           + a12 * a23 * a31
+           + a13 * a21 * a32
+           - a13 * a22 * a31
+           - a12 * a21 * a33
+           - a11 * a23 * a32)
+    if abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33):
+        return fallback
+    inv = 1.0 / abs(det)
+    b11 = a22 * a33 - a23 * a32
+    b12 = a13 * a32 - a12 * a33
+    b13 = a12 * a23 - a13 * a22
+    return (b11 * f0 + b12 * f1 + b13 * f2) * inv
+
+
+@njit(cache=True)
+def _find_bary_stencil(
+    lon_p: float,
+    lat_p: float,
+    nn: int,
+    buf: np.ndarray,
+    count: int,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+    elem_nodes: np.ndarray,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+    verts: np.ndarray,
+    vx: np.ndarray,
+    vy: np.ndarray,
+    out_idx: np.ndarray,
+    out_w: np.ndarray,
+) -> int:
+    """Locate the containing element and vertex weights once for barycentric sampling.
+
+    Returns ``4`` (quad Wachspress weights in ``out_w[:4]``), ``3`` (triangle
+    weights in ``out_w[:3]``), or ``0`` (fallback to nearest node ``buf[0]``).
+    ``out_idx[:nv]`` stores the positions of the stencil vertices in ``buf``.
+    """
+    DEG2R = 0.017453292519943295
+    R = 6371000.0
+    n_elems = int(node_to_elems_count[nn])
+    max_v = elem_nodes.shape[1]
+
+    for k in range(n_elems):
+        e = int(node_to_elems[nn, k])
+        if e < 0:
             continue
 
-        nn = int(nearest[i])
-        z_p = zs[i]
+        n_valid = 0
+        for v in range(max_v):
+            nd = int(elem_nodes[e, v])
+            if nd < 0:
+                continue
+            if n_valid > 0 and nd == verts[0]:
+                continue
+            verts[n_valid] = nd
+            n_valid += 1
 
-        buf, count = _collect_neighbour_nodes(
-            nn, node_to_elems, node_to_elems_count, elem_nodes
-        )
+        if n_valid < 3:
+            continue
 
-        node_vals = np.empty(count, dtype=np.float64)
-        for k in range(count):
-            nd = buf[k]
-            H = node_depths[nd] + eta_nodes[nd]
-            if H < Dmin:
-                H = Dmin
-            # Defensive only: shadowed by the last-midpoint clamp of
-            # _interp_mid_linear_single (z_mids = (1-sig_mid)*H < H always, so
-            # any z >= H already clamps to the bottom layer with or without this
-            # min(z, H) guard).  Kept for symmetry with the z-level path.
-            z_eval = z_p if z_p < H else H
+        lon0 = _seam_safe_lon0(nodes_lon, verts, n_valid)
+        lat0 = 0.0
+        for v in range(n_valid):
+            lat0 += nodes_lat[verts[v]]
+        lat0 /= n_valid
+        cos_lat0 = np.cos(lat0 * DEG2R)
 
-            # Build per-column mid-layer depths and interpolate
-            # z_mid[m] = (1 - 0.5*(sigma[m] + sigma[m+1])) * H
-            z_mids_col = np.empty(K1, dtype=np.float64)
-            for m in range(K1):
-                sig_mid = 0.5 * (sigma_lev[m] + sigma_lev[m + 1])
-                z_mids_col[m] = (1.0 - sig_mid) * H
+        for v in range(n_valid):
+            dlon = ((nodes_lon[verts[v]] - lon0 + 180.0) % 360.0) - 180.0
+            dlat = nodes_lat[verts[v]] - lat0
+            vx[v] = dlon * DEG2R * R * cos_lat0
+            vy[v] = dlat * DEG2R * R
 
-            node_vals[k] = _interp_mid_linear_single(
-                field, z_mids_col, z_eval, nd
+        dlon_p = ((lon_p - lon0 + 180.0) % 360.0) - 180.0
+        dlat_p = lat_p - lat0
+        px = dlon_p * DEG2R * R * cos_lat0
+        py = dlat_p * DEG2R * R
+
+        for t in range(n_valid - 2):
+            i0 = 0
+            i1 = t + 1
+            i2 = t + 2
+
+            ax, ay = vx[i0], vy[i0]
+            bx, by = vx[i1], vy[i1]
+            cx, cy = vx[i2], vy[i2]
+
+            denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+            if abs(denom) < 1e-14:
+                continue
+
+            w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom
+            w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom
+            w3 = 1.0 - w1 - w2
+
+            eps = -1e-6
+            if w1 >= eps and w2 >= eps and w3 >= eps:
+                if n_valid == 4:
+                    _wachspress_weights_quad_into(px, py, vx, vy, out_w)
+                    for vi in range(4):
+                        nvtx = verts[vi]
+                        pos = -1
+                        for j in range(count):
+                            if buf[j] == nvtx:
+                                pos = j
+                                break
+                        if pos < 0:
+                            return 0
+                        out_idx[vi] = pos
+                    return 4
+
+                n0v = verts[i0]
+                n1v = verts[i1]
+                n2v = verts[i2]
+                p0 = -1; p1 = -1; p2 = -1
+                for j in range(count):
+                    if buf[j] == n0v:
+                        p0 = j
+                    if buf[j] == n1v:
+                        p1 = j
+                    if buf[j] == n2v:
+                        p2 = j
+                if p0 < 0 or p1 < 0 or p2 < 0:
+                    return 0
+                out_idx[0] = p0
+                out_idx[1] = p1
+                out_idx[2] = p2
+                out_w[0] = w1
+                out_w[1] = w2
+                out_w[2] = w3
+                return 3
+
+    return 0
+
+
+@njit(parallel=True, cache=True)
+def _loop_sample_mid_3d_bracketed(
+    fields_a,
+    fields_b,
+    alpha: float,
+    use_two: bool,
+    z_mids: np.ndarray,
+    zs: np.ndarray,
+    lons: np.ndarray,
+    lats: np.ndarray,
+    nearest: np.ndarray,
+    idx: np.ndarray,
+    method_code: int,
+    node_depths: np.ndarray,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+    elem_nodes: np.ndarray,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+    out: np.ndarray,
+    n_threads: int,
+) -> None:
+    """Fused parallel 3-D z-level mid-layer bracketed sampler over ``idx``."""
+    SLM = 111120.0
+    DEG2R = 0.017453292519943295
+    S = len(fields_a)
+    M = idx.shape[0]
+    beta = 1.0 - alpha
+
+    if method_code == S_NEAREST:
+        for m in prange(M):
+            i = idx[m]
+            nn = int(nearest[i])
+            if nn < 0:
+                for s in range(S):
+                    out[s, m] = np.nan
+                continue
+            z_p = zs[i]
+            d_nd = node_depths[nn]
+            z_eval = z_p if z_p < d_nd else d_nd
+            kj, wj = _mid_z_bracket(z_mids, z_eval)
+            for s in range(S):
+                fa = fields_a[s]
+                if kj < 0:
+                    ra = 0.0
+                elif wj < 0.0:
+                    ra = fa[kj, nn]
+                else:
+                    ra = (1.0 - wj) * fa[kj, nn] + wj * fa[kj + 1, nn]
+                if use_two:
+                    fb = fields_b[s]
+                    if kj < 0:
+                        rb = 0.0
+                    elif wj < 0.0:
+                        rb = fb[kj, nn]
+                    else:
+                        rb = (1.0 - wj) * fb[kj, nn] + wj * fb[kj + 1, nn]
+                    out[s, m] = beta * ra + alpha * rb
+                else:
+                    out[s, m] = ra
+        return
+
+    nt = n_threads if n_threads > 0 else 1
+    sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
+    sc_k = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
+    sc_w = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+
+    if method_code == S_LEASTSQ:
+        sc_ex = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+        sc_ey = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+        sc_nv = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+
+        for m in prange(M):
+            i = idx[m]
+            nn = int(nearest[i])
+            if nn < 0:
+                for s in range(S):
+                    out[s, m] = np.nan
+                continue
+            tid = get_thread_id()
+            buf = sc_buf[tid]
+            ex = sc_ex[tid]
+            ey = sc_ey[tid]
+            kl = sc_k[tid]
+            wl = sc_w[tid]
+            nv_buf = sc_nv[tid]
+
+            count = _collect_neighbour_nodes_into(
+                nn, node_to_elems, node_to_elems_count, elem_nodes, buf
             )
+            lon_p = lons[i]
+            lat_p = lats[i]
+            z_p = zs[i]
+            z0 = np.cos(lat_p * DEG2R) * SLM
+            if z0 < 1.0:
+                z0 = 1.0
 
-        out[i] = _combine_horizontal(
-            node_vals, buf, count,
-            lons[i], lats[i],
-            nodes_lon, nodes_lat, nn,
-            method_code,
-            elem_nodes, node_to_elems, node_to_elems_count,
+            kp = -2
+            wp = -1.0
+            for j in range(count):
+                nd = buf[j]
+                dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+                ex[j] = dlon * z0
+                ey[j] = (nodes_lat[nd] - lat_p) * SLM
+                d_nd = node_depths[nd]
+                if z_p < d_nd:
+                    if kp == -2:
+                        kp, wp = _mid_z_bracket(z_mids, z_p)
+                    kl[j] = kp
+                    wl[j] = wp
+                else:
+                    kl[j], wl[j] = _mid_z_bracket(z_mids, d_nd)
+
+            mat_ok = False
+            b11 = 0.0; b12 = 0.0; b13 = 0.0; inv = 0.0
+            if count >= 3:
+                a11 = 0.0; a12 = 0.0; a13 = 0.0
+                a22 = 0.0; a23 = 0.0; a33 = 0.0
+                for j in range(count):
+                    x = ex[j]
+                    y = ey[j]
+                    a11 += 1.0
+                    a12 += x
+                    a13 += y
+                    a22 += x * x
+                    a23 += x * y
+                    a33 += y * y
+                a21 = a12; a31 = a13; a32 = a23
+                det = (a11 * a22 * a33
+                       + a12 * a23 * a31
+                       + a13 * a21 * a32
+                       - a13 * a22 * a31
+                       - a12 * a21 * a33
+                       - a11 * a23 * a32)
+                if not (abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33)):
+                    inv = 1.0 / abs(det)
+                    b11 = a22 * a33 - a23 * a32
+                    b12 = a13 * a32 - a12 * a33
+                    b13 = a12 * a23 - a13 * a22
+                    mat_ok = True
+
+            for s in range(S):
+                fa = fields_a[s]
+                all_fin = True
+                f0 = 0.0; f1 = 0.0; f2 = 0.0
+                for j in range(count):
+                    nd = buf[j]
+                    kj = kl[j]
+                    wj = wl[j]
+                    if kj < 0:
+                        val = 0.0
+                    elif wj < 0.0:
+                        val = fa[kj, nd]
+                    else:
+                        val = (1.0 - wj) * fa[kj, nd] + wj * fa[kj + 1, nd]
+                    nv_buf[j] = val
+                    if np.isfinite(val):
+                        f0 += val
+                        f1 += val * ex[j]
+                        f2 += val * ey[j]
+                    else:
+                        all_fin = False
+                if count < 3:
+                    ra = nv_buf[0]
+                elif all_fin:
+                    ra = (b11 * f0 + b12 * f1 + b13 * f2) * inv if mat_ok else nv_buf[0]
+                else:
+                    ra = _leastsq_from_coords(nv_buf, ex, ey, count)
+
+                if use_two:
+                    fb = fields_b[s]
+                    all_fin_b = True
+                    f0b = 0.0; f1b = 0.0; f2b = 0.0
+                    for j in range(count):
+                        nd = buf[j]
+                        kj = kl[j]
+                        wj = wl[j]
+                        if kj < 0:
+                            val = 0.0
+                        elif wj < 0.0:
+                            val = fb[kj, nd]
+                        else:
+                            val = (1.0 - wj) * fb[kj, nd] + wj * fb[kj + 1, nd]
+                        nv_buf[j] = val
+                        if np.isfinite(val):
+                            f0b += val
+                            f1b += val * ex[j]
+                            f2b += val * ey[j]
+                        else:
+                            all_fin_b = False
+                    if count < 3:
+                        rb = nv_buf[0]
+                    elif all_fin_b:
+                        rb = (b11 * f0b + b12 * f1b + b13 * f2b) * inv if mat_ok else nv_buf[0]
+                    else:
+                        rb = _leastsq_from_coords(nv_buf, ex, ey, count)
+                    out[s, m] = beta * ra + alpha * rb
+                else:
+                    out[s, m] = ra
+        return
+
+    if method_code == S_BARYCENTRIC:
+        mv = elem_nodes.shape[1]
+        if mv < 1:
+            mv = 1
+        sc_verts = np.empty((nt, mv), dtype=np.int32)
+        sc_vx = np.empty((nt, mv), dtype=np.float64)
+        sc_vy = np.empty((nt, mv), dtype=np.float64)
+        sc_bidx = np.empty((nt, 4), dtype=np.int32)
+        sc_bw = np.empty((nt, 4), dtype=np.float64)
+        # Slot 0 holds nearest node; slots 1..4 hold stencil vertices
+        sc_nds = np.empty((nt, 5), dtype=np.int32)
+        sc_bk = np.empty((nt, 5), dtype=np.int32)
+        sc_bwl = np.empty((nt, 5), dtype=np.float64)
+
+        for m in prange(M):
+            i = idx[m]
+            nn = int(nearest[i])
+            if nn < 0:
+                for s in range(S):
+                    out[s, m] = np.nan
+                continue
+            tid = get_thread_id()
+            buf = sc_buf[tid]
+            bidx = sc_bidx[tid]
+            bw = sc_bw[tid]
+            nds = sc_nds[tid]
+            bk = sc_bk[tid]
+            bwl = sc_bwl[tid]
+
+            count = _collect_neighbour_nodes_into(
+                nn, node_to_elems, node_to_elems_count, elem_nodes, buf
+            )
+            nv = _find_bary_stencil(
+                lons[i], lats[i], nn, buf, count,
+                nodes_lon, nodes_lat,
+                elem_nodes, node_to_elems, node_to_elems_count,
+                sc_verts[tid], sc_vx[tid], sc_vy[tid], bidx, bw,
+            )
+            z_p = zs[i]
+            nds[0] = buf[0]
+            n_eval = 1 + nv
+            for vi in range(nv):
+                nds[1 + vi] = buf[bidx[vi]]
+
+            kp = -2
+            wp = -1.0
+            for t in range(n_eval):
+                nd = nds[t]
+                d_nd = node_depths[nd]
+                if z_p < d_nd:
+                    if kp == -2:
+                        kp, wp = _mid_z_bracket(z_mids, z_p)
+                    bk[t] = kp
+                    bwl[t] = wp
+                else:
+                    bk[t], bwl[t] = _mid_z_bracket(z_mids, d_nd)
+
+            for s in range(S):
+                fa = fields_a[s]
+                k0 = bk[0]; w0 = bwl[0]; nd0 = nds[0]
+                if k0 < 0:
+                    fb_a = 0.0
+                elif w0 < 0.0:
+                    fb_a = fa[k0, nd0]
+                else:
+                    fb_a = (1.0 - w0) * fa[k0, nd0] + w0 * fa[k0 + 1, nd0]
+
+                if nv == 4:
+                    acc = 0.0
+                    ok = True
+                    for vi in range(4):
+                        kt = bk[1 + vi]; wt = bwl[1 + vi]; ndt = nds[1 + vi]
+                        if kt < 0:
+                            vv = 0.0
+                        elif wt < 0.0:
+                            vv = fa[kt, ndt]
+                        else:
+                            vv = (1.0 - wt) * fa[kt, ndt] + wt * fa[kt + 1, ndt]
+                        if not np.isfinite(vv):
+                            ok = False
+                            break
+                        acc += bw[vi] * vv
+                    ra = acc if ok else fb_a
+                elif nv == 3:
+                    kt = bk[1]; wt = bwl[1]; ndt = nds[1]
+                    v0 = 0.0 if kt < 0 else (fa[kt, ndt] if wt < 0.0 else (1.0 - wt) * fa[kt, ndt] + wt * fa[kt + 1, ndt])
+                    kt = bk[2]; wt = bwl[2]; ndt = nds[2]
+                    v1 = 0.0 if kt < 0 else (fa[kt, ndt] if wt < 0.0 else (1.0 - wt) * fa[kt, ndt] + wt * fa[kt + 1, ndt])
+                    kt = bk[3]; wt = bwl[3]; ndt = nds[3]
+                    v2 = 0.0 if kt < 0 else (fa[kt, ndt] if wt < 0.0 else (1.0 - wt) * fa[kt, ndt] + wt * fa[kt + 1, ndt])
+                    if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
+                        ra = bw[0] * v0 + bw[1] * v1 + bw[2] * v2
+                    else:
+                        ra = fb_a
+                else:
+                    ra = fb_a
+
+                if use_two:
+                    fb = fields_b[s]
+                    if k0 < 0:
+                        fb_b = 0.0
+                    elif w0 < 0.0:
+                        fb_b = fb[k0, nd0]
+                    else:
+                        fb_b = (1.0 - w0) * fb[k0, nd0] + w0 * fb[k0 + 1, nd0]
+
+                    if nv == 4:
+                        acc = 0.0
+                        ok = True
+                        for vi in range(4):
+                            kt = bk[1 + vi]; wt = bwl[1 + vi]; ndt = nds[1 + vi]
+                            if kt < 0:
+                                vv = 0.0
+                            elif wt < 0.0:
+                                vv = fb[kt, ndt]
+                            else:
+                                vv = (1.0 - wt) * fb[kt, ndt] + wt * fb[kt + 1, ndt]
+                            if not np.isfinite(vv):
+                                ok = False
+                                break
+                            acc += bw[vi] * vv
+                        rb = acc if ok else fb_b
+                    elif nv == 3:
+                        kt = bk[1]; wt = bwl[1]; ndt = nds[1]
+                        v0 = 0.0 if kt < 0 else (fb[kt, ndt] if wt < 0.0 else (1.0 - wt) * fb[kt, ndt] + wt * fb[kt + 1, ndt])
+                        kt = bk[2]; wt = bwl[2]; ndt = nds[2]
+                        v1 = 0.0 if kt < 0 else (fb[kt, ndt] if wt < 0.0 else (1.0 - wt) * fb[kt, ndt] + wt * fb[kt + 1, ndt])
+                        kt = bk[3]; wt = bwl[3]; ndt = nds[3]
+                        v2 = 0.0 if kt < 0 else (fb[kt, ndt] if wt < 0.0 else (1.0 - wt) * fb[kt, ndt] + wt * fb[kt + 1, ndt])
+                        if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
+                            rb = bw[0] * v0 + bw[1] * v1 + bw[2] * v2
+                        else:
+                            rb = fb_b
+                    else:
+                        rb = fb_b
+                    out[s, m] = beta * ra + alpha * rb
+                else:
+                    out[s, m] = ra
+        return
+
+    # S_IDW
+    sc_iw = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+    for m in prange(M):
+        i = idx[m]
+        nn = int(nearest[i])
+        if nn < 0:
+            for s in range(S):
+                out[s, m] = np.nan
+            continue
+        tid = get_thread_id()
+        buf = sc_buf[tid]
+        kl = sc_k[tid]
+        wl = sc_w[tid]
+        iw = sc_iw[tid]
+
+        count = _collect_neighbour_nodes_into(
+            nn, node_to_elems, node_to_elems_count, elem_nodes, buf
         )
+        lon_p = lons[i]
+        lat_p = lats[i]
+        z_p = zs[i]
+        z0 = np.cos(lat_p * DEG2R) * SLM
+        if z0 < 1.0:
+            z0 = 1.0
+
+        coinc_j = -1
+        for j in range(count):
+            nd = buf[j]
+            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+            dx = dlon * z0
+            dy = (nodes_lat[nd] - lat_p) * SLM
+            d2 = dx * dx + dy * dy
+            if d2 < 1e-12:
+                coinc_j = j
+                break
+            iw[j] = 1.0 / d2
+
+        if coinc_j >= 0:
+            nd = buf[coinc_j]
+            d_nd = node_depths[nd]
+            z_eval = z_p if z_p < d_nd else d_nd
+            kc, wc = _mid_z_bracket(z_mids, z_eval)
+            for s in range(S):
+                fa = fields_a[s]
+                ra = 0.0 if kc < 0 else (fa[kc, nd] if wc < 0.0 else (1.0 - wc) * fa[kc, nd] + wc * fa[kc + 1, nd])
+                if use_two:
+                    fb = fields_b[s]
+                    rb = 0.0 if kc < 0 else (fb[kc, nd] if wc < 0.0 else (1.0 - wc) * fb[kc, nd] + wc * fb[kc + 1, nd])
+                    out[s, m] = beta * ra + alpha * rb
+                else:
+                    out[s, m] = ra
+            continue
+
+        kp = -2
+        wp = -1.0
+        for j in range(count):
+            nd = buf[j]
+            d_nd = node_depths[nd]
+            if z_p < d_nd:
+                if kp == -2:
+                    kp, wp = _mid_z_bracket(z_mids, z_p)
+                kl[j] = kp
+                wl[j] = wp
+            else:
+                kl[j], wl[j] = _mid_z_bracket(z_mids, d_nd)
+
+        for s in range(S):
+            fa = fields_a[s]
+            sum_w = 0.0
+            sum_wv = 0.0
+            fb_a = 0.0
+            for j in range(count):
+                nd = buf[j]
+                kj = kl[j]; wj = wl[j]
+                val = 0.0 if kj < 0 else (fa[kj, nd] if wj < 0.0 else (1.0 - wj) * fa[kj, nd] + wj * fa[kj + 1, nd])
+                if j == 0:
+                    fb_a = val
+                if not np.isfinite(val):
+                    continue
+                w = iw[j]
+                sum_w += w
+                sum_wv += w * val
+            ra = fb_a if sum_w < 1e-30 else (sum_wv / sum_w)
+
+            if use_two:
+                fb = fields_b[s]
+                sum_wb = 0.0
+                sum_wvb = 0.0
+                fb_b = 0.0
+                for j in range(count):
+                    nd = buf[j]
+                    kj = kl[j]; wj = wl[j]
+                    val = 0.0 if kj < 0 else (fb[kj, nd] if wj < 0.0 else (1.0 - wj) * fb[kj, nd] + wj * fb[kj + 1, nd])
+                    if j == 0:
+                        fb_b = val
+                    if not np.isfinite(val):
+                        continue
+                    w = iw[j]
+                    sum_wb += w
+                    sum_wvb += w * val
+                rb = fb_b if sum_wb < 1e-30 else (sum_wvb / sum_wb)
+                out[s, m] = beta * ra + alpha * rb
+            else:
+                out[s, m] = ra
+
+
+@njit(parallel=True, cache=True)
+def _loop_sample_2d_bracketed(
+    fields_a,
+    fields_b,
+    alpha: float,
+    use_two: bool,
+    lons: np.ndarray,
+    lats: np.ndarray,
+    nearest: np.ndarray,
+    idx: np.ndarray,
+    method_code: int,
+    nodes_lon: np.ndarray,
+    nodes_lat: np.ndarray,
+    elem_nodes: np.ndarray,
+    node_to_elems: np.ndarray,
+    node_to_elems_count: np.ndarray,
+    out: np.ndarray,
+    n_threads: int,
+) -> None:
+    """Fused parallel 2-D bracketed sampler over ``idx``."""
+    SLM = 111120.0
+    DEG2R = 0.017453292519943295
+    S = len(fields_a)
+    M = idx.shape[0]
+    beta = 1.0 - alpha
+
+    if method_code == S_NEAREST:
+        for m in prange(M):
+            i = idx[m]
+            nn = int(nearest[i])
+            if nn < 0:
+                for s in range(S):
+                    out[s, m] = np.nan
+                continue
+            for s in range(S):
+                ra = fields_a[s][nn]
+                if use_two:
+                    rb = fields_b[s][nn]
+                    out[s, m] = beta * ra + alpha * rb
+                else:
+                    out[s, m] = ra
+        return
+
+    nt = n_threads if n_threads > 0 else 1
+    sc_buf = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.int32)
+
+    if method_code == S_LEASTSQ:
+        sc_ex = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+        sc_ey = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+        sc_nv = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+
+        for m in prange(M):
+            i = idx[m]
+            nn = int(nearest[i])
+            if nn < 0:
+                for s in range(S):
+                    out[s, m] = np.nan
+                continue
+            tid = get_thread_id()
+            buf = sc_buf[tid]
+            ex = sc_ex[tid]
+            ey = sc_ey[tid]
+            nv_buf = sc_nv[tid]
+
+            count = _collect_neighbour_nodes_into(
+                nn, node_to_elems, node_to_elems_count, elem_nodes, buf
+            )
+            lon_p = lons[i]
+            lat_p = lats[i]
+            z0 = np.cos(lat_p * DEG2R) * SLM
+            if z0 < 1.0:
+                z0 = 1.0
+
+            for j in range(count):
+                nd = buf[j]
+                dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+                ex[j] = dlon * z0
+                ey[j] = (nodes_lat[nd] - lat_p) * SLM
+
+            mat_ok = False
+            b11 = 0.0; b12 = 0.0; b13 = 0.0; inv = 0.0
+            if count >= 3:
+                a11 = 0.0; a12 = 0.0; a13 = 0.0
+                a22 = 0.0; a23 = 0.0; a33 = 0.0
+                for j in range(count):
+                    x = ex[j]
+                    y = ey[j]
+                    a11 += 1.0
+                    a12 += x
+                    a13 += y
+                    a22 += x * x
+                    a23 += x * y
+                    a33 += y * y
+                a21 = a12; a31 = a13; a32 = a23
+                det = (a11 * a22 * a33
+                       + a12 * a23 * a31
+                       + a13 * a21 * a32
+                       - a13 * a22 * a31
+                       - a12 * a21 * a33
+                       - a11 * a23 * a32)
+                if not (abs(det) < 1e-12 or abs(det) < 1e-12 * abs(a11 * a22 * a33)):
+                    inv = 1.0 / abs(det)
+                    b11 = a22 * a33 - a23 * a32
+                    b12 = a13 * a32 - a12 * a33
+                    b13 = a12 * a23 - a13 * a22
+                    mat_ok = True
+
+            for s in range(S):
+                fa = fields_a[s]
+                all_fin = True
+                f0 = 0.0; f1 = 0.0; f2 = 0.0
+                for j in range(count):
+                    val = fa[buf[j]]
+                    nv_buf[j] = val
+                    if np.isfinite(val):
+                        f0 += val
+                        f1 += val * ex[j]
+                        f2 += val * ey[j]
+                    else:
+                        all_fin = False
+                if count < 3:
+                    ra = nv_buf[0]
+                elif all_fin:
+                    ra = (b11 * f0 + b12 * f1 + b13 * f2) * inv if mat_ok else nv_buf[0]
+                else:
+                    ra = _leastsq_from_coords(nv_buf, ex, ey, count)
+
+                if use_two:
+                    fb = fields_b[s]
+                    all_fin_b = True
+                    f0b = 0.0; f1b = 0.0; f2b = 0.0
+                    for j in range(count):
+                        val = fb[buf[j]]
+                        nv_buf[j] = val
+                        if np.isfinite(val):
+                            f0b += val
+                            f1b += val * ex[j]
+                            f2b += val * ey[j]
+                        else:
+                            all_fin_b = False
+                    if count < 3:
+                        rb = nv_buf[0]
+                    elif all_fin_b:
+                        rb = (b11 * f0b + b12 * f1b + b13 * f2b) * inv if mat_ok else nv_buf[0]
+                    else:
+                        rb = _leastsq_from_coords(nv_buf, ex, ey, count)
+                    out[s, m] = beta * ra + alpha * rb
+                else:
+                    out[s, m] = ra
+        return
+
+    if method_code == S_BARYCENTRIC:
+        mv = elem_nodes.shape[1]
+        if mv < 1:
+            mv = 1
+        sc_verts = np.empty((nt, mv), dtype=np.int32)
+        sc_vx = np.empty((nt, mv), dtype=np.float64)
+        sc_vy = np.empty((nt, mv), dtype=np.float64)
+        sc_bidx = np.empty((nt, 4), dtype=np.int32)
+        sc_bw = np.empty((nt, 4), dtype=np.float64)
+
+        for m in prange(M):
+            i = idx[m]
+            nn = int(nearest[i])
+            if nn < 0:
+                for s in range(S):
+                    out[s, m] = np.nan
+                continue
+            tid = get_thread_id()
+            buf = sc_buf[tid]
+            bidx = sc_bidx[tid]
+            bw = sc_bw[tid]
+
+            count = _collect_neighbour_nodes_into(
+                nn, node_to_elems, node_to_elems_count, elem_nodes, buf
+            )
+            nv = _find_bary_stencil(
+                lons[i], lats[i], nn, buf, count,
+                nodes_lon, nodes_lat,
+                elem_nodes, node_to_elems, node_to_elems_count,
+                sc_verts[tid], sc_vx[tid], sc_vy[tid], bidx, bw,
+            )
+            nd0 = buf[0]
+            for s in range(S):
+                fa = fields_a[s]
+                fb_a = fa[nd0]
+                if nv == 4:
+                    acc = 0.0
+                    ok = True
+                    for vi in range(4):
+                        vv = fa[buf[bidx[vi]]]
+                        if not np.isfinite(vv):
+                            ok = False
+                            break
+                        acc += bw[vi] * vv
+                    ra = acc if ok else fb_a
+                elif nv == 3:
+                    v0 = fa[buf[bidx[0]]]
+                    v1 = fa[buf[bidx[1]]]
+                    v2 = fa[buf[bidx[2]]]
+                    if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
+                        ra = bw[0] * v0 + bw[1] * v1 + bw[2] * v2
+                    else:
+                        ra = fb_a
+                else:
+                    ra = fb_a
+
+                if use_two:
+                    fb = fields_b[s]
+                    fb_b = fb[nd0]
+                    if nv == 4:
+                        acc = 0.0
+                        ok = True
+                        for vi in range(4):
+                            vv = fb[buf[bidx[vi]]]
+                            if not np.isfinite(vv):
+                                ok = False
+                                break
+                            acc += bw[vi] * vv
+                        rb = acc if ok else fb_b
+                    elif nv == 3:
+                        v0 = fb[buf[bidx[0]]]
+                        v1 = fb[buf[bidx[1]]]
+                        v2 = fb[buf[bidx[2]]]
+                        if np.isfinite(v0) and np.isfinite(v1) and np.isfinite(v2):
+                            rb = bw[0] * v0 + bw[1] * v1 + bw[2] * v2
+                        else:
+                            rb = fb_b
+                    else:
+                        rb = fb_b
+                    out[s, m] = beta * ra + alpha * rb
+                else:
+                    out[s, m] = ra
+        return
+
+    # S_IDW
+    sc_iw = np.empty((nt, _MAX_NEIGHBOURS), dtype=np.float64)
+    for m in prange(M):
+        i = idx[m]
+        nn = int(nearest[i])
+        if nn < 0:
+            for s in range(S):
+                out[s, m] = np.nan
+            continue
+        tid = get_thread_id()
+        buf = sc_buf[tid]
+        iw = sc_iw[tid]
+
+        count = _collect_neighbour_nodes_into(
+            nn, node_to_elems, node_to_elems_count, elem_nodes, buf
+        )
+        lon_p = lons[i]
+        lat_p = lats[i]
+        z0 = np.cos(lat_p * DEG2R) * SLM
+        if z0 < 1.0:
+            z0 = 1.0
+
+        coinc_j = -1
+        for j in range(count):
+            nd = buf[j]
+            dlon = ((nodes_lon[nd] - lon_p + 180.0) % 360.0) - 180.0
+            dx = dlon * z0
+            dy = (nodes_lat[nd] - lat_p) * SLM
+            d2 = dx * dx + dy * dy
+            if d2 < 1e-12:
+                coinc_j = j
+                break
+            iw[j] = 1.0 / d2
+
+        if coinc_j >= 0:
+            nd = buf[coinc_j]
+            for s in range(S):
+                ra = fields_a[s][nd]
+                if use_two:
+                    rb = fields_b[s][nd]
+                    out[s, m] = beta * ra + alpha * rb
+                else:
+                    out[s, m] = ra
+            continue
+
+        for s in range(S):
+            fa = fields_a[s]
+            sum_w = 0.0
+            sum_wv = 0.0
+            fb_a = fa[buf[0]]
+            for j in range(count):
+                val = fa[buf[j]]
+                if not np.isfinite(val):
+                    continue
+                w = iw[j]
+                sum_w += w
+                sum_wv += w * val
+            ra = fb_a if sum_w < 1e-30 else (sum_wv / sum_w)
+
+            if use_two:
+                fb = fields_b[s]
+                sum_wb = 0.0
+                sum_wvb = 0.0
+                fb_b = fb[buf[0]]
+                for j in range(count):
+                    val = fb[buf[j]]
+                    if not np.isfinite(val):
+                        continue
+                    w = iw[j]
+                    sum_wb += w
+                    sum_wvb += w * val
+                rb = fb_b if sum_wb < 1e-30 else (sum_wvb / sum_wb)
+                out[s, m] = beta * ra + alpha * rb
+            else:
+                out[s, m] = ra
 
 
 # ---------------------------------------------------------------------------
@@ -917,8 +2286,312 @@ def sample_field(
     )
 
 
+def sample_scalars_bracketed_compact(
+    fields_a: Sequence[np.ndarray],
+    fields_b: Sequence[np.ndarray] | None,
+    alpha: float,
+    mesh: Mesh,
+    lons: np.ndarray,
+    lats: np.ndarray,
+    indices: np.ndarray,
+    zs: np.ndarray | None = None,
+    *,
+    nearest: np.ndarray | None = None,
+    eta_a: np.ndarray | None = None,
+    eta_b: np.ndarray | None = None,
+    method: str = "leastsq",
+    Dmin: float = 0.5,
+    alpha_snap: float = 1e-12,
+) -> list[np.ndarray]:
+    """Sample one or more node-based scalars across a time bracket on ``indices``.
+
+    Computes the 1-ring neighbourhood, local projection (or containing-element
+    weights) and z-level vertical brackets once per indexed particle across all
+    requested scalars and both snapshots, then blends
+    ``(1.0 - alpha) * xa + alpha * xb`` bit for bit with separate
+    :func:`sample_field` calls.
+
+    Parameters
+    ----------
+    fields_a : sequence of np.ndarray
+        Snapshot-``a`` scalar fields, each ``(N,)``, ``(K-1, N)`` or ``(K, N)``.
+    fields_b : sequence of np.ndarray or None
+        Snapshot-``b`` scalar fields matching ``fields_a``, or ``None`` for a
+        single-snapshot sample.
+    alpha : float
+        Linear time-blend weight in ``[0, 1]``.  Values within ``alpha_snap``
+        of ``0`` or ``1`` read a single snapshot without blending.
+    mesh : Mesh
+        Mesh with search structures built.
+    lons, lats : np.ndarray, shape ``(P,)``
+        Particle longitudes and latitudes in degrees.
+    indices : np.ndarray, shape ``(M,)``
+        Integer particle indices into ``lons``, ``lats``, ``zs`` and ``nearest``.
+    zs : np.ndarray or None, shape ``(P,)``
+        Particle depths (positive-down metres); required if any field is 2-D.
+    nearest : np.ndarray of int32 or None, shape ``(P,)``
+        Pre-computed nearest node indices aligned with ``lons`` (entries at
+        ``indices`` must be valid or ``-1`` for ``NaN``).  If ``None``, nearest
+        nodes are searched for the indexed particles only.
+    eta_a, eta_b : np.ndarray or None, shape ``(N,)``
+        Free-surface elevations for sigma meshes at snapshots ``a`` and ``b``.
+    method : str
+        Horizontal interpolation method: ``"nearest"``, ``"leastsq"``,
+        ``"barycentric"``, or ``"idw"``.
+    Dmin : float
+        Minimum sigma column thickness (m).
+    alpha_snap : float
+        Threshold around ``0`` and ``1`` that selects a single snapshot.
+
+    Returns
+    -------
+    list of np.ndarray
+        One float64 array of shape ``(M,)`` per entry of ``fields_a``.
+    """
+    if method not in _METHOD_CODES:
+        raise ValueError(
+            f"Unknown method '{method}'. Valid method values are: "
+            f"{_VALID_METHODS}"
+        )
+
+    raw_a = list(fields_a)
+    n_scalars = len(raw_a)
+    if n_scalars == 0:
+        return []
+
+    raw_b = None if fields_b is None else list(fields_b)
+    if raw_b is not None and len(raw_b) != n_scalars:
+        raise ValueError(
+            f"fields_b length {len(raw_b)} does not match fields_a length {n_scalars}"
+        )
+
+    alpha_f = float(alpha)
+    if raw_b is None or abs(alpha_f) < alpha_snap:
+        use_two = False
+        eff_a = raw_a
+        eff_b = None
+        eff_eta_a = eta_a
+        eff_eta_b = None
+    elif abs(alpha_f - 1.0) < alpha_snap:
+        use_two = False
+        eff_a = raw_b
+        eff_b = None
+        eff_eta_a = eta_b
+        eff_eta_b = None
+    elif (all(a is b for a, b in zip(raw_a, raw_b))
+          and (mesh.vertical_coord != "sigma" or eta_a is eta_b)):
+        # One snapshot only when both samples are the same: on a sigma mesh
+        # the column height depth + eta also depends on the snapshot's eta.
+        use_two = False
+        eff_a = raw_a
+        eff_b = None
+        eff_eta_a = eta_a
+        eff_eta_b = None
+    else:
+        use_two = True
+        eff_a = raw_a
+        eff_b = raw_b
+        eff_eta_a = eta_a
+        eff_eta_b = eta_b
+
+    arr_a = [np.ascontiguousarray(a, dtype=np.float64) for a in eff_a]
+    arr_b = ([np.ascontiguousarray(b, dtype=np.float64) for b in eff_b]
+             if use_two else None)
+
+    for k, a in enumerate(arr_a):
+        if a.ndim not in (1, 2):
+            raise ValueError(
+                f"values must be 1D (N,) or 2D (K, N) or (K-1, N), got shape {a.shape}"
+            )
+        if a.shape[-1] != mesh.n_nodes:
+            raise ValueError(
+                f"values.shape[-1]={a.shape[-1]} does not match "
+                f"mesh.n_nodes={mesh.n_nodes}. "
+                "Element-based fields are not supported; provide a node-based field."
+            )
+        if arr_b is not None and arr_b[k].shape != a.shape:
+            raise ValueError(
+                f"fields_b[{k}] shape {arr_b[k].shape} does not match "
+                f"fields_a[{k}] shape {a.shape}"
+            )
+
+    lons = np.asarray(lons, dtype=np.float64)
+    lats = np.asarray(lats, dtype=np.float64)
+    idx = np.ascontiguousarray(indices, dtype=np.int64)
+    if idx.ndim != 1:
+        raise ValueError(f"indices must be 1D, got shape {idx.shape}")
+    M = int(idx.shape[0])
+    P = int(lons.shape[0])
+
+    need_z = any(a.ndim == 2 for a in arr_a)
+    if need_z:
+        if zs is None:
+            raise ValueError(
+                "zs (particle depths) is required for 3D field sampling"
+            )
+        zs = np.asarray(zs, dtype=np.float64)
+
+    if M == 0:
+        return [np.empty(0, dtype=np.float64) for _ in range(n_scalars)]
+
+    if nearest is None:
+        lons_eval = np.ascontiguousarray(lons[idx], dtype=np.float64)
+        lats_eval = np.ascontiguousarray(lats[idx], dtype=np.float64)
+        zs_eval = (np.ascontiguousarray(zs[idx], dtype=np.float64)
+                   if need_z else None)
+        nn_eval = np.ascontiguousarray(
+            find_nearest_nodes(mesh, lons_eval, lats_eval), dtype=np.int32
+        )
+        idx_eval = np.arange(M, dtype=np.int64)
+    else:
+        nn_eval = np.asarray(nearest, dtype=np.int32)
+        if nn_eval.shape != (P,):
+            raise ValueError(
+                f"nearest shape {nn_eval.shape} does not match particle count ({P},)"
+            )
+        lons_eval = lons
+        lats_eval = lats
+        zs_eval = zs
+        idx_eval = idx
+
+    method_code = _METHOD_CODES[method]
+    is_sigma = mesh.vertical_coord == "sigma"
+    K = mesh.sigma.size if (need_z and not is_sigma) else 0
+
+    grp_2d: list[int] = []
+    grp_mid3d: list[int] = []
+    grp_other: list[int] = []
+    for k, a in enumerate(arr_a):
+        if a.ndim == 1:
+            grp_2d.append(k)
+        elif not is_sigma and a.shape[0] == K - 1:
+            grp_mid3d.append(k)
+        else:
+            grp_other.append(k)
+
+    results: list[np.ndarray | None] = [None] * n_scalars
+
+    n_threads = max(1, int(get_num_threads()))
+
+    if grp_2d:
+        fa_t = tuple(arr_a[k] for k in grp_2d)
+        fb_t = tuple(arr_b[k] for k in grp_2d) if use_two else fa_t
+        out_2d = np.empty((len(grp_2d), M), dtype=np.float64)
+        _loop_sample_2d_bracketed(
+            fa_t, fb_t, alpha_f, use_two,
+            lons_eval, lats_eval, nn_eval, idx_eval,
+            method_code,
+            mesh.nodes_lon, mesh.nodes_lat,
+            mesh.elem_nodes, mesh.node_to_elems, mesh.node_to_elems_count,
+            out_2d, n_threads,
+        )
+        for pos, k in enumerate(grp_2d):
+            results[k] = out_2d[pos]
+
+    if grp_mid3d:
+        z_levels = mesh.z_levels
+        z_mids = np.ascontiguousarray(
+            0.5 * (z_levels[:-1] + z_levels[1:]), dtype=np.float64
+        )
+        fa_t = tuple(arr_a[k] for k in grp_mid3d)
+        fb_t = tuple(arr_b[k] for k in grp_mid3d) if use_two else fa_t
+        out_3d = np.empty((len(grp_mid3d), M), dtype=np.float64)
+        _loop_sample_mid_3d_bracketed(
+            fa_t, fb_t, alpha_f, use_two,
+            z_mids, zs_eval, lons_eval, lats_eval, nn_eval, idx_eval,
+            method_code,
+            mesh.depth,
+            mesh.nodes_lon, mesh.nodes_lat,
+            mesh.elem_nodes, mesh.node_to_elems, mesh.node_to_elems_count,
+            out_3d, n_threads,
+        )
+        for pos, k in enumerate(grp_mid3d):
+            results[k] = out_3d[pos]
+
+    if grp_other:
+        # Sigma 3-D or z-level interface (K, N): evaluate compactly per snapshot
+        lo_sub = lons_eval[idx_eval]
+        la_sub = lats_eval[idx_eval]
+        z_sub = zs_eval[idx_eval]
+        nn_sub = nn_eval[idx_eval]
+        alive_sub = np.ones(M, dtype=np.bool_)
+        beta = 1.0 - alpha_f
+        for k in grp_other:
+            xa = sample_field(
+                arr_a[k], mesh, lo_sub, la_sub, zs=z_sub,
+                nearest=nn_sub, alive=alive_sub, eta=eff_eta_a,
+                method=method, Dmin=Dmin,
+            )
+            if use_two:
+                xb = sample_field(
+                    arr_b[k], mesh, lo_sub, la_sub, zs=z_sub,
+                    nearest=nn_sub, alive=alive_sub, eta=eff_eta_b,
+                    method=method, Dmin=Dmin,
+                )
+                results[k] = beta * xa + alpha_f * xb
+            else:
+                results[k] = xa
+
+    return results  # type: ignore[return-value]
+
+
+def sample_scalars_bracketed(
+    fields_a: Sequence[np.ndarray],
+    fields_b: Sequence[np.ndarray] | None,
+    alpha: float,
+    mesh: Mesh,
+    lons: np.ndarray,
+    lats: np.ndarray,
+    zs: np.ndarray | None = None,
+    *,
+    nearest: np.ndarray | None = None,
+    alive: np.ndarray | None = None,
+    eta_a: np.ndarray | None = None,
+    eta_b: np.ndarray | None = None,
+    method: str = "leastsq",
+    Dmin: float = 0.5,
+    alpha_snap: float = 1e-12,
+) -> list[np.ndarray]:
+    """Sample one or more node-based scalars across a time bracket for all particles.
+
+    Full-length wrapper around :func:`sample_scalars_bracketed_compact`: returns
+    one float64 array of shape ``(P,)`` per scalar, with ``NaN`` where
+    ``alive`` is ``False`` or ``nearest < 0``.
+    """
+    lons_arr = np.asarray(lons, dtype=np.float64)
+    P = int(lons_arr.shape[0])
+    n_scalars = len(fields_a)
+    if n_scalars == 0:
+        return []
+
+    if alive is None:
+        all_alive = True
+        idx = np.arange(P, dtype=np.int64)
+    else:
+        alive_b = np.asarray(alive, dtype=np.bool_)
+        all_alive = bool(alive_b.all())
+        idx = np.arange(P, dtype=np.int64) if all_alive else np.flatnonzero(alive_b)
+
+    compact = sample_scalars_bracketed_compact(
+        fields_a, fields_b, alpha, mesh, lons_arr, lats, idx, zs=zs,
+        nearest=nearest, eta_a=eta_a, eta_b=eta_b,
+        method=method, Dmin=Dmin, alpha_snap=alpha_snap,
+    )
+    if all_alive:
+        return compact
+    out = []
+    for arr in compact:
+        full = np.full(P, np.nan, dtype=np.float64)
+        if idx.size:
+            full[idx] = arr
+        out.append(full)
+    return out
+
+
 __all__ = [
     "sample_field",
+    "sample_scalars_bracketed",
+    "sample_scalars_bracketed_compact",
     "S_NEAREST",
     "S_LEASTSQ",
     "S_BARYCENTRIC",

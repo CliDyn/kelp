@@ -11,6 +11,12 @@
   rungs worse than the coarsest, convergence only ~16× below the cadence, and
   the area statistic converged rungs earlier than the event fraction — that
   is ONE ladder's shape, not the expected one). Run ≥ 4 rungs and bracket the answer.
+- **Gross crossing counts of a diffusive run do not converge in dt.** With horizontal
+  or vertical diffusion, the statistics store's gross crossing counts (summed over
+  directions, the per-particle `count`, the event rows, gross horizon crossings) grow
+  by roughly √2 per halving of `dt`: a ladder of them shows no converged rung. Ladder
+  the net counts (direction 0 minus direction 1, the per-particle `net`), the first
+  crossing or the parity instead, and say which one.
 - When the statistic is a discrete capture or exit event, the report contains
   exactly ONE line beginning `MECHANISM:`, written verbatim as
   `MECHANISM: UNKNOWN — not yet measured` until you have actually computed the

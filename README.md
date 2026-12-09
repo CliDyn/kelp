@@ -41,7 +41,7 @@ the data you pointed it at, and gives you the launch command or the batch job.
 Afterwards it reads the output, draws the figures and answers questions about
 them. You stay in the conversation instead of in the file format.
 
-What makes this work is not the model but seven **skills** under
+What makes this work is not the model but eight **skills** under
 [`.claude/skills/`](.claude/skills/). A skill is a plain Markdown instruction
 file that tells an agent how to do one part of the job properly, including the
 traps we have already walked into.
@@ -51,7 +51,7 @@ traps we have already walked into.
 | `kelp-run` | turn a described experiment into seeds, a config and the exact launch command |
 | `kelp-config` | write or review one configuration file, option by option |
 | `kelp-experiment` | the campaign layer for a big or long run: isolate the setup, crop a region, validate before scaling, run as a resumable chain across wall-clock limits |
-| `kelp-analysis` | read trajectory output at the chunking the writer used; cohort statistics, denominators, censoring |
+| `kelp-analysis` | read trajectory output at the chunking the writer used, and the statistics store of a run with in-run statistics; cohort statistics, denominators, censoring |
 | `kelp-visualize` | figures, montages and videos from trajectory output |
 | `kelp-diagnose` | a run is slow, silent or scales oddly: what to check, in order, before touching code or config |
 | `kelp-bench` | one comparable benchmark row for the machine you are on |
@@ -86,7 +86,7 @@ mesh:
   meshpath: path/to/fesom.mesh.diag.nc   # the mesh — usually a separate
 data:                                      # directory from the velocity data
   ncinput:  path/to/fesom2_output         # file or directory of <var>.fesom.<year>.nc
-  inicloud: particles.dat                  # seeds: "lon lat [depth] [release_sec]"
+  inicloud: particles.dat                  # seeds: "lon lat [depth] [release_sec] [weight]"
   output_path: trajectories.nc             # .nc or .zarr; empty = keep in RAM
   time_averaging: mean                     # mean (averaged output) / instant
 time:
@@ -94,8 +94,8 @@ time:
   n_steps: 240
 ```
 
-Every feature is a key in this file; only resuming a run that outlives one job
-needs a small Python driver (below).
+Every feature is a key in this file; a run that outlives one job is continued by
+submitting the same `kelp run --resume` command again (below).
 The complete list of keys, defaults and validation is in the
 [Config file reference](#config-file-reference) below and, with prose and
 file-discovery rules, in [`docs/configuration.md`](docs/configuration.md). How to
@@ -131,10 +131,12 @@ Files written by earlier versions (record dimension `obs`) stay readable. The
 layout is described in [`docs/io_and_time.md`](docs/io_and_time.md) §5.
 
 Read streamed output back with `kelp.writers.load_trajectories(path)` (or
-xarray) and resume from a checkpoint with `kelp.writers.load_restart(path)`. For a run
-that outlives a single job's wall clock, `kelp.writers.write_restart_file`
-drops a standalone, numbered restart per checkpoint — the building block for a
-resumable-chain driver (segments + numbered restarts + resubmit + concat,
+xarray) and resume from a checkpoint with `kelp.writers.load_restart(path)`. A run
+that outlives a single job's wall clock is best run with `kelp run --resume`
+(below), which appends to the same trajectory store and continues the same
+statistics store. For a custom driver, `kelp.writers.write_restart_file` drops a
+standalone, numbered restart per checkpoint — the building block for a
+resumable chain of segments (segments + numbered restarts + resubmit + concat,
 bit-for-bit identical to one uninterrupted run); see
 [`docs/io_and_time.md`](docs/io_and_time.md) §6.
 
@@ -144,7 +146,30 @@ The config is the source of truth; a few flags override single keys for one run:
 `-o/--output` (`data.output_path`), `--temporal-interp`
 (`numerics.temporal_interp`), `--checkpoint-freq` (`numerics.checkpoint_freq`),
 `--seed` (`numerics.diffusion.seed`), `--flush-every`
-(`numerics.output_flush_every`), `-v/--verbose`.
+(`numerics.output_flush_every`), `-v/--verbose`; `--resume`, `--max-wall` and
+`--stop-every` are described in the next section.
+
+### Runs longer than one job
+
+```bash
+kelp run config.yaml --resume --max-wall <budget>                  # one job of a long run
+kelp run shard03.yaml --resume --stop-every <N> --max-wall <budget> # shards: legs that stop together
+kelp info config.yaml --resume                                      # checkpoint, steps done and left
+```
+
+`--resume` (`numerics.resume: auto`) continues from the latest complete checkpoint
+of the run, or starts at step 0 when there is none. `--max-wall <N>m|<N>h|<N>`
+(`numerics.max_wall_minutes`) stops the job at a step boundary before the budget
+runs out; `--stop-every N` (`numerics.stop_every`) stops it at the first global step
+after its start that is a multiple of `N`, so the shards of a run stop at the same
+step. Both write a complete checkpoint and exit with status `75`; a finished run
+exits `0`, and a further `--resume` submission of it exits `0` without work. Submit
+the same command again until it exits `0` (for example, several queued jobs of one
+name that run one after another). The result is bit for bit that of one
+uninterrupted run. Size `<budget>` (for example `55m` or `1.5h`) and `N` from
+your own measured start-up, step and checkpoint times. Exit codes, the stop rule,
+what may change between jobs and a scheduler recipe are in
+[`docs/running.md`](docs/running.md) ("Resumable runs").
 
 ## Getting it to run
 
@@ -197,7 +222,8 @@ makes the thing usable.
 
 Every option, grouped by section, with its default. Relative paths resolve
 against the **config file's** directory (not the working directory); `~` expands.
-Unknown/misspelled keys are silently ignored. All five sections must be present
+Unknown/misspelled keys are silently ignored (except in the optional `statistics`
+section, which refuses them). All five sections must be present
 (an empty one as `section: {}`). Full prose, validation and the input-file
 discovery rules: [`docs/configuration.md`](docs/configuration.md); a copy-paste
 annotated template: [`config.yaml`](config.yaml).
@@ -237,13 +263,18 @@ annotated template: [`config.yaml`](config.yaml).
 | `w_interp` | `leastsq` | 3D W: `nearest` / `leastsq` / `barycentric` / `idw` |
 | `sample_interp` | `leastsq` | `sample_vars`: `nearest` / `leastsq` / `barycentric` / `idw` |
 | `velocity_float32` | `false` | keep u/v/w in float32 to halve snapshot memory / I/O |
+| `output_float32` | `false` | write the trajectory positions, velocities and sampled fields in float32 (half the bytes; rounding up to 0.85 m in longitude, 0.42 m in latitude); time, release and restart stay float64; cannot change between the jobs of a resumed run |
 | `prefetch_size` | `1` | bulk-read N velocity snapshots per disk read (≥ 4 recommended with `pchip`) |
-| `shared_fields_dir` | `null` | node-shared snapshot cache for sharded runs (one read per node; see docs/configuration.md) |
+| `prefetch_background` | `false` | read the next record (`true`/`1`) or the next two (`2`) in the background while the run steps; bit-identical, one resident snapshot more per record read ahead |
+| `shared_fields_dir` | `null` | node-shared snapshot cache for sharded runs (one read per node; also the decoded static statistics inputs; see docs/configuration.md) |
 | `shared_fields_generation` | `null` | namespace generation of that cache (default: the batch job) |
 | `Dmin` | `0.5` | minimum water-column height (m); sigma meshes only |
 | `z0b_min` | `0.1` | bottom clamp distance (m); sigma meshes only |
 | `Dch` | `1.0` | nearest-node search radius (deg); reserved, currently unused |
 | `checkpoint_freq` | `0` | write a restart checkpoint every N steps (needs `output_path`) |
+| `resume` | `never` | `auto` (CLI `--resume`): continue from the latest complete checkpoint of this run, or start at step 0 |
+| `max_wall_minutes` | `null` | wall budget of one job in minutes (CLI `--max-wall`): stop at a step boundary with a complete checkpoint, exit status 75 |
+| `stop_every` | `null` | integer N ≥ 1 (CLI `--stop-every`): stop each job at the first global step after its start that is a multiple of N, exit status 75 |
 | `periodic_lon` | `null` | idealized channels: `[lo, hi]` post-step fold window (mesh needs a ghost band past it; strictly inside ±180; see docs/configuration.md) |
 | `periodic_lat` | `null` | same for latitude (doubly-periodic boxes; strictly inside ±90) |
 | `diffusion` | (off) | stochastic diffusion block, below |
@@ -311,7 +342,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `ncinput_w` | `""` | separate w file (3D); refused for `nemo` (W from continuity); HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
 | `ncinput_scalars` | `""` | HEALPix only: one store or a list of stores for the sampled scalars and the beaching dry mask |
-| `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec]` per line |
+| `inicloud` | `""` | **required**: seeds, one `lon lat [depth] [release_sec] [weight] [cluster]` per line (the weight only for `statistics.weights`, the cluster id only for `statistics.pairs`) |
 | `particle_offset` | `null` | global index of the file's first particle in a sharded release (default: the shard file's header, else 0) |
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set, and for FESOM 1.4 (the reader resolves each record's time; refused) |
@@ -331,6 +362,34 @@ annotated template: [`config.yaml`](config.yaml).
 | `run_interval` | `0` | file-index shift between realizations |
 | `n_pulses` | `1` | delayed release: re-release the seed set N times (same coords) |
 | `pulse_interval` | `0.0` | seconds between pulses |
+| `release_dates` | `null` | release the seed set at these ISO dates on the dataset calendar, one pulse each (whole steps from the run start; not with `n_pulses > 1` or `pulse_interval`) |
+| `max_age_days` | `null` | maximum particle age: each particle stops this many days after its own release, status `expired` (5); a whole number of steps of `dt` |
+
+### `statistics` (optional)
+
+The in-run statistics ([`docs/statistics.md`](docs/statistics.md)); every key, item
+option and refusal: [`docs/configuration.md`](docs/configuration.md) §7; a complete
+example: [`examples/config_statistics.yaml`](examples/config_statistics.yaml).
+Unknown keys, wrong types and an explicit `null` are refused at load.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `items` | required | the items: `counts`, `failures`, `crossings`, `horizon_crossings`, `snapshots`, `sums`, `field_events`, `field_excursions`, `regions`, `age_moments`, `budget`, `along_path`, `pair_separation`, `face_transports`, each with `name`, `type`, `by` and the definitions it uses |
+| `output_path` | `<trajectory stem>_stats.zarr` | the statistics store (`.zarr`); required when the run has no trajectory output path |
+| `trajectories` | `all` | which trajectories are still written: `all` / `none` / `{every_nth: N}` / `{sample: p, seed: s}` (a hash sample that does not depend on the order of the seed file) |
+| `max_memory_gb` | `8` | cap on the estimated memory of the statistics (GiB) |
+| `job` | `0` | key of this run among independent jobs merged with `utils/concat_statistics.py --kind jobs` |
+| `grids`, `labels`, `depth_bins`, `age_bins`, `windows`, `cohorts` | — | named definitions the items use |
+| `variables`, `quantities`, `beyond_max` | `[]`, `{}`, `refuse` | extra forcing scalars read for statistics, fixed-point quanta/bounds for `sums`, `age_moments` and `pair_separation`, and out-of-bound handling (`refuse` \| `count`) |
+| `fields`, `references` | `{}` | static gridded scalar fields (for `field_events`, `field_excursions`, `age_moments`, derived band labels and `along_path`) and static mean-velocity references (for `u_eddy`/`v_eddy` in `sums` and `age_moments`) |
+| `derived` | — | scalars computed from `variables`, so far `sigma2_teos10` (the TEOS-10 potential density anomaly at 2000 dbar from potential temperature and practical salinity); usable wherever a variable is |
+| `groups` | — | `{file, var}`: NetCDF file assigning a per-particle integer group for two-pass runs (`by: group` on every dense item) |
+| `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, summed by the items with `weighted: true` |
+| `pairs` | — | `{max_cluster}`: particle pairs from the sixth seed column (cluster ids; 0 = unpaired) for `pair_separation` items: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent |
+| `classes` | — | `{count, seed}`: hash classes of the particles for `by: class` and the sampling error of an item (`class_spread`) |
+| `end_record` | — | `true`: the end record of every particle (still drifting, stranded or out of the domain; when and where) in the `_set` table |
+| `seed_grid` | — | `{shape: [rows, columns]}`: the seed file is a lattice in C order, for the FTLE from positions at ages |
+| `headroom` | the run | `{particles, steps}` of the largest merged store the run becomes part of (int64 overflow check) |
 
 ## Performance
 
@@ -345,12 +404,14 @@ are measured see [`docs/validation_and_performance.md`](docs/validation_and_perf
 > so you do not have to subset the data. If you only need a region, cut it out
 > first with [`utils/extract_fesom_region.py`](utils/README.md) (writes a Zarr
 > subset the FESOM2 reader loads directly), which makes the mesh load and per-step
-> I/O much lighter. Two `numerics` knobs cut the dominant I/O cost (both default
-> off → byte-identical): `velocity_float32` and `prefetch_size`.
+> I/O much lighter. Three `numerics` knobs cut the dominant I/O cost (all default
+> off → byte-identical trajectories): `velocity_float32`, `prefetch_size` and
+> `prefetch_background` (reads the next record while the run steps).
 
 Preprocessing tools live in [`utils/`](utils/README.md): regional subsetting
 (`extract_fesom_region.py`) and offline vertical-velocity reconstruction
-(`reconstruct_w.py` for FESOM2, `reconstruct_w_healpix.py` for HEALPix stores in the DestinE layout). Plotting and animation helpers are in
+(`reconstruct_w.py` for FESOM2, `reconstruct_w_healpix.py` for HEALPix stores in the DestinE layout), and seed files weighted by
+transport for weighted statistics (`seed_by_transport.py`). Plotting and animation helpers are in
 [`src/kelp/visualization/`](src/kelp/visualization/README.md).
 
 ## Tests
@@ -379,7 +440,11 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   mesh is built from the data store itself as the exact corner dual of the
   pixel grid (node-layout velocities → `uv_interp: barycentric`), with regional
   pixel extraction (`utils/extract_healpix_region.py`) that reproduces the
-  full-store trajectories bit-for-bit inside the extracted sector. Because the
+  full-store trajectories bit-for-bit inside the extracted sector. v, w and the
+  sampled scalars may come from separate stores (`data.ncinput_v`, `ncinput_w`,
+  `ncinput_scalars`), and for a store without a vertical velocity
+  `utils/reconstruct_w_healpix.py` rebuilds it from continuity
+  ([`docs/w_reconstruction.md`](docs/w_reconstruction.md) §6). Because the
   same simulation can be tracked on its native mesh and on HEALPix with
   identical schemes and releases, the difference between the two isolates the
   effect of the remapping: for a uniform global release the 30-day median
@@ -418,14 +483,53 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   singularity off the ocean for Arctic / transpolar runs; output is geographic.
 - **Scalar sampling along trajectories** — temperature, salinity, or any
   node-based field, recorded at each particle.
-- **Delayed / staggered release** — pulsed or continuous sources; not-yet-released
+- **In-run statistics** — presence maps, strandings, section or depth-horizon
+  crossings (with net counts and optional interpolated event properties),
+  positions at given ages (endpoint maps, connectivity at a fixed age),
+  fixed-point sums and products (means, covariances and eddy kinetic energy,
+  and the change of a scalar per step, such as diapycnal drift with the derived
+  TEOS-10 `sigma2`),
+  level-set crossings with minimum-duration holds (with the crossing that began
+  each event and the change of sampled properties across it), the durations of
+  excursions beyond a level (`field_excursions`), labelled-region entries,
+  exits, stays and per-particle tables (`regions`), fixed-point dispersion,
+  cross-field, velocity and Davis moments at listed ages (`age_moments`), a
+  budget of the particles by status (`budget`), per-particle path records (path
+  length, extremes, exposure with decay, surface and mixed-layer contact:
+  `along_path`), the end record and the positions at ages of every particle (with
+  the finite-time Lyapunov exponent on a seed lattice), hash classes for the
+  sampling error (`by: class`), the separation of particle pairs (histograms and
+  moments at listed ages, first crossings of separation scales for the
+  finite-size Lyapunov exponent: `pair_separation`), signed transports through
+  the faces of a lon-lat grid with the divergence and the barotropic and
+  overturning streamfunctions after the run (`face_transports`), the first line a
+  particle reaches (`first_of_set`), counts in a band around a front without a
+  label raster (derived band labels), seeds weighted by their share of a section
+  transport (`utils/seed_by_transport.py`, from the velocity a run reads:
+  `kelp.statistics.sample_velocity`), and
+  two-pass particle grouping (`groups`, `by: group`) accumulated at every step
+  for every particle into a Zarr store, optionally with exact sums of particle
+  weights, bounded-memory merges across shards, legs and jobs, and post-run
+  analysis helpers, so trajectories can be thinned (also by a hash sample) or left out
+  ([`docs/statistics.md`](docs/statistics.md)).
+- **Delayed / staggered release** — pulsed or continuous sources, or one release
+  at each of a list of calendar dates (`time.release_dates`); not-yet-released
   particles are frozen (written as gaps) until their time.
+- **Maximum particle age** (`time.max_age_days`) — every particle stops a fixed
+  number of days after its own release with the status `expired`, so all pulses
+  of a long pulsed run get the same follow-up.
 - **Streaming output** to NetCDF or Zarr with restart checkpoints; both readable
   mid-run (Zarr is lock-free; NetCDF via `numerics.output_flush_every`). The
   files follow the CF trajectory conventions: calendar time, release positions
   and times, and the same attributes in NetCDF and Zarr.
-  Standalone numbered restart files (`write_restart_file`) support resumable-chain
-  runs that span a wall-clock limit, bit-for-bit identical to one continuous run.
+  Positions, velocities and sampled fields can be written in float32
+  (`numerics.output_float32`) to halve the file size.
+- **Runs longer than one job** — `kelp run --resume --max-wall <budget>` stops at a
+  step boundary with a complete checkpoint and continues the same trajectory and
+  statistics stores in the next job, bit for bit identical to one continuous run;
+  `--stop-every N` makes the shards of a run stop at the same step
+  ([`docs/running.md`](docs/running.md), "Resumable runs"). Standalone numbered
+  restart files (`write_restart_file`) remain for custom chain drivers.
 
 ## Licence and citation
 

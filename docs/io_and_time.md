@@ -1,7 +1,7 @@
 # KELP input/output and time control
 
 > **Covers:** how the tracker finds and opens its input data, how it interprets the time axis of that data (the time step, time-averaging, a calendar start date, and cycling), the small cache that avoids re-reading the same data, and how trajectories and restart checkpoints are written and read back — including the authoritative description of the trajectory output format (format 2, §5).
-> **Does not cover:** the configuration keys that set the data paths and the time window — see `configuration.md` §5 and §6; how velocity is *blended* between two snapshots in time — see `time_integration.md`; how scalar fields are sampled along trajectories — see `field_sampling.md`.
+> **Does not cover:** the configuration keys that set the data paths and the time window — see `configuration.md` §5 and §6; how velocity is *blended* between two snapshots in time — see `time_integration.md`; how scalar fields are sampled along trajectories — see `field_sampling.md`; the statistics store of a run with in-run statistics — see `statistics.md`.
 > **Code:** `src/kelp/readers/__init__.py:get_reader`, `src/kelp/readers/__init__.py:extract_time_info`, `src/kelp/writers.py:TrajectoryWriter` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -500,7 +500,7 @@ axis.
 | `lon` | `(trajectory, time)` | float64 | always | `standard_name = "longitude"`, `units = "degrees_east"`; fill NaN |
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
 | `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
-| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"` |
+| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"`; in a run with `time.max_age_days` only, `flag_values = 1 2 3 4 5` and `flag_meanings = "alive beached outside not_released expired"` |
 | `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true` | `flag_values = 0 … 4` (none, interpolation_failed, out_of_bounds, surface_hit, bottom_hit), `coordinates = "lat lon z"`; fill 0 (none) |
 | `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `comment` on their meaning (§5.4), no `coordinates`; fill NaN |
 | `vel_w` | `(trajectory, time)` | float64 | 3-D runs only | as `vel_u`; positive down |
@@ -509,7 +509,8 @@ axis.
 | `release_lat` | `(trajectory)` | float64 | as above | `units = "degrees_north"`; fill NaN |
 | `release_z` | `(trajectory)` | float64 | as above | `units = "m"`, depth positive down; fill NaN |
 | `release_time` | `(trajectory)` | float64 | as above | the `units` and `calendar` of `time`; never NaN |
-| `restart_*` | `(trajectory)` or one value | — | only after the first checkpoint | §6 |
+| `restart_*` | `(trajectory)` or one value | — | only after the first checkpoint (outside resume mode) | §6 |
+| `kelp_run_record` (global attr) | — | str (JSON) | resume mode only | canonical run record checked on reopen (§6); ignored and dropped by `utils/concat_trajectories.py` |
 
 The release variables have a `long_name` and `units` but no `standard_name`.
 The global attributes are
@@ -517,11 +518,45 @@ The global attributes are
 (an int32 in NetCDF, a JSON integer in Zarr), `history`, and the provenance
 attributes of §5.8. Both back ends write the same attributes.
 
+**float32 records (`numerics.output_float32: true`).** The types in the table are
+those of the default. With the key the writer stores `lon`, `lat`, `z`, `vel_u`,
+`vel_v`, `vel_w` and every sampled field as float32: each value is the float32
+rounding of the float64 value the run computed, and the run itself computes in
+float64, so the particles move exactly as in the run without the key. `time`, the
+`release_*` variables, the restart block, the standalone restart file (§6) and the
+statistics store stay float64; integer variables (`status`, `failure_reason`,
+`trajectory`) are unchanged. The file carries the global attribute
+`output_float32 = 1`; the fill value stays NaN, and Zarr chunks keep the shapes of
+the float64 file (half the bytes per chunk). The record variables take half the
+space on disk, uncompressed, and half the memory when they are read back. The rounding bounds of
+a stored value (half the float32 spacing) are: longitude at most 0.85 m beyond
+±128°, latitude at most 0.42 m beyond ±64°, depth at most 0.24 mm at 4–8 km, and a
+relative 6e-8 for velocities and sampled fields; so a float32 file does not serve
+differences of positions below a metre (separations of close pairs, dt
+convergence tests), for which the default stays float64. `load_trajectories`
+returns float32 arrays from such a file. A store is continued only with the
+precision it was written with: `TrajectoryWriter.reopen` refuses a store of the
+other precision; in resume mode the key is part of the run record (`outputs`
+section, `trajectory_dtype: float32`, present only when the key is set, so the
+record of a run without it is unchanged), and a job that flips it is refused
+while `kelp info --resume` reports the run as not resumable; `--stop-every` legs
+and wall-clock resumes continue a float32 store bit for bit.
+`utils/concat_trajectories.py` refuses shards written with different precisions
+and names the variable. The key is not the same as `numerics.velocity_float32`,
+which concerns the velocities read from the forcing.
+
 **Fill values.** A **fill value** is the number a variable holds where nothing
 was written. It is NaN for `lon/lat/z`, the velocities, the sampled fields and
 the release variables, and 0 (none) for `failure_reason`. The positions of a
 particle that is not yet released are written as NaN (its `status` stays 4,
-not_released). The writer creates `failure_reason` and the sampled fields
+not_released). In a run with `time.max_age_days`, a particle that has reached
+its maximum age has status 5 (expired) from the first record after its
+retirement step on: that record still holds its final position (velocities and
+sampled fields NaN, as for any particle that was not ALIVE through the step),
+and every later record holds NaN positions, velocities and sampled fields with
+status 5 (the status code exists only in such runs; `configuration.md` §6).
+With `numerics.output_freq > 1` the record that keeps the final position is the
+first one written at or after the retirement step. The writer creates `failure_reason` and the sampled fields
 **lazily**, the first time a record carries them, so a run without the feature
 has no empty variable. The velocities are created when the run starts
 (`vel_u`, `vel_v`; `vel_w` in a 3-D run), so every file of a run — each chain
@@ -656,6 +691,14 @@ not in the records. The four release variables keep it, with dimension
   run still gets its scheduled `release_time`, which then lies after the last
   record (backward: before it). `release_time` is never NaN and has the
   `units` and `calendar` of `time`.
+
+  With `time.release_dates` the pulses are placed at calendar dates instead of
+  `p · pulse_interval`: each date must lie on the step grid, `T_g0 + k · |dt|`
+  in the run direction with a whole `k` (refused otherwise, before any output),
+  pulse `p` gets the release step `k_p` (plus a seed's own 4th-column offset),
+  and `release_time` of a particle of pulse `p` is therefore exactly its date
+  (`configuration.md` §6, `release_dates`). `T_g0` is the same instant in both
+  places: the start of global step 0 on the record clock.
 
 The release positions travel with the particle state (`ParticleState.release_lon`,
 `release_lat`, `release_z`, held in the mesh frame like `lon`/`lat`) and every
@@ -799,7 +842,15 @@ resolved value: `mean` or `instant`, `"resolved_by_reader"` for `fesom14`,
 (`reader-converted-2026-09-23` — an output without it was written by an engine
 that used FESOM2/HEALPix W unconverted); option-dependent attributes (diffusion,
 beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`, …)
-only when the option is on. Each of `time_stamp`, `time_window` and
+only when the option is on. A pulsed release writes `n_pulses` (when above 1),
+a run with `time.max_age_days` writes `max_age_days` (float, days) and
+`max_age_steps` (int, the resolved number of steps), and a run with
+`time.release_dates` writes `release_dates` (the dates as configured, joined by
+commas); runs without these keys carry none of them. A run in resume mode
+(`numerics.resume: auto` or `numerics.max_wall_minutes` set) writes `kelp_run_record`
+(canonical JSON of the run-defining settings, §6); `utils/concat_trajectories.py`
+ignores `kelp_run_record` when comparing shards (each shard has its own seed file and
+offset) and drops it from the merged store. Each of `time_stamp`, `time_window` and
 `time_offset` that is set is written as a string attribute of that name (for
 every reader, `fesom14` included); a key that is not set is not written, so a
 run without the stamp options carries exactly the attributes it carried before.
@@ -848,7 +899,14 @@ reached, the beaching wet-step counter `wet_streak` (only when beaching is
 active), the release steps of a delayed release (`restart_release_step`), the
 carried containing elements of an edge-walk run (`restart_elem`), and the
 mesh's coordinate-frame rotation angles (only for a rotated run). The
-non-applicable pieces are simply not written.
+non-applicable pieces are simply not written. A run with `time.max_age_days`
+adds no per-particle array: a particle's age follows from its release step and
+the global step, so the restart carries only the resolved number of steps,
+`max_age_steps` — the global attribute of that name on a trajectory file with
+embedded checkpoints, the attribute `restart_max_age_steps` on a standalone
+restart (`write_restart_file(..., max_age_steps=N)`). Pulses still in flight
+(particles `NOT_RELEASED` at the checkpoint) resume from their stored release
+steps.
 
 **The restart block is created by the first checkpoint.** An output written
 without checkpoints has no `restart_*` variables at all, and `load_restart` on
@@ -874,8 +932,10 @@ position of the continuation:
 r = load_restart(path)
 _validate_restart_frame(r["rotation_angles"], mesh)   # see coordinate_frame.md
 _validate_restart_uv_vertical(r["uv_vertical"], mode)  # mode.uv_vertical unchanged
+_validate_restart_max_age(r["max_age_steps"], max_age_steps)   # time.max_age_days unchanged
 n = r["step_i"] + 1          # steps done, counted from a first call with start_step_i = 0
 run_single_realization(..., init_state=r["state"],    # carries the release positions
+                       max_age_steps=max_age_steps,   # None without time.max_age_days
                        start_step_i=n,
                        start_time_idx=start0 + n * int(time_dir),   # discrete mode; not wrapped
                        file_times=file_times,                  # the SAME axis as the first call
@@ -950,7 +1010,15 @@ depth-linear horizontal velocity. `load_restart` returns the rule a checkpoint
 was written with (`r["uv_vertical"]`: the trajectory file's `uv_vertical`
 attribute, or `write_restart_file(..., uv_vertical=)`'s
 `restart_uv_vertical`; `None` = `layer`, so checkpoints of runs without the
-option hold nothing new). The reason a
+option hold nothing new). The maximum-age check
+(`tracking._validate_restart_max_age`) refuses to resume under another
+`time.max_age_days` or `numerics.dt` (another number of steps), and with the
+key added to or removed from a run: `load_restart` returns the step count a
+checkpoint was written with (`r["max_age_steps"]`, `None` for a run without
+the key or a checkpoint written before it existed), and `max_age_steps` is the
+run's own, `core.release.resolve_max_age_steps(config.time.max_age_days, dt)`.
+`run_single_realization` itself refuses an initial state that holds expired
+particles (status 5) when it is called without `max_age_steps`. The reason a
 restart reproduces the original run *bit for bit* (rather than merely
 approximately) is that the stochastic diffusion draws are keyed by the **global**
 step index, not by anything that resets on resume: continuing from step `N`
@@ -962,6 +1030,60 @@ after global step `g` when `(g + 1) % output_freq == 0`, so a run resumed in
 chunks writes exactly the records of the uninterrupted run. (Until 2026-09-23
 the record counter restarted at every call: a chain of 91-step chunks with
 `output_freq = 5` wrote a 6-step gap at every chunk boundary.)
+
+### Resume mode: standalone checkpoints, truncation and durability
+
+When `numerics.resume: auto`, `numerics.max_wall_minutes` or `numerics.stop_every` is
+set (CLI `--resume` / `--max-wall` / `--stop-every`), the run uses **resume mode**
+(`running.md`):
+
+- **Standalone checkpoint only.** Every checkpoint is written to one fixed standalone
+  restart file — `<statistics store without .zarr>_restart.nc` when `statistics:` is
+  configured, else `<trajectory path without .nc / .zarr>_restart.nc`. The trajectory
+  file's embedded `restart_*` block is **not** written in resume mode and is never read
+  by `--resume`. Each checkpoint runs in strict order:
+  1. `writer.flush()` (every trajectory record through step `c` is on disk);
+  2. `stats.commit(c)` (when statistics are configured: generation `N` complete, record
+     fsynced and renamed into place);
+  3. `write_restart_file(...)` to `<restart>.tmp<pid>`, closed, **fsynced**, and
+     atomically renamed into place with same-directory `os.replace` — **the commit point**;
+  4. `stats.retire_previous()` (never retiring the job's base generation until the job's
+     final restart is in place).
+- **Resume-mode restart attributes.** Written only in resume mode and returned by
+  `load_restart` (absent keys load as `None`, `run_complete` as `False`):
+
+  | attribute | type | `load_restart` key | meaning |
+  |---|---|---|---|
+  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (run-defining settings, data fingerprints, selection, outputs) |
+  | `restart_n_records` | int64 | `n_records` | trajectory records written through step `c` (`(c + 1) // max(output_freq, 1)`, or 0 without records) |
+  | `restart_sim_time` | float64 | `sim_time` | interpolated mode: exact `sim_time` after step `c` (so resume is bit-identical even for non-integer `dt`) |
+  | `restart_t_g0` | float64 | `t_g0` | exact record clock origin `t_g0` |
+  | `restart_run_complete` | int 1 | `run_complete` (bool) | set by `mark_restart_complete` when the run finishes (step count reached or forcing exhausted under `stop`) |
+
+- **Reopen and truncation on resume.** A resumed job verifies the restart and stores
+  read-only (`resume.verify_checkpoint`: statistics `store_uuid` and complete generation;
+  trajectory store `kelp_run_record` and length `>= n_records`), checks that `time[n-1]`
+  matches the expected label bitwise, and reopens the trajectory store in place
+  (`TrajectoryWriter.reopen`):
+  - **Zarr:** when the store holds `M > n` records (possible after a kill), the reopen
+    fills `[n, min(M, chunk_end))` of the boundary chunk with the variable fill value
+    before calling `resize(n)` so stale values in the boundary chunk never reappear on
+    regrow; then appends from index `n`.
+  - **NetCDF:** reopened in append mode `"a"` when `M == n` (a normal stop by the wall
+    budget, `stop_every` or `SIGTERM`). Only
+    when `M > n` (after a kill past the last checkpoint), because HDF5/netCDF-4 cannot
+    shrink an unlimited dimension, the reopen writes a one-time truncated copy
+    `<path>.trunc<pid>` beside it (same schema, filters, chunking and attributes, data
+    `[:, :n]` in particle blocks), fsyncs it and `os.replace`s it into place. Leftover
+    `.trunc*` or `.tmp*` siblings from an interrupted job are removed on the next resume.
+- **Durability scope.** Job kills (`SIGKILL`, scheduler timeout) keep everything the
+  process wrote to the OS page cache, so the next job recovers cleanly from the latest
+  complete checkpoint. The restart file is fsynced before `os.replace` because it is
+  small and serves as the commit point. After a node crash, if a store holds fewer
+  records than the checkpoint names, resume refuses the mismatch (naming the counts)
+  rather than repairing or silently overwriting it. An existing restart file under its
+  final name that is incomplete (`restart_valid != 1`, unreadable, or missing resume
+  attributes) is always refused, never skipped.
 
 ### Standalone restart files and the resumable-chain pattern
 
@@ -995,8 +1117,12 @@ it first keeps the first checkpoint covered.)
 > with exact anchors unless the config pins `exact_nearest: false`; the output metadata attribute
 > `exact_nearest` (0/1, always written now) says which engine wrote a segment.
 
-The **resumable-chain** pattern built on this (it lives in a run driver, not in
-the library) runs a long experiment as a sequence of bounded jobs:
+For a chain of jobs of one unchanged configuration, `kelp run --resume` (resume mode
+above) is the ready path: it appends to one trajectory store and continues one
+statistics store. The **resumable-chain** pattern below is the driver-level
+alternative, written with the library calls, for a chain that wants separate
+trajectory segments, numbered restarts or an edited configuration between jobs.
+It runs a long experiment as a sequence of bounded jobs:
 
 1. **Resume or start.** Find the newest `restart_step*.nc` in the restart dir;
    if one exists, `load_restart` it, validate its frame and its
@@ -1009,7 +1135,9 @@ the library) runs a long experiment as a sequence of bounded jobs:
 2. **Run in chunks.** Advance `restart_every` steps at a time. Each chunk writes
    one trajectory **segment** (`part_<step>.zarr`) *and* one numbered standalone
    restart file (`write_restart_file(..., uv_vertical=mode.uv_vertical)`, so
-   the rule travels with it). Picking up the chunk-end state from the segment's embedded
+   the rule travels with it; with `time.max_age_days` also
+   `max_age_steps=...`, without which the next job's maximum-age check refuses
+   the resume). Picking up the chunk-end state from the segment's embedded
    checkpoint (`load_restart(segment)`) feeds the next chunk.
 3. **Stop on the job budget.** After a configured amount of model time (sized
    conservatively inside the wall-clock limit), stop — and, if the full run is
@@ -1026,6 +1154,24 @@ resubmissions. Restart files are never auto-deleted; the driver (and you) manage
 their cleanup. To change a parameter mid-run, edit the config before the next
 job: the driver restores only the *state* from the restart and reads everything
 else from the (possibly edited) config.
+
+**Chains with in-run statistics** (`statistics.md` §7). A run with a
+`statistics:` section writes its checkpoint as a standalone restart file instead
+(`write_restart_file(..., statistics=...)`, replaced atomically): it holds every
+particle and the statistics' own state, which `load_restart(path)["statistics"]`
+returns (`None` for a file without it and for the embedded block of a trajectory
+file, which never holds statistics). Each leg writes its own statistics store and
+resumes from the previous leg's standalone restart; the numbered restart of the
+driver carries the statistics state on (`write_restart_file(...,
+statistics=r["statistics"])` writes a loaded state again unchanged). The resume
+refuses a configuration that changed in anything but the output, checkpoint,
+prefetch and shared-field settings, the seed-file path, `statistics.max_memory_gb`
+and `statistics.trajectories` — in particular `time.n_steps` may not change, so
+"edit the config before the next job" is limited to those settings when
+statistics are on. At the
+end the legs' stores are merged with `utils/concat_statistics.py --kind legs`
+(then `--kind shards` across shards), and the merged store equals the uncut run's
+bit for bit.
 
 ## §7 What is called when
 

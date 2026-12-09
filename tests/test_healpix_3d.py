@@ -1,4 +1,4 @@
-"""HEALPix 3-D tracking (Phase 4): interface convention, W wiring, T/S
+"""HEALPix 3-D tracking: interface convention, W wiring, T/S
 sampling, max_levels, self-contained 3-D extracts; depth-linear u/v with
 walls at depth (``mode.uv_vertical: linear``).
 
