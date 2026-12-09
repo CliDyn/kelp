@@ -45,7 +45,8 @@ from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle)
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
-                      _resolve_start_date, default_time_averaging)
+                      _resolve_start_date, default_time_averaging,
+                      resolved_time_averaging, run_auto_dt, run_record_axis)
 
 
 # ---------------------------------------------------------------------------
@@ -5051,17 +5052,15 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # options applied at the open (any other reader), already placed each
     # record at the time it represents: no warning, no shift (a set
     # data.time_averaging was refused by _time_option_kwargs).
-    time_avg = config.data.time_averaging
-    resolved = _record_time_mode(config)
-    if resolved is not None:
-        time_avg = resolved
+    # one rule with `kelp info` (readers.resolved_time_averaging,
+    # run_record_axis, run_auto_dt), so both resolve the same dt
+    time_avg, assumed = resolved_time_averaging(config)
+    if _record_time_mode(config) is not None:
         record_times = _describe_record_times(ds, config.data)
         if record_times is not None:
             print(f"  Record times:      {record_times}")
-    elif time_avg is None:
+    elif assumed:
         mesh_type = config.mesh.type.lower()
-        # the assumed value is the one `kelp info` assumes too
-        suggestion = default_time_averaging(mesh_type)
         # the readers whose default is 'mean' point to the stamp options
         stamp_hint = (" If the stamps are not the END of the averaging "
                       "window, set data.time_stamp and data.time_window "
@@ -5081,38 +5080,29 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             stamp_hint = ""
         warnings.warn(
             f"data.time_averaging is not set. {hint} — "
-            f"assuming '{suggestion}'. Please set data.time_averaging "
+            f"assuming '{time_avg}'. Please set data.time_averaging "
             f"explicitly to 'mean' or 'instant' in your config."
             f"{stamp_hint}",
             UserWarning,
             stacklevel=2,
         )
-        time_avg = suggestion
-    elif time_avg not in ("mean", "instant"):
-        raise ValueError(
-            f"data.time_averaging must be 'mean' or 'instant', got '{time_avg}'"
-        )
 
-    if time_avg == "mean" and file_times is not None and len(file_times) > 1:
-        raw_times = file_times.copy()
-        file_times = _shift_to_midpoints(file_times)
+    # the midpoint shift under 'mean'; file_dt: config overrides the
+    # auto-detected value (and spaces the records when the axis could not be
+    # decoded)
+    raw_times = file_times
+    file_times, file_dt = run_record_axis(raw_times, file_dt_detected, n_time_total,
+                                          time_averaging=time_avg,
+                                          file_dt=config.numerics.file_dt)
+    if time_avg == "mean" and raw_times is not None and len(raw_times) > 1:
         shift_s = float(raw_times[1] - file_times[1])
         if verbose:
             print(f"  Time averaging:    mean → shifted to window midpoints "
                   f"(~{shift_s / 86400:.1f} d back)")
     elif verbose and time_avg == "instant":
         print(f"  Time averaging:    instant (no shift)")
-
-    # file_dt: config overrides auto-detected value
-    if config.numerics.file_dt is not None:
-        file_dt = config.numerics.file_dt
-        if verbose:
-            print(f"Using configured file_dt = {file_dt:.1f} s")
-        # Rebuild file_times from file_dt if auto-detect failed
-        if file_times is None:
-            file_times = np.arange(n_time_total, dtype=np.float64) * file_dt
-    else:
-        file_dt = file_dt_detected
+    if config.numerics.file_dt is not None and verbose:
+        print(f"Using configured file_dt = {file_dt:.1f} s")
     if temporal_interp and file_times is None:
         # fail before any output exists (run_single_realization backstops)
         raise ValueError(
@@ -5124,9 +5114,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
 
     # dt: auto-detect from file_dt if not set
     if config.numerics.dt is None:
-        auto_dt = file_dt
-        if auto_dt is None and file_times is not None and len(file_times) > 1:
-            auto_dt = float(np.median(np.diff(file_times)))
+        auto_dt = run_auto_dt(file_dt, file_times)
         if auto_dt is not None:
             config.numerics.dt = auto_dt
             if verbose:

@@ -1129,6 +1129,68 @@ def _shift_to_midpoints(file_times: np.ndarray) -> np.ndarray:
     return shifted
 
 
+def resolved_time_averaging(config) -> Tuple[str, bool]:
+    """The time averaging a run applies to the records, and whether it was
+    assumed.
+
+    A reader that resolves its record times, or the stamp options
+    (:func:`_record_time_mode`), decide first (no midpoint shift); else
+    ``data.time_averaging``; else the mesh type's default
+    (:func:`default_time_averaging`, assumed).
+
+    Returns
+    -------
+    (str, bool)
+
+    Raises
+    ------
+    ValueError
+        ``data.time_averaging`` other than ``mean`` or ``instant``.
+    """
+    resolved = _record_time_mode(config)
+    if resolved is not None:
+        return str(resolved), False
+    value = config.data.time_averaging
+    if value is None:
+        return default_time_averaging(config.mesh.type), True
+    if value not in ("mean", "instant"):
+        raise ValueError(
+            f"data.time_averaging must be 'mean' or 'instant', got '{value}'"
+        )
+    return str(value), False
+
+
+def run_record_axis(file_times: Optional[np.ndarray], file_dt_detected: Optional[float],
+                    n_time_total: int, *, time_averaging: str,
+                    file_dt: Optional[float] = None
+                    ) -> Tuple[Optional[np.ndarray], Optional[float]]:
+    """``(file_times, file_dt)`` of a run from the decoded time axis
+    (:func:`extract_time_info`).
+
+    Under ``time_averaging: mean`` with more than one record the times move
+    to the window midpoints (:func:`_shift_to_midpoints`); a configured
+    ``numerics.file_dt`` takes the place of the detected interval and, when
+    the axis could not be decoded, spaces the records by it.
+    """
+    if time_averaging == "mean" and file_times is not None and len(file_times) > 1:
+        file_times = _shift_to_midpoints(file_times)
+    if file_dt is not None:
+        if file_times is None:
+            file_times = np.arange(n_time_total, dtype=np.float64) * file_dt
+        return file_times, file_dt
+    return file_times, file_dt_detected
+
+
+def run_auto_dt(file_dt: Optional[float],
+                file_times: Optional[np.ndarray]) -> Optional[float]:
+    """The step of a run without ``numerics.dt``: the record interval
+    (:func:`run_record_axis`), else the median spacing of the record times,
+    else None."""
+    if file_dt is None and file_times is not None and len(file_times) > 1:
+        return float(np.median(np.diff(file_times)))
+    return file_dt
+
+
 def _iso_components(text: str):
     """``(Y, M, D, h, m, s, us)`` of an ISO date string, not validated
     against any calendar (the caller builds the date in the axis calendar)."""
@@ -1978,6 +2040,9 @@ __all__ = [
     "extract_time_info",
     "exact_cycle",
     "default_time_averaging",
+    "resolved_time_averaging",
+    "run_record_axis",
+    "run_auto_dt",
     "run_clock_start",
     "info_release_offsets",
     "resolve_w_sign",

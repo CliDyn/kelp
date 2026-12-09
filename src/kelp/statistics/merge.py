@@ -1044,13 +1044,36 @@ def _identity_index(index: Dict[str, Optional[np.ndarray]], dims: Sequence[str],
     return True
 
 
+def _range_slice(ix: Optional[np.ndarray], n: int) -> Optional[slice]:
+    """The basic slice that selects the merged positions ``ix`` of an axis
+    of ``n`` entries (``None``: the same axis), or None when ``ix`` is not a
+    contiguous ascending range."""
+    if ix is None:
+        return slice(0, int(n))
+    ix = np.asarray(ix)
+    if ix.size == 0:
+        return slice(0, 0)
+    lo = int(ix[0])
+    if ix.size > 1 and not (int(ix[-1]) - lo == ix.size - 1 and np.all(np.diff(ix) == 1)):
+        return None
+    return slice(lo, lo + int(ix.size))
+
+
 def _add_into(target: np.ndarray, a: np.ndarray, dims: Sequence[str],
               index: Dict[str, Optional[np.ndarray]]) -> None:
     """``target`` += ``a`` at the index of ``a``'s entries on the merged axes
-    (the rule of :func:`_accumulate`, in place without a gathered copy when
-    the index is the identity)."""
-    if a.ndim == 0 or (a.shape == target.shape and _identity_index(index, dims, a.shape)):
+    (the rule of :func:`_accumulate`).  Where every index is a contiguous
+    ascending range (always so in a two-part legs fold: the base's windows
+    are a prefix of the union and the leg's a suffix, and both legs carry
+    the same sorted cohort table) the sum goes into a view of ``target``
+    without a gathered copy; any other index is gathered and scattered."""
+    if a.ndim == 0:
         target += a
+        return
+    slices = [_range_slice(index.get(d), a.shape[ax]) for ax, d in enumerate(dims)]
+    if all(s is not None for s in slices):
+        view = target[tuple(slices)]
+        view += a
         return
     ix = [index[d] if index.get(d) is not None else np.arange(a.shape[ax])
           for ax, d in enumerate(dims)]

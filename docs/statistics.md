@@ -3388,7 +3388,9 @@ preflight counts the base generation's dense-array bytes once in its working-mem
 estimate against `statistics.max_memory_gb` (part `base generation`): a resumed job
 needs what the same job run fresh needs plus that part. Arrays with a `window` dim
 grow by the job's windows into new arrays and count their bytes in `G` and in the job
-again. Sharded resume-mode runs
+again. The per-particle tables of `G` are read and checked against their checksum one
+array at a time and not kept (only the cohort table is): the part counts the largest
+table array when it exceeds that window growth. Sharded resume-mode runs
 merge directly with `utils/concat_statistics.py --kind shards`.
 
 ### 7.4 Chains

@@ -318,6 +318,46 @@ def test_snapshot_checksum(tmp_path):
     assert read_generation(path, verify=False)["tables"]["_set"]["particle"][0][0] == 10
 
 
+def test_read_generation_keeps_only_the_selected_tables(tmp_path):
+    """``keep_table`` returns only the table arrays it selects, while every
+    table array is still read and hashed: an intact generation verifies, a
+    changed value in an array that is not kept is refused."""
+    import zarr
+
+    def committed(name):
+        path = str(tmp_path / name)
+        st = StatisticsStore.create(path, {})
+        kw = _gen_kwargs()
+        kw["tables"] = {
+            "_set": {"particle": StateArray(np.arange(4, dtype=np.int64), ("particle",)),
+                     "release_step": StateArray(np.array([0, 2], dtype=np.int64),
+                                                ("cohort",))},
+            "at_age": {"lon": StateArray(np.linspace(1.0, 2.0, 12).reshape(4, 3),
+                                         ("particle", "snapshot_age"))}}
+        st.commit_generation(1, covered=(0, 3), **kw)
+        return path
+
+    def keep(item, _name, dims):
+        return item == "_set" and tuple(dims) == ("cohort",)
+
+    path = committed("a.zarr")
+    full = read_generation(path, verify=True)
+    got = read_generation(path, verify=True, keep_table=keep)
+    assert sorted(full["tables"]) == ["_set", "at_age"]
+    assert list(got["tables"]) == ["_set"] and list(got["tables"]["_set"]) == ["release_step"]
+    np.testing.assert_array_equal(got["tables"]["_set"]["release_step"][0], [0, 2])
+    assert got["tables"]["_set"]["release_step"][1] == ("cohort",)
+    for item, arrays in full["dense"].items():
+        for name, (a, dims) in arrays.items():
+            np.testing.assert_array_equal(got["dense"][item][name][0], a)
+    # a value of a table that is not kept changed: still refused
+    zarr.open_array(os.path.join(path, "gen_000001", "tables", "at_age", "lon"),
+                    mode="r+")[0, 0] += 1.0
+    with pytest.raises(ValueError, match="generation 1: the tables differ"):
+        read_generation(path, verify=True, keep_table=keep)
+    assert list(read_generation(path, verify=False, keep_table=keep)["tables"]) == ["_set"]
+
+
 def test_non_native_byte_order_is_stored_native(tmp_path):
     """Numeric arrays in the other byte order are converted once, before the
     checksums and the write: the verified read passes and the checksums equal

@@ -1039,8 +1039,10 @@ class StatisticsSet:
         its dense arrays once; an array with a ``window`` dim grows by the
         call's windows into a new array, so with such arrays the part adds
         their bytes in the base generation and in the call (an upper bound of
-        the merged arrays).  A generation whose metadata cannot be read is
-        refused.
+        the merged arrays).  The base generation's table arrays are read and
+        hashed one at a time and only its cohort table is kept, so the part
+        adds the larger of the largest table array and that window growth.
+        A generation whose metadata cannot be read is refused.
 
         Raises
         ------
@@ -1065,11 +1067,14 @@ class StatisticsSet:
         plan = self._make_plan(clock=clock, state=state, mesh=mesh, mode=mode,
                                numerics=numerics, start_step_i=start_step_i, n_steps=n_steps)
         if self.continue_store:
-            base_all, base_windowed = self._base_generation_bytes()
+            base_all, base_windowed, table_max = self._base_generation_bytes()
             call_windowed = sum(math.prod(int(n) for n in shape) * 8
                                 for arrays in plan.shapes.values()
                                 for dims, shape in arrays.values() if "window" in dims)
-            base = base_all + base_windowed + call_windowed
+            # the base's dense arrays, held through the commit, plus the larger
+            # of: one table array while the tables are read and hashed, or the
+            # merged arrays of windows that grow in the fold
+            base = base_all + max(table_max, base_windowed + call_windowed)
             mem = list(self.memory)
             at = next((i for i, (k, _v) in enumerate(mem) if k == "total"), len(mem))
             mem.insert(at, ("base generation", base))
@@ -1105,33 +1110,41 @@ class StatisticsSet:
         self._call_t_g0 = float(t_g0)
         self.plan = plan
 
-    def _base_generation_bytes(self) -> Tuple[int, int]:
-        """The bytes of the dense arrays (coordinates left out) of the
-        generation the restart of a continued set names, from the array
-        metadata of the store at :attr:`store_path`: ``(all, those with a
-        window dim)``."""
+    def _base_generation_bytes(self) -> Tuple[int, int, int]:
+        """The bytes of the generation the restart of a continued set names,
+        from the array metadata of the store at :attr:`store_path`:
+        ``(dense arrays (coordinates left out), those with a window dim, the
+        largest table array)``."""
         import zarr
 
         from .store import _dim_names, _gen_name
 
         meta = (self.restart or {}).get("meta") or {}
         gen = meta.get("generation")
+
+        def nbytes(arr) -> int:
+            return math.prod(int(n) for n in arr.shape) * int(arr.dtype.itemsize)
+
         try:
-            grp = zarr.open_group(str(self.store_path), mode="r")[_gen_name(int(gen))]["dense"]
-            total = windowed = 0
-            for _item, g in grp.groups():
+            gen_grp = zarr.open_group(str(self.store_path), mode="r")[_gen_name(int(gen))]
+            total = windowed = table_max = 0
+            for _item, g in gen_grp["dense"].groups():
                 for _name, arr in g.arrays():
                     if arr.attrs.get("kelp_role") != "coordinate":
-                        b = math.prod(int(n) for n in arr.shape) * int(arr.dtype.itemsize)
+                        b = nbytes(arr)
                         total += b
                         if "window" in _dim_names(arr):
                             windowed += b
+            if "tables" in gen_grp:
+                for _item, g in gen_grp["tables"].groups():
+                    for _name, arr in g.arrays():
+                        table_max = max(table_max, nbytes(arr))
         except Exception as exc:  # no store, no such generation, unreadable metadata
             raise ValueError(
                 f"statistics: the base generation {gen} of the store {self.store_path} cannot "
                 f"be read ({type(exc).__name__}: {exc}); the continued call sums it with its "
                 "counts; valid: the store and the restart of the interrupted run") from None
-        return int(total), int(windowed)
+        return int(total), int(windowed), int(table_max)
 
     # -- summary -----------------------------------------------------------
 
@@ -1685,7 +1698,10 @@ class StatisticsSet:
         from .merge import fold_legs
         from .store import read_generation
 
-        base = read_generation(self.store.path, self._base_generation, verify=True)
+        # every table array is read and hashed, only the cohort table is kept
+        base = read_generation(self.store.path, self._base_generation, verify=True,
+                               keep_table=lambda item, _name, dims: (
+                                   item == "_set" and tuple(dims) == ("cohort",)))
         leg = {
             "dense": {item: {name: (np.asarray(da.data), tuple(da.dims))
                              for name, da in arrays.items()} for item, arrays in dense.items()},

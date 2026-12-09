@@ -3203,32 +3203,41 @@ def inputs_estimate(stats: StatisticsConfig) -> List[Tuple[str, int]]:
 
 
 def _info_steps(config, ds) -> Tuple[Optional[int], Optional[float]]:
-    """``(n_steps, dt)`` of a configured run as far as the configuration and the
-    time axis tell them (``None`` when unknown).  The step length follows
-    ``run_tracking``: ``numerics.dt``, else ``numerics.file_dt``, else the step
-    detected from the time axis."""
+    """``(n_steps, dt)`` of a configured run as ``run_tracking`` resolves them
+    (``None`` when unknown).
+
+    The step: ``numerics.dt``, else the run's auto-detection from the time
+    axis by the run's own helpers (the time averaging with its midpoint shift,
+    ``numerics.file_dt``, the median record spacing).  The step count: with
+    ``time.start_date`` by :func:`~kelp.core.config.resolve_n_steps`
+    (``time.duration_days`` before ``time.n_steps``), else by
+    :func:`~kelp.core.config.resolve_time_params` (``time.n_steps``, else
+    ``time.end_time_idx - time.start_time_idx``)."""
+    from ..core.config import resolve_n_steps, resolve_time_params
+
     dt = config.numerics.dt
     if dt is None:
-        dt = config.numerics.file_dt
-    if dt is None and ds is not None:          # the run's auto-detection, roughly
         try:
-            import numpy as np
-
-            from ..readers import extract_time_info
-            times, file_dt = extract_time_info(ds)
-            if file_dt is None and times is not None and len(times) > 1:
-                file_dt = float(np.median(np.diff(times)))
-            dt = file_dt
-        except Exception:          # the summary only: never fail info on it
+            from ..readers import (extract_time_info, resolved_time_averaging,
+                                   run_auto_dt, run_record_axis)
+            time_avg, _assumed = resolved_time_averaging(config)
+            times, file_dt = extract_time_info(ds) if ds is not None else (None, None)
+            n_time = int(ds.sizes["time"]) if ds is not None else 0
+            times, file_dt = run_record_axis(times, file_dt, n_time,
+                                             time_averaging=time_avg,
+                                             file_dt=config.numerics.file_dt)
+            dt = run_auto_dt(file_dt, times)
+        except Exception:          # the run refuses it; info leaves the step unknown
             dt = None
     t = config.time
-    if t.n_steps is not None:
-        return int(t.n_steps), dt
-    if t.duration_days is not None and dt:
-        return int(t.duration_days * 86400.0 / dt), dt
-    if t.end_time_idx is not None and t.start_date is None:
-        return int(t.end_time_idx - t.start_time_idx), dt
-    return None, dt
+    try:
+        if t.start_date is not None:
+            if t.duration_days is not None and not dt:
+                return None, dt
+            return int(resolve_n_steps(t, dt)), dt
+        return int(resolve_time_params(t)[1]), dt
+    except ValueError:             # neither a step count nor an end: the run refuses it
+        return None, dt
 
 
 def _info_cohorts(config, stats: StatisticsConfig, dt: float, ds=None) -> Tuple[int, bool]:

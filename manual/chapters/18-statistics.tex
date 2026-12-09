@@ -3110,7 +3110,9 @@ the checkpoint's generation $G$ (the \emph{base generation}), removing any uncom
 unreferenced row parts, folding every commit into $G$ via the \code{legs} merge rule, and retiring $G$
 (\fn{retire\_base}) only after the job's final restart is committed. Each commit adds the job's counts into the arrays of $G$ it reads, in place, so
 preflight counts the base generation's dense-array bytes once in its working-memory estimate (arrays with a
-\code{window} dimension grow by the job's windows and count their bytes in $G$ and in the job again). Sharded resume-mode runs merge directly with
+\code{window} dimension grow by the job's windows and count their bytes in $G$ and in the job again). The
+per-particle tables of $G$ are read and checked against their checksum one array at a time and not kept (only the
+cohort table is), so the estimate counts the largest table array when it exceeds that growth. Sharded resume-mode runs merge directly with
 \code{--kind shards}.
 
 \paragraph{Chains.} Where a custom driver prefers separate per-segment stores (\cref{fig:out-chain}), every leg

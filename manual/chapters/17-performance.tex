@@ -435,7 +435,8 @@ place; Zarr truncates in place, so prefer \code{.zarr} for large trajectory stor
 resumed job runs, the statistics generation of its checkpoint stays on disk until the job's last restart is
 written, and the memory estimate checked against \conf{statistics.max\_memory\_gb} adds the dense-array
 bytes of that base generation once (each commit adds the job's counts into them in place; arrays with a
-\code{window} dimension count again what they gain from the job).
+\code{window} dimension count again what they gain from the job; the base's per-particle tables are read and
+checked one array at a time and not kept, so the largest of them counts when it exceeds that gain).
 
 \codeanchor{Read window and shared snapshots: \fn{\_VelCache} in \srcfile{tracking.py},
 \fn{SharedFieldCache} in \srcfile{core/shared\_fields.py}; region extraction:

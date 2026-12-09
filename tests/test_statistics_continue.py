@@ -335,7 +335,7 @@ def test_preflight_counts_base(tmp_path):
     """A continued set adds the bytes of the base generation's dense arrays
     to its memory estimate, and for the arrays with a window dim (which grow
     by the call's windows into new arrays) their bytes in the base and in the
-    call again: with a cap between the estimate without
+    call again (here more than the largest table array): with a cap between the estimate without
     and with that part, the continued set is refused (the message lists
     "base generation"), the same resume into a new store passes.  Mutant:
     the part left out (no refusal)."""
@@ -359,7 +359,9 @@ def test_preflight_counts_base(tmp_path):
     want, want_windowed = _dense_bytes(cont, r["statistics"]["meta"]["generation"])
     call_windowed = sum(int(np.prod(shape)) * 8 for arrays in s.plan.shapes.values()
                         for dims, shape in arrays.values() if "window" in dims)
+    table_max = _table_max(cont, r["statistics"]["meta"]["generation"])
     assert want_windowed > 0 and call_windowed > 0
+    assert want_windowed + call_windowed > table_max > 0
     assert base == want + want_windowed + call_windowed
     need = int(s.inputs.nbytes) + s.plan.nbytes_working + s.plan.nbytes_plan
     cap_gb = (need - base // 2) / 2 ** 30
@@ -651,6 +653,14 @@ def _dense_bytes(store, gen):
     return total, windowed
 
 
+def _table_max(store, gen):
+    """Bytes of the largest table array of generation ``gen``."""
+    import zarr
+    grp = zarr.open_group(str(store), mode="r")[f"gen_{gen:06d}"]
+    return max((int(np.prod(arr.shape)) * arr.dtype.itemsize
+                for _item, g in grp["tables"].groups() for _n, arr in g.arrays()), default=0)
+
+
 def _plain_job(case, init, numerics, tmp, store, restart, *, start, stop, restart_in=None,
                cont=True):
     from kelp.writers import load_restart
@@ -672,7 +682,8 @@ def test_continued_estimate_is_the_fresh_one_plus_the_base_once(tmp_path):
     """The estimate of a resumed call that continues its store equals the
     estimate of the same call into a new store plus the bytes of the base
     generation's dense arrays once (no window dim: the fold adds into them in
-    place), in the parts and in the working set of the plan."""
+    place) and its largest table array (read and hashed one at a time), in
+    the parts and in the working set of the plan."""
     from kelp.writers import load_restart
     case, init, numerics = golden._case()
     cont, restart = tmp_path / "cont.zarr", tmp_path / "cont_r.nc"
@@ -693,6 +704,7 @@ def test_continued_estimate_is_the_fresh_one_plus_the_base_once(tmp_path):
     fresh = preflighted(tmp_path / "fresh.zarr", False)
     resumed = preflighted(cont, True)
     base, windowed = _dense_bytes(cont, r["statistics"]["meta"]["generation"])
+    base += _table_max(cont, r["statistics"]["meta"]["generation"])
     assert windowed == 0 and base > 9 * 1_000_000
     mf, mr = dict(fresh.memory), dict(resumed.memory)
     assert mr["base generation"] == base
@@ -744,5 +756,157 @@ def test_continued_commit_holds_the_base_once(tmp_path, monkeypatch):
     assert sorted(got["dense"]) == sorted(want["dense"])
     for item, arrays in want["dense"].items():
         assert sorted(got["dense"][item]) == sorted(arrays)
+        for name, (a, _dims) in arrays.items():
+            np.testing.assert_array_equal(got["dense"][item][name][0], a, err_msg=name)
+
+
+#: Counts by an hourly window on a 400 x 250 grid: one window is 0.8 MB, a
+#: step of one hour opens a new window.
+HOURLY = {
+    "headroom": {"particles": 1000, "steps": 1000},
+    "grids": {"fine": {"lonlat": {"lon": [4.0, 6.0, 0.005], "lat": [4.0, 6.0, 0.008]}}},
+    "windows": {"h": {"every_days": 1.0 / 24.0}},
+    "items": [{"name": "c", "type": "counts", "grid": "fine", "by": ["window", "cell"],
+               "window": "h"}],
+}
+
+
+@pytest.mark.parametrize("first,second", [(1, 20), (20, 1)])
+def test_continued_fold_of_growing_windows_within_estimate(first, second, tmp_path,
+                                                           monkeypatch):
+    """A resumed call whose windows differ from the base generation's (one
+    base window and twenty new ones, or twenty and one) folds within the
+    estimate of its base generation: the base arrays held when the fold
+    starts plus the fold's allocations (traced by ``tracemalloc``) stay below
+    ``base generation`` (the base's dense bytes, its windowed bytes again and
+    the call's windowed bytes) up to 1 MiB of bookkeeping.  An index gathered
+    into a copy costs a window array more.  The folded counts equal the
+    uncut run's."""
+    import tracemalloc
+
+    from kelp.core.config import AppConfig, MeshConfig, NumericsConfig
+    from kelp.core.particles import ParticleState
+    from kelp.statistics import merge
+    from kelp.statistics.collection import build_statistics_set
+    from kelp.statistics.config import parse_statistics
+    from kelp.writers import load_restart
+
+    total = first + second
+    case = synth.case_2d(n_time=total + 3)
+    dt = 3600.0
+    numerics = NumericsConfig(dt=dt, integrator="euler", temporal_interp=True)
+    init = ParticleState(lon=np.array([4.5, 5.0]), lat=np.array([4.5, 5.0]), z=np.zeros(2),
+                         nearest_node=np.zeros(2, dtype=np.int32),
+                         status=np.zeros(2, dtype=np.int8))
+    cfg = AppConfig(mode=case.mode, numerics=numerics, mesh=MeshConfig(type="fesom2"),
+                    statistics=parse_statistics(copy.deepcopy(HOURLY), tmp_path))
+
+    def leg(store, restart, start, n, restart_in=None):
+        kw, state, wet = {}, init, None
+        if start:
+            r = load_restart(str(restart_in))
+            kw = {"restart": r["statistics"], "continue_store": True}
+            state, wet = r["state"], r["wet_streak"]
+        s = build_statistics_set(cfg, case.mesh, case.ds, n_particles=2, particle_offset=0,
+                                 planned_steps=total, start_step_i=start,
+                                 output_path=str(store), temporal_interp=True, **kw)
+        synth.run(case, state, numerics, n_steps=n, start_step_i=start,
+                  sim_time_start=start * dt if start else None, wet_streak=wet,
+                  checkpoint_freq=n, restart_path=str(restart), stats=s)
+        return s
+
+    cont, restart = tmp_path / "cont.zarr", tmp_path / "cont_r.nc"
+    leg(cont, restart, 0, first)
+    seen = []
+    fold = merge.fold_legs
+
+    def traced(base, *a, **k):
+        held = sum(np.asarray(x).nbytes for arrays in base["dense"].values()
+                   for x, _d in arrays.values())
+        tracemalloc.start()
+        try:
+            out = fold(base, *a, **k)
+            seen.append((held, tracemalloc.get_traced_memory()[1]))
+        finally:
+            tracemalloc.stop()
+        return out
+
+    monkeypatch.setattr(merge, "fold_legs", traced)
+    s = leg(cont, tmp_path / "cont_r2.nc", first, second, restart_in=restart)
+    s.retire_base()
+    monkeypatch.setattr(merge, "fold_legs", fold)
+    assert seen
+    window = 400 * 250 * 8
+    estimate = dict(s.memory)["base generation"]
+    for held, peak in seen:
+        assert held >= first * window
+        assert held + peak <= estimate + 2**20, (held, peak, estimate)
+
+    uncut = tmp_path / "uncut.zarr"
+    leg(uncut, tmp_path / "uncut_r.nc", 0, total)
+    got, want = _latest(cont), _latest(uncut)
+    for name, (a, _dims) in want["dense"]["c"].items():
+        np.testing.assert_array_equal(got["dense"]["c"][name][0], a, err_msg=name)
+
+
+#: Positions at twenty ages with the per-particle table, the end record and
+#: cohorts; no window: the tables outweigh the dense arrays.
+TABLES = {
+    "headroom": {"particles": 1000, "steps": 1000},
+    "grids": {"lab": {"lonlat": {"lon": [4.0, 6.0, 1.0], "lat": [4.0, 6.0, 1.0]}}},
+    "cohorts": {"by": ["release_time"]},
+    "end_record": True,
+    "items": [{"name": "at_age", "type": "snapshots", "grid": "lab", "by": ["cell"],
+               "ages_days": [k / 48.0 for k in range(1, 21)], "per_particle": True}],
+}
+
+
+def test_continued_commit_keeps_only_the_cohort_table_of_the_base(tmp_path, monkeypatch):
+    """A commit of a continued call reads every table array of the base
+    generation (hashed against the record) but keeps only the cohort table
+    the fold needs; preflight counts the largest table array, which is held
+    while it is read, in the part ``base generation`` (here above the dense
+    arrays).  The folded store equals the uncut run's."""
+    from kelp.statistics import merge
+    from kelp.writers import load_restart
+    case, init, numerics = golden._case()
+    cont, restart = tmp_path / "cont.zarr", tmp_path / "cont_r.nc"
+
+    def job(store, rst, start, stop, restart_in=None):
+        state, R, wet = init, None, None
+        if start:
+            r = load_restart(str(restart_in))
+            state, R, wet = r["state"], r["statistics"], r["wet_streak"]
+        s = _set(case, numerics, tmp_path, store, start=start, restart=R, cont=bool(start),
+                 section=TABLES)
+        synth.run(case, state, numerics, n_steps=stop - start, start_step_i=start,
+                  sim_time_start=start * float(numerics.dt) if start else None,
+                  wet_streak=wet, checkpoint_freq=FREQ, restart_path=str(rst), stats=s)
+        s.retire_base()
+        return s
+
+    job(cont, restart, 0, 4)
+    gen = load_restart(str(restart))["statistics"]["meta"]["generation"]
+    dense, windowed = _dense_bytes(cont, gen)
+    table_max = _table_max(cont, gen)
+    assert windowed == 0 and table_max >= 10 * 20 * 8 > dense
+    kept = []
+    fold = merge.fold_legs
+
+    def traced(base, *a, **k):
+        kept.append({item: {name: tuple(dims) for name, (_a, dims) in arrays.items()}
+                     for item, arrays in base["tables"].items()})
+        return fold(base, *a, **k)
+
+    monkeypatch.setattr(merge, "fold_legs", traced)
+    s = job(cont, tmp_path / "cont_r2.nc", 4, 8, restart_in=restart)
+    monkeypatch.setattr(merge, "fold_legs", fold)
+    assert dict(s.memory)["base generation"] == dense + table_max
+    assert kept and all(list(k) == ["_set"] and k["_set"]
+                        and set(k["_set"].values()) == {("cohort",)} for k in kept), kept
+    uncut = tmp_path / "uncut.zarr"
+    job(uncut, tmp_path / "uncut_r.nc", 0, 8)
+    got, want = _latest(cont), _latest(uncut)
+    for item, arrays in want["dense"].items():
         for name, (a, _dims) in arrays.items():
             np.testing.assert_array_equal(got["dense"][item][name][0], a, err_msg=name)

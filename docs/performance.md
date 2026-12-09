@@ -449,7 +449,8 @@ memory is follows from the item shapes and is printed by `kelp info` and the run
     folds into `G`; preflight adds the base generation's dense-array bytes once to the working memory estimate
     checked against `statistics.max_memory_gb` (each commit adds the job's counts into the arrays
     it reads, in place; arrays with a `window` dim, which grow by the job's windows, count their
-    bytes in the base and in the job again).
+    bytes in the base and in the job again; the base's per-particle tables are read and checked
+    one array at a time and not kept, so the largest of them counts when it exceeds that growth).
 
 ## 5. SLURM operations
 - **Partition**: a whole **exclusive** node gives clean, repeatable timing; a **shared** node can run

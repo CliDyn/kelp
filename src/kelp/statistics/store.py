@@ -181,6 +181,22 @@ def _text_array(a: Any) -> np.ndarray:
     return np.array([str(x) for x in a.reshape(-1).tolist()], dtype=str).reshape(a.shape)
 
 
+def _sha256_update(h, item: str, name: str, a: np.ndarray) -> None:
+    """Add one array to the hash ``h`` by the rule of :func:`_sha256_arrays`."""
+    a = np.asarray(a)
+    if _is_text(a):
+        dtype = "str"
+        payload = json.dumps([str(x) for x in a.reshape(-1).tolist()],
+                             ensure_ascii=False).encode("utf-8")
+    else:
+        dtype = a.dtype.str
+        payload = np.ascontiguousarray(a).tobytes()
+    head = json.dumps([item, name, dtype, list(a.shape), len(payload)])
+    h.update(head.encode("utf-8"))
+    h.update(b"\0")
+    h.update(payload)
+
+
 def _sha256_arrays(entries: Iterable[Tuple[str, str, np.ndarray]]) -> str:
     """SHA-256 over arrays in sorted ``(item, name)`` order.
 
@@ -191,18 +207,7 @@ def _sha256_arrays(entries: Iterable[Tuple[str, str, np.ndarray]]) -> str:
     """
     h = hashlib.sha256()
     for item, name, a in sorted(entries, key=lambda e: (e[0], e[1])):
-        a = np.asarray(a)
-        if _is_text(a):
-            dtype = "str"
-            payload = json.dumps([str(x) for x in a.reshape(-1).tolist()],
-                                 ensure_ascii=False).encode("utf-8")
-        else:
-            dtype = a.dtype.str
-            payload = np.ascontiguousarray(a).tobytes()
-        head = json.dumps([item, name, dtype, list(a.shape), len(payload)])
-        h.update(head.encode("utf-8"))
-        h.update(b"\0")
-        h.update(payload)
+        _sha256_update(h, item, name, a)
     return h.hexdigest()
 
 
@@ -830,7 +835,9 @@ def read_record(path: str, n: int) -> dict:
     return rec
 
 
-def read_generation(path: str, n: Optional[int] = None, *, verify: bool = True) -> dict:
+def read_generation(path: str, n: Optional[int] = None, *, verify: bool = True,
+                    keep_table: Optional[Callable[[str, str, Tuple[str, ...]], bool]] = None
+                    ) -> dict:
     """One complete generation of a store.
 
     Parameters
@@ -840,6 +847,10 @@ def read_generation(path: str, n: Optional[int] = None, *, verify: bool = True) 
         The generation; ``None``: the latest complete one.
     verify : bool
         Compare the SHA-256 of the snapshot and of the tables with the record.
+    keep_table : callable, optional
+        ``keep_table(item, name, dims)``: whether a table array is returned.
+        Every table array is still read (and with ``verify`` hashed), one at
+        a time; the others are dropped once read.  ``None``: all are returned.
 
     Returns
     -------
@@ -867,6 +878,7 @@ def read_generation(path: str, n: Optional[int] = None, *, verify: bool = True) 
     coords: Dict[str, Dict[str, Tuple[np.ndarray, Tuple[str, ...]]]] = {}
     item_attrs: Dict[str, dict] = {}
     tables: Dict[str, Dict[str, Tuple[np.ndarray, Tuple[str, ...]]]] = {}
+    tab_hash = None
     try:
         gen_grp = root[gen]
         if "dense" in gen_grp:
@@ -877,10 +889,24 @@ def read_generation(path: str, n: Optional[int] = None, *, verify: bool = True) 
                     target = c if arr.attrs.get("kelp_role") == "coordinate" else d
                     target[name] = (_read_array(arr), _dim_names(arr))
                 dense[item], coords[item] = d, c
-        if "tables" in gen_grp:
+        if "tables" in gen_grp and keep_table is None:
             for item, grp in sorted(gen_grp["tables"].groups()):
                 tables[item] = {name: (_read_array(arr), _dim_names(arr))
                                 for name, arr in sorted(grp.arrays())}
+        elif "tables" in gen_grp:
+            # sorted (item, name): the order of _sha256_arrays
+            tab_hash = hashlib.sha256()
+            for item, grp in sorted(gen_grp["tables"].groups()):
+                kept = {}
+                for name, arr in sorted(grp.arrays()):
+                    a, dims = _read_array(arr), _dim_names(arr)
+                    if verify:
+                        _sha256_update(tab_hash, item, name, a)
+                    if keep_table(item, name, dims):
+                        kept[name] = (a, dims)
+                    del a
+                if kept:
+                    tables[item] = kept
     except Exception as exc:  # a damaged chunk or a missing array of a complete record
         raise ValueError(f"statistics store {path}: generation {n} cannot be read "
                          f"({type(exc).__name__}: {exc})") from None
@@ -892,8 +918,11 @@ def read_generation(path: str, n: Optional[int] = None, *, verify: bool = True) 
             raise ValueError(f"statistics store {path}: generation {n}: the dense snapshot "
                              "differs from its checksum in the record (a damaged or edited "
                              "chunk)")
-        tab = _sha256_arrays([(item, name, a) for item, arrays in tables.items()
-                              for name, (a, _dims) in arrays.items()])
+        if tab_hash is not None:
+            tab = tab_hash.hexdigest()
+        else:
+            tab = _sha256_arrays([(item, name, a) for item, arrays in tables.items()
+                                  for name, (a, _dims) in arrays.items()])
         if tab != record.get("tables_sha256"):
             raise ValueError(f"statistics store {path}: generation {n}: the tables differ "
                              "from their checksum in the record (a damaged or edited chunk)")

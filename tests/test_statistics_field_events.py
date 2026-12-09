@@ -695,7 +695,8 @@ def test_info_refuses_level_sets_above_limit_with_unknown_by_axes(tmp_path):
         "labels": {"lay2": {"grid": "g", "file": str(lab2), "var": "label"}},
         "items": [
             {"name": "fe", "type": "field_events", "field": "f1",
-             "levels": levels, "holds": holds, "by": ["label"], "labels": "lay2"},
+             "levels": levels, "holds": holds, "by": ["hold", "label"],
+             "labels": "lay2"},
         ],
     }
     parsed_lab = parse_statistics(sec_lab, tmp_path)
@@ -721,7 +722,8 @@ def test_info_refuses_level_sets_above_limit_with_unknown_by_axes(tmp_path):
         "items": [
             {"name": "c", "type": "counts", "by": ["cell"], "grid": "g"},
             {"name": "fe", "type": "field_events", "field": "f1",
-             "levels": levels, "holds": holds, "by": ["window"], "window": "daily"},
+             "levels": levels, "holds": holds, "by": ["hold", "window"],
+             "window": "daily"},
         ],
     }
     cfg_win = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
