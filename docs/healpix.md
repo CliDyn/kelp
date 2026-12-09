@@ -144,7 +144,8 @@ a store of their own. `data.ncinput` is then u's store, the main store whose
 time axis and cells the others must match; `data.ncinput_v` holds v and
 `data.ncinput_w` holds w (one store each, a list is refused), and
 `data.ncinput_scalars` (one store or a list) is searched for the variables the
-run reads as scalars: `mode.sample_vars` and, with beaching enabled,
+run reads as scalars: `mode.sample_vars`, the variables a `statistics:` section
+reads (`statistics.variables`) and, with beaching enabled,
 `beaching.dry_mask_var`. Without these keys the dataset is exactly that of the
 main store (plus the eta store), and runs are unchanged. The rules:
 
@@ -274,7 +275,7 @@ per-step read as before):
 | variables | accepted entries on the vertical axis |
 |---|---|
 | w (`mode.var_w`, else the w aliases) | exactly K (the interfaces) |
-| u, v and every scalar read in 3-D (`mode.sample_vars`, `beaching.dry_mask_var`) | K−1 (the layer mids), or K with the K-th level empty at every tracked node column |
+| u, v and every scalar read in 3-D (`mode.sample_vars`, `statistics.variables`, `beaching.dry_mask_var`) | K−1 (the layer mids), or K with the K-th level empty at every tracked node column |
 
 Any non-NaN value counts as data, `0.0` and `inf` included; the tracked
 node columns are the store cells the mesh carries, so stray values on
@@ -290,7 +291,8 @@ depth of another interface and dropped the deepest layer of u and v
 without a message. Velocities on the interfaces (u and v with data in
 their K-th level) are not supported: the rule refuses them.
 
-**Fail-fasts:** the pixel geometry (§1b) refuses 3-D, `sample_vars` and
+**Fail-fasts:** the pixel geometry (§1b) refuses 3-D, sampled scalars
+(`mode.sample_vars`, `statistics.variables`) and
 `em`/`m1` spatial Kh (`NotImplementedError`; the dual mesh supports all
 three), the separate-store refusals above (until 2026-11 `ncinput_v` /
 `ncinput_w` were refused, u, v and w had to live in one store), zoom mismatch

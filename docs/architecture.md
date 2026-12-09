@@ -121,8 +121,9 @@ strictly by `kelp.statistics.config.parse_statistics`. (Every key is documented 
    without stepping (`statistics.md` §6.18); `utils/seed_by_transport.py` uses it
    to weight seeds by transport.
 
-   In **resume mode** (`numerics.resume: auto` or `numerics.max_wall_minutes`
-   set, `src/kelp/resume.py`), `run_tracking` enforces `time.num_runs == 1`,
+   In **resume mode** (`numerics.resume: auto`, `numerics.max_wall_minutes`
+   or `numerics.stop_every` set, `src/kelp/resume.py:resume_mode`),
+   `run_tracking` enforces `time.num_runs == 1`,
    `n_steps >= 1`, and at least one destination. With `resume: auto`, it
    performs a fast mesh-free check on the standalone checkpoint first: if the
    checkpoint is marked `restart_run_complete` and agrees on the mesh-free run
@@ -133,7 +134,12 @@ strictly by `kelp.statistics.config.parse_statistics`. (Every key is documented 
    checkpoint) and continues the statistics store in place (`continue_store=True`),
    passing the restored state, exact `sim_time` / `t_g0` clock and `WallBudget`
    into `run_single_realization`. At every step boundary (except the last) the
-   loop checks `budget.should_stop(g)`; on stop it writes a complete standalone
+   loop checks, in this order: a `SIGTERM` request (`WallBudget` or, without a
+   wall budget, `resume.StopFlag`), the fixed-length leg end of
+   `numerics.stop_every: N` (the first global step `g > start_step` with
+   `g % N == 0`, unless the forcing is already exhausted for the next step
+   under `on_exhausted: stop`, which then ends the run normally), and
+   `budget.should_stop(g)`; on stop it writes a complete standalone
    checkpoint (flush trajectory → commit statistics → fsync & replace restart →
    retire base generation), marks `record.stopped_by_budget = True`, and the CLI
    exits with status `75`. On normal completion it writes the final standalone
@@ -267,7 +273,9 @@ any requested scalar fields are sampled at the post-step particle positions
 (`_sample_record_fields`); on a rotated mesh the positions and velocity
 diagnostics are un-rotated back to geographic on a copy for output
 (`_geo_view_for_record`) while the working state stays in the mesh frame. The
-snapshot is then handed to `writer.append`. Restart checkpoints are written at
+snapshot is then handed to `writer.append` (which casts the record variables
+to float32 only with `numerics.output_float32`; the run itself stays float64,
+`io_and_time.md` §5). Restart checkpoints are written at
 the configured interval. Field sampling is covered in `field_sampling.md` and
 the rotated frame in `coordinate_frame.md`.
 
