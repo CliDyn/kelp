@@ -595,10 +595,11 @@ def test_orca_mismatched_copies_refuse(tmp_path):
     with xr.open_dataset(f) as d:
         d = d.load()
     d["uo"][0, 0, 3, 0] += 1e-3                           # the E-W halo column of one face
+    # A new path, never the good file's name: a file handle still cached for
+    # that name would serve the good data again.
     d.to_netcdf(tmp_path / "bad_grid_U.nc")
-    (tmp_path / "EXP_grid_U.nc").rename(tmp_path / "good_grid_U.nc")
-    (tmp_path / "bad_grid_U.nc").rename(f)
-    ds = rd.open_dataset(cfg.data.ncinput, mode_cfg=cfg.mode)
+    ds = rd.open_dataset(cfg.data.ncinput, mode_cfg=cfg.mode,
+                         u_path=str(tmp_path / "bad_grid_U.nc"))
     with pytest.raises(ValueError, match="u: 1 halo / fold copies differ"):
         rd.read_velocities(ds, 0, mesh, mode_cfg=cfg.mode)
     ds.close()
