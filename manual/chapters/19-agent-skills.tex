@@ -87,7 +87,9 @@ YAML mechanics to \code{kelp-config}; \code{kelp-experiment} sits above both and
 campaign order of operations; \code{kelp-analysis} owns the reading of trajectory output, which
 \code{kelp-visualize} uses for its caches; \code{kelp-diagnose} is entered from the phase timings
 that a verbose run prints and compares them with the measured rows of \srcfile{docs/performance.md}, and
-\code{kelp-bench} produces one machine's row of the portable benchmark (\srcfile{benchmarks/single\_node/}).
+\code{kelp-bench} produces one machine's row of the portable benchmark (\srcfile{benchmarks/single\_node/});
+\code{kelp-nemo} adapts NEMO output (variable names, mesh files, halo, fold and crop) before
+\code{kelp-run} sets up the run (\srcfile{docs/nemo.md}).
 
 \paragraph{In-run statistics in the skills.} Three skills carry the statistics of \cref{ch:stats} in detail. The
 configuration skill has a section on the \conf{statistics} block: when to use it (maps, section crossings,

@@ -3486,8 +3486,10 @@ def info_lines(config, ds) -> List[str]:
 
     The item lines and the stage-1 estimate (the decoded inputs, from
     metadata) always; the bins and accumulator bytes of an item only when
-    every axis length is known without decoded data: steps from
-    ``time.n_steps`` (or ``duration_days`` with ``numerics.dt``), release
+    every axis length is known without decoded data: the planned steps as
+    the run resolves them (``duration_days`` with ``start_date`` before
+    ``n_steps``; the step length from ``numerics.dt`` or detected from the
+    time axis by the run's own rule), release
     cohorts from the seed file, labels from ``boxes`` or ``polygons``.  An
     item with a label axis from a label file, or cohorts by
     ``release_label``, gets ``bins: known at run start``.  An item is built
@@ -3544,7 +3546,9 @@ def info_lines(config, ds) -> List[str]:
         32766 distinct level-set values or whose ``label_per_entry: true``
         layer count disagrees with its field entries; the
         refusals of the weight column (a row without a fifth column, a
-        weight that is not finite) and of ``resolve_weights``.
+        weight that is not finite) and of ``resolve_weights``; the integer
+        headroom check of the run (:func:`base.check_headroom`) when the
+        scope and the step length are known.
     """
     from types import SimpleNamespace
 
