@@ -44,6 +44,10 @@ from tests import _stats_oracle as O
 from tests import _stats_synth as synth
 from tests._bitwise import assert_bitwise
 
+# Long pure-Python every-step oracles (one case runs 2048 particles): the CI runs
+# this file in its own job, where no other test process competes for the cores.
+pytestmark = pytest.mark.heavy
+
 ALIVE = int(ParticleStatus.ALIVE)
 BEACHED = int(ParticleStatus.BEACHED)
 OUTSIDE = int(ParticleStatus.OUTSIDE)

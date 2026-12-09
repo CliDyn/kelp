@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
-        shard: [0, 1, 2, 3]
+        shard: ["0/4", "1/4", "2/4", "3/4", "heavy"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,15 +27,22 @@ jobs:
       - name: Fast suite with a skip budget
         env:
           # The suite in four jobs side by side (KELP_TEST_SHARD, see
-          # tests/conftest.py), each in four test processes; three Numba
-          # threads, the most the thread-invariance tests ask for.  Every
-          # process compiles into its own cache below NUMBA_CACHE_DIR.
-          KELP_TEST_SHARD: "${{ matrix.shard }}/4"
+          # tests/conftest.py), each in four test processes, plus one job for
+          # the tests marked heavy (long pure-Python oracles), run alone in one
+          # process.  Three Numba threads, the most the thread-invariance
+          # tests ask for.  Every process compiles into its own cache below
+          # NUMBA_CACHE_DIR.
+          SHARD: ${{ matrix.shard }}
           NUMBA_NUM_THREADS: "3"
           NUMBA_CACHE_DIR: .tmp/numba
         run: |
           set -o pipefail
-          python -m pytest tests -m "not slow" -q -p no:cacheprovider -rs -n 4 --dist worksteal --durations=40 2>&1 | tee pytest.log
+          if [ "$SHARD" = heavy ]; then
+            sel="heavy and not slow"; par=""
+          else
+            export KELP_TEST_SHARD="$SHARD"; sel="not slow and not heavy"; par="-n 4 --dist worksteal"
+          fi
+          python -m pytest tests -m "$sel" -q -p no:cacheprovider -rs $par --durations=40 2>&1 | tee pytest.log
           python - <<'EOF'
           import re, sys
           log = open("pytest.log").read()
