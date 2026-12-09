@@ -1033,7 +1033,75 @@ def _fold_meta(part: Dict[str, Any]) -> Dict[str, Any]:
     return {"items": items, "cohort": cohort}
 
 
-def fold_legs(base: Dict[str, Any], leg: Dict[str, Any], clock: StatsClock) -> Dict[str, Any]:
+def _identity_index(index: Dict[str, Optional[np.ndarray]], dims: Sequence[str],
+                    shape: Sequence[int]) -> bool:
+    """Whether the entries of an array of ``dims`` and ``shape`` sit at the
+    same index on every merged axis (``index[d]`` is ``None`` or ``0 .. n-1``)."""
+    for d, n in zip(dims, shape):
+        ix = index.get(d)
+        if ix is not None and not np.array_equal(ix, np.arange(int(n))):
+            return False
+    return True
+
+
+def _add_into(target: np.ndarray, a: np.ndarray, dims: Sequence[str],
+              index: Dict[str, Optional[np.ndarray]]) -> None:
+    """``target`` += ``a`` at the index of ``a``'s entries on the merged axes
+    (the rule of :func:`_accumulate`, in place without a gathered copy when
+    the index is the identity)."""
+    if a.ndim == 0 or (a.shape == target.shape and _identity_index(index, dims, a.shape)):
+        target += a
+        return
+    ix = [index[d] if index.get(d) is not None else np.arange(a.shape[ax])
+          for ax, d in enumerate(dims)]
+    target[np.ix_(*ix)] += a
+
+
+def _fold_dense(layout: Dict[str, Dict[str, Any]], base_dense: Dict[str, Any],
+                leg_dense: Dict[str, Any]) -> Dict[str, Dict[str, np.ndarray]]:
+    """The int64 sums of a two-part fold, consuming ``base_dense``.
+
+    Each array of the base is taken out of ``base_dense`` one at a time: an
+    int64, writable array whose entries keep their index on the merged axes
+    becomes the output array itself (the leg is added into it), any other is
+    added into a new int64 array of the merged shape and dropped.  So the fold
+    holds the base generation once, plus at most the merged arrays whose
+    axes grow (windows or cohorts added by the leg).  The sums equal those of
+    :func:`_accumulate` (int64 addition).
+    """
+    out: Dict[str, Dict[str, np.ndarray]] = {item: {} for item in layout}
+    for item in list(base_dense):
+        arrays = base_dense[item]
+        lay = layout[item]
+        for name in list(arrays):
+            a, dims = arrays.pop(name)
+            a = np.asarray(a)
+            dims = tuple(dims)
+            shape = tuple(lay["shapes"][name][1])
+            if (a.ndim > 0 and a.dtype == np.int64 and a.shape == shape
+                    and a.flags.writeable and a.flags.c_contiguous
+                    and _identity_index(lay["index"][0], dims, shape)):
+                out[item][name] = a
+            else:
+                target = np.zeros(shape, dtype=np.int64)
+                _add_into(target, a, dims, lay["index"][0])
+                out[item][name] = target
+            del a
+        del base_dense[item]
+    dense = {item: {name: (out[item][name] if name in out[item]
+                           else np.zeros(shape, dtype=np.int64))
+                    for name, (_dims, shape) in lay["shapes"].items()}
+             for item, lay in layout.items()}
+    del out
+    for item, arrays in leg_dense.items():
+        lay = layout[item]
+        for name, (a, dims) in arrays.items():
+            _add_into(dense[item][name], np.asarray(a), tuple(dims), lay["index"][1])
+    return dense
+
+
+def fold_legs(base: Dict[str, Any], leg: Dict[str, Any], clock: StatsClock, *,
+              consume_base: bool = False) -> Dict[str, Any]:
     """The dense content of two consecutive legs of one particle set, folded
     by the exact rule of a ``legs`` merge.
 
@@ -1055,6 +1123,12 @@ def fold_legs(base: Dict[str, Any], leg: Dict[str, Any], clock: StatsClock) -> D
     base, leg : dict
     clock : StatsClock
         The clock of the run (the cohort table's ``release_time``).
+    consume_base : bool
+        Take the dense arrays out of ``base["dense"]`` (emptied on return)
+        and add the leg into those of them that keep their index on the
+        merged axes (:func:`_fold_dense`), so the fold holds the base
+        generation once instead of beside a merged copy.  Default ``False``:
+        ``base`` is left unchanged and every merged array is new.
 
     Returns
     -------
@@ -1076,8 +1150,11 @@ def fold_legs(base: Dict[str, Any], leg: Dict[str, Any], clock: StatsClock) -> D
     cohort_table, cohort_maps = _cohort_union(plan, metas, clock)
     layout = _dense_layout(plan, metas, cohort_table, cohort_maps)
     del metas
-    dense = _accumulate(layout, ((k, part.get("dense") or {})
-                                 for k, part in enumerate((base, leg))))
+    if consume_base:
+        dense = _fold_dense(layout, base.get("dense") or {}, leg.get("dense") or {})
+    else:
+        dense = _accumulate(layout, ((k, part.get("dense") or {})
+                                     for k, part in enumerate((base, leg))))
     return {
         "dense": {item: {name: (arr, tuple(layout[item]["shapes"][name][0]))
                          for name, arr in arrays.items()} for item, arrays in dense.items()},

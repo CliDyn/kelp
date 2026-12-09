@@ -279,7 +279,7 @@ def test_holds_defaults_and_refusals(tmp_path):
 
 def test_stream_forms(tmp_path):
     it = _parse(_fe(holds=[{"offset": 0.1, "days": 7}, {"offset": 0.05, "days": 7}],
-                    stream=True), tmp_path).items[0]
+                    by=["hold"], stream=True), tmp_path).items[0]
     assert it.options["stream"] == {"offsets": (0.05, 0.1), "sample": 1.0, "seed": None}
     it = _parse(_fe(holds=None, stream={"offsets": [0.2], "sample": 0.5, "seed": 7}),
                 tmp_path).items[0]

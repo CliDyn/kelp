@@ -332,8 +332,10 @@ def test_fold_legs_matches_concat_legs(tmp_path):
 
 
 def test_preflight_counts_base(tmp_path):
-    """A continued set adds twice the bytes of the base generation's dense
-    arrays to its memory estimate: with a cap between the estimate without
+    """A continued set adds the bytes of the base generation's dense arrays
+    to its memory estimate, and for the arrays with a window dim (which grow
+    by the call's windows into new arrays) their bytes in the base and in the
+    call again: with a cap between the estimate without
     and with that part, the continued set is refused (the message lists
     "base generation"), the same resume into a new store passes.  Mutant:
     the part left out (no refusal)."""
@@ -354,14 +356,11 @@ def test_preflight_counts_base(tmp_path):
     s = _set(case, numerics, tmp_path, cont, start=4, restart=r["statistics"], cont=True)
     preflight(s)
     base = dict(s.memory)["base generation"]
-    want = 0
-    import zarr
-    grp = zarr.open_group(str(cont), mode="r")[f"gen_{r['statistics']['meta']['generation']:06d}"]
-    for _item, g in grp["dense"].groups():
-        for _n, arr in g.arrays():
-            if arr.attrs.get("kelp_role") != "coordinate":
-                want += int(np.prod(arr.shape)) * arr.dtype.itemsize
-    assert base == 2 * want > 0
+    want, want_windowed = _dense_bytes(cont, r["statistics"]["meta"]["generation"])
+    call_windowed = sum(int(np.prod(shape)) * 8 for arrays in s.plan.shapes.values()
+                        for dims, shape in arrays.values() if "window" in dims)
+    assert want_windowed > 0 and call_windowed > 0
+    assert base == want + want_windowed + call_windowed
     need = int(s.inputs.nbytes) + s.plan.nbytes_working + s.plan.nbytes_plan
     cap_gb = (need - base // 2) / 2 ** 30
     s = _set(case, numerics, tmp_path, cont, start=4, restart=r["statistics"], cont=True,
@@ -618,3 +617,132 @@ def test_continued_shards_and_legs_merge_equals_uncut(tmp_path):
     merged_legs = concat_statistics([str(c_leg1), str(c_leg0)], str(tmp_path / "m_legs.zarr"),
                                     kind="legs")
     assert_content_equal(merged_legs, uncut, label="continued + leg merge")
+
+
+# ---------------------------------------------------------------------------
+# The memory of a continued call: the base generation once
+# ---------------------------------------------------------------------------
+
+#: Counts and sums by cell of a fine grid, no window: nine dense arrays of
+#: 160 000 cells (1.28 MB each) whose index stays the same in every fold.
+PLAIN = {
+    "headroom": {"particles": 1000, "steps": 1000},
+    "grids": {"fine": {"lonlat": {"lon": [4.0, 6.0, 0.005], "lat": [4.0, 6.0, 0.005]}}},
+    "items": [
+        {"name": "presence", "type": "counts", "grid": "fine", "by": ["cell"]},
+        {"name": "flow", "type": "sums", "grid": "fine", "by": ["cell"],
+         "quantities": ["u", "v"], "products": [["u", "u"], ["v", "v"], ["u", "v"]]},
+    ],
+}
+
+
+def _dense_bytes(store, gen):
+    """Bytes of the dense arrays of generation ``gen`` (``(all, with a window dim)``)."""
+    import zarr
+    total = windowed = 0
+    grp = zarr.open_group(str(store), mode="r")[f"gen_{gen:06d}"]
+    for _item, g in grp["dense"].groups():
+        for _n, arr in g.arrays():
+            if arr.attrs.get("kelp_role") != "coordinate":
+                b = int(np.prod(arr.shape)) * arr.dtype.itemsize
+                total += b
+                if "window" in (arr.metadata.dimension_names or ()):
+                    windowed += b
+    return total, windowed
+
+
+def _plain_job(case, init, numerics, tmp, store, restart, *, start, stop, restart_in=None,
+               cont=True):
+    from kelp.writers import load_restart
+    dt = float(numerics.dt)
+    state, R, wet = init, None, None
+    if start > 0:
+        r = load_restart(str(restart_in or restart))
+        state, R, wet = r["state"], r["statistics"], r["wet_streak"]
+    s = _set(case, numerics, tmp, store, start=start, restart=R, cont=cont and start > 0,
+             section=PLAIN)
+    synth.run(case, state, numerics, n_steps=stop - start, start_step_i=start,
+              sim_time_start=start * dt if start else None, wet_streak=wet,
+              checkpoint_freq=FREQ, restart_path=str(restart), stats=s)
+    s.retire_base()
+    return s
+
+
+def test_continued_estimate_is_the_fresh_one_plus_the_base_once(tmp_path):
+    """The estimate of a resumed call that continues its store equals the
+    estimate of the same call into a new store plus the bytes of the base
+    generation's dense arrays once (no window dim: the fold adds into them in
+    place), in the parts and in the working set of the plan."""
+    from kelp.writers import load_restart
+    case, init, numerics = golden._case()
+    cont, restart = tmp_path / "cont.zarr", tmp_path / "cont_r.nc"
+    _plain_job(case, init, numerics, tmp_path, cont, restart, start=0, stop=4)
+    r = load_restart(str(restart))
+    dt = float(numerics.dt)
+
+    def preflighted(store, continued):
+        s = _set(case, numerics, tmp_path, store, start=4, restart=r["statistics"],
+                 cont=continued, section=PLAIN)
+        s.preflight(state=r["state"], mesh=case.mesh, mode=case.mode, numerics=numerics,
+                    ds=case.ds, sim_time_start=4 * dt, start_time_idx=0,
+                    file_times=case.file_times, n_time_total=int(case.ds.sizes["time"]),
+                    on_exhausted="stop", temporal_interp=True, dt=dt, direction=1,
+                    start_step_i=4, n_steps=8, particle_offset=0, realization_id=0)
+        return s
+
+    fresh = preflighted(tmp_path / "fresh.zarr", False)
+    resumed = preflighted(cont, True)
+    base, windowed = _dense_bytes(cont, r["statistics"]["meta"]["generation"])
+    assert windowed == 0 and base > 9 * 1_000_000
+    mf, mr = dict(fresh.memory), dict(resumed.memory)
+    assert mr["base generation"] == base
+    assert mr["total"] - mf["total"] == base
+    assert {k: v for k, v in mr.items() if k not in ("base generation", "total")} == \
+        {k: v for k, v in mf.items() if k != "total"}
+    assert resumed.plan.nbytes_working - fresh.plan.nbytes_working == base
+
+
+def test_continued_commit_holds_the_base_once(tmp_path, monkeypatch):
+    """A commit of a continued call reads the base generation and folds the
+    call's counts into its arrays in place: the fold allocates (traced by
+    ``tracemalloc`` from the call of ``merge.fold_legs``) less than a quarter
+    of the base generation's dense bytes, where a fold into new arrays needs
+    them all again.  The folded store equals the uncut run's."""
+    import tracemalloc
+
+    from kelp.statistics import merge
+    from kelp.writers import load_restart
+    case, init, numerics = golden._case()
+    cont, restart = tmp_path / "cont.zarr", tmp_path / "cont_r.nc"
+    _plain_job(case, init, numerics, tmp_path, cont, restart, start=0, stop=4)
+    gen = load_restart(str(restart))["statistics"]["meta"]["generation"]
+    base, _w = _dense_bytes(cont, gen)
+
+    allocated = []
+    fold = merge.fold_legs
+
+    def traced(*a, **k):
+        tracemalloc.start()
+        try:
+            out = fold(*a, **k)
+            allocated.append(tracemalloc.get_traced_memory()[1])
+        finally:
+            tracemalloc.stop()
+        return out
+
+    monkeypatch.setattr(merge, "fold_legs", traced)
+    _plain_job(case, init, numerics, tmp_path, cont, restart, start=4, stop=8)
+    assert len(allocated) == 2, allocated
+    for b in allocated:
+        assert b < 0.25 * base, (b, base)
+    # the folded store equals the uncut run's
+    uncut = tmp_path / "uncut.zarr"
+    s = _set(case, numerics, tmp_path, uncut, section=PLAIN)
+    synth.run(case, init, numerics, n_steps=8, checkpoint_freq=FREQ,
+              restart_path=str(tmp_path / "uncut_r.nc"), stats=s)
+    got, want = _latest(cont), _latest(uncut)
+    assert sorted(got["dense"]) == sorted(want["dense"])
+    for item, arrays in want["dense"].items():
+        assert sorted(got["dense"][item]) == sorted(arrays)
+        for name, (a, _dims) in arrays.items():
+            np.testing.assert_array_equal(got["dense"][item][name][0], a, err_msg=name)

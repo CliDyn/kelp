@@ -532,7 +532,7 @@ the statistics is imported, read or written.
 | `classes` | — | `{count: K, seed: s}`: put every particle into one of K hash classes (`2 <= K <= 64`, `seed` an integer ≥ 0, both required), enabling `by: class` on every dense item type but `pair_separation` and the class spread after the run (`statistics.md` §6.13). The classes are recomputed at every start and never checkpointed. |
 | `end_record` | — | `true`: keep the end record of every particle (`end_n`, `end_status`, `end_reason`, `end_lon`, `end_lat`, `end_z`, `resuspensions`) as columns of the `_set` table, 38 bytes per particle (`statistics.md` §6.12). `false` is the same as leaving the key out. |
 | `seed_grid` | — | `{shape: [rows, columns]}` or `{shape: [levels, rows, columns]}`: declares that the rows of the seed file form a lattice in C order (columns fastest), `rows, columns >= 2`, `levels >= 1`, for the FTLE helper (`statistics.md` §6.11). A single integer is refused. The product of the shape times `time.n_pulses` must equal the number of particles of the whole run, checked before any output; a shard needs the `shards_meta.npz` manifest beside its seed file. A seed file sorted with `utils/sort_seeds.py` is no longer in lattice order. |
-| `headroom` | the full run: its particles (for a shard with `shards_meta.npz` beside its seed file, the whole release) × its planned steps | `{particles: P, steps: S}`: the size of the largest merged store this run will become part of, used for the integer-overflow check at start and in every merge (`statistics.md` §11). Both integers ≥ 1. |
+| `headroom` | the full run: its particles (for a shard with `shards_meta.npz` beside its seed file, the whole release) × its planned steps | `{particles: P, steps: S}`: the size of the largest merged store this run will become part of, used for the integer-overflow check at start, in every merge and in `kelp info` when it knows the scope (`statistics.md` §11). Both integers ≥ 1. |
 | `items` | — (required) | The non-empty list of statistics items (§7.4). |
 
 **`trajectories: {every_nth: N}` on a gridded seed file.** The selection keeps the
@@ -607,7 +607,7 @@ and the options of its type:
 | `horizon_crossings` | `label`, `direction`, `window`, `cohort`, `age`, `class`, `group` | `depth` (required, metres positive down), `area` (none), `window`, `age_bins`; `log` (`false`), `log_properties` (`[]`), `weighted` (`false`) |
 | `snapshots` | `cell`, `label`, `depth`, `window`, `cohort`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`; `ages_days` (required), `status` (`alive`; or `alive_and_beached`), `per_particle` (`false`), `weighted` (`false`) |
 | `sums` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `quantities` (required, 1–16 names), `products` (`[]`), `reference` (required with `u_eddy` / `v_eddy`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none), `weighted` (`false`) |
-| `field_events` | `hold`, `field`, `level`, `direction`, `depth`, `label`, `window`, `cohort`, `age`, `class`, `group` | `field` (required), `levels` (`[0.0]`, 1–1024 strictly increasing), `holds` (none, 1–16 entries), `depth_bins`, `labels`, `window`, `age_bins`, `label_per_entry` (`false`), `log` (`false`), `log_properties` (`[]`), `pending_capacity` (`1.0`), `stream` (`false`), `weighted` (`false`), `log_instants` (`false`), `change_sums` (none); at least one of `holds` or `stream` required |
+| `field_events` | `hold`, `field`, `level`, `direction`, `depth`, `label`, `window`, `cohort`, `age`, `class`, `group` | `field` (required), `levels` (`[0.0]`, 1–1024 strictly increasing), `holds` (none, 1–16 entries), `depth_bins`, `labels`, `window`, `age_bins`, `label_per_entry` (`false`), `log` (`false`), `log_properties` (`[]`), `pending_capacity` (`1.0`), `stream` (`false`), `weighted` (`false`), `log_instants` (`false`), `change_sums` (none); at least one of `holds` or `stream` required; with more than one hold `hold` must be in `by` (and in `change_sums.by`), else refused |
 | `regions` | `cohort`, `window`, `age`, `class`, `group` | `labels` (required), `source_labels` (`{labels: <item labels>, layer: 0}`), `window`, `age_bins`, `duration_bins` (none), `first_entries` (`true`), `first_entry_ages_days` (none), `per_particle` (`false`), `log` (`false`), `log_properties` (`[]`), `weighted` (`false`) |
 | `age_moments` | `cohort`, `class`, `group`, `field_index` | `ages_days` or `age_bins` (exactly one required, 1–4096 ages), `displacement` (`false`), `across` (none), `along` (none), `velocity` (`false`), `reference` (none), `davis` (`false`), `weighted` (`false`); at least one of `displacement`, `across`, `velocity` required |
 | `budget` | `window` (required), `cohort`, `class`, `group` | `window` (required), `every_steps` (`1`), `every_steps_origin` (none), `weighted` (`false`) |
@@ -627,7 +627,11 @@ needs `across`. A `budget` item must list `window` in its `by` (`a budget item
 is by window`). A
 key without its reference, or a reference without its key, is refused; `cell`
 and `label` cannot split one item. A stream-only `field_events` item (no
-`holds`) must have `by: []` and may not set `weighted: true`.
+`holds`) must have `by: []` and may not set `weighted: true`. A `field_events`
+item with more than one hold must list `hold` in its `by` (and in
+`change_sums.by`): each interval can count once per hold, so without the `hold`
+dim the arrays would add the counts of every hold (refused, naming the item and
+the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
 
 - `status` (counts, snapshots): which particles count as present — `alive`, or
   `alive_and_beached`. A `counts` item counts these particles at a step end; a

@@ -1318,7 +1318,12 @@ the weighted twins are `weight`, `failed_weight`, `unresolved_weight`,
 `from_start_weight` and `*_outside_weight`. Coordinates include `value`, `level`,
 `level_value`, `field`, the pair table (`pair_value`, `pair_level`, `pair_sign`,
 `pair_offset`), `hold`, `hold_offset`, `hold_days`, `hold_kind`, `hold_candidate`,
-`hold_log` and `cause`.
+`hold_log` and `cause`. An item with more than one hold must list `hold` in
+`by` (and in `change_sums.by`): every interval can confirm one event per hold, so
+without the `hold` dim the arrays would add the counts of all holds; the parser
+refuses it (naming the item and the number of holds), while one hold needs no
+`hold` key. Levels and field entries left out of `by` are summed by design: each
+counts its own crossings.
 
 **Pending passes, censoring and window look-back.** Any pass whose hold has not
 yet elapsed at the store's last covered step stays in the end-of-store `pending`
@@ -3378,8 +3383,12 @@ int64 sums added, tables from the current state, row parts = base parts + new pa
 `--kind legs` merge. `retire_previous()` never removes the base generation `G`; it is
 retired (`retire_base()`) only after the job's final restart (a stop by the wall
 budget, by `stop_every` or by `SIGTERM`, or the normal end) is in place, so a kill at any point leaves either `G` or a newer restart-committed
-generation intact. Preflight counts `2 ×` the base generation's dense-array bytes in its
-working-memory estimate against `statistics.max_memory_gb`. Sharded resume-mode runs
+generation intact. Each commit adds the job's counts into the arrays of `G` it reads, in place, so
+preflight counts the base generation's dense-array bytes once in its working-memory
+estimate against `statistics.max_memory_gb` (part `base generation`): a resumed job
+needs what the same job run fresh needs plus that part. Arrays with a `window` dim
+grow by the job's windows into new arrays and count their bytes in `G` and in the job
+again. Sharded resume-mode runs
 merge directly with `utils/concat_statistics.py --kind shards`.
 
 ### 7.4 Chains
@@ -3978,7 +3987,14 @@ per step) with the window step bound when `window` is in `by` and `scope_steps`
 otherwise; `outside` has the multiplicity of the item's number of grid lines over
 `scope_steps` (§6.15). `first_hit` adds at most once per particle. A weight twin multiplies its
 term by `max(1, max|q_p|)`; when it fails, a coarser quantum makes the integers
-smaller.
+smaller. `kelp info` makes the same check with the same message (exit status 1)
+when it knows the scope: `statistics.headroom`, or the seed file's particles times
+`time.n_pulses` (the expected full range of a shard as above) and the planned
+steps (`time.n_steps`, or `duration_days` with the step length). It takes the
+weight term from the seed file's fifth column (1 without the file) and the step
+bounds of windows and age bins on whole-second window edges, the smallest bound a
+run can have, so what it refuses every run refuses; without a known scope or step
+length the run checks it at its start.
 
 **Cost.** Measured on one 128-core node with 1.55 M particles
 (`benchmarks/single_node/statistics_cost.md`): in the geographic frame the

@@ -200,7 +200,8 @@ def test_change_sums_normalised_by_and_products(tmp_path):
     # by in the order of the item's by
     assert cs({"by": ["level", "hold"]})["change_sums"] == {"by": ("hold", "level"),
                                                           "products": None}
-    assert cs({"by": []})["change_sums"]["by"] == ()
+    # an empty by (one hold: several need `hold` in change_sums.by)
+    assert cs({"by": []}, holds=[{"offset": 0.1, "days": 7}])["change_sums"]["by"] == ()
     assert cs({"products": [["thetao", "so"], ["z", "z"], ["so", "so"]]})["change_sums"] == {
         "by": ("hold", "level", "direction"),
         "products": (("thetao", "so"), ("z", "z"), ("so", "so"))}
@@ -577,3 +578,49 @@ def test_headroom_advice_names_the_parent_quantum(tmp_path):
     again = _parse(_section(items=items, quantities=q), tmp_path)
     qa = resolve_quantities(again, scope_steps=10, three_d=False)
     assert 2 ** 40 * qa["change_thetao"].i_max ** 2 < 2 ** 63
+
+
+# ---------------------------------------------------------------------------
+# Several holds need `hold` in `by`
+# ---------------------------------------------------------------------------
+
+def test_several_holds_without_hold_in_by_refused(tmp_path):
+    """An item with two holds and no ``hold`` in ``by`` would add the counts
+    of both holds into one array (an interval counts once per hold): the
+    parser refuses it, naming the item, the number of holds and the fix."""
+    raw = _section([_fe(by=["level", "direction"])])
+    with pytest.raises(ValueError) as exc:
+        _parse(raw, tmp_path)
+    msg = str(exc.value)
+    assert msg.startswith("statistics.items[0].by: field_events item 'fronts' has 2 holds "
+                          "and no 'hold' in by"), msg
+    assert "valid: add `hold` to `by`" in msg, msg
+
+
+def test_one_hold_without_hold_in_by_parses(tmp_path):
+    """One hold without ``hold`` in ``by`` stays valid, its text unchanged."""
+    raw = _section([_fe(by=["level", "direction"], holds=[{"offset": 0.1, "days": 7}])])
+    stats = _parse(raw, tmp_path)
+    (it,) = stats.items
+    assert it.by == ("level", "direction")
+    assert len(it.options["holds"]) == 1
+
+
+def test_several_holds_with_hold_in_by_parse(tmp_path):
+    """Several holds with ``hold`` in ``by`` parse (the canonical section)."""
+    stats = _parse(_section(), tmp_path)
+    assert _text(stats, tmp_path) == BASE_TEXT
+
+
+def test_several_holds_change_sums_without_hold_refused(tmp_path):
+    """The change sums of an item with several holds add one change per
+    confirmed event and hold: ``change_sums.by`` without ``hold`` is refused
+    in the same way; with ``hold`` it parses."""
+    raw = _section([_fe(change_sums={"by": ["level"]})])
+    with pytest.raises(ValueError) as exc:
+        _parse(raw, tmp_path)
+    msg = str(exc.value)
+    assert msg.startswith("statistics.items[0].change_sums.by: field_events item 'fronts' has "
+                          "2 holds and no 'hold' in change_sums.by"), msg
+    assert "valid: add `hold` to `change_sums.by`" in msg, msg
+    _parse(_section([_fe(change_sums={"by": ["hold", "level"]})]), tmp_path)

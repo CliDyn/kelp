@@ -1672,6 +1672,18 @@ def _field_events_options(raw: Mapping[str, Any], p: str, by: Sequence[str],
         out["log_instants"] = True
     if cs_raw is not False:
         out["change_sums"] = _change_sums(cs_raw, cp, by, props)
+    # every interval may confirm one event per hold: without the hold dim the
+    # arrays of several holds would add the same crossings once per hold
+    if len(holds) > 1:
+        name = raw.get("name")
+        for key, keys in (("by", by),
+                          ("change_sums.by", out["change_sums"]["by"]
+                           if "change_sums" in out else ("hold",))):
+            if "hold" not in keys:
+                _fail(f"{p}.{key}",
+                      f"field_events item {name!r} has {len(holds)} holds and no 'hold' in "
+                      f"{key}: the counts of every hold would be added into one array (each "
+                      "interval counts once per hold)", f"add `hold` to `{key}`")
     return out
 
 
@@ -3258,18 +3270,113 @@ def _info_weights(config, spec: WeightsSpec) -> str:
     column known at run start."""
     import os
 
-    import numpy as np
-
     path = config.data.inicloud
     if not path or not os.path.isfile(path):
         units = "" if spec.units is None else f" {spec.units}"
         return (f"weights: quantum {float(spec.quantum)!r}{units}; the weight column is known "
                 "at run start")
+    return _info_resolved_weights(config, spec).summary_line()
+
+
+def _info_resolved_weights(config, spec: WeightsSpec):
+    """The particle weights of the seed file ``data.inicloud`` (its fifth
+    column tiled by ``time.n_pulses``) resolved as the run resolves them, or
+    ``None`` without the file."""
+    import os
+
+    import numpy as np
+
+    path = config.data.inicloud
+    if not path or not os.path.isfile(path):
+        return None
     from ..core.release import read_seed_weights
     from .weights import resolve_weights
 
     w = np.tile(read_seed_weights(path), int(config.time.n_pulses))
-    return resolve_weights(spec, w, n_particles=w.size).summary_line()
+    return resolve_weights(spec, w, n_particles=w.size)
+
+
+#: The epoch of the stand-in clock of ``kelp info``'s headroom check when the
+#: dataset is not given or its time axis carries none: whole-second edges.
+_INFO_EPOCH = ("seconds since 2000-01-01 00:00:00", "proleptic_gregorian")
+
+
+def _info_headroom(config, stats: StatisticsConfig, items: Sequence[Tuple[str, Any]], ds, *,
+                   n_steps: Optional[int], dt: Optional[float], three_d: bool) -> None:
+    """Refuse in ``kelp info`` what the run's int64 headroom check refuses.
+
+    The bound of the run's preflight (``base.check_headroom``) with the run's
+    inputs as far as ``kelp info`` knows them: the scope
+    (``statistics.headroom``, else the full particle range of the seed file
+    ``data.inicloud`` (times ``time.n_pulses``) and the planned steps), the
+    run's particles and planned steps, the quantities resolved on the
+    scope's steps (a section of store format 2 only), the weight term
+    ``max(1, max |q_p|)`` of the seed file's weights (1 without the file) and
+    every item's ``accumulators_for``.  The step bounds of windows and age
+    bins come from a clock at ``t_g0 = 0`` on the dataset's calendar epoch
+    (whole-second edges): the smallest bound a run can have, so what this
+    check refuses the run refuses too.  Nothing is checked when the scope or
+    the step length is not known (no ``statistics.headroom`` and no seed
+    file or no planned steps; no ``dt``): the run checks it at its start.
+    Without the seed file the run's particle count is not known and only the
+    steps of the run are checked against the declared scope.
+
+    Raises
+    ------
+    ValueError
+        The run's message (:func:`kelp.statistics.base.check_headroom`).
+    """
+    import numpy as np
+
+    from .base import check_headroom
+    from .clock import StatsClock
+
+    if not dt:
+        return
+    seeds = getattr(config.data, "inicloud", "") or ""
+    n_run: Optional[int] = None
+    offset = 0
+    if seeds and os.path.isfile(seeds):
+        from ..core.release import read_particle_offset, read_seeds_with_release
+        lon, _lat, _z, _sec = read_seeds_with_release(seeds)
+        n_run = int(np.asarray(lon).size) * int(config.time.n_pulses)
+        header = read_particle_offset(seeds)
+        cfg_off = config.data.particle_offset
+        offset = int(cfg_off if cfg_off is not None else (header or 0))
+    if stats.headroom:
+        scope = {"particles": int(stats.headroom["particles"]),
+                 "steps": int(stats.headroom["steps"])}
+    else:
+        if n_run is None or n_steps is None:
+            return
+        from .collection import _expected_particles
+        ep = _expected_particles(config, offset, n_run)
+        scope = {"particles": (ep[1] - ep[0]) if ep is not None else n_run,
+                 "steps": int(n_steps)}
+    epoch = None
+    if ds is not None:
+        from ..readers import time_axis_epoch
+        epoch = time_axis_epoch(ds)
+    units, calendar = epoch if epoch is not None else _INFO_EPOCH
+    direction = 1 if float(getattr(config.mode, "time_dir", 1) or 1) >= 0 else -1
+    clock = StatsClock(t_g0=0.0, dt=float(dt), direction=direction, units=units,
+                       calendar=calendar)
+    quantities: Mapping[str, Any] = {}
+    if store_format(stats) == 2:
+        from .quantities import resolve_quantities
+        quantities = resolve_quantities(stats, scope_steps=scope["steps"], three_d=three_d)
+    weight_term = 1
+    if stats.weights is not None:
+        pw = _info_resolved_weights(config, stats.weights)
+        if pw is not None:
+            weight_term = int(pw.max_term)
+    accs = [(name, acc) for name, item in items
+            for acc in item.accumulators_for(weight_term, clock, scope["steps"], quantities)]
+    check_headroom(accs,
+                   run_particles=scope["particles"] if n_run is None else n_run,
+                   run_steps=scope["steps"] if n_steps is None else int(n_steps),
+                   scope_particles=scope["particles"], scope_steps=scope["steps"],
+                   quantities=quantities)
 
 
 def _pair_item_body(options: Mapping[str, Any], *, bins: str, n_pairs: Optional[int],
@@ -3536,6 +3643,7 @@ def info_lines(config, ds) -> List[str]:
                            fields=fields_stub, references=refs_stub, groups=groups_stub,
                            n_classes=0 if stats.classes is None else int(stats.classes.count))
 
+    built: List[Tuple[str, Any]] = []        # (item name, item on the stand-in inputs)
     for i, it in enumerate(stats.items):
         head = f"    item {it.name} ({it.type}, by [{', '.join(it.by)}]): "
         tail = ""
@@ -3635,16 +3743,17 @@ def info_lines(config, ds) -> List[str]:
             if meta.n_labels.get(it.labels) is None or meta.n_labels.get(src_name) is None:
                 unknown = "bins: known at run start (the label values are not read by kelp info)"
         is_table_only = getattr(ITEM_TYPES[it.type], "primary_array", "count") is None
+        item = ITEM_TYPES[it.type](it, stub)
+        item.expiry = getattr(config.time, "max_age_days", None) is not None
+        if getattr(item, "needs_pairs", False) and pairs_obj is not None:
+            item.bind_pairs(pairs_obj)
+        built.append((it.name, item))
         if unknown is not None and not is_table_only and it.type not in (
                 "field_events", "regions", "age_moments", "pair_separation",
                 "field_excursions"):
             out.append(head + unknown + tail)
             continue
 
-        item = ITEM_TYPES[it.type](it, stub)
-        item.expiry = getattr(config.time, "max_age_days", None) is not None
-        if getattr(item, "needs_pairs", False) and pairs_obj is not None:
-            item.bind_pairs(pairs_obj)
         if getattr(item, "primary_array", "count") is None:
             per_p = int(item.state_bytes_for(1, three_d=three_d))
             exp = it.options.get("exposure") if it.type == "along_path" else None
@@ -3855,6 +3964,7 @@ def info_lines(config, ds) -> List[str]:
             out.append(head + f"{item.describe()}, {body}{tail}")
         else:
             out.append(head + f"{mark}{bins} bins, {mark}{format_bytes(nbytes)}{exact_b}{tail}")
+    _info_headroom(config, stats, built, ds, n_steps=n_steps, dt=dt, three_d=three_d)
     if stats.weights is not None:
         out.append("    " + _info_weights(config, stats.weights))
     if pairs_line is not None:

@@ -446,8 +446,10 @@ memory is follows from the item shapes and is printed by `kelp info` and the run
     large multi-job trajectory stores prefer `.zarr`.
   - **Statistics base generation.** While a resumed job runs, the checkpoint's statistics generation
     `G` stays on disk until the job's final restart is committed (then retired), and every commit
-    folds into `G`; preflight adds `2 ×` the base generation's dense-array bytes to the working
-    memory estimate checked against `statistics.max_memory_gb`.
+    folds into `G`; preflight adds the base generation's dense-array bytes once to the working memory estimate
+    checked against `statistics.max_memory_gb` (each commit adds the job's counts into the arrays
+    it reads, in place; arrays with a `window` dim, which grow by the job's windows, count their
+    bytes in the base and in the job again).
 
 ## 5. SLURM operations
 - **Partition**: a whole **exclusive** node gives clean, repeatable timing; a **shared** node can run

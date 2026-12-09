@@ -1503,7 +1503,10 @@ $\operatorname{elapsed}(t_p, t) \ge T_{\text{steps}}$, else marked \code{unresol
 \end{tabularx}
 \end{table}
 
-Each interval produces at most one confirmed event per hold. Confirmed (\code{count}), \code{failed},
+Each interval produces at most one confirmed event per hold, so an item with more than one hold must list
+\code{hold} in \conf{by} (and in \code{change\_sums.by}): without it the arrays would add the counts of every hold
+for the same crossings, and the parser refuses the item, naming it and its number of holds; one hold needs no
+\code{hold} key. Levels and field entries left out of \conf{by} are summed by design. Confirmed (\code{count}), \code{failed},
 \code{unresolved} (with trailing dimension \code{cause} $=$ \code{gap}, \code{beached}, \code{outside}, and
 \code{expired} with a maximum age) and
 \code{from\_start} events are all binned \emph{at the pass instant and pass position} (with the physical
@@ -3105,8 +3108,9 @@ merged afterwards (\cref{sec:stats-merge}).
 the run does not create separate per-leg stores: \fn{StatisticsStore.reopen} continues the same store in place from
 the checkpoint's generation $G$ (the \emph{base generation}), removing any uncommitted or later generations and
 unreferenced row parts, folding every commit into $G$ via the \code{legs} merge rule, and retiring $G$
-(\fn{retire\_base}) only after the job's final restart is committed. Preflight counts $2\times$ the base
-generation's dense-array bytes in its working-memory estimate. Sharded resume-mode runs merge directly with
+(\fn{retire\_base}) only after the job's final restart is committed. Each commit adds the job's counts into the arrays of $G$ it reads, in place, so
+preflight counts the base generation's dense-array bytes once in its working-memory estimate (arrays with a
+\code{window} dimension grow by the job's windows and count their bytes in $G$ and in the job again). Sharded resume-mode runs merge directly with
 \code{--kind shards}.
 
 \paragraph{Chains.} Where a custom driver prefers separate per-segment stores (\cref{fig:out-chain}), every leg
@@ -3766,7 +3770,12 @@ The \code{change\_*} arrays of \conf{change\_sums} take the multiplicity of \cod
 and \code{change\_outside} the multiplicity $2HEK$; \code{returned} and \code{returned\_outside} are bounded as
 \code{count} and \code{count\_outside}, and \code{field\_excursions} as described in
 \cref{sec:stats-field-excursions}. A run that will be merged
-into a larger store declares the merged scope in every run.
+into a larger store declares the merged scope in every run. \code{kelp info} makes the same check, with the same
+message and exit status 1, when it knows the scope: \conf{statistics.headroom}, or the seed file's particles times
+\conf{time.n\_pulses} and the planned steps; it takes the weight term from the seed file's fifth column (1
+without the file) and the step bounds of windows and age bins on whole-second window edges, the smallest bound a
+run can have, so what it refuses every run refuses. Without a known scope or step length the run checks it at its
+start.
 
 \paragraph{\texttt{kelp info}.} With a \conf{statistics} section \code{kelp info config.yaml} prints the items
 with their number of bins (from each item's primary array: \code{n} for \code{sums}, \code{entries} for

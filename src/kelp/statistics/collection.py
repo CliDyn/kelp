@@ -1031,11 +1031,16 @@ class StatisticsSet:
         too), not the one recomputed from the call's start.
 
         A continued set (``continue_store``) adds the part ``base
-        generation`` to the memory estimate and to the working set: twice the
-        bytes of the dense arrays of the generation its restart names, read
-        from the store's array metadata (each commit reads that generation and
-        sums it with the call's counts); a generation whose metadata cannot be
-        read is refused.
+        generation`` to the memory estimate and to the working set: what each
+        commit holds beyond a fresh call's commit, read from the store's array
+        metadata of the generation its restart names.  A commit reads that
+        generation and adds the call's counts into its arrays in place
+        (``merge.fold_legs(consume_base=True)``), so the part is the bytes of
+        its dense arrays once; an array with a ``window`` dim grows by the
+        call's windows into a new array, so with such arrays the part adds
+        their bytes in the base generation and in the call (an upper bound of
+        the merged arrays).  A generation whose metadata cannot be read is
+        refused.
 
         Raises
         ------
@@ -1060,7 +1065,11 @@ class StatisticsSet:
         plan = self._make_plan(clock=clock, state=state, mesh=mesh, mode=mode,
                                numerics=numerics, start_step_i=start_step_i, n_steps=n_steps)
         if self.continue_store:
-            base = 2 * self._base_generation_bytes()
+            base_all, base_windowed = self._base_generation_bytes()
+            call_windowed = sum(math.prod(int(n) for n in shape) * 8
+                                for arrays in plan.shapes.values()
+                                for dims, shape in arrays.values() if "window" in dims)
+            base = base_all + base_windowed + call_windowed
             mem = list(self.memory)
             at = next((i for i, (k, _v) in enumerate(mem) if k == "total"), len(mem))
             mem.insert(at, ("base generation", base))
@@ -1096,29 +1105,33 @@ class StatisticsSet:
         self._call_t_g0 = float(t_g0)
         self.plan = plan
 
-    def _base_generation_bytes(self) -> int:
+    def _base_generation_bytes(self) -> Tuple[int, int]:
         """The bytes of the dense arrays (coordinates left out) of the
         generation the restart of a continued set names, from the array
-        metadata of the store at :attr:`store_path`."""
+        metadata of the store at :attr:`store_path`: ``(all, those with a
+        window dim)``."""
         import zarr
 
-        from .store import _gen_name
+        from .store import _dim_names, _gen_name
 
         meta = (self.restart or {}).get("meta") or {}
         gen = meta.get("generation")
         try:
             grp = zarr.open_group(str(self.store_path), mode="r")[_gen_name(int(gen))]["dense"]
-            total = 0
+            total = windowed = 0
             for _item, g in grp.groups():
                 for _name, arr in g.arrays():
                     if arr.attrs.get("kelp_role") != "coordinate":
-                        total += math.prod(int(n) for n in arr.shape) * int(arr.dtype.itemsize)
+                        b = math.prod(int(n) for n in arr.shape) * int(arr.dtype.itemsize)
+                        total += b
+                        if "window" in _dim_names(arr):
+                            windowed += b
         except Exception as exc:  # no store, no such generation, unreadable metadata
             raise ValueError(
                 f"statistics: the base generation {gen} of the store {self.store_path} cannot "
                 f"be read ({type(exc).__name__}: {exc}); the continued call sums it with its "
                 "counts; valid: the store and the restart of the interrupted run") from None
-        return int(total)
+        return int(total), int(windowed)
 
     # -- summary -----------------------------------------------------------
 
@@ -1683,7 +1696,7 @@ class StatisticsSet:
             "tables": {"_set": {name: (np.asarray(sa.data), tuple(sa.dims))
                                 for name, sa in tables["_set"].items()}},
         }
-        folded = fold_legs(base, leg, self.ctx.clock)
+        folded = fold_legs(base, leg, self.ctx.clock, consume_base=True)
         del base, leg
         out_dense = {item: {name: DenseArray(a, dims) for name, (a, dims) in arrays.items()}
                      for item, arrays in folded["dense"].items()}
