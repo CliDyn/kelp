@@ -13,6 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
+        shard: ["0/4", "1/4", "2/4", "3/4", "heavy"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,11 +26,23 @@ jobs:
           pip install -e '.[all]'
       - name: Fast suite with a skip budget
         env:
-          NUMBA_NUM_THREADS: "4"
+          # The suite in four jobs side by side (KELP_TEST_SHARD, see
+          # tests/conftest.py), each in four test processes, plus one job for
+          # the tests marked heavy (long pure-Python oracles), run alone in one
+          # process.  Three Numba threads, the most the thread-invariance
+          # tests ask for.  Every process compiles into its own cache below
+          # NUMBA_CACHE_DIR.
+          SHARD: ${{ matrix.shard }}
+          NUMBA_NUM_THREADS: "3"
           NUMBA_CACHE_DIR: .tmp/numba
         run: |
           set -o pipefail
-          python -m pytest tests -m "not slow" -q -p no:cacheprovider -rs 2>&1 | tee pytest.log
+          if [ "$SHARD" = heavy ]; then
+            sel="heavy and not slow"; par=""
+          else
+            export KELP_TEST_SHARD="$SHARD"; sel="not slow and not heavy"; par="-n 4 --dist worksteal"
+          fi
+          python -m pytest tests -m "$sel" -q -p no:cacheprovider -rs $par --durations=40 2>&1 | tee pytest.log
           python - <<'EOF'
           import re, sys
           log = open("pytest.log").read()
@@ -40,11 +53,12 @@ jobs:
           hits = re.findall(r"(\d+) skipped", log)
           n = int(hits[-1]) if hits else 0      # pytest omits the token at zero
           # Baseline on a runner with the [all] extras and no KELP_TEST_* data:
-          # 67 = 40 data-gated + 8 PLOT_3D + 10 conditional on the method or
-          # the platform + 9 statistics checks tied to one environment (the
-          # golden checksums and hashes, the optional gsw reference).
-          # A missing extra skips 100+.
-          budget = 80
+          # 67 over the whole suite = 40 data-gated + 8 PLOT_3D + 10
+          # conditional on the method or the platform + 9 statistics checks
+          # tied to one environment (the golden checksums and hashes, the
+          # optional gsw reference); 10-25 per shard of four.  A missing
+          # extra skips 100+ (25+ per shard).
+          budget = 40
           print(f"skipped: {n} (budget {budget})")
           sys.exit(1 if n > budget else 0)
           EOF

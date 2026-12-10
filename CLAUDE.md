@@ -257,7 +257,8 @@ Tests use synthetic data built in `tmp_path` fixtures or small committed fixture
 - Output format 2 is pinned by `tests/test_output_format.py` (layout, CF attributes, time units per calendar, the record clock in both modes incl. backward/cycle/chain cuts, release variables, velocity NaN rule, lazy restart block, format-1 reads, concat refusals).
 
 ```bash
-python -m pytest tests/          # default: 5271 collected (5216 pass, 55 data/plot skips as of 2026-11-29), 47 slow deselected
+python -m pytest tests/          # default: 8207 collected (8140 pass, 67 skips without test data, 2026-12-09), 47 slow deselected
+python -m pytest tests/ -n 4     # the same in 4 processes (pytest-xdist; tests/conftest.py gives each its own NUMBA_CACHE_DIR)
 python -m pytest tests/ -m slow  # Parcels comparison + data-gated HEALPix-twin / W-sign suites
 ```
 

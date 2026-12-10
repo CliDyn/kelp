@@ -1,6 +1,7 @@
 -r requirements.txt
 pytest
 pytest-cov
+pytest-xdist
 # Most tests of the optional features skip without their extras (the Zarr
 # input tests need zarr installed); install them all with:
 #   pip install -e '.[all]'          # plotting, Zarr, HEALPix

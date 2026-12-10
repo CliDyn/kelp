@@ -25,3 +25,4 @@ dependencies:
   - pyvista
   - pytest
   - pytest-cov
+  - pytest-xdist

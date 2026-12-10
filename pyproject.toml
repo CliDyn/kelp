@@ -43,10 +43,11 @@ kerchunk = ["gribscan"]   # GRIB-backed kerchunk stores (needs the eccodes libra
 dev = [
     "pytest>=7",
     "pytest-cov",
+    "pytest-xdist",
 ]
 # = viz + zarr + healpix + dev.  kerchunk/gribscan is left out on purpose:
 # it needs the eccodes C library, which no wheel provides.
-all = ["matplotlib>=3.6", "cartopy>=0.21", "zarr>=3", "healpy>=1.16", "fsspec", "pandas", "pyarrow", "pytest>=7", "pytest-cov"]
+all = ["matplotlib>=3.6", "cartopy>=0.21", "zarr>=3", "healpy>=1.16", "fsspec", "pandas", "pyarrow", "pytest>=7", "pytest-cov", "pytest-xdist"]
 
 [project.scripts]
 kelp = "kelp.cli.main:main"
@@ -72,5 +73,6 @@ include = ["kelp*"]
 testpaths = ["tests"]
 markers = [
     "slow: external comparison tests (e.g. vs Parcels). Deselected by default.",
+    "heavy: long pure-Python oracle checks; run by default, in their own CI job.",
 ]
 addopts = "-m 'not slow'"
