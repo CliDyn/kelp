@@ -212,15 +212,23 @@ statistics:
   `face_transports` `vertical.variable`, `statistics.quantities`. It is computed
   from the sampled inputs, never read from the dataset, and carries the units
   `kg m-3`. `sigma2_teos10` is TEOS-10 sigma2 at 2000 dbar from the 75-term
-  polynomial (Roquet et al. 2015), with Reference Salinity in place of Absolute
-  Salinity (up to ~0.007 kg m-3 in the Southern Ocean), one equation of state for
-  every model (not the model's own), NaN for a negative salinity or a value not
-  finite, no warning outside the fitted range. `theta` must be potential
-  temperature with a `units` attribute `K`, `kelvin`, `Kelvin` (minus 273.15) or
-  `degC`, `deg_C`, `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`,
-  `Celsius`; any other or none is refused before output and by `kelp info`.
-  `salinity` is read as practical salinity (`units` `1e-3` or none): absolute
-  salinity (g/kg) is not detected, so check the variable before using it.
+  polynomial (Roquet et al. 2015), one equation of state for every model (not
+  the model's own), NaN for a negative salinity or a value not finite, no
+  warning outside the fitted range. How the inputs enter the polynomial follows
+  `data.ts_convention` (default `eos80`, matched exactly): under `eos80`
+  (FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`) `theta` is potential
+  temperature and `salinity` is practical salinity (using Reference Salinity in
+  place of Absolute Salinity, up to ~0.007 kg m-3 in the Southern Ocean); under
+  `teos10` (NEMO with `ln_teos10`) `theta` is Conservative Temperature and
+  `salinity` is Absolute Salinity taken directly (`sigma2_teos10_ct_sa`). Set
+  `data.ts_convention` from the model run's namelist or documentation (file
+  labels cannot decide it: some stores call the salinity "practical salinity"
+  with units `g/kg` either way); a wrong choice biases sigma2 by about 0.02 to
+  0.17 kg m-3 (0.13 at CT 10 °C, SA 35 g/kg). `theta` must carry a `units`
+  attribute `K`, `kelvin`, `Kelvin` (minus 273.15) or `degC`, `deg_C`,
+  `degree_C`, `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C`;
+  any other or none is refused before output and by `kelp info`. Salinity units
+  are not checked.
 
 ## Static fields and `field_events`
 

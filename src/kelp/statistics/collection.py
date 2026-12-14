@@ -34,6 +34,7 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple, Union
 
 import numpy as np
 
+from ..core.config import _VALID_TS_CONVENTIONS, ts_convention_refusal
 from . import clock as _clock
 from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, ResolvedInputs,
                    RunContext, RunPlan, StateArray, Statistic, StepFields, StepView,
@@ -41,8 +42,8 @@ from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, Resolv
 from .clock import AgeBins, StatsClock
 from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      _check_along_path_extrema_names, _pair_item_body, added_read_vars,
-                     band_label_definition, derived_label_lines, format_bytes, item_bins,
-                     memory_estimate, resolve_destination, store_format)
+                     band_label_definition, derived_label_lines, derived_line, format_bytes,
+                     item_bins, memory_estimate, resolve_destination, store_format)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
@@ -497,6 +498,10 @@ class StatisticsSet:
         Derived scalar of ``statistics.derived`` -> ``(theta, salinity,
         theta_offset)``, the offset resolved from the theta variable's units
         by :func:`build_statistics_set` (``RunContext.derived``).
+    ts_convention : str
+        ``data.ts_convention`` of the run (``"eos80"`` or ``"teos10"``; given
+        by :func:`build_statistics_set`, default ``"eos80"``): which formula
+        the derived densities run (``RunContext.ts_convention``).
     resident_records : int
         Number of decoded snapshots per scalar included in the memory estimate.
     sample_dump : list or None
@@ -529,7 +534,11 @@ class StatisticsSet:
                  resident_records: int = 2,
                  sample_dump: Optional[list] = None, expiry: bool = False,
                  continue_store: bool = False,
-                 derived: Optional[Mapping[str, Tuple[str, str, float]]] = None) -> None:
+                 derived: Optional[Mapping[str, Tuple[str, str, float]]] = None,
+                 ts_convention: str = "eos80") -> None:
+        if ts_convention not in _VALID_TS_CONVENTIONS:
+            raise ValueError(ts_convention_refusal(ts_convention))
+        self.ts_convention = str(ts_convention)
         self.cfg = cfg
         self.derived: Mapping[str, Tuple[str, str, float]] = MappingProxyType(
             {str(k): (str(v[0]), str(v[1]), float(v[2])) for k, v in (derived or {}).items()})
@@ -1167,7 +1176,11 @@ class StatisticsSet:
         bytes, its state of 28 B per pair with the total, its rows of 39 B and
         the quantum of ``separation``; with ``statistics.pairs`` a ``pairs:``
         line follows the ``weights:`` line, and the shared parts name the pair
-        index (16 B per pair) when there is a pair.
+        index (16 B per pair) when there is a pair.  Each derived scalar of
+        ``statistics.derived`` gets one ``derived:`` line after the item
+        lines (:func:`~kelp.statistics.config.derived_line`: the formula, its
+        inputs and the run's ``data.ts_convention``); without
+        ``statistics.derived`` there is none.
         """
         plan = self.plan
         if plan is None or self._memory_kw is None:
@@ -1212,6 +1225,10 @@ class StatisticsSet:
                 suffix = "; first line reached: 21 B per particle"
             out.append(f"    {name} ({item.type}, by [{', '.join(item.spec.by)}]): "
                        f"{bins} bins{bin_parts}, {format_bytes(nbytes)}{suffix}")
+        for dname, (theta, salinity, _offset) in self.derived.items():
+            out.append("    " + derived_line(dname, theta, salinity,
+                                             self.variable_units.get(theta),
+                                             self.ts_convention))
         out.extend("    " + line for line in derived_label_lines(self.cfg))
         if self.weights is not None:
             out.append("    " + self.weights.summary_line())
@@ -1399,7 +1416,7 @@ class StatisticsSet:
             variable_units=plan.variable_units, job=int(self.cfg.job),
             release_lon=rlon, release_lat=rlat, release_z=rz,
             group=None if self.groups is None else self.groups.index,
-            hash_class=hcls, derived=self.derived)
+            hash_class=hcls, derived=self.derived, ts_convention=self.ts_convention)
         restart_arrays = ((self.restart or {}).get("arrays") or {}) if resumed else {}
         if self._records is not None:
             self._records.start(self.ctx, (restart_arrays.get("_set") or {}) if resumed else None)
@@ -1836,10 +1853,12 @@ class StatisticsSet:
 # ---------------------------------------------------------------------------
 
 #: Keys of the run sections a store's compatibility record leaves out: the
-#: destinations, the seed file and its place in the release, and the output
-#: and I/O settings that change no trajectory.
+#: destinations, the seed file and its place in the release, the output
+#: and I/O settings that change no trajectory, and ``data.ts_convention``
+#: (recorded in the ``statistics`` section instead, inside each ``derived``
+#: entry and only as ``teos10``).
 _COMPAT_SKIP = {
-    "data": ("output_path", "inicloud", "particle_offset"),
+    "data": ("output_path", "inicloud", "particle_offset", "ts_convention"),
     "numerics": ("output_freq", "output_flush_every", "checkpoint_freq", "prefetch_size",
                  "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",
@@ -1872,7 +1891,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
 
     - ``run``: ``mode``, ``numerics``, ``mesh``, ``data`` and ``time`` of the
       configuration (``dataclasses.asdict``) without ``data.output_path``,
-      ``data.inicloud``, ``data.particle_offset``, ``numerics.output_freq``,
+      ``data.inicloud``, ``data.particle_offset``, ``data.ts_convention``,
+      ``numerics.output_freq``,
       ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
       ``prefetch_background``, ``shared_fields_dir``, ``shared_fields_generation``,
       ``resume``, ``max_wall_minutes``, ``stop_every`` and ``output_float32``;
@@ -1883,7 +1903,9 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``exact_nearest``, ``track_failure_reason`` and the kelp version;
     - ``data_stat``: ``(name, size, mtime)`` of the mesh path and of every
       set ``data.ncinput*`` path (``resume.path_fingerprint``);
-    - ``statistics``: ``StatisticsConfig.compat_dict()``;
+    - ``statistics``: ``StatisticsConfig.compat_dict(ts_convention=
+      config.data.ts_convention)`` (the convention enters each ``derived``
+      entry, and only as ``teos10``);
     - ``provenance``: the SHA-256 of every statistics input;
     - ``weights`` (only with ``weights``): ``record_section(weights.record())``
       — the quantum, the units, the particles, ``sum_q`` (an exact JSON
@@ -1924,7 +1946,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
     provenance = {name: v.get("sha256") for name, v in inputs.provenance.items()}
     record = {"run": _section(run), "resolved": _section(resolved),
               "data_stat": _section(data_stat),
-              "statistics": _section(config.statistics.compat_dict()),
+              "statistics": _section(config.statistics.compat_dict(
+                  ts_convention=config.data.ts_convention)),
               "provenance": _section(provenance)}
     if weights is not None:
         record["weights"] = record_section(weights.record())
@@ -2183,7 +2206,7 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
 THETA_KELVIN: Tuple[str, ...] = ("K", "kelvin", "Kelvin")
 #: ... and in degrees Celsius (taken as is).
 THETA_CELSIUS: Tuple[str, ...] = ("degC", "deg_C", "degree_C", "degree_Celsius",
-                                  "degrees_Celsius", "celsius", "Celsius")
+                                  "degrees_Celsius", "celsius", "Celsius", "C")
 #: The offset subtracted from a theta of each accepted ``units`` spelling.
 _THETA_OFFSETS: Dict[str, float] = {**{u: 273.15 for u in THETA_KELVIN},
                                     **{u: 0.0 for u in THETA_CELSIUS}}
@@ -2220,8 +2243,9 @@ def _resolve_derived(stats: StatisticsConfig, ds) -> Dict[str, Tuple[str, str, f
             found = "has no units attribute" if units is None else f"has units {units!r}"
             raise ValueError(
                 f"statistics.derived.{name}.theta: variable {theta} {found}; valid: "
-                f"{', '.join(THETA_KELVIN + THETA_CELSIUS)} (potential temperature in "
-                "kelvin or in degrees Celsius)")
+                f"{', '.join(THETA_KELVIN + THETA_CELSIUS)} (a temperature in kelvin or in "
+                "degrees Celsius: potential temperature, or Conservative Temperature with "
+                "data.ts_convention: teos10)")
         out[str(name)] = (theta, str(spec["salinity"]), float(offset))
     return out
 
@@ -2592,7 +2616,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          read_vars=added_read_vars(config), variable_bytes=variable_bytes,
                          resident_records=resident_records,
                          sample_dump=sample_dump, expiry=expiry,
-                         continue_store=continue_store, derived=derived)
+                         continue_store=continue_store, derived=derived,
+                         ts_convention=getattr(config.data, "ts_convention", "eos80"))
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

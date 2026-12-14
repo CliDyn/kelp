@@ -23,7 +23,7 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from kelp.readers import get_reader
+from kelp.readers import _prepare_dataset, get_reader
 from tests._fesom2_synth import write_meshdiag
 
 N_NODE, N_ELEM = 4, 2          # tests/_fesom2_synth.py geometry
@@ -96,11 +96,15 @@ class TestReconstructedWAttaches:
         )
         cli.run(cfg)
 
-        ds = get_reader("fesom2").open_dataset(str(uv), w_path=str(tmp_path / "w.nc"))
+        reader = get_reader("fesom2")
+        mesh = reader.load_mesh(SimpleNamespace(meshpath=str(mesh_nc)))
+        ds = reader.open_dataset(str(uv), w_path=str(tmp_path / "w.nc"))
         try:
             assert ds.sizes["time"] == 4
             w = ds["w"].values
             assert np.isfinite(w).all(), "attached W is NaN — record axes did not match"
+            # the attached W passes the reader's check of a 3-D run
+            _prepare_dataset(reader, mesh, ds, _mode3d())
         finally:
             ds.close()
 

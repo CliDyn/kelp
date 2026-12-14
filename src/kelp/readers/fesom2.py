@@ -9,7 +9,7 @@ from __future__ import annotations
 import time as _time
 import warnings
 from pathlib import Path
-from typing import Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 import xarray as xr
@@ -801,6 +801,46 @@ _ETA_ALIASES = ("ssh", "eta", "zos")
 _W_ALIASES = ("w", "wo", "wvel")
 
 
+def _w_candidates(mode_cfg) -> Tuple[str, ...]:
+    """The names under which W is looked for: ``(mode.var_w,)`` when it is
+    set, else the default names ``w``, ``wo``, ``wvel`` (in that order)."""
+    var_w = getattr(mode_cfg, "var_w", None) if mode_cfg is not None else None
+    return (var_w,) if var_w else _W_ALIASES
+
+
+def _missing_w_message(mode_cfg, *, where: str,
+                       present: Optional[Sequence[str]] = None) -> str:
+    """The one message of a FESOM2 3-D run whose W is not found.
+
+    Used by the ``prepare`` hook (``where`` = the dataset), the read of a
+    record (the last guard) and the multi-year open.  It names the names
+    tried and the ways to supply W; ``present`` lists the dataset's
+    variables, and gives the hint for a W joined as ``w`` while
+    ``mode.var_w`` names another variable.
+    """
+    var_w = getattr(mode_cfg, "var_w", None) if mode_cfg is not None else None
+    if var_w:
+        names = f"mode.var_w {var_w!r} not found"
+    else:
+        names = ("none of the default names 'w', 'wo', 'wvel' found "
+                 "(mode.var_w is not set)")
+    msg = f"FESOM2 3-D run without a vertical velocity: {names} in {where}"
+    if present is not None:
+        msg += f" (variables: {', '.join(present)})"
+    msg += "."
+    if var_w and var_w != "w" and present is not None and "w" in present:
+        msg += (" The dataset has 'w', the name under which the reader joins "
+                "an attached W (data.ncinput_w, a w*.nc file of a directory): "
+                "set mode.var_w: w, or leave it unset.")
+    msg += (" Set mode.var_w to the name of the vertical velocity in the "
+            "data, attach it (data.ncinput_w next to a single file or store, "
+            "a w*.nc file in a directory, a <name>.fesom.<year>.nc family in "
+            "a multi-year directory), or reconstruct it from u, v and ssh "
+            "with utils/reconstruct_w.py; a run without vertical motion is a "
+            "2-D run (mode.Fdrift3D: false).")
+    return msg
+
+
 def _fesom2_var_files(src, name):
     """Sorted yearly files for an EXACT variable token: <name>.fesom.<YYYY>.nc.
 
@@ -819,10 +859,11 @@ def _fesom2_var_files(src, name):
 def _wanted_var_names(mode_cfg, diffusion=None):
     """Resolve the variable SPECS to assemble from the config.
 
-    Returns a list of ``(candidates, required)`` tuples where ``candidates``
-    is the ordered list of acceptable variable names (a single name, or an
-    alias list when the name is unset) and ``required`` flags whether a
-    zero-file match must raise:
+    Returns a list of ``(candidates, required, is_w)`` tuples where
+    ``candidates`` is the ordered list of acceptable variable names (a
+    single name, or an alias list when the name is unset), ``required``
+    flags whether a zero-file match must raise, and ``is_w`` marks the W
+    spec (its refusal is the message of ``_missing_w_message``):
 
       - ``var_u`` / ``var_v``       — always required.
       - W: explicit ``var_w``       — required in 3D; else the alias list
@@ -834,27 +875,27 @@ def _wanted_var_names(mode_cfg, diffusion=None):
         is active (``enabled`` + ``az_enabled``) in a 3-D run.
     """
     g = lambda a, d: (getattr(mode_cfg, a, None) or d) if mode_cfg else d
-    specs = [([g("var_u", "u")], True), ([g("var_v", "v")], True)]
+    specs = [([g("var_u", "u")], True, False),
+             ([g("var_v", "v")], True, False)]
     is_3d = bool(getattr(mode_cfg, "Fdrift3D", False)) if mode_cfg else False
     if is_3d:
-        cfg_w = getattr(mode_cfg, "var_w", None) if mode_cfg else None
-        specs.append(([cfg_w] if cfg_w else list(_W_ALIASES), True))
+        specs.append((list(_w_candidates(mode_cfg)), True, True))
     cfg_eta = getattr(mode_cfg, "var_eta", None) if mode_cfg else None
     if cfg_eta:
-        specs.append(([cfg_eta], True))
+        specs.append(([cfg_eta], True, False))
     else:
-        specs.append((list(_ETA_ALIASES), False))
+        specs.append((list(_ETA_ALIASES), False, False))
     sv = getattr(mode_cfg, "sample_vars", None) if mode_cfg else None
     if sv:
         for name in sv:
             if name:
-                specs.append(([name], True))
+                specs.append(([name], True, False))
     az_on = (diffusion is not None
              and getattr(diffusion, "enabled", False)
              and getattr(diffusion, "az_enabled", False))
     var_az = getattr(diffusion, "var_az", None) if az_on else None
     if is_3d and var_az:
-        specs.append(([var_az], True))
+        specs.append(([var_az], True, False))
     return specs
 
 
@@ -960,7 +1001,7 @@ def _multifile_open(src, mode_cfg, diffusion=None):
     if not _is_exact_layout(src, mode_cfg):
         return None
     parts, seen = [], set()
-    for candidates, required in _wanted_var_names(mode_cfg, diffusion):
+    for candidates, required, is_w in _wanted_var_names(mode_cfg, diffusion):
         opened = None
         for name in candidates:
             files = _fesom2_var_files(src, name)
@@ -975,6 +1016,10 @@ def _multifile_open(src, mode_cfg, diffusion=None):
             break
         if opened is None and required:
             tried = " / ".join(f"{c}.fesom.*.nc" for c in candidates)
+            if is_w:
+                raise ValueError(_missing_w_message(
+                    mode_cfg, where=(f"the multi-year directory {src} "
+                                     f"(no file matched {tried})")))
             raise ValueError(
                 f"multi-year FESOM2: required variable {candidates[0]!r} not "
                 f"found (no files matched {tried} under {src}).")
@@ -1399,6 +1444,26 @@ class Fesom2Reader:
         return out
 
     @staticmethod
+    def prepare(mesh: Mesh, ds: xr.Dataset, *, mode_cfg=None) -> None:
+        """Check-only hook: a 3-D run needs a vertical velocity.
+
+        With a 3-D mode (``mode.Fdrift3D``) and none of the names of
+        ``mode.var_w`` (or, unset, ``w``, ``wo``, ``wvel``) in the opened
+        dataset, raise ``ValueError`` naming the names tried and the fix.  A
+        W attached separately (``data.ncinput_w``, a directory's ``w*.nc``)
+        is already joined as ``w`` here, so it passes.  ``mode_cfg=None``
+        or a 2-D mode: nothing is checked.  Nothing is stored (the
+        ``_prepare_dataset`` contract).
+        """
+        if mode_cfg is None or not bool(getattr(mode_cfg, "Fdrift3D", False)):
+            return
+        if any(name in ds for name in _w_candidates(mode_cfg)):
+            return
+        raise ValueError(_missing_w_message(
+            mode_cfg, where="the dataset",
+            present=sorted(str(v) for v in ds.data_vars)))
+
+    @staticmethod
     def read_velocities(ds: xr.Dataset, timestep: int, mesh: Mesh,
                         mode_cfg=None, diffusion=None,
                         sample_vars=None, velocity_float32=False) -> VelocityField:
@@ -1522,8 +1587,7 @@ class Fesom2Reader:
         # W velocity (3D mode only)
         w = None
         if is_3d:
-            cfg_var_w = getattr(mode_cfg, "var_w", None)
-            for w_name in ([cfg_var_w] if cfg_var_w else ["w", "wo", "wvel"]):
+            for w_name in _w_candidates(mode_cfg):
                 if w_name in ds:
                     w_var = ds[w_name].isel(time=timestep)
                     # Stagger guard (mirrors the az validator below): W is
@@ -1586,6 +1650,12 @@ class Fesom2Reader:
                             "interfaces (K levels), same layout as the "
                             "mesh vertical table")
                     break
+            if w is None:
+                # the last guard: a 3-D run never takes the 2-D step on a
+                # record without W (the prepare hook refuses it earlier)
+                raise ValueError(_missing_w_message(
+                    mode_cfg, where=f"the dataset at record {timestep}",
+                    present=sorted(str(v) for v in ds.data_vars)))
 
         # Vertical diffusivity Az (TODO 2.2b) — node-based at interfaces,
         # the same (K, N) layout as w; trimmed by max_levels like w and

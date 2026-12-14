@@ -147,6 +147,7 @@ def test_compat_record_unchanged(tmp_path):
         d.pop("stop_every", None)
         d.pop("prefetch_background", None)     # a later operational key, skipped too
         d.pop("output_float32", None)          # a later output key, skipped too
+        d.pop("ts_convention", None)           # a later key: never in the run section (statistics only)
         for key in _COMPAT_DROP_IF_NONE.get(name, ()):
             if d.get(key) is None:
                 d.pop(key, None)

@@ -510,7 +510,7 @@ axis.
 | `release_z` | `(trajectory)` | float64 | as above | `units = "m"`, depth positive down; fill NaN |
 | `release_time` | `(trajectory)` | float64 | as above | the `units` and `calendar` of `time`; never NaN |
 | `restart_*` | `(trajectory)` or one value | — | only after the first checkpoint (outside resume mode) | §6 |
-| `kelp_run_record` (global attr) | — | str (JSON) | resume mode only | canonical run record checked on reopen (§6); ignored and dropped by `utils/concat_trajectories.py` |
+| `kelp_run_record` (global attr) | — | str (JSON) | resume mode only | canonical run record checked on reopen (§6; `outputs.statistics` carries `derived.<name>.ts_convention` only when `data.ts_convention: teos10` with `statistics.derived`); ignored and dropped by `utils/concat_trajectories.py` |
 
 The release variables have a `long_name` and `units` but no `standard_name`.
 The global attributes are
@@ -854,6 +854,10 @@ offset) and drops it from the merged store. Each of `time_stamp`, `time_window` 
 `time_offset` that is set is written as a string attribute of that name (for
 every reader, `fesom14` included); a key that is not set is not written, so a
 run without the stamp options carries exactly the attributes it carried before.
+`data.ts_convention` is never written as a trajectory attribute: sampled scalars
+in trajectory output are written raw, and the key is read only by
+`statistics.derived` (entering `outputs.statistics` of the resume run record
+only as `teos10` when derived scalars are configured).
 The sharding concatenator
 (`utils/concat_trajectories.py`) compares every attribute and refuses shards
 that differ (until 2026-09-23 two shards run with linear and PCHIP temporal
@@ -1054,7 +1058,7 @@ set (CLI `--resume` / `--max-wall` / `--stop-every`), the run uses **resume mode
 
   | attribute | type | `load_restart` key | meaning |
   |---|---|---|---|
-  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (run-defining settings, data fingerprints, selection, outputs) |
+  | `restart_run_record` | str (JSON) | `run_record` | canonical run record (run-defining settings, data fingerprints, selection, `outputs` — including `outputs.statistics`, which carries `derived.<name>.ts_convention` only for `data.ts_convention: teos10` with `statistics.derived`) |
   | `restart_n_records` | int64 | `n_records` | trajectory records written through step `c` (`(c + 1) // max(output_freq, 1)`, or 0 without records) |
   | `restart_sim_time` | float64 | `sim_time` | interpolated mode: exact `sim_time` after step `c` (so resume is bit-identical even for non-integer `dt`) |
   | `restart_t_g0` | float64 | `t_g0` | exact record clock origin `t_g0` |

@@ -46,9 +46,12 @@ EXIT_BUDGET = 75
 #: themselves.  ``numerics.output_freq`` stays in: an appended trajectory
 #: store depends on it.  ``numerics.output_float32`` is recorded in the
 #: ``outputs`` section instead (``trajectory_dtype``, only when set), so a
-#: run without it keeps its record.
+#: run without it keeps its record.  ``data.ts_convention`` changes only the
+#: derived densities of the statistics: it is recorded in
+#: ``outputs.statistics`` (inside each ``derived`` entry, only as ``teos10``),
+#: so a run without it and a run with an explicit ``eos80`` keep one record.
 RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
-    "data": ("output_path", "inicloud", "particle_offset"),
+    "data": ("output_path", "inicloud", "particle_offset", "ts_convention"),
     "numerics": ("output_flush_every", "checkpoint_freq", "prefetch_size",
                  "prefetch_background",
                  "shared_fields_dir", "shared_fields_generation", "resume",
@@ -280,8 +283,9 @@ def outputs_section(config, *, output_path: Optional[str], particle_offset: int,
     Returns
     -------
     dict
-        ``statistics`` (``StatisticsConfig.compat_dict()`` plus ``job``, or
-        ``None``), ``trajectories`` (``all``, ``none``, ``every_nth:<n>``,
+        ``statistics`` (``StatisticsConfig.compat_dict(ts_convention=
+        config.data.ts_convention)`` plus ``job``, or ``None``),
+        ``trajectories`` (``all``, ``none``, ``every_nth:<n>``,
         ``sample:<p>`` or ``sample:<p>:<seed>``), ``trajectory_format``
         (``netcdf``, ``zarr``, or ``None`` when no trajectory store is
         written), ``data.particle_offset`` and ``temporal_interp``; plus
@@ -296,7 +300,7 @@ def outputs_section(config, *, output_path: Optional[str], particle_offset: int,
         fmt = "zarr" if _is_zarr_path(output_path) else "netcdf"
     stats_dict = None
     if stats is not None:
-        stats_dict = stats.compat_dict()
+        stats_dict = stats.compat_dict(ts_convention=config.data.ts_convention)
         stats_dict["job"] = int(stats.job)
     out = {"statistics": stats_dict, "trajectories": tag, "trajectory_format": fmt,
            "data.particle_offset": int(particle_offset),

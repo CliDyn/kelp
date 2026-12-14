@@ -147,6 +147,10 @@ like its zero velocity: below the partial bottom cell's own thickness
 (`shrunk`; the reference layer with `porous`) or below the last interface.
 There is no interpolation between cells. U/V/W/F-point variables are refused.
 Names are exact (`thetao`, `thetao_con`, `so`, `so_abs`, `votemper`, ...).
+For the derived density of `statistics.derived`, `data.ts_convention` says what
+they are, set from the run's namelist (`nameos`): `teos10` for `ln_teos10`
+(Conservative Temperature, Absolute Salinity), the default `eos80` for
+`ln_eos80` (potential temperature, practical salinity; docs/configuration.md §5).
 
 ## 6. Refusals
 

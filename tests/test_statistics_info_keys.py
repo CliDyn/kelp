@@ -694,7 +694,8 @@ def test_info_lines_of_the_additions(tmp_path, capsys):
         "particle (needs the particle count)"), exc
 
     derived = ("    derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, "
-               "Reference Salinity) of thetao [K] and so, kg m-3")
+               "Reference Salinity) of thetao [K] and so, kg m-3; inputs: potential "
+               "temperature and practical salinity (data.ts_convention: eos80)")
     assert derived in lines, lines
     assert lines.index(derived) == lines.index(
         "    variables: thetao, so (resident snapshots: known at run start)") + 1
@@ -708,7 +709,8 @@ def test_info_lines_of_the_additions(tmp_path, capsys):
 
     # without the dataset the units of theta are not known
     assert ("    derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, "
-            "Reference Salinity) of thetao and so, kg m-3") in info_lines(cfg, None)
+            "Reference Salinity) of thetao and so, kg m-3; inputs: potential temperature "
+            "and practical salinity (data.ts_convention: eos80)") in info_lines(cfg, None)
 
 
 def test_info_row_bytes_with_a_home_hold(tmp_path):

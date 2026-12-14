@@ -36,7 +36,11 @@ buy time accuracy with `dt = file_dt/4` instead.
 `<var>.fesom.<year>.nc`) is concatenated automatically across all years when
 `data.ncinput` is the directory — point `mode.var_u`/`var_v`/`var_w`/`var_eta`
 and `sample_vars` at the *exact* variable names (e.g. node velocities
-`unod`/`vnod`/`w`). Keep the chosen family's cadence consistent (mixing
+`unod`/`vnod`/`w`). A 3-D FESOM2 run whose vertical velocity is not found (on
+any layout: multi-year directory, non-yearly directory, or single file) is
+refused before any output and in `kelp info`, naming the variable names tried
+and how to attach or reconstruct W (`data.ncinput_w`, `utils/reconstruct_w.py`).
+Keep the chosen family's cadence consistent (mixing
 monthly element `u`/`v` with daily node `unod` fails fast). Needs `dask`. A
 ready 3D template is `examples/config_weddell_3d.yaml` — copy it,
 set the paths, the start record (not the cold-start record 0) and `checkpoint_freq`,

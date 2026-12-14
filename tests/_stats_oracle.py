@@ -950,7 +950,7 @@ class _SampleIndex:
 #: ``units`` spellings of potential temperature read as kelvin and as degrees Celsius.
 THETA_KELVIN_UNITS = ("K", "kelvin", "Kelvin")
 THETA_CELSIUS_UNITS = ("degC", "deg_C", "degree_C", "degree_Celsius", "degrees_Celsius",
-                       "celsius", "Celsius")
+                       "celsius", "Celsius", "C")
 
 
 def _sigma2_of(theta: float, salinity: float, offset: float) -> float:

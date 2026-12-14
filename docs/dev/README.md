@@ -200,7 +200,9 @@ Paths are below `src/kelp/`.
   or the file's CF metadata say otherwise (e.g. a reconstructed W, stamped
   `positive="down"`); the element bottoms (`nlevels` / `zbar_e_bottom`, `ulevels`)
   of a mesh diagnostic are declared in `mesh.metadata` for depth-linear element
-  u/v. Notes: [readers.md](readers.md); the sign precedence and how
+  u/v; a check-only `prepare(mesh, ds, *, mode_cfg=None)` hook refuses a 3-D run
+  whose W is not found before any output and in `kelp info` (and `read_velocities`
+  repeats the refusal as the last guard). Notes: [readers.md](readers.md); the sign precedence and how
   `mesh.rotation` is resolved in [config.md](config.md) (`ModeConfig.w_positive`,
   `MeshConfig.rotation`).
 - **`readers/fesom14/`** — FESOM 1.4 (a package: `reader.py` with `Fesom14Reader`;
@@ -219,8 +221,10 @@ Paths are below `src/kelp/`.
   in [tracking.md](tracking.md); the W reconstruction's refusal in
   [numerics.md](numerics.md).
 - **`readers/fesomc.py`** — FESOM-C: one NetCDF on sigma coordinates; 3-D W =
-  −`Wvel` by default (the sign through `resolve_w_sign`, as for FESOM2); rejects
-  `mesh.rotation`. Notes: [readers.md](readers.md).
+  −`Wvel` by default (the sign through `resolve_w_sign`, as for FESOM2); a
+  check-only `prepare(mesh, ds, *, mode_cfg=None)` hook refuses a 3-D run without
+  W or with `w_cart` before any output and in `kelp info` (repeated in
+  `read_velocities`); rejects `mesh.rotation`. Notes: [readers.md](readers.md).
 - **`readers/healpix.py`** — HEALPix stores (Zarr, NetCDF, kerchunk): the mesh is
   built from the data (dual or pixel geometry; the dual geometry has node-layout
   u/v and needs `uv_interp: barycentric`), regional extracts, rotation, 2-D and
@@ -316,8 +320,9 @@ for runs, merges, readers and `kelp info`), `clock.py`, `quantities.py`,
 (`EndpointSampler`, loaded lazily only when items sample forcing quantities),
 `items.py`, `sums.py`, `field_events.py`, `regions.py`, `age_moments.py`,
 `excursions.py` (`field_excursions`: intervals on one side of a level by duration
-and largest offset passed), `eos.py` (`sigma2_teos10`, the TEOS-10 sigma2 of
-`statistics.derived`), `budget.py` (particles by status at every sampled step
+and largest offset passed), `eos.py` (`sigma2_teos10` and `sigma2_teos10_ct_sa`,
+the TEOS-10 sigma2 kernels of `statistics.derived` for `eos80` and `teos10`),
+`budget.py` (particles by status at every sampled step
 end), `along_path.py` (table-only: per-particle path length, extrema, exposure,
 contact), `records.py` (`SetRecords`: the end record and release columns of the
 `_set` table), `groups.py`, `weights.py`, `pairs.py`, `pair_separation.py`,

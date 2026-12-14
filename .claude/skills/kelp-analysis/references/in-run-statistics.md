@@ -131,7 +131,11 @@ single-quantity `mean_*`/`wmean_*` on `age_moments`, `open_stays` on `regions`, 
 `mean_d` on `pair_separation` with `moments: true`, and `change_mean_<p>`,
 `change_moment_<a>__<b>`, `change_cov_<a>__<b>` (weighted `change_wmean_*` ...) on a
 `field_events` item with `change_sums`. A derived scalar (`statistics.derived`, e.g.
-`sigma2`) carries the units `kg m-3` in its columns and attributes.
+`sigma2`) carries the units `kg m-3` in its columns and attributes; it uses
+potential temperature and practical salinity via Reference Salinity under
+`data.ts_convention: eos80` (default) or Conservative Temperature and Absolute
+Salinity directly under `teos10` (recorded in the compatibility record under
+`statistics.derived.<name>.ts_convention` when `teos10`).
 
 ## Denominators (state one on every number)
 

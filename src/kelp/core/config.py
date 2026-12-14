@@ -109,6 +109,9 @@ _VALID_INTEGRATORS = ("euler", "rk2", "rk4", "rk45")
 _VALID_W_INTERP = ("nearest", "leastsq", "barycentric", "idw")
 _VALID_ON_EXHAUSTED = ("stop", "cycle")
 _VALID_TIME_AVERAGING = ("mean", "instant")
+#: data.ts_convention: what the model's temperature and salinity are (the
+#: derived densities of statistics.derived read it)
+_VALID_TS_CONVENTIONS = ("eos80", "teos10")
 #: grid-hash cells must lie in (0, this) degrees (== core.mesh bound)
 _GRID_HASH_CELL_MAX = 45.0
 
@@ -703,6 +706,14 @@ class MeshConfig:
             self.input_rotation = vals
 
 
+def ts_convention_refusal(value: object) -> str:
+    """The message refusing ``value`` as ``data.ts_convention``."""
+    return ("data.ts_convention must be 'eos80' (potential temperature and practical "
+            "salinity: FESOM2, FESOM 1.4, FESOM-C, NEMO with ln_eos80) or 'teos10' "
+            "(Conservative Temperature and Absolute Salinity: NEMO with ln_teos10), "
+            f"got {value!r}")
+
+
 @dataclass
 class DataConfig:
     """Input/output paths and data properties.
@@ -724,6 +735,16 @@ class DataConfig:
     ``time_averaging`` is refused there, the keys decide over the files'
     time bounds and output schedule, and the offset may also be given
     alone.
+
+    ``ts_convention`` says what the model's temperature and salinity are:
+    ``"eos80"`` (default; potential temperature and practical salinity, as
+    FESOM2, FESOM 1.4, FESOM-C and NEMO with ``ln_eos80`` write) or
+    ``"teos10"`` (Conservative Temperature and Absolute Salinity, NEMO with
+    ``ln_teos10``).  Only the derived densities of ``statistics.derived``
+    read it; the run record and the run section of a statistics store's
+    compatibility record leave it out, and it enters the ``statistics``
+    section only as ``teos10`` and only when the section has ``derived``
+    entries (so no key and an explicit ``eos80`` are the same run).
     """
     ncinput: str | list[str] = ""              # velocity NetCDF file or directory
     ncinput_u: str | list[str] = ""            # nemo only: grid_U file(s) when their names lack the grid_T token
@@ -756,6 +777,9 @@ class DataConfig:
     time_stamp: Optional[str] = None
     time_window: Optional[str] = None
     time_offset: Optional[str] = None
+    # eos80 | teos10: what the model's temperature and salinity are (only the
+    # derived densities of statistics.derived read it)
+    ts_convention: str = "eos80"
 
     def __post_init__(self) -> None:
         if (self.time_stamp is not None or self.time_window is not None
@@ -777,6 +801,8 @@ class DataConfig:
             raise ValueError(
                 "data.time_averaging must be 'mean', 'instant' or null, got "
                 f"{self.time_averaging!r}")
+        if self.ts_convention not in _VALID_TS_CONVENTIONS:
+            raise ValueError(ts_convention_refusal(self.ts_convention))
 
 
 @dataclass

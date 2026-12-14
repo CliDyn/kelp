@@ -69,6 +69,10 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
 | `tmask`, `bottom_level`, `top_level` | wet mask | mesh file (`mesh_mask` / `domain_cfg`) |
 | `time_counter` | time axis | automatic; record times via `data.time_averaging` or `time_stamp`/`time_window`/`time_offset` |
 
+Density from temperature and salinity (`statistics.derived`, sigma2): set `data.ts_convention` from the run's
+namelist (`nameos`), not from the variable names: `teos10` for `ln_teos10` (Conservative Temperature and Absolute
+Salinity, e.g. `thetao_con`, `so_abs`), the default `eos80` for `ln_eos80` (potential temperature, practical salinity).
+
 `sample_vars` and `statistics.variables` accept T-point fields only (U/V/W/F-point
 variables refuse) and return the T-cell value, NaN on land (3-D: also at or below the
 column's floor, where the velocity is zero).

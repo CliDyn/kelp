@@ -28,7 +28,10 @@ write the opposite sign, and every reader converts once, when a snapshot is read
 needs no setting for model output. For a FESOM2 dataset without a vertical velocity, the tool
 \code{utils/reconstruct\_w.py} reconstructs one offline from $u$, $v$ and the sea-surface height, by
 integrating the horizontal divergence down the column; it writes the result positive down, with the
-attribute that says so. For a HEALPix store that carries the layer velocities and the sea-surface height
+attribute that says so. A three-dimensional FESOM2 or FESOM-C run whose vertical velocity is not found is
+refused before any output file exists and in \code{kelp info}, naming the variable names tried and how to
+supply the vertical velocity (or to run in two dimensions with \conf{mode.Fdrift3D: false}); FESOM-C also
+refuses \code{w\_cart} before any output. For a HEALPix store that carries the layer velocities and the sea-surface height
 but no vertical velocity (ICON in the DestinE stores, for example), \code{utils/reconstruct\_w\_healpix.py}
 integrates continuity from the surface down on finite volumes formed by the pixels themselves, with an
 optional conservative filter of the divergence, and writes \code{avg\_wo} positive up, as the DestinE

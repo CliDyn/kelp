@@ -69,8 +69,10 @@ strictly by `kelp.statistics.config.parse_statistics`. (Every key is documented 
    `max_levels` cut), so a run with R realizations prepares 1 + R times. A
    hook declared as `prepare(mesh, ds, *, mode_cfg=None)` also gets the run's
    mode: the HEALPix hook uses it to check the vertical axes of u, v and w of a
-   3-D run against the interface table (`healpix.md` §2). The
-   engine keeps no record of what a mesh was prepared for.
+   3-D run against the interface table (`healpix.md` §2), the FESOM2 hook uses
+   it to refuse a 3-D run whose vertical velocity is not found, and the FESOM-C
+   hook uses it to refuse a 3-D run whose vertical velocity is missing or is
+   `w_cart`. The engine keeps no record of what a mesh was prepared for.
 
 4. **Load the seed particles.** `read_seeds_with_release(config.data.inicloud)`
    reads the initial positions (`lon lat [depth] [release_sec]`; a fifth column,

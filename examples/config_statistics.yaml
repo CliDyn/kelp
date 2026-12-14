@@ -114,8 +114,11 @@
 #
 # Derived density: statistics.derived computes sigma2 (TEOS-10, 2000 dbar,
 # kg m-3) from avg_thetao and avg_so at every sample; the units attribute
-# of avg_thetao must say K or degC, and avg_so is taken as practical
-# salinity (docs/statistics.md section 6.3).
+# of avg_thetao must say K, degC or C. Under data.ts_convention: eos80 (the
+# default) avg_thetao is potential temperature and avg_so practical
+# salinity; a model run with TEOS-10 variables (Conservative Temperature,
+# Absolute Salinity) sets data.ts_convention: teos10, taken from the model's
+# namelist, not from the variable names (docs/statistics.md section 6.3).
 #
 # Closing every open interval inside the run: pending passes, open stays
 # and open intervals at the end of the store stay open (right-censored).

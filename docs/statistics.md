@@ -1018,44 +1018,67 @@ statistics:
 ```
 
 For each particle and end of a step, with `t` and `S` the endpoint samples of
-`theta` and `salinity`:
+`theta` and `salinity`, how the inputs enter the polynomial is decided by
+`data.ts_convention` (`configuration.md` §5):
 
-```
-pt     = t − 273.15 (theta in kelvin)   or   t (theta in degrees Celsius)
-SR     = S × (35.16504 / 35)                    # Reference Salinity in place of Absolute Salinity
-CT     = gsw_ct_from_pt(SR, pt)                 # Conservative Temperature: potential enthalpy / cp0
-sigma2 = 1 / gsw_specvol(SR, CT, 2000) − 1000   # kg m-3
-```
+- Under `data.ts_convention: eos80` (default; potential temperature and practical
+  salinity — FESOM2, FESOM 1.4, FESOM-C, and NEMO run with `ln_eos80`):
+
+  ```
+  pt     = t − 273.15 (theta in kelvin)   or   t (theta in degrees Celsius)
+  SR     = S × (35.16504 / 35)                    # Reference Salinity in place of Absolute Salinity
+  CT     = gsw_ct_from_pt(SR, pt)                 # Conservative Temperature: potential enthalpy / cp0
+  sigma2 = 1 / gsw_specvol(SR, CT, 2000) − 1000   # kg m-3
+  ```
+
+- Under `data.ts_convention: teos10` (Conservative Temperature and Absolute
+  Salinity — NEMO run with `ln_teos10`):
+
+  ```
+  CT     = t − 273.15 (theta in kelvin)   or   t (theta in degrees Celsius)
+  sigma2 = 1 / gsw_specvol(S, CT, 2000) − 1000    # kg m-3 (S taken as Absolute Salinity)
+  ```
 
 `gsw_specvol` is the 75-term polynomial for the specific volume of seawater of
 Roquet et al. (2015). Both polynomials, their constants and the 75 coefficients are
 transcribed from the Gibbs SeaWater Oceanographic Toolbox in C, GSW-C 3.05.0-3
 (BSD 3-clause licence), operation for operation in the toolbox's evaluation order
-(no fused multiply-add, no reassociation): on one platform the result equals the
-`gsw` toolbox built without fused multiply-add bit for bit, and a build with it
-differs by a few units in the last place (below 1e-12 kg m-3). The compiled kernel
-and its NumPy fallback give the same bits. What to know before using it:
+(no fused multiply-add, no reassociation): on one platform each path (`sigma2_teos10`
+for `eos80`, `sigma2_teos10_ct_sa` for `teos10`) equals the `gsw` toolbox built
+without fused multiply-add bit for bit, and a build with it differs by a few units
+in the last place (below 1e-12 kg m-3). The compiled kernels and their NumPy
+fallbacks give the same bits. What to know before using it:
 
-- **Reference Salinity.** The Absolute Salinity anomaly is set to zero, which
-  shifts sigma2 by up to about 0.007 kg m-3 in the Southern Ocean (0.004 to
-  0.007 kg m-3 between 40° S and 60° S at practical salinity 34.5 and 2 °C).
+- **Temperature and salinity convention (`data.ts_convention`).** Set
+  `data.ts_convention` from the model run's namelist or documentation: `eos80` for
+  FESOM2, FESOM 1.4, FESOM-C and NEMO with `ln_eos80`, or `teos10` for NEMO with
+  `ln_teos10`. File metadata cannot decide it (some stores call the salinity
+  "practical salinity" with units `g/kg` either way). A wrong choice biases sigma2
+  by about 0.02 to 0.17 kg m-3 (0.13 kg m-3 at Conservative Temperature 10 °C and
+  Absolute Salinity 35 g/kg).
+- **Reference Salinity (`eos80` only).** Under `eos80` the Absolute Salinity anomaly
+  is set to zero, which shifts sigma2 by up to about 0.007 kg m-3 in the Southern
+  Ocean (0.004 to 0.007 kg m-3 between 40° S and 60° S at practical salinity 34.5
+  and 2 °C). Under `teos10` Absolute Salinity is taken as given with no conversion.
 - **One equation of state for every model.** It is TEOS-10, not the model's own
   equation of state, so a model's own density surfaces differ slightly.
 - **The funnel.** The polynomial is fitted inside the oceanographic funnel and is
   evaluated outside it without a warning; warm surface water referenced to
   2000 dbar lies near or outside it.
 - **Units of theta.** The `units` attribute of the theta variable decides:
-  `K`, `kelvin`, `Kelvin` (the value minus 273.15) or `degC`, `deg_C`, `degree_C`,
-  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius` (as is). Any other
+  `K`, `kelvin`, `Kelvin` (the value minus 273.15, applied to potential temperature
+  and Conservative Temperature alike) or `degC`, `deg_C`, `degree_C`,
+  `degree_Celsius`, `degrees_Celsius`, `celsius`, `Celsius`, `C` (as is). Any other
   spelling, or no attribute, is refused before any output, and by `kelp info`
   with the dataset, naming the variable and what it found
   (`statistics.derived.<name>.theta: variable <v> has units '<u>'` or
-  `has no units attribute`).
-- **Units of salinity are not read.** The salinity is taken as practical
-  salinity: a `units` attribute `1e-3` (or none) is read as practical salinity,
-  and absolute salinity in g/kg is not detected and gives a wrong sigma2.
-- **NaN.** A theta or salinity that is not finite gives NaN, and so does a
-  negative practical salinity.
+  `has no units attribute`, followed by the valid spellings and
+  `(a temperature in kelvin or in degrees Celsius: potential temperature, or Conservative Temperature with data.ts_convention: teos10)`).
+- **Units of salinity are not read.** Salinity units are not checked: under `eos80`
+  the variable is taken as practical salinity (whether `units` is `1e-3`, `psu` or
+  absent), and under `teos10` it is taken as Absolute Salinity in `g/kg`.
+- **NaN.** A temperature or salinity that is not finite gives NaN, and so does any
+  negative salinity (practical or Absolute).
 
 A derived scalar is computed once per particle and end of a step from the samples
 of its inputs, which are shared with every other item that samples them, so a
@@ -3318,7 +3341,7 @@ driver of the `kelp-experiment` skill does this). A resume without the
 - the restart must hold statistics;
 - the compatibility record must be equal in each of its sections: `run` (the
   `mode`, `numerics`, `mesh`, `data` and `time` sections, without the output paths,
-  `data.inicloud`, `data.particle_offset` and the output, flush, checkpoint,
+  `data.inicloud`, `data.particle_offset`, `data.ts_convention` and the output, flush, checkpoint,
   prefetch (including `prefetch_background`), shared-field and resume settings
   (`resume`, `max_wall_minutes`, `stop_every`); `time.max_age_days` and
   `time.release_dates` enter it only when set, so a run without them keeps the
@@ -3328,7 +3351,12 @@ driver of the `kelp-experiment` skill does this). A resume without the
   and so on), `data_stat` (name, size and modification time of the mesh and of every
   input file), `statistics` (the section without `output_path`, `max_memory_gb`,
   `trajectories`, `job` and any `field_events` `pending_capacity` — so a resumed
-  leg may raise `pending_capacity` after a capacity stop, §6.5), `provenance`
+  leg may raise `pending_capacity` after a capacity stop, §6.5; when
+  `data.ts_convention: teos10` and `statistics.derived` is configured, each entry
+  of `derived` carries `"ts_convention": "teos10"`, while `eos80` and runs without
+  `derived` omit it so omitting the key and setting `eos80` explicitly share one
+  compatibility record and resuming `eos80` against `teos10` with derived scalars
+  is refused naming `statistics.derived.<name>.ts_convention`), `provenance`
   (the SHA-256 of every statistics input, including `fields`, `references` and
   `groups`) and, only in a run with `statistics.weights`, a sixth section
   `weights` (the quantum, the units, the particle count, the exact sum `Σ q_p`
@@ -3421,9 +3449,9 @@ field.
 
 | Kind | Inputs | Compared between the inputs | Validated on their own |
 |---|---|---|---|
-| `shards` | the particle shards of one run | every section of the compatibility record (of the `weights` section only the quantum and the units, of the `pairs` section only `max_cluster`), `job`, `realization`, the clock, the covered steps (equal) | particle ranges disjoint, together the expected range: the stores' own `expected_particles`, `--expected-particles N` (counted from the smallest particle offset of the inputs) or `--manifest shards_meta.npz`, every source given agreeing; a missing shard is refused |
-| `legs` | the consecutive legs of one particle set | every section of the compatibility record, the `weights` and `pairs` sections whole, `job`, `realization`, the particle range, the clock | every leg but the last read through its complete generation that ends at the step before the next leg starts; each later leg resumed from exactly that store and generation; gaps, overlaps, an input given twice and two legs that start at the same step are refused |
-| `jobs` | independent runs of one experiment | every section of the compatibility record without the time window (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`, `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`; `time.max_age_days` may differ when every job sets it, and a job with it next to one without it is refused naming `run.time.max_age_days`) and, of the `weights` section, only the quantum and the units (of the `pairs` section only `max_cluster`); `realization`, `dt`, direction, time units and calendar | distinct `statistics.job` keys; a calendar axis in every job; whole-second `t_g0` and `dt`; every job a whole, non-negative number of steps after the first job in run order; equal sampling phases (`every_steps`), equal fixed-window origins, equal follow-up cutoffs; release-time cohort bins without `origin` only when every job has the same `t_g0` |
+| `shards` | the particle shards of one run | every section of the compatibility record (of the `weights` section only the quantum and the units, of the `pairs` section only `max_cluster`; `statistics.derived.<name>.ts_convention` when `teos10` with `derived`), `job`, `realization`, the clock, the covered steps (equal) | particle ranges disjoint, together the expected range: the stores' own `expected_particles`, `--expected-particles N` (counted from the smallest particle offset of the inputs) or `--manifest shards_meta.npz`, every source given agreeing; a missing shard is refused |
+| `legs` | the consecutive legs of one particle set | every section of the compatibility record (`statistics.derived.<name>.ts_convention` when `teos10` with `derived`), the `weights` and `pairs` sections whole, `job`, `realization`, the particle range, the clock | every leg but the last read through its complete generation that ends at the step before the next leg starts; each later leg resumed from exactly that store and generation; gaps, overlaps, an input given twice and two legs that start at the same step are refused |
+| `jobs` | independent runs of one experiment | every section of the compatibility record (`statistics.derived.<name>.ts_convention` when `teos10` with `derived`) without the time window (`start_time_idx`, `start_date`, `n_steps`, `end_time_idx`, `duration_days`, `n_pulses`, `pulse_interval`, `release_dates`; `time.max_age_days` may differ when every job sets it, and a job with it next to one without it is refused naming `run.time.max_age_days`) and, of the `weights` section, only the quantum and the units (of the `pairs` section only `max_cluster`); `realization`, `dt`, direction, time units and calendar | distinct `statistics.job` keys; a calendar axis in every job; whole-second `t_g0` and `dt`; every job a whole, non-negative number of steps after the first job in run order; equal sampling phases (`every_steps`), equal fixed-window origins, equal follow-up cutoffs; release-time cohort bins without `origin` only when every job has the same `t_g0` |
 
 What the claims mean:
 
@@ -4145,12 +4173,18 @@ sets); a `sums` item of `delta_<name>` quantities lists their quanta
 with `bins: known at run start (the label values are not read by kelp info)` in
 place of the bins when `label` is in `by`, and refuses a label set of several
 layers without `label_per_entry: true` as the run does; and each derived scalar
-gets one line after the `variables:` line,
+gets one line after the `variables:` line (and in the run's `Statistics:` summary),
 
-    derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, Reference Salinity) of thetao [K] and so, kg m-3
+    derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, Reference Salinity) of thetao [K] and so, kg m-3; inputs: potential temperature and practical salinity (data.ts_convention: eos80)
+
+or, with `data.ts_convention: teos10`,
+
+    derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar) of thetao [K] and so, kg m-3; inputs: Conservative Temperature and Absolute Salinity (data.ts_convention: teos10)
 
 where the units of theta (`[K]`) appear only when `kelp info` has the dataset,
-which it then also checks against the accepted spellings (§6.3).
+which it then also checks against the accepted spellings (§6.3); without
+`statistics.derived` neither `kelp info` nor the run summary prints a derived or
+convention line.
 
 ## §12 Limits
 
@@ -4166,11 +4200,14 @@ which it then also checks against the accepted spellings (§6.3).
   is refused on sigma meshes (where vertical velocity is a dia-sigma flux) and in
   2-D runs.
 - **One equation of state: TEOS-10 sigma2.** The only derived scalar is sigma2
-  (`statistics.derived`, §6.3), with Reference Salinity in place of Absolute
-  Salinity (up to about 0.007 kg m-3 in the Southern Ocean), the same for every
-  model, and evaluated outside the polynomial's funnel without a warning. The
-  salinity is taken as practical salinity; absolute salinity in g/kg is not
-  detected. Another density is computed after the run from logged `prop_*`
+  (`statistics.derived`, §6.3), evaluated with Reference Salinity in place of
+  Absolute Salinity under `data.ts_convention: eos80` (up to about 0.007 kg m-3
+  in the Southern Ocean) or directly from Conservative Temperature and Absolute
+  Salinity under `data.ts_convention: teos10`, the same for every model, and
+  evaluated outside the polynomial's funnel without a warning. Salinity units are
+  not checked, so `data.ts_convention` must be set from the model run's namelist
+  or documentation (a wrong choice biases sigma2 by about 0.02 to 0.17 kg m-3).
+  Another density is computed after the run from logged `prop_*`
   temperature and salinity, or read as a precomputed variable of
   `statistics.variables`. On event rows sigma2 is linear in `frac` between the
   sigma2 of the two step ends, not the sigma2 of interpolated temperature and

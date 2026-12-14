@@ -49,6 +49,58 @@ def _resolve_uv_names(ds, mode_cfg):
     return u_name, v_name
 
 
+def _fesomc_w_name(mode_cfg) -> str:
+    """The name under which a 3-D run looks for W: ``mode.var_w``, else
+    ``"w"`` (FESOM-C's Wvel on the sigma interfaces)."""
+    return getattr(mode_cfg, "var_w", None) or "w"
+
+
+def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
+    """Refuse a 3-D dataset whose vertical velocity cannot drive the run.
+
+    Two refusals, in this order: (1) ``w_cart`` asked for, or the only
+    vertical velocity in the dataset (neither the named W nor ``w``
+    present) — FESOM-C's Cartesian diagnostic lacks the dia-sigma part;
+    (2) the W of :func:`_fesomc_w_name` not in ``ds`` (with a hint to
+    select ``w`` when the dataset has it).
+    Used by the ``prepare`` hook (``where`` = the dataset) and by
+    ``read_velocities`` (the last guard, ``where`` names the record).
+
+    Raises
+    ------
+    ValueError
+        With the message of the refusal.
+    """
+    w_name = _fesomc_w_name(mode_cfg)
+    if w_name == "w_cart" or (w_name not in ds and "w" not in ds and "w_cart" in ds):
+        raise ValueError(
+            "FESOM-C 3-D: 'w_cart' cannot drive the tracker — the "
+            "model's vert_vel_cart (fv_3D_vel.F90) builds it with "
+            "z_mid*(Wvel_t - Wvel_b) instead of z_t*Wvel_t - "
+            "z_b*Wvel_b, so it lacks the dia-sigma part of the "
+            "vertical velocity.  Write the sigma-coordinate vertical "
+            "velocity 'w' (Wvel, on the sigma interfaces) and track "
+            "with it (mode.var_w: w, the default).")
+    if w_name in ds:
+        return
+    var_w = getattr(mode_cfg, "var_w", None)
+    if var_w:
+        names = f"mode.var_w {var_w!r} not found"
+    else:
+        names = "the default name 'w' not found (mode.var_w is not set)"
+    present = ", ".join(sorted(str(v) for v in ds.data_vars))
+    hint = (" The dataset has 'w', the sigma-coordinate vertical velocity: "
+            "set mode.var_w: w, or leave it unset."
+            if var_w and var_w != "w" and "w" in ds else "")
+    raise ValueError(
+        f"FESOM-C 3-D run without a vertical velocity: {names} in {where} "
+        f"(variables: {present}).{hint} Set mode.var_w to the name of the "
+        "sigma-coordinate vertical velocity in the data (the model's Wvel, "
+        "on the sigma interfaces), or attach a file that holds it with "
+        "data.ncinput_w; a run without vertical motion is a 2-D run "
+        "(mode.Fdrift3D: false).")
+
+
 def _sanitize_connectivity(nv):
     """Convert 1-based padded connectivity to 0-based with -1 fill."""
     conn = np.asarray(nv, dtype=np.int64)
@@ -511,6 +563,21 @@ class FesomCReader:
         return out
 
     @staticmethod
+    def prepare(mesh: Mesh, ds: xr.Dataset, *, mode_cfg=None) -> None:
+        """Check-only hook: a 3-D run needs a vertical velocity it can use.
+
+        With a 3-D mode (``mode.Fdrift3D``) the dataset must hold the W of
+        ``mode.var_w`` (unset: ``w``), and that W must not be ``w_cart``
+        (:func:`_check_fesomc_w`); else ``ValueError``.  A W attached with
+        ``data.ncinput_w`` is already merged into ``ds`` here, so it
+        passes.  ``mode_cfg=None`` or a 2-D mode: nothing is checked.
+        Nothing is stored (the ``_prepare_dataset`` contract).
+        """
+        if mode_cfg is None or not bool(getattr(mode_cfg, "Fdrift3D", False)):
+            return
+        _check_fesomc_w(ds, mode_cfg, where="the dataset")
+
+    @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg, diffusion=None,
                         sample_vars=None, velocity_float32=False):
         # u/v/w dtype: float32 (native) halves snapshot memory (TODO 5.3);
@@ -520,7 +587,6 @@ class FesomCReader:
         # (not bit-identical); FESOM2 direct reads + FESOM-C direct 2D are exact.
         vd = np.float32 if velocity_float32 else np.float64
         # Resolve optional config fields (backward-compat with SimpleNamespace)
-        cfg_var_w = getattr(mode_cfg, "var_w", None)
         cfg_var_eta = getattr(mode_cfg, "var_eta", None)
         cfg_sigma_layer = getattr(mode_cfg, "sigma_layer", None)
         cfg_sigma_mean = getattr(mode_cfg, "sigma_mean", False)
@@ -544,25 +610,16 @@ class FesomCReader:
         # -- 3D mode --
         if mode_cfg.Fdrift3D:
             u_name, v_name = _resolve_uv_names(ds, mode_cfg)
-            w_name = cfg_var_w or "w"
-            if w_name == "w_cart" or (w_name not in ds and "w_cart" in ds):
-                raise ValueError(
-                    "FESOM-C 3-D: 'w_cart' cannot drive the tracker — the "
-                    "model's vert_vel_cart (fv_3D_vel.F90) builds it with "
-                    "z_mid*(Wvel_t - Wvel_b) instead of z_t*Wvel_t - "
-                    "z_b*Wvel_b, so it lacks the dia-sigma part of the "
-                    "vertical velocity.  Write the sigma-coordinate vertical "
-                    "velocity 'w' (Wvel, on the sigma interfaces) and track "
-                    "with it (mode.var_w: w, the default).")
+            w_name = _fesomc_w_name(mode_cfg)
+            # the last guard: the prepare hook refuses these before any
+            # output; a 3-D run never reads a record without its W
+            _check_fesomc_w(ds, mode_cfg,
+                            where=f"the dataset at record {timestep}")
 
             if u_name not in ds:
                 raise KeyError(f"FESOM-C 3D variable '{u_name}' not found")
             if v_name not in ds:
                 raise KeyError(f"FESOM-C 3D variable '{v_name}' not found")
-            if w_name not in ds:
-                raise KeyError(
-                    f"FESOM-C 3D vertical velocity variable '{w_name}' not found"
-                )
 
             if cfg_max_levels is not None and cfg_max_levels < 2:
                 raise ValueError(

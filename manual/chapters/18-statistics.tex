@@ -670,21 +670,30 @@ dataset: the read set of \cref{sec:stats-sampler} stays \conf{statistics.variabl
 \si{kg\,m^{-3}} (in the item attributes, the quantities and the row columns). The key enters the canonical text
 of the section and the compatibility record only when it is set, and a store with it is of format~2.
 
-\paragraph{Units of the inputs.} \conf{theta} is a potential temperature referenced to \SI{0}{dbar}. Its units
+\paragraph{Inputs, units and \texttt{data.ts\_convention}.} What the two input variables represent is set by
+\conf{data.ts\_convention} (accepted for every reader, matched exactly): \code{eos80} (the default) means
+potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, and NEMO
+run with \code{ln\_eos80}); \code{teos10} means Conservative Temperature and Absolute Salinity (NEMO run with
+\code{ln\_teos10}). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
+from file labels, since some stores call the salinity ``practical salinity'' with units \si{g\,kg^{-1}} either
+way; a wrong choice biases $\sigma_2$ by about \SIrange{0.02}{0.17}{kg\,m^{-3}} (\SI{0.13}{kg\,m^{-3}} at
+$\Theta=\SI{10}{\degreeCelsius}$ and $S_{\mathrm{A}}=\SI{35}{g\,kg^{-1}}$). The units of \conf{theta}
 come from the variable's \code{units} attribute: \code{K}, \code{kelvin} and \code{Kelvin} give the temperature
-minus 273.15 in \code{float64}; \code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degree\_Celsius},
-\code{degrees\_Celsius}, \code{celsius} and \code{Celsius} are taken as they are. Any other spelling, or no
+minus 273.15 in \code{float64} (applied to potential temperature and Conservative Temperature alike);
+\code{degC}, \code{deg\_C}, \code{degree\_C}, \code{degree\_Celsius},
+\code{degrees\_Celsius}, \code{celsius}, \code{Celsius} and \code{C} are taken as they are. Any other spelling, or no
 attribute, is refused before any output exists, and by \code{kelp info}, with a message such as
-\code{statistics.derived.sigma2.theta: variable thetao has units 'F'} followed by the valid spellings.
-\conf{salinity} is read as practical salinity and its units are not checked: an attribute \code{1e-3}, or none,
-is the practical salinity of model output, while an absolute salinity in \si{g\,kg^{-1}} is not detected and gives
-a wrong $\sigma_2$.
+\code{statistics.derived.sigma2.theta: variable thetao has units 'F'} followed by the valid spellings and
+\code{(a temperature in kelvin or in degrees Celsius: potential temperature, or Conservative Temperature with data.ts\_convention: teos10)}.
+The units of \conf{salinity} are not checked: under \code{eos80} it is taken as practical salinity, and under
+\code{teos10} it is taken as Absolute Salinity in \si{g\,kg^{-1}}.
 
-\paragraph{The formula.} With $t$ and $S_{\mathrm{P}}$ the endpoint samples of the two inputs (each blended in
-time by \cref{eq:stats-blend} before the formula is applied), the potential temperature in degrees Celsius is
-$\theta=t-\theta_0$, with $\theta_0=\SI{273.15}{K}$ for an input in kelvin and $\theta_0=0$ otherwise.
-Reference Salinity stands in for Absolute Salinity, and Conservative Temperature $\Theta$ follows from the
-potential enthalpy at zero pressure:
+\paragraph{The formula.} With $t$ and $S$ the endpoint samples of the two inputs (each blended in
+time by \cref{eq:stats-blend} before the formula is applied), the temperature in degrees Celsius is
+$T=t-\theta_0$, with $\theta_0=\SI{273.15}{K}$ for an input in kelvin and $\theta_0=0$ otherwise.
+Under \conf{data.ts\_convention: eos80} (\fn{sigma2\_teos10}), $T$ is potential temperature $\theta$ and $S$ is
+practical salinity $S_{\mathrm{P}}$: Reference Salinity stands in for Absolute Salinity, and Conservative
+Temperature $\Theta$ follows from the potential enthalpy at zero pressure:
 \begin{equation}\label{eq:stats-sigma2-ct}
   S_{\mathrm{R}} = S_{\mathrm{P}}\,\frac{S_{\mathrm{SO}}}{35}, \qquad
   \Theta = \frac{h_0\bigl(\sqrt{s_{\mathrm{f}}\,S_{\mathrm{R}}},\;\theta/40\bigr)}{c_{p0}} ,
@@ -697,12 +706,15 @@ arguments, and $c_{p0}$ the reference heat capacity of TEOS-10, with the values
   s_{\mathrm{f}}=\num{0.0248826675584615}\,\si{kg\,g^{-1}}, \\
   c_{p0}=\SI{3991.86795711963}{J\,kg^{-1}\,K^{-1}} .
 \end{gather*}
-The density anomaly is
+Under \conf{data.ts\_convention: teos10} (\fn{sigma2\_teos10\_ct\_sa}), these two conversions are skipped:
+$T$ is already Conservative Temperature $\Theta$ and $S$ is already Absolute Salinity $S_{\mathrm{A}}$, and
+both enter the specific-volume polynomial directly. With $S_*=S_{\mathrm{R}}$ under \code{eos80} and
+$S_*=S_{\mathrm{A}}$ under \code{teos10}, the density anomaly is
 \begin{equation}\label{eq:stats-sigma2}
-  \sigma_2 = \frac{1}{v(S_{\mathrm{R}},\Theta,p_2)} - \SI{1000}{kg\,m^{-3}}, \qquad
+  \sigma_2 = \frac{1}{v(S_*,\Theta,p_2)} - \SI{1000}{kg\,m^{-3}}, \qquad
   v = \sum_{(j,i,k)} v_{jik}\,\hat y^{\,j}\,\hat x^{\,i}\,\hat z^{\,k},
 \end{equation}
-with $p_2=\SI{2000}{dbar}$, $\hat x=\sqrt{s_{\mathrm{f}}\,S_{\mathrm{R}}+\delta_{\mathrm{S}}}$,
+with $p_2=\SI{2000}{dbar}$, $\hat x=\sqrt{s_{\mathrm{f}}\,S_*+\delta_{\mathrm{S}}}$,
 $\delta_{\mathrm{S}}=\num{0.5971840214030754}$ (24 times $s_{\mathrm{f}}$), $\hat y=\Theta/40$ and
 $\hat z=p_2/\SI{e4}{dbar}$; $v$ is the specific volume in \si{m^3\,kg^{-1}}, and $v_{jik}$ are the 75
 coefficients $v_{000},\dots,v_{600}$ of the specific-volume polynomial of \citet{roquet2015accurate}, summed over
@@ -710,36 +722,42 @@ the index triples with $j+i\le 6-k$ for $k\le 2$, $j+i\le 2$ for $k=3$, $j+i\le 
 $k=5,6$. Both polynomials, their constants and the coefficients are transcribed from the Gibbs SeaWater
 Oceanographic Toolbox in C (GSW-C 3.05.0-3, functions \code{gsw\_ct\_from\_pt} and \code{gsw\_specvol},
 BSD 3-clause licence) and evaluated in the toolbox's nested form, operation for operation: no fused
-multiply-add, no reassociation and no powers. The compiled kernel and the NumPy fallback therefore give the same
-bits, and on one platform the result equals the toolbox's bit for bit when the toolbox is built without fused
+multiply-add, no reassociation and no powers. The compiled kernels and the NumPy fallbacks therefore give the same
+bits, and on one platform each path equals the toolbox's bit for bit when the toolbox is built without fused
 multiply-add contraction; a build with contraction differs by a few units in the last place, below
 \SI{e-12}{kg\,m^{-3}}. The tests pin, among others, $\sigma_2=\num{35.76627025725111}\,\si{kg\,m^{-3}}$ at
 $S_{\mathrm{P}}=35$ and $\theta=\SI{10}{\degreeCelsius}$ (the same value from $t=\SI{283.15}{K}$, because
-$283.15-273.15$ is exactly 10 in \code{float64}) and $\Theta=\num{9.989811727177308}\,\si{\degreeCelsius}$ at
-$S_{\mathrm{R}}=S_{\mathrm{SO}}$, $\theta=\SI{10}{\degreeCelsius}$. A sample whose input is not finite gives
-\code{NaN}, and so does a negative practical salinity, which is tested before the square root.
+$283.15-273.15$ is exactly 10 in \code{float64}), $\Theta=\num{9.989811727177308}\,\si{\degreeCelsius}$ at
+$S_{\mathrm{R}}=S_{\mathrm{SO}}$, $\theta=\SI{10}{\degreeCelsius}$, and
+$\sigma_2=\num{35.638843349097215}\,\si{kg\,m^{-3}}$ at $S_{\mathrm{A}}=\SI{35}{g\,kg^{-1}}$ and
+$\Theta=\SI{10}{\degreeCelsius}$. A sample whose input is not finite gives
+\code{NaN}, and so does any negative salinity (practical or Absolute), which is tested before the square root.
 
-\paragraph{What the value is.} The result is TEOS-10 $\sigma_2$ of the 75-term polynomial with one
-approximation and two limits. Using Reference Salinity sets the Absolute Salinity anomaly to zero, which shifts
-$\sigma_2$ by up to about \SI{0.007}{kg\,m^{-3}} between \ang{30}S and \ang{70}S. The formula is one equation of
-state for every model, not the model's own, so the density surfaces of a model with another equation of state
-differ slightly from those of its own diagnostics. The polynomial is fitted inside the ``oceanographic funnel''
-of the toolbox and is evaluated outside it without a warning; warm surface water referenced to \SI{2000}{dbar}
-lies near or outside the funnel.
+\paragraph{What the value is.} Under \code{eos80}, using Reference Salinity sets the Absolute Salinity anomaly
+to zero, which shifts $\sigma_2$ by up to about \SI{0.007}{kg\,m^{-3}} between \ang{30}S and \ang{70}S; under
+\code{teos10}, Absolute Salinity is taken as given with no conversion. In either mode the formula is one
+equation of state for every model, not the model's own, so the density surfaces of a model with another
+equation of state differ slightly from those of its own diagnostics. The polynomial is fitted inside the
+``oceanographic funnel'' of the toolbox and is evaluated outside it without a warning; warm surface water
+referenced to \SI{2000}{dbar} lies near or outside the funnel.
 
 \paragraph{Sampling and cost.} \fn{StepView.sample} answers a derived name by sampling its two inputs through
-the same per-step cache as any other scalar and applying the formula to the particles that are not yet
-covered; the result is kept under the name and the end of the step. A particle sampled alone for an event row,
-in a large batch, or by a \code{sums} item in the same step therefore gets the same bits. A row property at a
-fraction $f$ of a step interpolates $\sigma_2$ linearly between its two endpoint values
-(\cref{eq:stats-row-prop}). The memory estimate counts the two inputs of every derived name among the sampled
-names of the sampler scratch, and \code{kelp info} prints one line per derived scalar, such as
-\code{derived: sigma2 = TEOS-10 sigma2} \code{(75-term polynomial, 2000 dbar, Reference Salinity)}
-\code{of thetao [K] and so, kg m-3} (the units of theta in brackets only when \code{kelp info} has opened the dataset).
+the same per-step cache as any other scalar and applying the formula selected by \conf{data.ts\_convention} to
+the particles that are not yet covered; the result is kept under the name and the end of the step. A particle
+sampled alone for an event row, in a large batch, or by a \code{sums} item in the same step therefore gets the
+same bits. A row property at a fraction $f$ of a step interpolates $\sigma_2$ linearly between its two endpoint
+values (\cref{eq:stats-row-prop}). The memory estimate counts the two inputs of every derived name among the
+sampled names of the sampler scratch, and both \code{kelp info} and the run's statistics summary print one line
+per derived scalar, such as
+\code{derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, Reference Salinity) of thetao [K] and so, kg m-3; inputs: potential temperature and practical salinity (data.ts\_convention: eos80)}
+or, with \conf{data.ts\_convention: teos10},
+\code{derived: sigma2 = TEOS-10 sigma2 (75-term polynomial, 2000 dbar) of thetao [K] and so, kg m-3; inputs: Conservative Temperature and Absolute Salinity (data.ts\_convention: teos10)}
+(the units of theta in brackets appear in \code{kelp info} only when it has opened the dataset; without
+\conf{statistics.derived} neither output prints a derived or convention line).
 
-\codeanchor{\raggedright \fn{sigma2\_teos10} and its constants in \srcfile{statistics/eos.py};
-\fn{\_parse\_derived} in \srcfile{statistics/config.py}; \fn{\_resolve\_derived}, \code{THETA\_KELVIN} and
-\code{THETA\_CELSIUS} in \srcfile{statistics/collection.py}; \fn{StepView.sample} in
+\codeanchor{\raggedright \fn{sigma2\_teos10}, \fn{sigma2\_teos10\_ct\_sa} and their constants in \srcfile{statistics/eos.py};
+\fn{\_parse\_derived} and \fn{derived\_line} in \srcfile{statistics/config.py}; \fn{\_resolve\_derived}, \code{THETA\_KELVIN} and
+\code{THETA\_CELSIUS} in \srcfile{statistics/collection.py}; \fn{StepView.sample} and \fn{StepView.\_sample\_derived} in
 \srcfile{statistics/base.py}.}
 
 \section{Quantities and fixed-point rules}\label{sec:stats-quantities}
@@ -3064,11 +3082,15 @@ steps would be lost. Before the resumed leg opens any output it compares, in thi
 \begin{itemize}[nosep]
   \item every section of the \emph{compatibility record}: \code{run} (the \conf{mode}, \conf{numerics},
     \conf{mesh}, \conf{data} and \conf{time} sections without the output paths, the seed file, the particle
-    offset and the output, flush, checkpoint, read-ahead and shared-cache settings), \code{resolved} (what the
+    offset, \conf{data.ts\_convention} and the output, flush, checkpoint, read-ahead and shared-cache settings), \code{resolved} (what the
     run resolved: the integrator, the interpolation, the time averaging, the rotation, the engine version and
     so on), \code{data\_stat} (name, size and modification time of the mesh and of every input file),
     \code{statistics} (the section without its destination, memory cap, trajectory selection, job key and
-    \conf{pending\_capacity}, so a resumed leg may raise \conf{pending\_capacity} after a capacity stop),
+    \conf{pending\_capacity}, so a resumed leg may raise \conf{pending\_capacity} after a capacity stop; when
+    \conf{data.ts\_convention: teos10} and \conf{statistics.derived} is configured, each entry of \code{derived}
+    carries \code{"ts\_convention": "teos10"}, so omitting the key and setting \code{eos80} explicitly share one
+    compatibility record while resuming or merging \code{eos80} against \code{teos10} with derived scalars is
+    refused naming \code{statistics.derived.<name>.ts\_convention}),
     \code{provenance} (the SHA-256 of every statistics input, including \conf{fields}, \conf{references} and
     \conf{groups}) and, only in a run with
     \conf{statistics.weights}, a sixth section \code{weights} (the quantum, the units, the particle count, the
@@ -4023,10 +4045,12 @@ Five groups of tests carry the claims of this chapter:
     each column takes the bed at its centre (\cref{sec:stats-seeding}).
   \item \fn{sample\_velocity} needs \conf{time.start\_date} and \conf{numerics.dt} in the configuration, which a run
     could do without.
-  \item The derived $\sigma_2$ uses Reference Salinity in place of Absolute Salinity (up to about
-    \SI{0.007}{kg\,m^{-3}} in the Southern Ocean), one equation of state for every model, and the 75-term
-    polynomial outside its funnel without a warning; an absolute salinity in \si{g\,kg^{-1}} given as
-    \conf{salinity} is not detected (\cref{sec:stats-derived}).
+  \item Under \conf{data.ts\_convention: eos80} the derived $\sigma_2$ uses Reference Salinity in place of
+    Absolute Salinity (up to about \SI{0.007}{kg\,m^{-3}} in the Southern Ocean); under \code{teos10} it takes
+    Conservative Temperature and Absolute Salinity directly. Either way it uses one equation of state for every
+    model and evaluates the 75-term polynomial outside its funnel without a warning; salinity units are not
+    checked, so \conf{data.ts\_convention} must be set from the model run's namelist or documentation
+    (\cref{sec:stats-derived}).
   \item The interval state of \conf{log\_instants} and \conf{change\_sums} is dense: $(48+8\,n_{\mathrm{p}})\,E\,K$
     bytes per particle, twice with the checkpoint copy; a field of 17 entries with one level and two properties
     needs \SI{1088}{B} per particle.
