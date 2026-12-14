@@ -21,9 +21,9 @@ mode:
 
   # Variable name overrides — set when the dataset uses non-standard names.
   # Auto-detection: FESOM2 u/v (+aliases ua/u_vel/va/v_vel in single-file
-  # mode); FESOM-C 2D u2d/v2d else u/v, 3D u/v.  W: FESOM2 w/wo/wvel
-  # (silently absent if not found — check the name for 3D runs!),
-  # FESOM-C w (Wvel; w_cart is refused).  Eta: FESOM2 ssh/eta/zos, FESOM-C
+  # mode); FESOM-C 2D u2d/v2d else u/v, 3D u/v.  W: FESOM2 w/wo/wvel,
+  # FESOM-C w (Wvel; w_cart is refused); both readers refuse a 3D run without
+  # W before any output and in kelp info.  Eta: FESOM2 ssh/eta/zos, FESOM-C
   # eta (missing → zeros).  W sign: mode.w_positive (auto = file attrs, else up).
   # var_u: unod               # node-layout u/v need uv_interp: barycentric
   # var_v: vnod
@@ -188,6 +188,10 @@ data:
   # time_window: calendar_day # calendar_day / calendar_month / calendar_year / "5 d"
   # time_offset: "+45 min"    # shift of the raw stamps first (e.g. means stamped
                               #   23:15 with end + calendar_day); fesom14 also alone
+  # ts_convention: eos80      # eos80 (default: potential T + practical S: FESOM2,
+                              #   FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10
+                              #   (Conservative T + Absolute S: NEMO ln_teos10);
+                              #   read by statistics.derived; set from the namelist
 
 # --- Time control ----------------------------------------------------------
 time:
@@ -241,7 +245,8 @@ time:
 #   variables: [temp, salt]   # extra forcing scalars read for sums / log_properties
 #   derived:                  # computed from two variables, never read; usable like a variable
 #     sigma2: {formula: sigma2_teos10, theta: temp, salinity: salt}  # TEOS-10, 2000 dbar, kg m-3;
-#                             #   theta's units attribute decides K or degC; salt = practical salinity
+#                             #   theta's units attribute decides K or degC (incl. C);
+#                             #   data.ts_convention selects eos80 (pt + SP) or teos10 (CT + SA)
 #   quantities:
 #     temp:       {quantum: 0.01, max: 50.0}    # required for scalars in sums
 #     salt:       {quantum: 0.001, max: 45.0}

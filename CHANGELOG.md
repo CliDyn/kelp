@@ -5,6 +5,20 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased] - 1.3.1
+
+### Changed
+
+- Three-dimensional FESOM2 and FESOM-C runs now refuse to start when their vertical velocity is not found, raising a `ValueError` before any output file is created and in `kelp info`, and naming the variable names tried together with how to supply the vertical velocity or switch to two-dimensional tracking. Previously, a three-dimensional FESOM2 run on a single file or a non-yearly directory proceeded silently without vertical motion whenever the vertical velocity was absent (even if `mode.var_w` was set explicitly but misspelled), while a three-dimensional FESOM-C run failed with a bare `KeyError` on the first velocity read after the trajectory output file had already been opened; FESOM-C's refusal of `w_cart` now also happens before any output and in `kelp info`. A resumable three-dimensional FESOM2 chain started under 1.3.0 that ran without a vertical velocity will be refused at its next leg after upgrading.
+
+### Added
+
+- New configuration key `data.ts_convention` (`eos80` or `teos10`, default `eos80`, accepted for every reader and matched exactly) declaring whether the model's temperature and salinity variables are potential temperature and practical salinity (`eos80`: FESOM2, FESOM 1.4, FESOM-C, and NEMO run with `ln_eos80`) or Conservative Temperature and Absolute Salinity (`teos10`: NEMO run with `ln_teos10`). Derived potential density (`statistics.derived` with `formula: sigma2_teos10`) evaluates the 75-term TEOS-10 specific volume polynomial directly on Conservative Temperature and Absolute Salinity under `teos10` (`kelp.statistics.eos.sigma2_teos10_ct_sa`), avoiding the 0.02 to 0.17 kg m-3 bias of applying the potential-temperature and practical-salinity conversions to TEOS-10 model output. Both `kelp info` and the run's statistics summary now state the input convention on each `derived:` line. Omitting the key and setting `eos80` explicitly remain identical to 1.3.0 in every output, restart, compatibility record and run record, whereas `teos10` enters the compatibility and run records only inside `derived` entries so resumes and merges refuse mixing conventions on derived densities.
+
+### Fixed
+
+- Accepted `units = "C"` as a degree Celsius spelling for the `theta` variable of `statistics.derived` (such as FESOM2 temperature files carrying `units = "C"`), which was previously refused at startup and in `kelp info`.
+
 ## [1.3.0] - 2026-12-09
 
 ### Added — in-run statistics (`statistics:`)

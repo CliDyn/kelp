@@ -236,7 +236,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `Fdrift3D` | `false` | 3D tracking (also set `Fdrift2D: false`) |
 | `time_dir` | `1.0` | `+1.0` forward, `-1.0` backward (anything else is refused) |
 | `Vpuls` | `false` | FESOM-C 2D pulsation velocity |
-| `var_u`, `var_v`, `var_w`, `var_eta` | `null` (auto) | velocity / SSH variable-name overrides |
+| `var_u`, `var_v`, `var_w`, `var_eta` | `null` (auto) | velocity / SSH variable-name overrides (`var_w` 3-D only: FESOM2 tries `w`/`wo`/`wvel`, FESOM-C uses `w` and refuses `w_cart`; both refuse a missing W before any output and in `kelp info`) |
 | `sigma_layer` | `null` | 2D-in-3D-data: track this layer index (`0` = surface) |
 | `sigma_mean` | `false` | FESOM-C: thickness-weighted vertical mean instead |
 | `max_levels` | `null` (all) | 3D: keep only the first N vertical interfaces from the surface |
@@ -347,6 +347,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `output_path` | `""` | `.nc` → NetCDF, `.zarr` → Zarr; empty = in-memory only |
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set, and for FESOM 1.4 (the reader resolves each record's time; refused) |
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
+| `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived`: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`); exact case-sensitive match, set from the model run's namelist |
 
 ### `time`
 
@@ -382,7 +383,7 @@ Unknown keys, wrong types and an explicit `null` are refused at load.
 | `grids`, `labels`, `depth_bins`, `age_bins`, `windows`, `cohorts` | — | named definitions the items use |
 | `variables`, `quantities`, `beyond_max` | `[]`, `{}`, `refuse` | extra forcing scalars read for statistics, fixed-point quanta/bounds for `sums`, `age_moments` and `pair_separation`, and out-of-bound handling (`refuse` \| `count`) |
 | `fields`, `references` | `{}` | static gridded scalar fields (for `field_events`, `field_excursions`, `age_moments`, derived band labels and `along_path`) and static mean-velocity references (for `u_eddy`/`v_eddy` in `sums` and `age_moments`) |
-| `derived` | — | scalars computed from `variables`, so far `sigma2_teos10` (the TEOS-10 potential density anomaly at 2000 dbar from potential temperature and practical salinity); usable wherever a variable is |
+| `derived` | — | scalars computed from `variables`, so far `sigma2_teos10` (TEOS-10 potential density anomaly at 2000 dbar, taking potential temperature and practical salinity under `data.ts_convention: eos80` or Conservative Temperature and Absolute Salinity under `teos10`); usable wherever a variable is |
 | `groups` | — | `{file, var}`: NetCDF file assigning a per-particle integer group for two-pass runs (`by: group` on every dense item) |
 | `weights` | — | `{quantum, units}`: particle weights from the fifth seed column, summed by the items with `weighted: true` |
 | `pairs` | — | `{max_cluster}`: particle pairs from the sixth seed column (cluster ids; 0 = unpaired) for `pair_separation` items: separations at listed ages, relative dispersion and the finite-size Lyapunov exponent |

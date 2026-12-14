@@ -82,8 +82,10 @@ realization, after the \conf{max\_levels} cut, so it always sees the levels in u
 checks --- the horizontal sizes, the full level axis, the node coordinates and the wet mask of the first record
 of every variable --- and changes nothing. A hook that declares the keyword \code{mode\_cfg} is given the
 run's mode settings as well. The HEALPix hook uses them in a three-dimensional run to check the vertical axes
-of $u$, $v$ and $\Wvel$ at the first record against the interface table, so that a mismatch is refused before
-any output file exists; it changes nothing either. \code{kelp info} opens the data as a run does, the hook
+of $u$, $v$ and $\Wvel$ at the first record against the interface table; the FESOM2 hook refuses a
+three-dimensional run whose vertical velocity is not found, and the FESOM-C hook refuses a three-dimensional
+run whose vertical velocity is missing or is \code{w\_cart}. All of these checks run before any output file
+exists and change nothing. \code{kelp info} opens the data as a run does, the hook
 included, and so refuses the same configurations.
 
 Every reader that reads a vertical velocity converts it to the engine's positive-down convention
