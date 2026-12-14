@@ -312,6 +312,11 @@ class RunContext:
         ``sigma2_teos10(theta - theta_offset, salinity)`` of the samples of
         its two inputs (``theta_offset`` 273.15 for theta in kelvin, 0.0 in
         degrees Celsius); empty without ``statistics.derived``.
+    ts_convention : str
+        ``data.ts_convention`` of the run: ``"eos80"`` (the derived densities
+        take potential temperature and practical salinity,
+        ``sigma2_teos10``) or ``"teos10"`` (Conservative Temperature and
+        Absolute Salinity as given, ``sigma2_teos10_ct_sa``).
     """
     clock: StatsClock
     n_particles: int
@@ -337,6 +342,7 @@ class RunContext:
     group: Optional[np.ndarray] = None
     hash_class: Optional[np.ndarray] = None
     derived: Mapping[str, Tuple[str, str, float]] = field(default_factory=_empty_mapping)
+    ts_convention: str = "eos80"
 
 
 # ---------------------------------------------------------------------------
@@ -684,8 +690,13 @@ class StepView:
     def _sample_derived(self, quantity: str, spec: Tuple[str, str, float], where: str,
                         mask: np.ndarray) -> np.ndarray:
         """A derived scalar at ``where`` for ``mask``: sigma2 (TEOS-10) of the
-        samples of its inputs, computed once per particle and end."""
-        from .eos import sigma2_teos10
+        samples of its inputs, computed once per particle and end; the
+        formula follows the run's ``data.ts_convention``
+        (:attr:`RunContext.ts_convention`): ``sigma2_teos10`` of potential
+        temperature and practical salinity, or ``sigma2_teos10_ct_sa`` of
+        Conservative Temperature and Absolute Salinity.  The kelvin offset
+        of theta is taken off either temperature."""
+        from .eos import sigma2_teos10, sigma2_teos10_ct_sa
 
         n = self.status0.shape[0]
         held = self._samples.get((quantity, where))
@@ -699,7 +710,10 @@ class StepView:
             t = self.sample(theta, where, need)
             s = self.sample(salinity, where, need)
             idx = np.flatnonzero(need)
-            held[1][idx] = sigma2_teos10(t[idx] - float(offset), s[idx])
+            fn = (sigma2_teos10_ct_sa
+                  if getattr(self.ctx, "ts_convention", "eos80") == "teos10"
+                  else sigma2_teos10)
+            held[1][idx] = fn(t[idx] - float(offset), s[idx])
             covered |= need
         return np.where(mask, held[1], np.nan)
 

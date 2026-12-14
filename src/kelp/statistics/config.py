@@ -458,16 +458,25 @@ class StatisticsConfig:
         return json.dumps(self._canonical(), sort_keys=True, separators=(",", ":"),
                           allow_nan=False)
 
-    def compat_dict(self) -> Dict[str, Any]:
+    def compat_dict(self, ts_convention: str = "eos80") -> Dict[str, Any]:
         """The canonical section minus ``output_path``, ``max_memory_gb``,
         ``trajectories`` and ``job`` (the job key is compared on its own) and
         minus the ``pending_capacity`` of every item (a memory key: a resume
-        may raise it)."""
+        may raise it).
+
+        With ``ts_convention == "teos10"`` (``data.ts_convention``) every
+        entry of ``derived`` gains ``"ts_convention": "teos10"``: the key
+        changes only the numbers of the derived scalars, so a section
+        without ``derived`` and the default ``eos80`` leave the dict as it
+        was before the key existed."""
         out = json.loads(self.text)
         for key in ("output_path", "max_memory_gb", "trajectories", "job"):
             out.pop(key, None)
         for item in out.get("items", []):
             item.get("options", {}).pop("pending_capacity", None)
+        if ts_convention == "teos10":
+            for entry in out.get("derived", {}).values():
+                entry["ts_convention"] = "teos10"
         return out
 
 
@@ -501,6 +510,32 @@ def band_label_definition(spec: BandLabelSpec) -> Dict[str, Any]:
     """The canonical definition stored in statistics metadata."""
     return {"field": spec.field, "band_km": spec.band_km, "combine": spec.combine,
             "entry_labels": spec.entry_labels}
+
+
+def derived_line(name: str, theta: str, salinity: str, theta_units: Optional[str],
+                 ts_convention: str) -> str:
+    """The line naming a derived scalar of ``statistics.derived`` (the run's
+    summary and ``kelp info``, which indent it by four spaces): the formula,
+    its two inputs (theta with its ``units`` when known) and what they are
+    under ``data.ts_convention``.
+
+    Parameters
+    ----------
+    name, theta, salinity : str
+        The derived name and its two input variables.
+    theta_units : str or None
+        The ``units`` attribute of theta (None: not known).
+    ts_convention : str
+        ``"eos80"`` or ``"teos10"``.
+    """
+    t = f"{theta} [{theta_units}]" if theta_units is not None else theta
+    if ts_convention == "teos10":
+        return (f"derived: {name} = TEOS-10 sigma2 (75-term polynomial, 2000 dbar) of {t} "
+                f"and {salinity}, kg m-3; inputs: Conservative Temperature and Absolute "
+                "Salinity (data.ts_convention: teos10)")
+    return (f"derived: {name} = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, Reference "
+            f"Salinity) of {t} and {salinity}, kg m-3; inputs: potential temperature and "
+            "practical salinity (data.ts_convention: eos80)")
 
 
 def derived_label_lines(stats: StatisticsConfig) -> List[str]:
@@ -3514,7 +3549,10 @@ def info_lines(config, ds) -> List[str]:
     and says the weight column is known at run start.  With
     ``statistics.groups`` a ``groups:`` line reports the file and the number
     of groups from the ``group_values`` attribute (or that the groups are
-    known at run start without it).
+    known at run start without it).  Each derived scalar of
+    ``statistics.derived`` gets one ``derived:`` line (:func:`derived_line`,
+    with the configuration's ``data.ts_convention``); without
+    ``statistics.derived`` there is none.
 
     Raises
     ------
@@ -3997,6 +4035,7 @@ def info_lines(config, ds) -> List[str]:
     if stats.variables:
         out.append(f"    variables: {', '.join(stats.variables)} "
                    "(resident snapshots: known at run start)")
+    ts_convention = getattr(getattr(config, "data", None), "ts_convention", "eos80")
     for dname, dspec in stats.derived.items():
         theta, salinity = str(dspec["theta"]), str(dspec["salinity"])
         t_units = None
@@ -4005,9 +4044,7 @@ def info_lines(config, ds) -> List[str]:
                 t_units = (getattr(ds[theta], "attrs", None) or {}).get("units")
             except (KeyError, TypeError, ValueError):
                 t_units = None
-        t_str = f"{theta} [{t_units}]" if t_units is not None else theta
-        out.append(f"    derived: {dname} = TEOS-10 sigma2 (75-term polynomial, 2000 dbar, "
-                   f"Reference Salinity) of {t_str} and {salinity}, kg m-3")
+        out.append("    " + derived_line(dname, theta, salinity, t_units, ts_convention))
     if seed_grid_line is not None:
         out.append(seed_grid_line)
     if stats.items:

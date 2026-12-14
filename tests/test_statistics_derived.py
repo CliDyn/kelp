@@ -33,7 +33,7 @@ KELVIN = 273.15
 DERIVED = {"sigma2": {"formula": "sigma2_teos10", "theta": "thetao", "salinity": "so"}}
 QUANTA = {"sigma2": {"quantum": 1e-5, "max": 50.0}}
 VALID_THETA = ("K", "kelvin", "Kelvin", "degC", "deg_C", "degree_C", "degree_Celsius",
-               "degrees_Celsius", "celsius", "Celsius")
+               "degrees_Celsius", "celsius", "Celsius", "C")
 
 
 def _numerics(dt=3600.0):
@@ -93,8 +93,10 @@ def _run(case, init, numerics, *, n_steps, stats):
         stats=stats)
 
 
-def _crossing_run(tmp_path, case, *, name="stats.zarr", dump=None, n_steps=6, props=None):
-    """One particle crossing the parallel 5.2 at frac 0.4 of step 3."""
+def _crossing_run(tmp_path, case, *, name="stats.zarr", dump=None, n_steps=6, props=None,
+                  data=None):
+    """One particle crossing the parallel 5.2 at frac 0.4 of step 3 (``data``:
+    the configuration's ``data`` section, default none)."""
     dt = 3600.0
     dlat = dt * 0.3 / 111120.0
     init = _state([5.0], [5.2 - 3.4 * dlat])
@@ -102,7 +104,8 @@ def _crossing_run(tmp_path, case, *, name="stats.zarr", dump=None, n_steps=6, pr
     num = _numerics(dt)
     section = _section([_crossings(log_properties=props or ["sigma2"])])
     stats = synth.stats_for(section, case, tmp_path, n_particles=1, planned_steps=n_steps,
-                            numerics=num, output_path=str(store), sample_dump=dump)
+                            numerics=num, output_path=str(store), sample_dump=dump,
+                            data=data)
     _run(case, init, num, n_steps=n_steps, stats=stats)
     return stats, open_statistics(str(store))
 
@@ -138,6 +141,38 @@ def test_every_theta_spelling_resolves_its_offset(tmp_path, units):
     got = collection._resolve_derived(stats, case.ds)
     want = KELVIN if units in ("K", "kelvin", "Kelvin") else 0.0
     assert got == {"sigma2": ("thetao", "so", want)}
+
+
+def test_fesom2_temp_in_C_is_accepted(tmp_path):
+    """FESOM2 writes ``temp`` with ``units = "C"``: accepted as degrees
+    Celsius, the rows equal those of ``degC``, ``kelp info`` names it."""
+    from kelp.statistics.config import info_lines
+
+    def fesom2_names(case):
+        return dataclasses.replace(case, ds=case.ds.rename({"thetao": "temp", "so": "salt"}))
+
+    derived = {"sigma2": {"formula": "sigma2_teos10", "theta": "temp", "salinity": "salt"}}
+    dt = 3600.0
+    dlat = dt * 0.3 / 111120.0
+    num = _numerics(dt)
+    section = {"variables": ["temp", "salt"], "derived": derived,
+               "items": [_crossings(log_properties=["sigma2"])]}
+    rows = {}
+    for units in ("C", "degC"):
+        case = fesom2_names(_case(theta_units=units))
+        store = tmp_path / f"{units}.zarr"
+        stats = synth.stats_for(section, case, tmp_path, n_particles=1, planned_steps=6,
+                                numerics=num, output_path=str(store))
+        _run(case, _state([5.0], [5.2 - 3.4 * dlat]), num, n_steps=6, stats=stats)
+        rows[units] = _rows(open_statistics(str(store)), "sec")["prop_sigma2"]
+    assert rows["C"].size == 1 and np.isfinite(rows["C"]).all()
+    assert rows["C"].tobytes() == rows["degC"].tobytes()
+    case = fesom2_names(_case(theta_units="C"))
+    cfg = AppConfig(mode=case.mode, numerics=num, mesh=MeshConfig(type="fesom2"),
+                    data=DataConfig(), time=TimeConfig(n_steps=6),
+                    statistics=parse_statistics(section, tmp_path))
+    lines = info_lines(cfg, case.ds)
+    assert any("of temp [C] and salt, kg m-3" in ln for ln in lines), lines
 
 
 def test_theta_units_kelvin_and_celsius(tmp_path):
