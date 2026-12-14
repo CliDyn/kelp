@@ -59,8 +59,10 @@ def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
     """Refuse a 3-D dataset whose vertical velocity cannot drive the run.
 
     Two refusals, in this order: (1) ``w_cart`` asked for, or the only
-    vertical velocity in the dataset — FESOM-C's Cartesian diagnostic lacks
-    the dia-sigma part; (2) the W of :func:`_fesomc_w_name` not in ``ds``.
+    vertical velocity in the dataset (neither the named W nor ``w``
+    present) — FESOM-C's Cartesian diagnostic lacks the dia-sigma part;
+    (2) the W of :func:`_fesomc_w_name` not in ``ds`` (with a hint to
+    select ``w`` when the dataset has it).
     Used by the ``prepare`` hook (``where`` = the dataset) and by
     ``read_velocities`` (the last guard, ``where`` names the record).
 
@@ -70,7 +72,7 @@ def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
         With the message of the refusal.
     """
     w_name = _fesomc_w_name(mode_cfg)
-    if w_name == "w_cart" or (w_name not in ds and "w_cart" in ds):
+    if w_name == "w_cart" or (w_name not in ds and "w" not in ds and "w_cart" in ds):
         raise ValueError(
             "FESOM-C 3-D: 'w_cart' cannot drive the tracker — the "
             "model's vert_vel_cart (fv_3D_vel.F90) builds it with "
@@ -87,9 +89,12 @@ def _check_fesomc_w(ds, mode_cfg, *, where: str) -> None:
     else:
         names = "the default name 'w' not found (mode.var_w is not set)"
     present = ", ".join(sorted(str(v) for v in ds.data_vars))
+    hint = (" The dataset has 'w', the sigma-coordinate vertical velocity: "
+            "set mode.var_w: w, or leave it unset."
+            if var_w and var_w != "w" and "w" in ds else "")
     raise ValueError(
         f"FESOM-C 3-D run without a vertical velocity: {names} in {where} "
-        f"(variables: {present}). Set mode.var_w to the name of the "
+        f"(variables: {present}).{hint} Set mode.var_w to the name of the "
         "sigma-coordinate vertical velocity in the data (the model's Wvel, "
         "on the sigma interfaces), or attach a file that holds it with "
         "data.ncinput_w; a run without vertical motion is a 2-D run "

@@ -149,6 +149,24 @@ def test_prepare_refuses_w_cart(tmp_path, case):
         ds.close()
 
 
+def test_prepare_names_a_misspelled_var_w_next_to_w_and_w_cart(tmp_path):
+    """With ``w`` and ``w_cart`` in the file, a misspelled ``mode.var_w`` is
+    named, with the hint to select ``w``; the ``w_cart`` explanation is kept
+    for a run that asks for ``w_cart`` or whose file has nothing else."""
+    path, mode = _full(tmp_path, with_w_cart=True), _mode(var_w="wvel_typo")
+    reader, mesh, ds = _open(path)
+    try:
+        with pytest.raises(ValueError) as err:
+            _prepare_dataset(reader, mesh, ds, mode)
+    finally:
+        ds.close()
+    msg = str(err.value)
+    assert msg.startswith(MSG)
+    assert "mode.var_w 'wvel_typo' not found" in msg
+    assert "set mode.var_w: w, or leave it unset" in msg
+    assert "cannot drive the tracker" not in msg
+
+
 # ---------------------------------------------------------------------------
 # The read of a record (the last guard)
 # ---------------------------------------------------------------------------
