@@ -24,7 +24,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/bgc_traits.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/bgc_traits.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
@@ -74,6 +74,15 @@ Paths are below `src/kelp/`.
   kernel is written with (`MATH_NAMES`, `RNG_NAMES`, `KERNEL_NAMES`); Python
   reference bodies, standard library only; never imports `kelp.backends` and is
   not re-exported from `kelp.api`. Notes: [backends.md](backends.md).
+- **`api/seawater.py`** — shared seawater kernel library (TEOS-10 75-term
+  specific-volume and potential-enthalpy polynomials shared with
+  `statistics/eos.py`, Sharqawy viscosity, `state`, `ts_valid`, `excess_density`,
+  `d_equi`, `csf`, nine published settling laws `w_<law>`, `KERNEL_NAMES`,
+  `KERNEL_CONSTANTS`, and host-only `temp_offset` / `TEMP_KELVIN` /
+  `TEMP_CELSIUS`); imports only `kelp.api.ops` and is enrolled in
+  `tests/test_physics_ast.py`. Trap: editing the polynomials requires wiping
+  `src/**/__pycache__` and `NUMBA_CACHE_DIR` because `statistics/eos.py`'s
+  cached kernels inline them. Notes: [engine.md](engine.md).
 
 ### backends/
 
@@ -374,20 +383,26 @@ Paths are below `src/kelp/`.
   imports nothing. Notes: [engine.md](engine.md).
 - **`modules/buoyancy.py`** — built-in physics module (`Buoyancy`,
   id `32`, version `"1"`): assigns a per-particle settling or rise speed
-  `w_sink` (m/s, positive down, written to trajectory output) once at release from `constant`,
-  `seed_column` (column `>= 7`), `uniform`, `normal`, or `lognormal`, applies
-  `w_sink * time_dir` plus surface (`clamp_alive` / `to_surfaced`) and bed
-  (`clamp_alive` / `to_settled` / `to_retired`) outcomes inside the vertical
-  column step, and optionally re-entrains surfaced (`SURFACE_HIT`) particles
-  via `reentrain: {tau, depth: [d1, d2]}` in the `post_step` hook on 3-D
-  z-level and FESOM-C sigma meshes; imports only `kelp.api`, NumPy, and the
+  `w_sink` (m/s, positive down, written to trajectory output) either once at
+  release (`w_sink`: `constant`, `seed_column` column `>= 7`, `uniform`,
+  `normal`, or `lognormal`, with optional `reentrain: {tau, depth: [d1, d2]}`
+  in `post_step` on 3-D z-level and FESOM-C sigma meshes) or once per step for
+  `ALIVE` particles from one of nine published drag laws (`law`, `particle`,
+  and primary `temp_var`/`salt_var` or `fixed_water` via `kelp.api.seawater`
+  and `data.ts_convention`, with 1-D trajectory counters
+  `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` on 3-D z-level
+  meshes), applying `w_sink * time_dir` plus surface (`clamp_alive` /
+  `to_surfaced`) and bed (`clamp_alive` / `to_settled` / `to_retired`) outcomes
+  inside the vertical column step; imports only `kelp.api`, NumPy, and the
   standard library; kernels enrolled in `tests/test_physics_ast.py`. Trap:
   `w_sink` is positive down in m/s (negative values rise), `to_surfaced` is
   refused when `z_levels[0] != 0`, absorbing outcomes and `reentrain` cannot
   run backward, `reentrain` requires `to_surfaced` (and `|dt| ≪ tau` to limit
-  residence bias), and the `|w_sink| > 0.1 m/s` notice is a Python
-  `UserWarning` on stderr rather than a line of `plan.lines`. Notes:
-  [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.1.
+  residence bias), settling laws require a 3-D z-level run (refused on FESOM-C
+  sigma and with `reentrain`, and sampled water refuses PCHIP / HEALPix pixel),
+  and the `|w_sink| > 0.1 m/s` notice is a Python `UserWarning` on stderr
+  rather than a line of `plan.lines`. Notes: [engine.md](engine.md); user
+  reference [../buoyancy.md](../buoyancy.md), [../configuration.md](../configuration.md) §8.1.
 - **`modules/dvm.py`** — built-in physics module (`DielMigration`, id `33`,
   version `"1"`): moves active particles towards a target depth band using the
   capped band velocity with `GAMMA = 1 - 2^-51` inside the vertical column step
@@ -745,7 +760,8 @@ for runs, merges, readers and `kelp info`), `clock.py`, `quantities.py`,
 `items.py`, `sums.py`, `field_events.py`, `regions.py`, `age_moments.py`,
 `excursions.py` (`field_excursions`: intervals on one side of a level by duration
 and largest offset passed), `eos.py` (`sigma2_teos10` and `sigma2_teos10_ct_sa`,
-the TEOS-10 sigma2 kernels of `statistics.derived` for `eos80` and `teos10`),
+the TEOS-10 sigma2 kernels of `statistics.derived` for `eos80` and `teos10`,
+importing the polynomials and constants from `kelp.api.seawater`),
 `budget.py` (particles by status at every sampled step
 end), `along_path.py` (table-only: per-particle path length, extrema, exposure,
 contact), `records.py` (`SetRecords`: the end record and release columns of the

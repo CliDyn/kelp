@@ -103,8 +103,9 @@ def test_specs_are_frozen():
 def test_preflight_field_lists():
     """The fields of ``Preflight``, ``PreflightContext`` and ``StreamFieldInfo``, in order;
     the new ones have defaults, so every existing module's ``Preflight`` and every context
-    built without streams stay as they were. Mutants: ``PreflightContext.stream_fields``
-    without a default, or ``Preflight.notes`` placed before ``constants`` -> red."""
+    built without streams stay as they were. Mutants: ``PreflightContext.stream_fields`` or
+    ``PreflightContext.ts_convention`` without a default, or ``Preflight.notes`` placed before
+    ``constants`` -> red."""
     from kelp.api.preflight import StreamFieldInfo
 
     assert [f.name for f in dataclasses.fields(api.Preflight)] == [
@@ -114,8 +115,7 @@ def test_preflight_field_lists():
         "time_dir", "integrator", "time_units", "calendar", "t_first", "t_last", "az_enabled",
         "az_const", "var_az", "n_particles", "particle_offset", "release_step", "modules",
         "diffusion_seed", "_seed_column", "_first_record", "_dz_min", "stream_fields",
-        "_seed_weights",
-        "_field_units", "_primary_units"]
+        "_seed_weights", "_field_units", "_primary_units", "ts_convention"]
     assert [f.name for f in dataclasses.fields(StreamFieldInfo)] == [
         "stream", "role", "source_names", "units", "has_depth", "ice_units"]
     assert dataclasses.fields(StreamFieldInfo)[-1].default is None
@@ -126,7 +126,9 @@ def test_preflight_field_lists():
     assert pf.notes == () and dict(pf.metadata) == {}
     with pytest.raises(TypeError):
         pf.metadata["k"] = 1
-    stream_default = {f.name: f for f in dataclasses.fields(api.PreflightContext)}["stream_fields"]
+    assert dataclasses.fields(api.PreflightContext)[-1].default == "eos80"
+    stream_default = next(f for f in dataclasses.fields(api.PreflightContext)
+                          if f.name == "stream_fields")
     assert stream_default.default is dataclasses.MISSING
     assert dict(stream_default.default_factory()) == {}
 

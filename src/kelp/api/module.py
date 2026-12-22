@@ -66,6 +66,10 @@ class Module(Protocol):
     - ``attributes(preflight, run_substeps) -> Mapping[str, Any]``: global attributes of the
       trajectory store, from the module's ``Preflight`` and the run's ``RunSubsteps``; default none.
       A name the core writes, a ``restart_`` name or another module's name is refused.
+    - ``reads_ts_convention() -> bool``: whether the module's result depends on
+      ``data.ts_convention`` (``PreflightContext.ts_convention``).  With ``True`` a ``teos10`` run
+      records the convention in its run record and its statistics compatibility record, so a
+      resumed run or a merge with the other convention is refused; default ``False``.
 
     Kernels (``kernels()``) attach to the driven hooks of ``kelp.api.HOOK_INPUTS``; at most one
     ``update_state``, one ``velocity_add``, one ``velocity_lock`` and one ``post_resolve`` kernel

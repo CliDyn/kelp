@@ -24,8 +24,9 @@ surface and the bed, default both ``CLAMP_ALIVE``), ``proposals()`` (the
 ``backward_proposals()`` (the pairs of ``proposals()`` the module allows in a
 backward run, default none), ``initial_pairs()`` (the ``(status, reason)``
 pairs its ``init_particles`` kernel may give a particle at release, default
-none) and ``capability_name()`` (the name the capability matrix matches,
-default the module's name); the boundaries, the proposals and the initial
+none), ``capability_name()`` (the name the capability matrix matches,
+default the module's name) and ``reads_ts_convention()`` (whether the module
+depends on ``data.ts_convention``, default no); the boundaries, the proposals and the initial
 pairs are checked against the module's resources (``boundary.surface``,
 ``boundary.bottom``, ``status.proposal``, ``status.initial``) and decide the
 declared codes.
@@ -69,7 +70,8 @@ __all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "Ic
            "LOCK_OUTPUTS", "OPTIONAL_METHODS",
            "POST_STEP_OUTPUTS", "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules",
            "SURFACE_OUTCOMES", "StreamField", "VELOCITY_ADD_OUTPUTS", "VELOCITY_WRITER_HOOKS",
-           "column_active", "column_active_config", "info_lines", "known_modules", "register_module",
+           "column_active", "column_active_config", "info_lines", "known_modules",
+           "reads_ts_convention_config", "register_module",
            "resolve_config", "resolve_modules", "velocity_terms_line"]
 
 #: name -> "package.module:Class" of every built-in module, imported on first use
@@ -176,6 +178,7 @@ OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
     "backward_proposals": lambda m: (),
     "initial_pairs": lambda m: (),
     "capability_name": lambda m: type(m).name,
+    "reads_ts_convention": lambda m: False,
 })
 #: the outcomes accepted at the sea surface and at the bed
 SURFACE_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SURFACED,
@@ -1820,6 +1823,11 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         if not isinstance(cap_name, str) or not cap_name:
             raise TypeError(f"modules.{name}: capability_name must return a non-empty str, got "
                             f"{cap_name!r}")
+        if "reads_ts_convention" in optional:
+            reads_ts = optional["reads_ts_convention"]
+            if type(reads_ts) is not bool:
+                raise TypeError(f"modules.{name}: reads_ts_convention must return a bool, got "
+                                f"{_type_name(reads_ts)}")
         # the backward rules: the outcome check first (its message names the side and the
         # outcome to change), then the proposals, then the module's own policy
         _check_backward_outcomes(name, bounds, facts)
@@ -1955,6 +1963,16 @@ def column_active_config(config) -> bool:
     if not getattr(config, "modules", None):
         return False
     return column_active(resolve_config(config))
+
+
+def reads_ts_convention_config(config) -> bool:
+    """Whether a module of the configuration depends on ``data.ts_convention``: False at once when
+    ``config.modules`` is missing or empty (no resolution), else whether
+    ``reads_ts_convention()`` of any resolved module is true."""
+    if not getattr(config, "modules", None):
+        return False
+    return any(m.optional.get("reads_ts_convention", False)
+               for m in resolve_config(config).modules)
 
 
 def _listed(items) -> str:

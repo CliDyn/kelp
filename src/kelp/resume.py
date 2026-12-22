@@ -48,10 +48,13 @@ EXIT_BUDGET = 75
 #: themselves.  ``numerics.output_freq`` stays in: an appended trajectory
 #: store depends on it.  ``numerics.output_float32`` is recorded in the
 #: ``outputs`` section instead (``trajectory_dtype``, only when set), so a
-#: run without it keeps its record.  ``data.ts_convention`` changes only the
-#: derived densities of the statistics: it is recorded in
-#: ``outputs.statistics`` (inside each ``derived`` entry, only as ``teos10``),
-#: so a run without it and a run with an explicit ``eos80`` keep one record.
+#: run without it keeps its record.  ``data.ts_convention`` changes the
+#: derived densities of the statistics and the modules that read it, and is
+#: recorded only as ``teos10``, so a run without it and a run with an explicit
+#: ``eos80`` keep one record: for the densities in ``outputs.statistics``
+#: (inside each ``derived`` entry), for a module whose
+#: ``reads_ts_convention()`` is true in ``run.data`` (:func:`run_sections`
+#: puts it back).
 RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
     "data": ("output_path", "inicloud", "particle_offset", "ts_convention"),
     "numerics": ("output_flush_every", "checkpoint_freq", "prefetch_size",
@@ -206,6 +209,7 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           ``numerics.diffusion.az_dt_sub_max`` / ``az_guard_f`` unless the
           vertical column step is active and they are set (the registry is
           imported only when ``config.modules`` is non-empty);
+          ``data.ts_convention`` only as ``teos10`` with a module that reads it;
         - ``resolved``: ``dt``, ``integrator``, ``temporal_interp``, the
           diffusion composition, the time averaging, ``uv_interp``,
           ``w_interp``, ``sample_interp``, ``temporal_reconstruction``, the
@@ -247,6 +251,13 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         for key in _COLUMN_DIFFUSION_KEYS:
             if not active or diffusion.get(key) is None:
                 diffusion.pop(key, None)
+    # The meaning of temperature and salinity: only as teos10, and only when a
+    # module's physics reads it.
+    if (getattr(config, "modules", None)
+            and getattr(config.data, "ts_convention", "eos80") == "teos10"):
+        from .engine.registry import reads_ts_convention_config
+        if reads_ts_convention_config(config):
+            run["data"]["ts_convention"] = "teos10"
     num, mesh_cfg = config.numerics, config.mesh
     out: Dict[str, dict] = {"run": run}
     if mesh is not None:

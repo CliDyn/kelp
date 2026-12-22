@@ -198,8 +198,10 @@ the masked ice stream velocity and horizontal-diffusion `kh_scale` restore),
 `dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
 booking outcomes after status resolution against the pre-activation baseline).
 Six built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
-`32`: per-particle settling or rise velocity with sea-surface and bed outcomes
-and optional surface re-entrainment), `dvm` (`kelp.modules.dvm`, id `33`: diel
+`32`: per-particle settling or rise velocity — prescribed at release or
+computed each step from nine published drag laws and seawater density and
+viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes and
+optional surface re-entrainment; `buoyancy.md`), `dvm` (`kelp.modules.dvm`, id `33`: diel
 vertical migration toward a depth band set by the sun or by an isolume of
 clear-sky or auxiliary-stream light with constant or chlorophyll attenuation,
 plus optional `dvm_phase` diagnostic via `update_state`; with `buoyancy` the
@@ -237,6 +239,7 @@ rows are evaluated from top to bottom and the first matching row decides.
 | buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
 | dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
+| buoyancy_v3_2d | any | any | 2d | any | any | buoyancy/v3 | no | buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true) |
 | fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
 | sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
 | sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |

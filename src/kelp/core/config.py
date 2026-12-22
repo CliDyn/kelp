@@ -1221,11 +1221,13 @@ class DataConfig:
     ``"eos80"`` (default; potential temperature and practical salinity, as
     FESOM2, FESOM 1.4, FESOM-C and NEMO with ``ln_eos80`` write) or
     ``"teos10"`` (Conservative Temperature and Absolute Salinity, NEMO with
-    ``ln_teos10``).  Only the derived densities of ``statistics.derived``
-    read it; the run record and the run section of a statistics store's
-    compatibility record leave it out, and it enters the ``statistics``
-    section only as ``teos10`` and only when the section has ``derived``
-    entries (so no key and an explicit ``eos80`` are the same run).
+    ``ln_teos10``).  It is read by the derived densities of
+    ``statistics.derived`` and by the modules that say so
+    (``reads_ts_convention()``: ``buoyancy`` with a settling law).  Only
+    ``teos10`` is ever recorded, so no key and an explicit ``eos80`` are the
+    same run: in the ``data`` section of the run record and of a statistics
+    store's compatibility record when such a module is configured, in the
+    ``statistics`` section when it has ``derived`` entries.
 
     ``aux_streams`` holds the auxiliary streams (``data.aux_streams``): fields
     read from other files on their own clock, for the physics modules.

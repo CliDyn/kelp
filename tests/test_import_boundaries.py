@@ -238,6 +238,8 @@ RULES = (
     Rule("modules-import-only-the-api", "kelp.modules",
          only_kelp=("kelp.api", "kelp.modules"), third_party=("numpy",)),
     Rule("api-ops-imports-only-the-standard-library", "kelp.api.ops", only_kelp=(), third_party=()),
+    Rule("api-seawater-imports-only-ops", "kelp.api.seawater", only_kelp=("kelp.api.ops",),
+         third_party=()),
     Rule("backends-below-the-loop", "kelp.backends",
          only_kelp=("kelp.api", "kelp.backends", "kelp.numerics.diffusion"),
          third_party=("numpy", "numba", "llvmlite")),
@@ -360,11 +362,13 @@ def test_rules_cover_the_spec():
             "kelp.modules", (), ("kelp.api", "kelp.modules"), ("numpy",)),
         "api-ops-imports-only-the-standard-library": (
             "kelp.api.ops", (), (), ()),
+        "api-seawater-imports-only-ops": (
+            "kelp.api.seawater", (), ("kelp.api.ops",), ()),
         "backends-below-the-loop": (
             "kelp.backends", (), ("kelp.api", "kelp.backends", "kelp.numerics.diffusion"),
             ("numpy", "numba", "llvmlite")),
     }
-    assert len(RULES) == len(got) == 7
+    assert len(RULES) == len(got) == 8
     assert IMPORTED_ONLY_BY == {
         "kelp.backends": ("kelp.backends", "kelp.engine.preflight", "kelp.engine.column")}
     assert IMPORTER_RULE_ID == "backends-imported-only-by-the-drivers"

@@ -478,7 +478,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         release_step=np.asarray(release_step, dtype=np.int64), modules={},
         diffusion_seed=int(diffusion.seed), _seed_column=seed_column, _first_record=record,
         _dz_min=layer, stream_fields=dict(stream_fields or {}),
-        _seed_weights=seed_weights, _primary_units=dict(primary_units or {}))
+        _seed_weights=seed_weights, _primary_units=dict(primary_units or {}),
+        ts_convention=str(config.data.ts_convention))
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:

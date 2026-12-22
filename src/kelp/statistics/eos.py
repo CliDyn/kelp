@@ -20,9 +20,11 @@ Two entry points, one per ``data.ts_convention`` of the run:
 - ``sigma2 = 1 / gsw_specvol(SR, CT, 2000) - 1000`` with the 75-term
   polynomial for specific volume of Roquet et al. (2015).
 
-The two polynomials, their constants and the 75 coefficients ``v000`` ...
-``v600`` are transcribed from the Gibbs SeaWater (GSW) Oceanographic Toolbox
-in C, GSW-C 3.05.0-3 (https://github.com/TEOS-10/GSW-C, functions
+The two polynomials, their constants and the 75 coefficients ``V000`` ...
+``V600`` are those of :mod:`kelp.api.seawater`, which the kernels of physics
+modules call too.  They are transcribed from the Gibbs SeaWater (GSW)
+Oceanographic Toolbox in C, GSW-C 3.05.0-3
+(https://github.com/TEOS-10/GSW-C, functions
 ``gsw_ct_from_pt`` and ``gsw_specvol``, coefficients
 ``GSW_SPECVOL_COEFFICIENTS``; BSD 3-clause licence; http://www.teos-10.org),
 operation for operation in the toolbox's
@@ -46,7 +48,9 @@ gives a finite value there.
 Under ``NUMBA_DISABLE_JIT=1`` the public functions run the NumPy fallbacks (the
 same bits), not the compiled kernels' loops element by element.
 
-The module imports NumPy and Numba only.
+The module imports NumPy, Numba and ``kelp.api.seawater``.  Numba's on-disk
+cache of the kernels below follows this file only: after an edit of the
+polynomials in ``kelp/api/seawater.py`` delete the cached files.
 """
 from __future__ import annotations
 
@@ -63,127 +67,14 @@ except ImportError:  # pragma: no cover
     _numba_config = None
     prange = range
 
-__all__ = ["sigma2_teos10", "sigma2_teos10_ct_sa"]
+from kelp.api.seawater import CP0, OFFSET, SFAC, SSO, UPS
+from kelp.api.seawater import pot_enthalpy as _pot_enthalpy
+from kelp.api.seawater import specvol_poly as _specvol_poly
 
-# TEOS-10 constants (GSW_TEOS10_CONSTANTS).
-SSO = 35.16504                       # Standard Ocean Reference Salinity, g/kg
-UPS = SSO / 35.0                     # practical to reference salinity, g/kg
-SFAC = 0.0248826675584615            # 1 / (40 * UPS)
-OFFSET = 5.971840214030754e-1        # deltaS * SFAC with deltaS = 24
-CP0 = 3991.86795711963               # J/(kg K)
+__all__ = ["sigma2_teos10", "sigma2_teos10_ct_sa"]
 
 P_REF = 2000.0                       # reference pressure of sigma2, dbar
 _Z = P_REF * 1e-4                    # the pressure variable of gsw_specvol
-
-# Coefficients of the 75-term specific volume polynomial (GSW_SPECVOL_COEFFICIENTS).
-V000 = 1.0769995862e-3
-V001 = -6.0799143809e-5
-V002 = 9.9856169219e-6
-V003 = -1.1309361437e-6
-V004 = 1.0531153080e-7
-V005 = -1.2647261286e-8
-V006 = 1.9613503930e-9
-V010 = -3.1038981976e-4
-V011 = 2.4262468747e-5
-V012 = -5.8484432984e-7
-V013 = 3.6310188515e-7
-V014 = -1.1147125423e-7
-V020 = 6.6928067038e-4
-V021 = -3.4792460974e-5
-V022 = -4.8122251597e-6
-V023 = 1.6746303780e-8
-V030 = -8.5047933937e-4
-V031 = 3.7470777305e-5
-V032 = 4.9263106998e-6
-V040 = 5.8086069943e-4
-V041 = -1.7322218612e-5
-V042 = -1.7811974727e-6
-V050 = -2.1092370507e-4
-V051 = 3.0927427253e-6
-V060 = 3.1932457305e-5
-V100 = -1.5649734675e-5
-V101 = 1.8505765429e-5
-V102 = -1.1736386731e-6
-V103 = -3.6527006553e-7
-V104 = 3.1454099902e-7
-V110 = 3.5009599764e-5
-V111 = -9.5677088156e-6
-V112 = -5.5699154557e-6
-V113 = -2.7295696237e-7
-V120 = -4.3592678561e-5
-V121 = 1.1100834765e-5
-V122 = 5.4620748834e-6
-V130 = 3.4532461828e-5
-V131 = -9.8447117844e-6
-V132 = -1.3544185627e-6
-V140 = -1.1959409788e-5
-V141 = 2.5909225260e-6
-V150 = 1.3864594581e-6
-V200 = 2.7762106484e-5
-V201 = -1.1716606853e-5
-V202 = 2.1305028740e-6
-V203 = 2.8695905159e-7
-V210 = -3.7435842344e-5
-V211 = -2.3678308361e-7
-V212 = 3.9137387080e-7
-V220 = 3.5907822760e-5
-V221 = 2.9283346295e-6
-V222 = -6.5731104067e-7
-V230 = -1.8698584187e-5
-V231 = -4.8826139200e-7
-V240 = 3.8595339244e-6
-V300 = -1.6521159259e-5
-V301 = 7.9279656173e-6
-V302 = -4.6132540037e-7
-V310 = 2.4141479483e-5
-V311 = -3.4558773655e-6
-V312 = 7.7618888092e-9
-V320 = -1.4353633048e-5
-V321 = 3.1655306078e-7
-V330 = 2.2863324556e-6
-V400 = 6.9111322702e-6
-V401 = -3.4102187482e-6
-V402 = -6.3352916514e-8
-V410 = -8.7595873154e-6
-V411 = 1.2956717783e-6
-V420 = 4.3703680598e-6
-V500 = -8.0539615540e-7
-V501 = 5.0736766814e-7
-V510 = -3.3052758900e-7
-V600 = 2.0543094268e-7
-
-
-def _pot_enthalpy(x2, x, y):
-    """Potential enthalpy polynomial of ``gsw_ct_from_pt`` (times ``CP0``).
-
-    ``x2 = SFAC * SA``, ``x = sqrt(x2)``, ``y = pt * 0.025``.  Arithmetic only,
-    so it serves NumPy arrays, Python scalars and the compiled kernel alike.
-    """
-    return (61.01362420681071 + y*(168776.46138048015 + y*(-2735.2785605119625 + y*(2574.2164453821433
-        + y*(-1536.6644434977543 + y*(545.7340497931629 + (-50.91091728474331 - 18.30489878927802*y)*y)))))
-        + x2*(268.5520265845071 + y*(-12019.028203559312 + y*(3734.858026725145 + y*(-2046.7671145057618
-        + y*(465.28655623826234 + (-0.6370820302376359 - 10.650848542359153*y)*y))))
-        + x*(937.2099110620707 + y*(588.1802812170108 + y*(248.39476522971285 + (-3.871557904936333
-        - 2.6268019854268356*y)*y)) + x*(-1687.914374187449 + x*(246.9598888781377 + x*(123.59576582457964
-        - 48.5891069025409*x)) + y*(936.3206544460336 + y*(-942.7827304544439 + y*(369.4389437509002
-        + (-33.83664947895248 - 9.987880382780322*y)*y)))))))
-
-
-def _specvol_poly(xs, ys, z):
-    """Specific volume polynomial of ``gsw_specvol`` (m3 kg-1).
-
-    ``xs = sqrt(SFAC * SA + OFFSET)``, ``ys = CT * 0.025``, ``z = p * 1e-4``.
-    Arithmetic only, as :func:`_pot_enthalpy`.
-    """
-    return (V000 + xs*(V010 + xs*(V020 + xs*(V030 + xs*(V040 + xs*(V050 + V060*xs))))) + ys*(V100 + xs*(V110
-        + xs*(V120 + xs*(V130 + xs*(V140 + V150*xs)))) + ys*(V200 + xs*(V210 + xs*(V220 + xs*(V230 + V240*xs)))
-        + ys*(V300 + xs*(V310 + xs*(V320 + V330*xs)) + ys*(V400 + xs*(V410 + V420*xs) + ys*(V500 + V510*xs
-        + V600*ys))))) + z*(V001 + xs*(V011 + xs*(V021 + xs*(V031 + xs*(V041 + V051*xs)))) + ys*(V101 + xs*(V111
-        + xs*(V121 + xs*(V131 + V141*xs))) + ys*(V201 + xs*(V211 + xs*(V221 + V231*xs)) + ys*(V301 + xs*(V311
-        + V321*xs) + ys*(V401 + V411*xs + V501*ys)))) + z*(V002 + xs*(V012 + xs*(V022 + xs*(V032 + V042*xs)))
-        + ys*(V102 + xs*(V112 + xs*(V122 + V132*xs)) + ys*(V202 + xs*(V212 + V222*xs) + ys*(V302 + V312*xs
-        + V402*ys))) + z*(V003 + xs*(V013 + V023*xs) + ys*(V103 + V113*xs + V203*ys) + z*(V004 + V014*xs
-        + V104*ys + z*(V005 + V006*z))))))
 
 
 def _ct_from_pt(sa, pt):

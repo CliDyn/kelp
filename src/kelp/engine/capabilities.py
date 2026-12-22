@@ -211,6 +211,8 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "diel migration needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("dvm_sigma", "numba", "fesomc", "sigma", "*", "*", "dvm", True,
                   "the vertical column step on the end-of-step sigma column"),
+    CapabilityRow("buoyancy_v3_2d", "*", "*", "2d", "*", "*", "buoyancy/v3", False,
+                  "buoyancy with a settling law needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("fesomc_sigma", "numba", "fesomc", "sigma", "*", "*", "*", False,
                   "no other module supports sigma coordinates in this version"),
     CapabilityRow("sea_ice_two_state_fesom2", "numba", "fesom2", "*", "*", "*",

@@ -4,7 +4,8 @@ The case is a UGRID FESOM2 mesh diagnostic (a 5 x 5 node grid around
 (5, 5), one flat bed, any table of interfaces) and a data file of node
 velocities on a CF time axis with ``unod = vnod = w = ssh = 0`` everywhere,
 optionally with a field of ``A_z`` (``Av`` on the interfaces, the same
-profile at every node and record).  Every particle then stays at its
+profile at every node and record) and with scalars (temperature, algae, ...)
+given as a profile over depth or as one value per record.  Every particle then stays at its
 horizontal position and sees the same column, so a depth distribution is
 the result of the vertical column step alone (settling, the diffusion kick,
 the outcomes at the surface and the bed).  Everything is written into the
@@ -13,7 +14,7 @@ folder a test gives (``tmp_path``).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Optional, Sequence, Tuple, Union
+from typing import Callable, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -42,11 +43,38 @@ def _az_profile(av, levels: np.ndarray) -> np.ndarray:
     return np.array(profile, dtype=np.float64)
 
 
+def _record_series(name: str, values, n_time: int) -> np.ndarray:
+    series = np.asarray(values, dtype=np.float64)
+    if series.shape != (n_time,):
+        raise ValueError(f"{name}: expected one value per record ({n_time}), got shape {series.shape}")
+    return series
+
+
+def _scalar_variable(name: str, values, units: Optional[str], n_time: int, n_nodes: int,
+                     mids: Optional[np.ndarray]):
+    """``(dims, array, attrs)`` of a scalar: on ``(time, nz1, nod2)`` with ``mids`` (the
+    layer-mid depths, m), else on ``(time, nod2)``."""
+    if mids is None:
+        dims, shape = ("time", "nod2"), (n_time, n_nodes)
+        source = _record_series(name, values, n_time)[:, None]
+    else:
+        dims, shape = ("time", "nz1", "nod2"), (n_time, mids.size, n_nodes)
+        source = (np.asarray(values(mids), dtype=np.float64)[None, :, None] if callable(values)
+                  else _record_series(name, values, n_time)[:, None, None])
+    attrs = {} if units is None else {"units": str(units)}
+    return dims, np.ascontiguousarray(np.broadcast_to(source, shape)), attrs
+
+
 def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[float] = None,
                  n_time: int = 4, av: Union[None, float, Sequence[float],
                                             Callable[[np.ndarray], np.ndarray]] = None,
                  center: Tuple[float, float] = (5.0, 5.0), t0: Optional[str] = None,
-                 calendar: str = "proleptic_gregorian", time_units: Optional[str] = None
+                 calendar: str = "proleptic_gregorian", time_units: Optional[str] = None,
+                 scalars: Optional[Mapping[str, Tuple[
+                     Union[Callable[[np.ndarray], np.ndarray], Sequence[float]],
+                     Optional[str]]]] = None,
+                 record_dt: Optional[float] = None,
+                 scalars_2d: Optional[Mapping[str, Tuple[Sequence[float], Optional[str]]]] = None
                  ) -> Tuple[Path, Path]:
     """Write the case into ``workdir``: ``(mesh path, data path)``.
 
@@ -57,7 +85,7 @@ def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[fl
     depth : float, optional
         The bed of every node, m; default the last interface.
     n_time : int
-        The number of records, :data:`FILE_DT` apart.
+        The number of records, :data:`FILE_DT` apart (see ``record_dt``).
     av : None, number, sequence or callable
         ``A_z`` at the interfaces (m² s⁻¹): one number, one value per
         interface, or a function of the interface depths; None writes no
@@ -73,6 +101,20 @@ def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[fl
     time_units : str, optional
         The ``units`` of a numeric axis without a calendar epoch (e.g.
         ``"seconds"``); wins over ``t0`` and ``calendar``.
+    scalars : mapping, optional
+        ``{name: (values, units)}``, written on ``(time, nz1, nod2)``.
+        ``values`` is a function of the layer-mid depths (m; the profile is
+        the same at every record and node) or a sequence of ``n_time``
+        values, one per record (the same at every depth and node; ``nan``
+        makes the whole record NaN).  ``units`` None writes no ``units``
+        attribute.
+    record_dt : float, optional
+        The record spacing, s, in place of :data:`FILE_DT`; without ``t0``
+        and ``time_units`` the axis is then
+        ``"seconds since 2000-01-01 00:00:00"``.
+    scalars_2d : mapping, optional
+        ``{name: (one value per record, units)}``, written on
+        ``(time, nod2)``: fields without a vertical dimension.
     """
     from types import SimpleNamespace
 
@@ -105,11 +147,18 @@ def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[fl
         ds["Av"] = (("time", "nz", "nod2"),
                     np.ascontiguousarray(np.broadcast_to(profile[None, :, None],
                                                          (int(n_time), k, n))))
+    mids = 0.5 * (levels[:-1] + levels[1:])
+    for mapping, at in ((scalars, mids), (scalars_2d, None)):
+        for name, (values, units) in (mapping or {}).items():
+            ds[name] = _scalar_variable(name, values, units, int(n_time), n, at)
+    step = FILE_DT if record_dt is None else float(record_dt)
+    if record_dt is not None and t0 is None:
+        t0 = "2000-01-01 00:00:00"
     if time_units is not None:
-        axis = ("time", np.arange(int(n_time), dtype=np.float64) * FILE_DT,
+        axis = ("time", np.arange(int(n_time), dtype=np.float64) * step,
                 {"units": str(time_units)})
     elif t0 is not None:
-        axis = ("time", np.arange(int(n_time), dtype=np.float64) * FILE_DT,
+        axis = ("time", np.arange(int(n_time), dtype=np.float64) * step,
                 {"units": f"seconds since {t0}", "calendar": str(calendar)})
     else:
         axis = _cf_time(n_time)

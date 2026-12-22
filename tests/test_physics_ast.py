@@ -7,12 +7,16 @@ evaluate alike:
 
 1. **ops only** -- the only calls are ``ops.<name>`` with a name of
    ``kelp.api.ops.KERNEL_NAMES``, a top-level function of the same module (a
-   helper) and ``range`` as the iterable of a ``for``; the only attribute
-   load is ``ops.<name>``; the operators are ``+ - * /``, unary ``-`` and
+   helper), ``seawater.<name>`` with a name of
+   ``kelp.api.seawater.KERNEL_NAMES`` and ``range`` as the iterable of a
+   ``for``; the only attribute loads are ``ops.<name>`` and
+   ``seawater.<name>`` with a name of ``seawater.KERNEL_CONSTANTS``; the
+   operators are ``+ - * /``, unary ``-`` and
    ``+``, single comparisons, ``&`` and ``|`` (no ``**``, ``//``, ``%``,
    ``@``, ``~``, shifts, ``^``, ``is``, ``in``); the module's ``ops`` is
    ``kelp.api.ops`` itself (``from kelp.api import ops`` or
-   ``import kelp.api.ops as ops``).
+   ``import kelp.api.ops as ops``) and its ``seawater`` is
+   ``kelp.api.seawater`` in the same way.
 2. **no Python control flow on values** -- no ``if``, conditional
    expression, ``while``, ``try``, ``match``, ``and``, ``or``, ``not``,
    chained comparison, ``assert``, ``raise``, ``break``, ``continue``, and a
@@ -40,8 +44,8 @@ evaluate alike:
    nested ``def`` or ``class``, ``yield``, ``await``, ``:=``, decorator,
    default argument, ``*args``, ``**kwargs``, keyword-only parameter,
    keyword argument in a call; a subscript only with an int literal index
-   (a tuple element); a name load only of a parameter, a local, ``ops``, a
-   helper or a module constant whose value is an ``int``,
+   (a tuple element); a name load only of a parameter, a local, ``ops``,
+   ``seawater``, a helper or a module constant whose value is an ``int``,
    ``float`` or ``bool`` assigned at module level from literals and other
    such constants (unary ``+``/``-`` and binary arithmetic, ``**``
    included: it is evaluated once by Python at import).
@@ -74,12 +78,14 @@ import numpy as np
 import pytest
 
 from kelp.api import ops as kelp_ops
+from kelp.api import seawater as kelp_seawater
+from tests import _seawater_reference as seawater_reference
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 
 PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
-                   "tests._physics_post", "kelp.modules.buoyancy", "kelp.modules.dvm",
+                   "tests._physics_post", "kelp.api.seawater", "kelp.modules.buoyancy", "kelp.modules.dvm",
                    "kelp.modules.sea_ice", "kelp.modules.windage",
                    "kelp.modules.stokes", "kelp.modules.bgc_traits")
 
@@ -248,18 +254,18 @@ def _own_nodes(fdef: ast.FunctionDef):
             stack.extend(ast.iter_child_nodes(node))
 
 
-def _ops_binding_line(tree: ast.Module) -> int:
-    """The line of the last module-level statement that binds the name ``ops``."""
+def _binding_line(tree: ast.Module, name: str) -> int:
+    """The line of the last module-level statement that binds ``name`` (``ops`` or ``seawater``)."""
     line = 1
     for stmt in tree.body:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
             for alias in stmt.names:
                 bound = alias.asname or alias.name.split(".")[0]
-                if bound == "ops":
+                if bound == name:
                     line = stmt.lineno
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            if any(isinstance(n, ast.Name) and n.id == "ops" for t in targets for n in ast.walk(t)):
+            if any(isinstance(n, ast.Name) and n.id == name for t in targets for n in ast.walk(t)):
                 line = stmt.lineno
     return line
 
@@ -279,6 +285,7 @@ class _Context:
         self.queue: List[str] = []
         self.checked: List[str] = []
         self.ops_used = False
+        self.seawater_used = False
 
     def report(self, line: int, function: str, rule: int, construct: str) -> None:
         self.findings.append(f"{self.filename}:{line} {function}: rule {rule}: {construct}")
@@ -311,6 +318,10 @@ class _FunctionCheck:
 
     def _is_ops(self, node: ast.expr) -> bool:
         return isinstance(node, ast.Name) and node.id == "ops" and not self._local("ops")
+
+    def _is_seawater(self, node: ast.expr) -> bool:
+        return (isinstance(node, ast.Name) and node.id == "seawater"
+                and not self._local("seawater"))
 
     def _range_bound(self, node: ast.expr) -> bool:
         if isinstance(node, ast.Constant):
@@ -491,6 +502,8 @@ class _FunctionCheck:
             return
         if name == "ops":
             self.ctx.ops_used = True
+        elif name == "seawater":
+            self.ctx.seawater_used = True
         elif name in self.ctx.functions:
             self.ctx.reach(name)
         elif name not in self.ctx.constants:
@@ -502,6 +515,10 @@ class _FunctionCheck:
             self.ctx.ops_used = True
             if node.attr not in kelp_ops.KERNEL_NAMES:
                 self.report(node, 1, f"ops.{node.attr} is not in ops.KERNEL_NAMES")
+        elif self._is_seawater(node.value):
+            self.ctx.seawater_used = True
+            if node.attr not in kelp_seawater.KERNEL_CONSTANTS:
+                self.report(node, 1, f"seawater.{node.attr} is not in seawater.KERNEL_CONSTANTS")
         else:
             self.report(node, 1, f"attribute {ast.unparse(node)}; valid: ops.<name>")
 
@@ -511,6 +528,10 @@ class _FunctionCheck:
         if isinstance(func, ast.Attribute) and self._is_ops(func.value):
             self.attribute(func)
             fori = func.attr == "fori_loop"
+        elif isinstance(func, ast.Attribute) and self._is_seawater(func.value):
+            self.ctx.seawater_used = True
+            if func.attr not in kelp_seawater.KERNEL_NAMES:
+                self.report(func, 1, f"seawater.{func.attr} is not in seawater.KERNEL_NAMES")
         elif isinstance(func, ast.Name) and self._is_helper(func.id):
             self.ctx.reach(func.id)
         elif isinstance(func, ast.Name) and func.id == "range" and not self._local("range"):
@@ -555,9 +576,14 @@ def _check(source: str, namespace: Mapping[str, Any], kernels: Sequence[str],
         _FunctionCheck(ctx, ctx.functions[name]).run()
     if ctx.ops_used and namespace.get("ops") is not kelp_ops:
         bound = namespace.get("ops", None)
-        ctx.report(_ops_binding_line(tree), "<module>", 1,
+        ctx.report(_binding_line(tree, "ops"), "<module>", 1,
                    f"ops is {type(bound).__name__}, not kelp.api.ops "
                    "(from kelp.api import ops, or import kelp.api.ops as ops)")
+    if ctx.seawater_used and namespace.get("seawater") is not kelp_seawater:
+        bound = namespace.get("seawater", None)
+        ctx.report(_binding_line(tree, "seawater"), "<module>", 1,
+                   f"seawater is {type(bound).__name__}, not kelp.api.seawater "
+                   "(from kelp.api import seawater, or import kelp.api.seawater as seawater)")
     return ctx.findings, ctx.checked
 
 
@@ -1078,6 +1104,56 @@ def _bgc_field_rows() -> List[Tuple[Any, ...]]:
             for n, invalid in zip(_BGC_WEIGHTS, (0, 1, 240, 2 ** 31 - 2, 7))]
 
 
+#: the parameters each settling law of the buoyancy module reads, in the order of its kernels
+_LAW_PARAMETERS = {
+    **{law: ("a", "b", "c", "rho_p") for law in ("stokes", "cheng1997", "cheng2009", "zhiyao2008",
+                                                 "francalanci2021")},
+    "dietrich1982": ("a", "b", "c", "rho_p", "powers"),
+    "maggi2013": ("a", "b", "c", "rho_p", "l_p", "delta_f", "gamma_f"),
+    "waldschlager2019_symmetric": ("a", "b", "c", "rho_p", "is_fibre", "powers"),
+    "waldschlager2019_original": ("a", "b", "c", "rho_p", "is_fibre", "powers"),
+}
+
+
+def _settle_rows(law: str, fixed: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of ``settle_<law>`` (``fixed``: ``settle_<law>_fixed``): the spheres, fragments
+    and fibres, the excess densities and the waters of the seawater tables, in both conventions.
+    With sampled water also both temperature offsets, layers of 1 mm to 100 m, the counters at 0
+    and at their last step, a missing temperature, salinity or both (0.0, as the driver writes a
+    missing sample) and a salinity below 0."""
+    import itertools
+    ref = seawater_reference
+    waters = ((-2.5, 42.0, 0.0), (10.0, 35.0, 100.0), (40.0, 0.0, 6000.0))
+    top = 2.0 ** 31 - 2.0
+    rng = np.random.default_rng(5)
+    rows = []
+
+    def add(p, sample, z, teos, offset, layer_dz, counts):
+        values = tuple(p[k] for k in _LAW_PARAMETERS[law])
+        if fixed:
+            rows.append((sample[0], sample[2], z) + values + (teos,))
+        else:
+            rows.append(sample + (z, 3600.0, layer_dz) + values + (teos, offset, 0.5) + counts)
+
+    for size, (b, c, powers, fibre) in itertools.product(
+            ref.SWEEP_SIZES, ((1.0, 1.0, 6.0, 0.0), (0.7, 0.25, 3.5, 0.0), (0.3, 0.3, 0.0, 1.0))):
+        p = {"a": size, "b": b * size, "c": c * size, "powers": powers, "is_fibre": fibre,
+             "l_p": min(1e-6, c * size), "delta_f": 2.4, "gamma_f": -0.01}
+        for (t, s, z), delta, teos in itertools.product(waters, ref.SWEEP_DELTAS, (0.0, 1.0)):
+            rho_w = float(ref.seawater_state(t, s, z, "teos10" if teos else "eos80")[2])
+            p["rho_p"] = rho_w * (1.0 + delta)
+            offset = 0.0 if fixed else float(rng.choice((0.0, 273.15)))
+            add(p, (t + offset, 1.0, s, 1.0), z, teos, offset,
+                float(rng.choice((1e-3, 1.0, 100.0))), (float(rng.choice((0.0, top))),) * 2)
+        if not fixed:
+            p["rho_p"] = 1380.0
+            for sample, offset, teos in itertools.product(
+                    ((0.0, 0.0, 35.0, 1.0), (10.0, 1.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0),
+                     (10.0, 1.0, -1.0, 1.0)), (0.0, 273.15), (0.0, 1.0)):
+                add(p, sample, 100.0, teos, offset, 1e-3, (top, top))
+    return rows
+
+
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_settling.settling_velocity": _sediment_rows(),
     "tests._physics_drag.drag_velocity": _drag_rows(),
@@ -1189,10 +1265,18 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
 #: the kernels whose rows carry the edge cases of a particle's size and density
 _SEDIMENT_KEYS = ("tests._physics_settling.settling_velocity", "tests._physics_drag.drag_velocity")
 
+RULE3_INPUTS.update((f"kelp.api.seawater.{name}", rows)
+                    for name, rows in seawater_reference.sweep_rows().items())
+RULE3_INPUTS.update((f"kelp.modules.buoyancy.settle_{law}{'_fixed' if fixed else ''}",
+                     _settle_rows(law, fixed)) for law in _LAW_PARAMETERS for fixed in (False, True))
+
 # The functions check_module must reach from each module's KERNEL_FUNCTIONS.
 CHECKED_FUNCTIONS = {
     "tests._physics_settling": {"settling_velocity"},
     "tests._physics_drag": {"drag_velocity", "_newton_body", "_f_and_df"},
+    "kelp.api.seawater": set(kelp_seawater.KERNEL_NAMES) | {
+        "_signed", "_dstar", "_stokes_scale", "_francalanci_shape", "_wald_coeffs", "_wald_guess",
+        "_wald_newton"},
 }
 
 
@@ -1584,8 +1668,9 @@ def test_every_kernel_file_is_enrolled(tmp_path):
 
 def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
-    physics module holds: the buoyancy module in each source and outcome pair and with
-    re-entrainment, the test modules
+    physics module holds: the buoyancy module in each source and outcome pair, with
+    re-entrainment and with each settling law (sampled and fixed water, a fibre without its
+    roundness for the laws that take one), the test modules
     in each kernel choice, the sea-ice module with LANDFAST off and on (each gate), with the
     year class and with the diagnostics (with and without a thickness), and in two-state mode in
     2-D and 3-D with every choice of counts, diagnostics and thickness, LANDFAST on and the
@@ -1608,6 +1693,16 @@ def _configured_modules():
     out.append((buoyancy, buoyancy.Buoyancy.parse_config(
         {"w_sink": sources[0], "surface_outcome": "to_surfaced", "bed_outcome": "to_retired",
          "reentrain": {"tau": 3600.0, "depth": [2.0, 3.2]}})))
+    values = {"rho_p": 1380.0, "powers": 6.0, "l_p": 1e-6, "delta_f": 2.4, "gamma_f": -0.01,
+              "is_fibre": 1.0}
+    for law, names in _LAW_PARAMETERS.items():
+        particle = {n: {"source": "constant", "value": values.get(n, 1e-3)} for n in names
+                    if not (n == "powers" and "is_fibre" in names)}
+        for water in ({"temp_var": "temp", "salt_var": "salt"},
+                      {"fixed_water": {"temp": 10.0, "salt": 35.0}}):
+            out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+                {"law": law, **water, "particle": particle, "surface_outcome": "clamp_alive",
+                 "bed_outcome": "to_settled"})))
     for raw in ({}, {"seed_column": 7}, {"draw": True}):
         out.append((_physics_column, _module_column.Sinker.parse_config(raw)))
     for raw in ({}, {"seed_column": None}):
@@ -1722,6 +1817,60 @@ def test_ops_binding_checked(tmp_path, spelling, n_findings):
         line = spelling.count("\n")
         assert f"phys_ops_binding.py:{line} <module>: rule 1: ops is SimpleNamespace, not kelp.api.ops" \
             in findings[0], findings
+
+
+@pytest.mark.parametrize("spelling, n_findings, bound", [
+    ("from kelp.api import seawater\n", 0, None),
+    ("import kelp.api.seawater as seawater\n", 0, None),
+    ("import kelp.api.seawater\n", 1, "NoneType"),
+    ("import types\nfrom kelp.api import seawater as _real\n"
+     "seawater = types.SimpleNamespace(**{n: getattr(_real, n) for n in _real.KERNEL_NAMES})\n",
+     1, "SimpleNamespace"),
+], ids=["from_import", "import_as", "other_name", "namespace"])
+def test_seawater_spellings(tmp_path, spelling, n_findings, bound):
+    """The module's ``seawater`` must be ``kelp.api.seawater`` itself; both import spellings are
+    accepted, a module that binds it under another name or to a stand-in is not.
+
+    Mutant: the binding check of ``seawater`` removed -> the last two cases give no finding, red."""
+    path = tmp_path / "phys_seawater_binding.py"
+    path.write_text(spelling + "\n\ndef k(t):\n    return seawater.mu_water(t)\n\n\n"
+                    "KERNEL_FUNCTIONS = (k,)\n", encoding="utf-8")
+    findings = check_module(_load_from(path, "phys_seawater_binding"))
+    assert len(findings) == n_findings, findings
+    if n_findings:
+        line = spelling.count("\n") if bound == "SimpleNamespace" else 1
+        assert (f"phys_seawater_binding.py:{line} <module>: rule 1: seawater is {bound}, "
+                "not kelp.api.seawater") in findings[0], findings
+
+
+@pytest.mark.parametrize("expression, finding", [
+    ("seawater.state(x, 35.0, 0.0, 0.0)[0]", None),
+    ("seawater.w_stokes(x, 1.0, 1e-6)", None),
+    ("x + seawater.T_SAFE", None),
+    ("seawater.temp_offset(x)", "seawater.temp_offset is not in seawater.KERNEL_NAMES"),
+    ("seawater._signed(x, x)", "seawater._signed is not in seawater.KERNEL_NAMES"),
+    ("seawater.T_SAFE(x)", "seawater.T_SAFE is not in seawater.KERNEL_NAMES"),
+    ("seawater.TEMP_KELVIN[0]", "seawater.TEMP_KELVIN is not in seawater.KERNEL_CONSTANTS"),
+    ("ops.fori_loop(0, 2, seawater.state, x)", "ops.fori_loop body seawater.state"),
+    ("ops.select(x > 0.0, seawater.state, x)",
+     "seawater.state is not in seawater.KERNEL_CONSTANTS"),
+])
+def test_seawater_names(expression, finding):
+    """A kernel calls the names of ``seawater.KERNEL_NAMES`` and loads those of
+    ``seawater.KERNEL_CONSTANTS``: two lists, each checked at its own place; anything else is one
+    finding of rule 1 (of rule 4 for a loop body).
+
+    Mutant: a call checked against the constants as well as the names -> ``seawater.T_SAFE(x)``
+    gives no finding, red."""
+    source = ("from kelp.api import ops, seawater\n\n\ndef k(x):\n"
+              f"    return {expression}\n")
+    findings = _check_snippet(source)
+    if finding is None:
+        assert findings == []
+    else:
+        assert len(findings) == 1 and finding in findings[0], findings
+        rule = 4 if "fori_loop" in finding else 1
+        assert findings[0].startswith(f"<snippet>:5 k: rule {rule}: "), findings
 
 
 def test_kernel_functions_entries_checked(tmp_path):

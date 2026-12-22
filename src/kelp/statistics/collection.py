@@ -1945,8 +1945,9 @@ class StatisticsSet:
 #: Keys of the run sections a store's compatibility record leaves out: the
 #: destinations, the seed file and its place in the release, the output
 #: and I/O settings that change no trajectory, and ``data.ts_convention``
-#: (recorded in the ``statistics`` section instead, inside each ``derived``
-#: entry and only as ``teos10``).
+#: (recorded only as ``teos10``: in the ``statistics`` section inside each
+#: ``derived`` entry, and in ``run.data`` by ``resume.run_sections`` when a
+#: module of the run reads it).
 _COMPAT_SKIP = {
     "data": ("output_path", "inicloud", "particle_offset", "ts_convention"),
     "numerics": ("output_freq", "output_flush_every", "checkpoint_freq", "prefetch_size",
@@ -1989,7 +1990,8 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
       ``prefetch_background``, ``shared_fields_dir``, ``shared_fields_generation``,
       ``resume``, ``max_wall_minutes``, ``stop_every`` and ``output_float32``
-      (``data.aux_streams`` only when set, in its canonical form);
+      (``data.aux_streams`` only when set, in its canonical form;
+      ``data.ts_convention`` is there as ``teos10`` when a module reads it);
     - ``resolved``: what the run resolved — ``dt``, ``integrator``,
       ``temporal_interp``, the diffusion composition, the time averaging,
       ``uv_interp``, ``w_interp``, ``sample_interp``,

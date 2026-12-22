@@ -291,6 +291,12 @@ class PreflightContext:
     stream_fields : mapping
         ``{(stream, role): StreamFieldInfo}`` of every auxiliary stream role
         the run's modules read (empty without ``data.aux_streams``).
+    ts_convention : str
+        ``data.ts_convention``: ``"eos80"`` (the default: the run's
+        temperature and salinity are potential temperature and practical
+        salinity) or ``"teos10"`` (Conservative Temperature and Absolute
+        Salinity).  A module whose result depends on it says so with
+        ``reads_ts_convention()``.
 
     Five methods call what the engine supplied: :meth:`seed_column`
     (column ``k`` of the seed file, tiled to the particles), :meth:`seed_weights`
@@ -332,6 +338,7 @@ class PreflightContext:
                                                               repr=False)
     _primary_units: Mapping[str, Optional[str]] = field(
         default_factory=lambda: MappingProxyType({}), repr=False)
+    ts_convention: str = "eos80"
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step"):

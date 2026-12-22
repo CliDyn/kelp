@@ -1234,7 +1234,9 @@ For each particle and end of a step, with `t` and `S` the endpoint samples of
 Roquet et al. (2015). Both polynomials, their constants and the 75 coefficients are
 transcribed from the Gibbs SeaWater Oceanographic Toolbox in C, GSW-C 3.05.0-3
 (BSD 3-clause licence), operation for operation in the toolbox's evaluation order
-(no fused multiply-add, no reassociation): on one platform each path (`sigma2_teos10`
+(no fused multiply-add, no reassociation): `statistics/eos.py` imports them from
+`kelp.api.seawater`, the same library physics modules use for in-situ density, so
+the two stay bit-identical. On one platform each path (`sigma2_teos10`
 for `eos80`, `sigma2_teos10_ct_sa` for `teos10`) equals the `gsw` toolbox built
 without fused multiply-add bit for bit, and a build with it differs by a few units
 in the last place (below 1e-12 kg m-3). The compiled kernels and their NumPy
@@ -3594,7 +3596,9 @@ driver of the `kelp-experiment` skill does this). A resume without the
 - the restart must hold statistics;
 - the compatibility record must be equal in each of its sections: `run` (the
   `mode`, `numerics`, `mesh`, `data` and `time` sections, without the output paths,
-  `data.inicloud`, `data.particle_offset`, `data.ts_convention` and the output, flush, checkpoint,
+  `data.inicloud`, `data.particle_offset`, `data.ts_convention` (except as
+  `"teos10"` when a configured physics module reads it, e.g. `modules.buoyancy`
+  with a settling `law`) and the output, flush, checkpoint,
   prefetch (including `prefetch_background`), shared-field and resume settings
   (`resume`, `max_wall_minutes`, `stop_every`); `time.max_age_days` and
   `time.release_dates` enter it only when set, so a run without them keeps the

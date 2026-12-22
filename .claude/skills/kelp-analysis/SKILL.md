@@ -215,7 +215,7 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
 - **Module properties and 1-D trajectory summaries:**
   - *Record-scope properties* (e.g. `w_sink` from `modules.buoyancy`, in m/s positive down; `bgc_n` from `modules.bgc_traits`, super-individual count; `comment = "per-particle module property"`):
     each written float property of a configured module (`scope="record"`) is a `(trajectory, time)` variable holding the
-    particle's own value — not a flow value sampled at its position (unchanged in backward runs). It
+    particle's own value (constant in prescribed-speed `buoyancy`, or updated each `ALIVE` step from the water state in settling-law mode; frozen at capture on non-`ALIVE` statuses; physical sign unchanged in backward runs). It
     is finite wherever the record's position is finite (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`,
     `BEACHED`, `OUTSIDE`, and `EXPIRED` on its first record at or after retirement) and NaN only
     where the position is NaN (`NOT_RELEASED`, and `EXPIRED` on later records).
@@ -227,7 +227,9 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
     `ice_time_in`, `ice_conc_min`, and optional `ice_thick_max` with `-1.0` sentinels, plus
     `ice_conc_release`, `ice_thick_release`, `ice_thick_end` in pure mode;
     `stokes_missing_steps` from `modules.stokes` with `on_missing: zero`; or
-    `bgc_invalid_rate_steps` from `modules.bgc_traits` in sampled modes): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
+    `bgc_invalid_rate_steps` from `modules.bgc_traits` in sampled modes; or
+    `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` from `modules.buoyancy` with a
+    settling `law` and sampled water): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
     `numerics.output_float32: true`, no `coordinates` attribute; integer summaries may carry CF
     `flag_values`/`flag_meanings` such as `ice_end_kind` `0 none 1 threshold 2 all_masked`). Written
     at checkpoints, restored on resume reopen, and written at loop finish; read once per store (no

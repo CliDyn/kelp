@@ -60,6 +60,42 @@ the tracker was developed privately from 2026-06.
     fifth seed column (or `initial`), enters `release_fingerprint` for
     two-pass `statistics.groups`, and leaves runs without the new options
     byte-identical.
+- Seawater kernel library (`kelp.api.seawater`) and water-dependent settling
+  laws in `modules.buoyancy` (`docs/buoyancy.md`, `docs/configuration.md`
+  §8.1):
+  - `kelp.api.seawater` (imports `kelp.api.ops` only; enrolled in
+    `tests/test_physics_ast.py` with `KERNEL_NAMES` for calls and
+    `KERNEL_CONSTANTS` for loads): TEOS-10 75-term specific-volume and
+    potential-enthalpy polynomials (Roquet et al. 2015, shared directly with
+    `kelp.statistics.eos` so `sigma2_teos10` and `sigma2_teos10_ct_sa` stay bit
+    for bit identical), Sharqawy et al. (2010) Eqs. 22–23 dynamic viscosity
+    (`mu_water`, `mu_seawater`), in-situ seawater `state(t, s, z, teos)` with
+    `p [dbar] = z [m]` and two-step `theta_from_ct` under `teos10`,
+    `ts_valid`, `excess_density`, `d_equi`, `csf`, host-only `temp_offset`
+    (`TEMP_KELVIN`, `TEMP_CELSIUS`), and nine published drag laws (`w_stokes`,
+    `w_cheng1997`, `w_cheng2009`, `w_zhiyao2008`, `w_dietrich1982`,
+    `w_francalanci2021`, `w_maggi2013`, `w_waldschlager2019_symmetric`, and
+    `w_waldschlager2019_original` with 6 Newton steps).
+  - `modules.buoyancy` (`version = "1"` unchanged; runs without `law` remain
+    byte-identical): setting `law:` replaces `w_sink` with once-per-step
+    settling or rise speeds for `ALIVE` particles on 3-D z-level meshes from
+    per-particle axes/density/shape parameters (`particle.<p>` as `constant` or
+    `seed_column` `>= 7`) and either primary `temp_var`/`salt_var` (with
+    strict kelvin/Celsius `units` checking and 1-D trajectory counters
+    `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` plus a leg
+    summary line) or `fixed_water: {temp, salt}`, following
+    `data.ts_convention` (`eos80` or `teos10`). Capability row `buoyancy_v3_2d`
+    and `capability_name() == "buoyancy/v3"` refuse 2-D and FESOM-C sigma for
+    settling-law runs while keeping prescribed-speed `w_sink` on FESOM-C sigma
+    unchanged.
+  - `Module.reads_ts_convention()` (optional, default `False`),
+    `PreflightContext.ts_convention`, and
+    `engine.registry.reads_ts_convention_config(config)`: when
+    `data.ts_convention: teos10` and a configured module reads it,
+    `run.data.ts_convention = "teos10"` enters both the resume run record and
+    the statistics compatibility record so `--resume` and merges refuse mixing
+    `eos80` and `teos10`; `eos80` runs and runs without such a module keep
+    their records unchanged.
 
 - Two-state sea-ice drift (`modules.sea_ice` version `"3"`, `mode: two_state`),
   sampled sea-ice diagnostics in both modes (`diagnostics: true`), velocity

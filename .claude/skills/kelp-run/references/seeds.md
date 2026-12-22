@@ -162,7 +162,8 @@ when particles are released over time, or when they carry weights (a transport t
   a cluster of one member or more than `max_cluster` as the run does.
 - **Per-particle values for physics modules (columns 7 and beyond)** — e.g. `modules.buoyancy`
   with `w_sink: {source: seed_column, column: 7}` (settling velocity in m/s, positive down) or
-  `modules.windage` with `wind_factor: {source: seed_column, column: 7}` (fraction in `[0, 0.1]`):
+  `particle.<p>: {source: seed_column, column: k}` (size/density/shape parameters for a settling
+  law), or `modules.windage` with `wind_factor: {source: seed_column, column: 7}` (fraction in `[0, 0.1]`):
   columns 1–6 belong to the seed file (`lon lat depth release_sec weight cluster`; write `0`
   for unused columns 4–6 so every row has at least `column` fields), and column `k >= 7` holds
   each particle's finite `float64` value (tiled across pulses when `time.n_pulses > 1`).

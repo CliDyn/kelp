@@ -11,7 +11,7 @@ architecture:
   - src/kelp/engine/column.py:ResolveStep
   - src/kelp/backends/numba/rk_driver.py:generic_step
   doc: docs/architecture.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 aux_streams:
   code:
   - src/kelp/core/config.py:AuxStreamConfig
@@ -38,7 +38,7 @@ aux_streams:
   - src/kelp/engine/velocity_terms.py:stage_terms
   - src/kelp/backends/numba/rk_driver.py:generic_step
   doc: docs/aux_streams.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 beaching:
   code:
   - src/kelp/numerics/beaching.py:coastal_set
@@ -63,7 +63,30 @@ bgc_traits:
   - src/kelp/core/properties.py:PropertySpec
   - src/kelp/core/release.py:read_seed_weights_optional
   doc: docs/bgc_traits.md
-  verified_at: 39bd783
+  verified_at: efdf43d
+buoyancy:
+  code:
+  - src/kelp/modules/buoyancy.py:Buoyancy
+  - src/kelp/modules/buoyancy.py:SettlingLaw
+  - src/kelp/modules/buoyancy.py:w_term
+  - src/kelp/modules/buoyancy.py:reentrain
+  - src/kelp/modules/buoyancy.py:settle_stokes
+  - src/kelp/modules/buoyancy.py:settle_stokes_fixed
+  - src/kelp/modules/buoyancy.py:settle_waldschlager2019_symmetric
+  - src/kelp/api/seawater.py:state
+  - src/kelp/api/seawater.py:temp_offset
+  - src/kelp/api/seawater.py:ts_valid
+  - src/kelp/api/seawater.py:w_stokes
+  - src/kelp/api/seawater.py:w_cheng1997
+  - src/kelp/api/seawater.py:w_cheng2009
+  - src/kelp/api/seawater.py:w_zhiyao2008
+  - src/kelp/api/seawater.py:w_dietrich1982
+  - src/kelp/api/seawater.py:w_francalanci2021
+  - src/kelp/api/seawater.py:w_maggi2013
+  - src/kelp/api/seawater.py:w_waldschlager2019_symmetric
+  - src/kelp/api/seawater.py:w_waldschlager2019_original
+  doc: docs/buoyancy.md
+  verified_at: efdf43d
 configuration:
   code:
   - src/kelp/core/config.py:load_config
@@ -93,7 +116,7 @@ configuration:
   - src/kelp/core/config.py:AuxStreamConfig
   - src/kelp/core/config.py:parse_aux_streams
   doc: docs/configuration.md
-  verified_at: 39bd783
+  verified_at: efdf43d
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -151,7 +174,7 @@ dev_config:
   - src/kelp/core/mesh.py:find_nearest_nodes
   - src/kelp/core/shared_fields.py:SharedFieldCache
   doc: docs/dev/config.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 dev_core:
   code:
   - src/kelp/core/particles.py:ParticleState
@@ -175,6 +198,7 @@ dev_engine:
   - src/kelp/engine/registry.py:PrimaryField
   - src/kelp/engine/registry.py:_apply_for_run
   - src/kelp/engine/registry.py:column_active
+  - src/kelp/engine/registry.py:reads_ts_convention_config
   - src/kelp/engine/resources.py:order_modules
   - src/kelp/engine/capabilities.py:render_markdown
   - src/kelp/engine/solar_time.py:days_since_j2000
@@ -211,6 +235,12 @@ dev_engine:
   - src/kelp/api/preflight.py:Boundaries
   - src/kelp/api/preflight.py:Preflight
   - src/kelp/api/preflight.py:PreflightContext
+  - src/kelp/api/seawater.py:state
+  - src/kelp/api/seawater.py:temp_offset
+  - src/kelp/api/seawater.py:pot_enthalpy
+  - src/kelp/api/seawater.py:specvol_poly
+  - src/kelp/modules/buoyancy.py:Buoyancy
+  - src/kelp/modules/buoyancy.py:SettlingLaw
   - src/kelp/modules/dvm.py:DielMigration
   - src/kelp/modules/sea_ice.py:SeaIce
   - src/kelp/modules/windage.py:Windage
@@ -218,7 +248,7 @@ dev_engine:
   - src/kelp/modules/bgc_traits.py:BgcTraits
   - src/kelp/numerics/stream_sampling.py:sample_primary
   doc: docs/dev/engine.md
-  verified_at: 39bd783
+  verified_at: efdf43d
 dev_integrators:
   code:
   - src/kelp/numerics/integrators.py:get_integrator
@@ -368,13 +398,15 @@ dev_statistics:
   - src/kelp/statistics/seeding.py:seeds_by_transport
   - src/kelp/statistics/excursions.py:FieldExcursions
   - src/kelp/statistics/eos.py:sigma2_teos10
+  - src/kelp/api/seawater.py:pot_enthalpy
+  - src/kelp/api/seawater.py:specvol_poly
   - utils/seed_by_transport.py
   - src/kelp/tracking.py:_statistics_checkpoint
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:_scalar_names
   - src/kelp/writers.py:write_restart_file
   doc: docs/dev/statistics.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 dev_tracking:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -419,7 +451,7 @@ diffusion:
   - src/kelp/tracking.py:_resolve_composition
   - src/kelp/core/config.py:resolve_composition
   doc: docs/diffusion.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 doc-sync:
   code:
   - docs/check_doc_sync.py
@@ -485,7 +517,7 @@ io_and_time:
   - tests/test_property_output_runs.py
   - tests/test_property_output_consumers.py
   doc: docs/io_and_time.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 localization:
   code:
   - src/kelp/core/mesh.py:Mesh
@@ -506,6 +538,7 @@ localization:
 modules:
   code:
   - src/kelp/modules/buoyancy.py:Buoyancy
+  - src/kelp/modules/buoyancy.py:SettlingLaw
   - src/kelp/modules/buoyancy.py:init_w_constant
   - src/kelp/modules/buoyancy.py:init_w_column
   - src/kelp/modules/buoyancy.py:init_w_uniform
@@ -538,7 +571,7 @@ modules:
   - src/kelp/modules/bgc_traits.py:bgc_retire
   - tests/test_buoyancy_reentrain.py
   doc: docs/configuration.md
-  verified_at: 39bd783
+  verified_at: efdf43d
 nemo:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader
@@ -557,12 +590,12 @@ performance:
   - src/kelp/resume.py:WallBudget
   - benchmarks/generic_driver.py
   doc: docs/performance.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 resume:
   code:
   - src/kelp/resume.py
   doc: docs/running.md
-  verified_at: 9a71fb5
+  verified_at: efdf43d
 running:
   code:
   - src/kelp/tracking.py:run_tracking
@@ -570,7 +603,7 @@ running:
   - src/kelp/cli/main.py:main
   - src/kelp/resume.py:WallBudget
   doc: docs/running.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 sea_ice:
   code:
   - src/kelp/numerics/ice_drift.py:_masked_combine
@@ -687,7 +720,7 @@ statistics:
   - utils/concat_statistics.py
   - utils/seed_by_transport.py
   doc: docs/statistics.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 surface_drift:
   code:
   - src/kelp/modules/windage.py:Windage
@@ -713,7 +746,7 @@ surface_drift:
   - src/kelp/engine/registry.py:_apply_for_run
   - src/kelp/engine/streams.py:check_cadence
   doc: docs/surface_drift.md
-  verified_at: f09a5b9
+  verified_at: efdf43d
 time_integration:
   code:
   - src/kelp/numerics/integrators.py:euler_step

@@ -260,7 +260,7 @@ data:
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix) for physics modules; docs/aux_streams.md
-  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10 (CT + SA: NEMO ln_teos10); read by statistics.derived; set from the model run's namelist
+  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10 (CT + SA: NEMO ln_teos10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law); set from the model run's namelist
 
 time:
   start_date: "2005-01-01"   # temporal_interp: the run starts at this instant; discrete: must equal a RAW file timestamp (list them: `ncdump -t -v time FILE`; `kelp info` shows only the first and last) — with time_stamp/time_window (and fesom14) a RESOLVED one (window centre, e.g. 12:00)
@@ -388,9 +388,12 @@ statistics:
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
 load. This version ships six built-in modules: two for 3-D runs
-(`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or FESOM-C
-sigma; refused in 2-D, with `rk45`, and with NEMO C-grid 3-D) — **`buoyancy`**
-(settling or rising particles) and **`dvm`** (diel vertical migration), which
+(`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or — for
+prescribed-speed `buoyancy` and `dvm` — FESOM-C sigma; refused in 2-D, with
+`rk45`, and with NEMO C-grid 3-D; settling-law `buoyancy` with `law:` requires
+3-D z-levels and refuses FESOM-C sigma) — **`buoyancy`**
+(settling or rising particles: prescribed `w_sink` or nine seawater drag laws)
+and **`dvm`** (diel vertical migration), which
 may run together in the same configuration (their vertical speeds sum inside
 each column sub-step) — **`sea_ice`** (pure 2-D sea-ice drift on FESOM2 node
 meshes or HEALPix dual meshes with horizontal diffusion off, or two-state
@@ -408,9 +411,18 @@ drag) and **`stokes`** (wave-induced Stokes drift), which read
 ```yaml
 modules:
   buoyancy:
-    w_sink:
+    w_sink:                     # prescribed speed OR use law: below (mutually exclusive)
       source: constant          # constant {value} | seed_column {column >= 7} | uniform {low, high} | normal {mean, sd} | lognormal {median, sigma_ln}
       value: 1.0e-3             # m/s, positive down (negative rises); write decimals with dot + exponent
+    # law: waldschlager2019_symmetric   # settling law (3-D z-level only; mutually exclusive with w_sink and reentrain)
+    # temp_var: temp                    # with salt_var (kelvin/Celsius units required), OR fixed_water: {temp, salt}
+    # salt_var: salt
+    # particle:                         # constant {value} or seed_column {column >= 7}; axes a >= b >= c > 0, rho_p > 0, plus law-specific keys
+    #   a: {source: constant, value: 2.0e-3}
+    #   b: {source: constant, value: 1.0e-4}
+    #   c: {source: seed_column, column: 7}
+    #   rho_p: {source: constant, value: 1380.0}
+    #   is_fibre: {source: constant, value: 1}
     surface_outcome: clamp_alive  # required: clamp_alive | to_surfaced (needs z_levels[0] == 0)
     bed_outcome: to_settled       # required: clamp_alive | to_settled | to_retired
     # reentrain:                  # optional (null = off); needs surface_outcome: to_surfaced, forward only
@@ -485,28 +497,43 @@ modules:
 ```
 
 - **Key rules (`buoyancy`):** `w_sink` is in m/s, **positive down** (negative values rise),
-  assigned once at release and fixed thereafter (persisted in restarts as
-  `restart_extra_w_sink` and written as the `(trajectory, time)` variable
-  `w_sink` wherever the record's position is finite — float64, or float32 with
-  `numerics.output_float32: true`; listed under `output:        w_sink` in
-  `kelp info`; a written module property may not share a name with
-  `mode.sample_vars`). Backward
+  either assigned once at release (`w_sink:`) and kept fixed, or computed once
+  per step for `ALIVE` particles from the local seawater density and viscosity
+  using one of nine published drag laws (`law:`, `docs/buoyancy.md`). In both
+  modes `w_sink` is persisted in restarts as `restart_extra_w_sink` and written
+  as the `(trajectory, time)` variable `w_sink` wherever the record's position
+  is finite — float64, or float32 with `numerics.output_float32: true`; listed
+  under `output:        w_sink` in `kelp info` (a written module property may
+  not share a name with `mode.sample_vars`). Runs without `law` keep their exact
+  behaviour and records. Backward
   runs (`mode.time_dir < 0`) require `clamp_alive` at both boundaries and no
   `reentrain`; any absorbing outcome or status proposal is refused. Optional
   `reentrain: {tau, depth: [d1, d2]}` (`reentrain: null` = off) requires
-  `surface_outcome: to_surfaced`: particles that were `SURFACED`
-  (`SURFACE_HIT`) at the step start re-enter `ALIVE` (`NONE`) with probability
-  `1 - exp(-|dt|/tau)` at a depth uniform in `[d1, d2]` clipped to the
-  end-of-step column (shallower than `d1` re-enters at the bed); keep `|dt|`
+  `surface_outcome: to_surfaced` and is refused with `law`: particles that were
+  `SURFACED` (`SURFACE_HIT`) at the step start re-enter `ALIVE` (`NONE`) with
+  probability `1 - exp(-|dt|/tau)` at a depth uniform in `[d1, d2]` clipped to
+  the end-of-step column (shallower than `d1` re-enters at the bed); keep `|dt|`
   much smaller than `tau` so the `(1/2 + θ̄)·|dt|/tau` residence bias stays
-  small. Vertical sub-step control and the `A_z`
+  small. With `law:` (`stokes`, `cheng1997`, `cheng2009`, `zhiyao2008`,
+  `dietrich1982`, `francalanci2021`, `maggi2013`, `waldschlager2019_symmetric`,
+  `waldschlager2019_original`), provide `particle.<p>` (`constant` or
+  `seed_column` `>= 7`) and either `temp_var` + `salt_var` (strict kelvin or
+  Celsius `units` on `temp_var`; primary passive samples refuse PCHIP and
+  HEALPix pixel geometry; writes 1-D `int32` trajectory counters
+  `buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps` plus a leg
+  summary) or `fixed_water: {temp, salt}` (no counters); set `data.ts_convention`
+  (`eos80` or `teos10`; `teos10` enters the run and compatibility records);
+  settling laws require 3-D z-levels and refuse FESOM-C sigma. Vertical sub-step
+  control and the `A_z`
   curvature guard live on the core keys `numerics.diffusion.az_dt_sub_max` and
   `numerics.diffusion.az_guard_f` (not under `modules.buoyancy`; `dt_vert` and
-  `guard.f` are refused). On FESOM-C sigma meshes use `az_const` (or no `A_z`),
-  never `var_az`. Check `kelp info config.yaml` before launching to inspect
-  `N_sub`, layer-crossing guard warnings (including fast-particle counts for
-  non-constant sources), and any `|w_sink| > 0.1 m/s` warning on stderr. Full
-  schema and refusals: `docs/configuration.md` §8.1.
+  `guard.f` are refused). On FESOM-C sigma meshes (prescribed `w_sink` only)
+  use `az_const` (or no `A_z`), never `var_az`. Check `kelp info config.yaml`
+  before launching to inspect `N_sub`, layer-crossing guard warnings (including
+  fast-particle counts for non-constant `w_sink` sources) or the settling-law
+  note line, and any `|w_sink| > 0.1 m/s` or `francalanci2021` `CSF < 0.068`
+  warning on stderr. Full schema and refusals: `docs/buoyancy.md` and
+  `docs/configuration.md` §8.1.
 - **Key rules (`dvm`):** forward only (`mode.time_dir < 0` refused); keys of
   another rule are refused (e.g. `dt_switch` under `fixed_band`); `w_down` and
   `w_up` must lie in `[1.0e-5, 0.3]` m/s (at least one required). `solar_switch`
@@ -697,7 +724,7 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
   comment (`auto` falls back to the family default when the file has no
   `positive` attribute, and that fallback is not a decision; `down` for
   `utils/reconstruct_w.py` output written before 2026-09-23), `max_levels` ≥ 2?
-- With `statistics.derived`: `data.ts_convention` set from the model run's
+- With `statistics.derived` or `modules.buoyancy` (`law` set): `data.ts_convention` set from the model run's
   namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`;
   `teos10` for NEMO with `ln_teos10`)?
 - Cross-key constraints from step 4 above?
