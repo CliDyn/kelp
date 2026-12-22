@@ -14,13 +14,15 @@ The ``golden_stores`` set runs with the JIT on (skipped under
 ``NUMBA_DISABLE_JIT=1``); the ``golden_stores_nojit`` set only under
 ``NUMBA_DISABLE_JIT=1`` (skipped otherwise).  The same holds for the 3-D
 sets ``golden_stores_3d`` and ``golden_stores_3d_nojit``, frozen on 1.3.1
-(:func:`test_golden_store_3d`).
+(:func:`test_golden_store_3d`), and for the status sets
+``golden_stores_status`` and ``golden_stores_status_nojit``, frozen before
+the module statuses reach the statistics (:func:`test_golden_store_status`).
 
 Also here: the raw checks of the generator fire on tampered files
 (:func:`test_raw_checks_fire`), the two restart files written by 1.3.0 still
 load (:func:`test_old_restarts_load`), and the committed reference stays
 within its size caps (:func:`test_committed_sizes`,
-:func:`test_committed_sizes_3d`).
+:func:`test_committed_sizes_3d`, :func:`test_committed_sizes_status`).
 """
 import json
 import shutil
@@ -31,8 +33,8 @@ import pytest
 
 from tests._bitwise import _numba_disable_jit, golden_env_matches
 from tests._gen_golden_stores import (
-    CASES, CASES_3D, NOJIT_CASES, NOJIT_CASES_3D, check_raw, compare,
-    load_golden, run_case)
+    CASES, CASES_3D, CASES_STATUS, NOJIT_CASES, NOJIT_CASES_3D,
+    NOJIT_CASES_STATUS, check_raw, compare, load_golden, run_case)
 
 _DATA = Path(__file__).resolve().parent / "data"
 GOLDEN_DIR = _DATA / "golden_stores"
@@ -40,6 +42,8 @@ GOLDEN_NOJIT_DIR = _DATA / "golden_stores_nojit"
 RESTART_DIR = _DATA / "restart_1_3_0"
 GOLDEN_3D_DIR = _DATA / "golden_stores_3d"
 GOLDEN_3D_NOJIT_DIR = _DATA / "golden_stores_3d_nojit"
+GOLDEN_STATUS_DIR = _DATA / "golden_stores_status"
+GOLDEN_STATUS_NOJIT_DIR = _DATA / "golden_stores_status_nojit"
 NOJIT = _numba_disable_jit()
 
 #: size caps of the committed reference (bytes)
@@ -50,6 +54,9 @@ CAP_TOTAL = 400_000
 #: size caps of the 3-D reference: per case, and both directories together
 CAP_CASE_3D = 40_000
 CAP_TOTAL_3D = 400_000
+#: size caps of the status reference: per case, and both directories together
+CAP_CASE_STATUS = 45_000
+CAP_TOTAL_STATUS = 200_000
 
 
 @pytest.mark.skipif(NOJIT, reason="the JIT set; NUMBA_DISABLE_JIT is set")
@@ -113,6 +120,69 @@ def test_golden_store_3d_nojit(name, tmp_path):
     compare(run_case(name, tmp_path / name),
             load_golden(GOLDEN_3D_NOJIT_DIR / f"{name}.npz"),
             golden_env_matches(GOLDEN_3D_NOJIT_DIR))
+
+
+@pytest.mark.skipif(NOJIT, reason="the JIT set; NUMBA_DISABLE_JIT is set")
+@pytest.mark.parametrize("name", sorted(CASES_STATUS))
+def test_golden_store_status(name, tmp_path):
+    """The statistics items that read the particle status (``budget``,
+    ``counts`` and ``snapshots`` with both values of ``status``,
+    ``failures``, the per-particle snapshot codes, the end record with the
+    reasons and the maximum age, ``crossings`` with ``first_of_set``,
+    ``horizon_crossings``, ``face_transports``, ``sums`` with a ``delta_``
+    quantity) and the ``kelp info`` lines of their section, through a
+    configured run (also with ``modules: {}``), two resumed jobs and two
+    merged particle shards.
+
+    Mutants that turn this red (each checked once on the source the set was
+    generated on): a beached particle left out of a ``counts`` item with
+    ``status: alive_and_beached`` and of a ``snapshots`` item with that
+    status (``status_items_zlevel``); the per-particle snapshot code of an
+    expired particle written as 0 (``status_items_zlevel``); no end written
+    for a stranded particle that expires (``status_items_zlevel``); a
+    ``delta_`` quantity summed over a step that begins stranded
+    (``status_items_zlevel``); a crossing step that ends stranded not
+    counted (``status_items_zlevel``); the sign of a face crossing flipped
+    (``status_items_zlevel``); the ``expired`` status left out of a
+    ``budget`` item (``status_items_zlevel``); an extra ``kelp info`` line
+    (``status_items_zlevel``); one shard run without its particle offset
+    (``status_items_zlevel_split``)."""
+    compare(run_case(name, tmp_path / name),
+            load_golden(GOLDEN_STATUS_DIR / f"{name}.npz"),
+            golden_env_matches(GOLDEN_STATUS_DIR))
+
+
+@pytest.mark.skipif(NOJIT, reason="the JIT set; NUMBA_DISABLE_JIT is set")
+def test_golden_status_list_spellings(tmp_path):
+    """The case ``status_items_zlevel`` with the status sets of its
+    ``counts`` and ``snapshots`` items written as lists (``wet``:
+    ``[beached, alive]``, ``cells``: ``[alive]``, ``at_age_ab``: ``[alive,
+    beached]``) writes the golden stores, the restart, the trajectory file
+    and the ``kelp info`` lines of the strings ``alive`` and
+    ``alive_and_beached`` byte for byte.
+
+    Mutant: the tuple of names stored for the two sets of earlier versions
+    (the canonical text and the item attribute ``status`` differ): red."""
+    import copy
+
+    from tests import _gen_golden_stores as gen
+    spelled = copy.deepcopy(gen._STATS_STATUS)
+    lists = {"wet": ["beached", "alive"], "cells": ["alive"], "at_age_ab": ["alive", "beached"]}
+    for item in spelled["items"]:
+        if item["name"] in lists:
+            item["status"] = lists.pop(item["name"])
+    assert not lists
+    compare(run_case("status_items_zlevel", tmp_path / "spelled", stats=spelled),
+            load_golden(GOLDEN_STATUS_DIR / "status_items_zlevel.npz"),
+            golden_env_matches(GOLDEN_STATUS_DIR))
+
+
+@pytest.mark.skipif(not NOJIT, reason="the numba-off set; run with NUMBA_DISABLE_JIT=1")
+@pytest.mark.parametrize("name", NOJIT_CASES_STATUS)
+def test_golden_store_status_nojit(name, tmp_path):
+    compare(run_case(name, tmp_path / name),
+            load_golden(GOLDEN_STATUS_NOJIT_DIR / f"{name}.npz"),
+            golden_env_matches(GOLDEN_STATUS_NOJIT_DIR))
 
 
 # ---------------------------------------------------------------------------
@@ -271,3 +341,19 @@ def test_committed_sizes_3d():
     assert total <= CAP_TOTAL_3D, total
     assert sorted(p.stem for p in GOLDEN_3D_DIR.glob("*.npz")) == sorted(CASES_3D)
     assert sorted(p.stem for p in GOLDEN_3D_NOJIT_DIR.glob("*.npz")) == sorted(NOJIT_CASES_3D)
+
+
+def test_committed_sizes_status():
+    """The committed status reference stays small, and each directory holds
+    exactly its cases."""
+    total = 0
+    for d in (GOLDEN_STATUS_DIR, GOLDEN_STATUS_NOJIT_DIR):
+        for p in sorted(d.iterdir()):
+            size = p.stat().st_size
+            total += size
+            if p.suffix == ".npz":
+                assert size <= CAP_CASE_STATUS, (p.name, size)
+    assert total <= CAP_TOTAL_STATUS, total
+    assert sorted(p.stem for p in GOLDEN_STATUS_DIR.glob("*.npz")) == sorted(CASES_STATUS)
+    assert (sorted(p.stem for p in GOLDEN_STATUS_NOJIT_DIR.glob("*.npz"))
+            == sorted(NOJIT_CASES_STATUS))

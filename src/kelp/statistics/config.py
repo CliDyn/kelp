@@ -20,7 +20,8 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Mapping, NoReturn, Optional, Sequence, Tuple
+from typing import (Any, Callable, Dict, Iterable, List, Mapping, NoReturn, Optional, Sequence,
+                    Tuple, Union)
 
 #: Version of the statistics store layout of a section without the sampled
 #: keys (root attribute ``kelp_statistics_format``); :func:`store_format` gives
@@ -55,6 +56,11 @@ ITEM_TYPES: Tuple[str, ...] = tuple(BY_KEYS)
 FACE_FAMILIES: Tuple[str, ...] = ("east", "north", "down")
 COHORT_KEYS: Tuple[str, ...] = ("release_time", "release_depth", "release_label")
 COUNT_STATUSES: Tuple[str, ...] = ("alive", "alive_and_beached")
+#: The names a counts or snapshots status list may hold, in code order (1, 2, 5, 6, 7, 8).
+STATUS_LIST_NAMES: Tuple[str, ...] = ("alive", "beached", "expired", "surfaced", "settled", "retired")
+#: The item types that read the statuses 1-5 only and are refused next to module statuses.
+UNHANDLED_MODULE_STATUS_ITEMS: Tuple[str, ...] = ("field_events", "field_excursions", "regions",
+                                                  "age_moments", "along_path", "pair_separation")
 #: The largest number of ages of one ``snapshots`` item (``ages_days``).
 SNAPSHOT_MAX_AGES = 256
 #: The largest number of ages of one ``age_moments`` item (``ages_days`` or ``age_bins``).
@@ -1104,12 +1110,56 @@ def _parse_inline_lines(v: Any, path: str) -> Tuple[Dict[str, Any], ...]:
     return tuple(out)
 
 
-def _count_status(raw: Mapping[str, Any], p: str) -> str:
-    """``status`` of a ``counts`` or ``snapshots`` item (default ``alive``)."""
+def _count_status(raw: Mapping[str, Any], p: str, *,
+                  require_alive: bool = False) -> Union[str, Tuple[str, ...]]:
+    """``status`` of a ``counts`` or ``snapshots`` item (default ``alive``).
+
+    A string of :data:`COUNT_STATUSES` as it is, or a list of distinct names
+    of :data:`STATUS_LIST_NAMES` put in code order: ``[alive]`` is stored as
+    ``"alive"``, ``[alive, beached]`` (in any order) as
+    ``"alive_and_beached"``, any other list as a tuple of names.  Refused:
+    another string, an empty list, an entry that is not a string, a name
+    outside the list (``outside`` and ``not_released`` particles are never
+    counted), a name listed twice, and with ``require_alive`` (``snapshots``)
+    a list without ``alive``.  Whether ``expired`` and the module statuses
+    are statuses of the run is checked once the modules are resolved
+    (:func:`check_statuses`).
+    """
+    path = f"{p}.status"
+    names = ", ".join(STATUS_LIST_NAMES)
+    valid = (f"{', '.join(COUNT_STATUSES)}, or a list of distinct names from {names}"
+             + (" that names alive" if require_alive else ""))
     status = raw.get("status", "alive")
-    if not isinstance(status, str) or status not in COUNT_STATUSES:
-        _fail(f"{p}.status", f"got {status!r}", ", ".join(COUNT_STATUSES))
-    return status
+    if isinstance(status, str):
+        if status not in COUNT_STATUSES:
+            _fail(path, f"got {status!r} (the strings are {', '.join(COUNT_STATUSES)}; "
+                  "any other set is written as a list)", valid)
+        return status
+    if not isinstance(status, (list, tuple)):
+        _fail(path, f"got {status!r}", valid)
+    if not status:
+        _fail(path, "an empty list", valid)
+    seen: List[str] = []
+    for entry in status:
+        if not isinstance(entry, str):
+            _fail(path, f"entry {entry!r} is not a status name", valid)
+        if entry not in STATUS_LIST_NAMES:
+            if entry in ("outside", "not_released"):
+                _fail(path, f"{entry!r} is not a status a counted particle holds (outside "
+                      "and not_released particles are never counted)", valid)
+            _fail(path, f"{entry!r} is not a status name", valid)
+        if entry in seen:
+            _fail(path, f"{entry!r} is listed twice", valid)
+        seen.append(entry)
+    if require_alive and "alive" not in seen:
+        _fail(path, f"a snapshots list without alive, {list(status)!r} (an ALIVE particle "
+              "that is not counted would fall in no column)", valid)
+    ordered = tuple(n for n in STATUS_LIST_NAMES if n in seen)
+    if ordered == ("alive",):
+        return "alive"
+    if ordered == ("alive", "beached"):
+        return "alive_and_beached"
+    return ordered
 
 
 def _ages_days(raw: Mapping[str, Any], p: str, *,
@@ -2263,7 +2313,8 @@ def _parse_item(i: int, v: Any, defs: Dict[str, Mapping[str, Any]],
     elif typ == "failures":
         options = {}
     elif typ == "snapshots":
-        options = {"status": _count_status(raw, p), "ages_days": _ages_days(raw, p)}
+        options = {"status": _count_status(raw, p, require_alive=True),
+                   "ages_days": _ages_days(raw, p)}
         if "per_particle" in raw:
             options["per_particle"] = _bool(raw["per_particle"], f"{p}.per_particle")
     elif typ == "crossings":
@@ -3524,13 +3575,60 @@ def declared_of(config) -> Optional["DeclaredCodes"]:
     return resolve_config(config).declared
 
 
-def check_statuses(stats, *, declared, expiry) -> None:
-    """Refuse a ``statistics:`` section next to modules that declare a module status.
+def status_names(option) -> Tuple[str, ...]:
+    """The names of a stored ``status`` option of a ``counts`` or ``snapshots`` item.
 
-    The in-run statistics of this version of KELP know the statuses 1-5
-    only, so a run whose modules declare SURFACED, SETTLED or RETIRED
-    (a boundary outcome other than ``clamp_alive``, or a proposal of such a
-    status) is refused before any statistics input is read.
+    ``"alive"`` -> ``("alive",)``, ``"alive_and_beached"`` -> ``("alive",
+    "beached")``, a tuple or list of names -> the names (in code order, as
+    the parser stores them).
+    """
+    if isinstance(option, str):
+        if option == "alive":
+            return ("alive",)
+        if option == "alive_and_beached":
+            return ("alive", "beached")
+        raise ValueError(f"status {option!r}; valid: {', '.join(COUNT_STATUSES)}, or a list "
+                         f"of names from {', '.join(STATUS_LIST_NAMES)}")
+    return tuple(str(n) for n in option)
+
+
+def status_codes(option) -> Tuple[int, ...]:
+    """The :class:`~kelp.core.particles.ParticleStatus` codes of
+    :func:`status_names` of ``option``, in code order."""
+    from ..core.particles import ParticleStatus
+    return tuple(sorted(int(ParticleStatus[n.upper()]) for n in status_names(option)))
+
+
+def module_statuses(declared) -> Tuple[int, ...]:
+    """The codes of :data:`~kelp.core.particles.MODULE_STATUSES` (6-8) in
+    ``declared.statuses``, sorted; ``()`` for None.  Imports nothing from
+    ``kelp.engine``."""
+    if declared is None:
+        return ()
+    from ..core.particles import MODULE_STATUSES
+    return tuple(sorted({int(s) for s in declared.statuses if int(s) in MODULE_STATUSES}))
+
+
+def _quoted_names(names: Sequence[str]) -> str:
+    """``'settled' is`` / ``'surfaced', 'retired' are``."""
+    return ", ".join(repr(n) for n in names) + (" is" if len(names) == 1 else " are")
+
+
+def check_statuses(stats, *, declared, expiry) -> None:
+    """Refuse what the statistics section cannot hold next to the run's statuses.
+
+    One pass over ``stats.items`` in order; the first offending item is
+    refused:
+
+    1. an item type of :data:`UNHANDLED_MODULE_STATUS_ITEMS` in a run whose
+       modules declare a module status (SURFACED, SETTLED or RETIRED): these
+       items read the statuses 1-5 only in this version of KELP;
+    2. a ``counts`` or ``snapshots`` status set naming a status the run
+       cannot hold: ``expired`` without ``time.max_age_days``, ``surfaced``,
+       ``settled`` or ``retired`` when the modules do not declare it.
+
+    Every section of a run without modules and without these names passes.
+    The check is pure: nothing is read and ``kelp.engine`` is not imported.
 
     Parameters
     ----------
@@ -3540,25 +3638,37 @@ def check_statuses(stats, *, declared, expiry) -> None:
         The codes the run's modules declare (``ResolvedModules.declared``);
         None for a run without modules.
     expiry : bool
-        Whether the run sets ``time.max_age_days`` (not read in this version).
+        Whether the run sets ``time.max_age_days`` (a maximum particle age).
 
     Raises
     ------
     ValueError
-        ``declared`` holds a status 6-8; the message names the declared ones.
+        The message names the item, the rule and the valid choices.
     """
-    if declared is None:
-        return
-    from ..core.particles import MODULE_STATUSES, ParticleStatus
-    held = [int(s) for s in declared.statuses if int(s) in MODULE_STATUSES]
-    if not held:
-        return
-    names = ", ".join(ParticleStatus(s).name.lower() for s in held)
-    raise ValueError(
-        f"statistics: this run's modules declare the statuses {names}, which the in-run "
-        "statistics of this version of KELP do not handle; valid: a run without the "
-        "statistics: section, or modules that state no boundary outcome and propose no "
-        "such status")
+    from ..core.particles import status_to_string
+    held = module_statuses(declared)
+    held_names = [status_to_string(c) for c in held]
+    allowed = ["alive", "beached"] + (["expired"] if expiry else []) + held_names
+    for i, it in enumerate(stats.items):
+        if held and it.type in UNHANDLED_MODULE_STATUS_ITEMS:
+            raise ValueError(
+                f"statistics.items[{i}]: item type {it.type} does not handle the statuses "
+                f"{', '.join(held_names)} of this run's modules in this version; valid: a run "
+                "whose modules declare none of these statuses, or the section without this "
+                "item")
+        if it.type not in ("counts", "snapshots"):
+            continue
+        bad = [n for n in status_names(it.options.get("status", "alive")) if n not in allowed]
+        if not bad:
+            continue
+        why = []
+        if "expired" in bad:
+            why.append("(expired needs time.max_age_days)")
+        if any(n in ("surfaced", "settled", "retired") for n in bad):
+            why.append("(surfaced, settled and retired need modules that declare them)")
+        raise ValueError(
+            f"statistics.items[{i}].status: {_quoted_names(bad)} not a status of this run; "
+            f"valid: {', '.join(allowed)} " + " ".join(why))
 
 
 def info_lines(config, ds) -> List[str]:
@@ -3631,8 +3741,9 @@ def info_lines(config, ds) -> List[str]:
         refusals of the weight column (a row without a fifth column, a
         weight that is not finite) and of ``resolve_weights``; the integer
         headroom check of the run (:func:`base.check_headroom`) when the
-        scope and the step length are known; modules that declare a module
-        status (6-8) (:func:`check_statuses`).
+        scope and the step length are known; an item type that does not
+        handle the module statuses (6-8) the modules declare, and a status
+        set naming a status the run cannot hold (:func:`check_statuses`).
     """
     from types import SimpleNamespace
 
@@ -3644,10 +3755,12 @@ def info_lines(config, ds) -> List[str]:
 
     stats: StatisticsConfig = config.statistics
     # the statuses the run's modules declare (a config built in Python skips load_config)
-    check_statuses(stats, declared=declared_of(config),
-                   expiry=getattr(config.time, "max_age_days", None) is not None)
+    run_declared = declared_of(config)
+    run_expiry = getattr(config.time, "max_age_days", None) is not None
     _config_refusals(stats, config.mode, config.numerics, ds,
-                     mesh_type=getattr(config.mesh, "type", None))
+                     mesh_type=getattr(config.mesh, "type", None),
+                     declared=run_declared, expiry=run_expiry)
+    declared_codes = module_statuses(run_declared)
     seed_grid_line: Optional[str] = None
     if stats.seed_grid is not None:
         shape_str = " x ".join(str(d) for d in stats.seed_grid)
@@ -3845,7 +3958,8 @@ def info_lines(config, ds) -> List[str]:
                 unknown = "bins: known at run start (the label values are not read by kelp info)"
         is_table_only = getattr(ITEM_TYPES[it.type], "primary_array", "count") is None
         item = ITEM_TYPES[it.type](it, stub)
-        item.expiry = getattr(config.time, "max_age_days", None) is not None
+        item.expiry = run_expiry
+        item.declared = declared_codes
         if getattr(item, "needs_pairs", False) and pairs_obj is not None:
             item.bind_pairs(pairs_obj)
         built.append((it.name, item))

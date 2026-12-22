@@ -396,8 +396,10 @@ Splits any item type that takes `by` by a per-particle integer group assigned
 after a first pass (e.g. fate, region reached, crossing parity). The simplest
 fate split comes from the end record of the first pass (`statistics.end_record:
 true`; see below): `write_groups(path, res, res.table("_set")["end_status"].values)`
-gives the groups 0 (still alive or never released at the end), 1 (beached) and
-2 (outside).
+gives the groups 0 (still mobile or never released at the end), 1 (beached) and
+2 (outside), plus the codes of `expired` (with `time.max_age_days`) and
+`settled` / `retired` when declared by the run's modules (read names from
+`end_status_codes`).
 
 - `statistics.groups: {file: path, var: name}` points at a NetCDF file with
   1-D integer `particle` (global index), optional `job`, and non-negative int32
@@ -412,7 +414,8 @@ gives the groups 0 (still alive or never released at the end), 1 (beached) and
   the second pass verifies:
   - the trajectory key (mesh, velocity/eta stores and stamps, `dt`, integrator,
     temporal settings, `on_exhausted`, diffusion + seed, beaching + dry-mask
-    variable, rotation — ignoring job time keys and the value of a set
+    variable, rotation, and the `modules` section when configured — ignoring job
+    time keys and the value of a set
     `time.max_age_days` (only whether it is set counts), `sample_vars`,
     `sample_interp`, `ncinput_scalars` unless beaching reads a dry mask, and
     `kelp_version`);
@@ -469,15 +472,17 @@ statistics:
   sampling of release points and times by the particles, not the variability
   of the flow.
 - **End record** (`statistics.end_record: true`): adds to `tables/_set` per
-  particle `end_n`, `end_status` (0 none, 1 beached, 2 outside, 3 expired with
-  `time.max_age_days`), `end_reason`
+  particle `end_n`, `end_status` (0 `none`, 1 `beached`, 2 `outside`, plus
+  `expired` with `time.max_age_days` and `settled` / `retired` when declared by
+  the run's modules; read names from `end_status_codes`), `end_reason`
   (when failure reasons are tracked), `end_lon`, `end_lat`, `end_z` and
   `resuspensions`: the outcome that stands at the store's last covered step (a
-  resuspension clears it). 38 B per particle (37 B without the reason) plus its
-  checkpoint copy.
+  return from an immobile status to a mobile status clears it). 38 B per
+  particle (37 B without the reason) plus its checkpoint copy.
 - **`budget`**: at every sampled step end every particle of the run (released or
   not) adds 1 to `count` by its post-step status (`not_released`, `alive`,
-  `beached`, `outside`) and its `by` keys; keys `window` (required, also in
+  `beached`, `outside`, plus `expired` with `time.max_age_days` and each
+  declared module status `surfaced`, `settled`, `retired`) and its `by` keys; keys `window` (required, also in
   `by`), `every_steps`, `every_steps_origin`, `weighted`. No
   `min_follow_up_days`. A window as long as one step
   (`{every_days: <dt / 86400>}`) gives the per-step budget.
@@ -717,7 +722,8 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   gains the status `expired`; `regions` closes an open stay with cause `expired`;
   `field_events` closes its pending passes as unresolved `expired`; `field_excursions`
   ends its open intervals with `end` = `expired`; `pair_separation` closes its pairs
-  with cause `expired`; the end record writes `end_status = 3`.
+  with cause `expired`; the end record writes `end_status = 3` (`expired`, before
+  any declared `settled`/`retired` codes in `end_status_codes`).
 - **Closing everything at the store's end.** The expiry happens only when step
   `r + N` is in the run (`r + N <= last step`); otherwise pending passes, open stays
   and open intervals stay open (right-censored). When the statistics should hold no

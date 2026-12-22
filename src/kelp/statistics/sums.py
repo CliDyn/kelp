@@ -947,6 +947,8 @@ class Sums(Counts):
         if self._min_days is not None and not _clock.follow_up_ok(
                 g, ctx.planned_steps, ctx.clock.dt, self._min_days):
             return
+        # ALIVE only: a SURFACED, SETTLED or RETIRED particle (statuses of
+        # modules) is never summed in this version of KELP
         keep = view.status1 == _ALIVE
         if self._delta:
             # a change counts over a step from ALIVE to ALIVE only

@@ -935,6 +935,11 @@ class Statistic(abc.ABC):
         as an end state of its own.  Set per instance by
         ``build_statistics_set`` and ``info_lines`` right after the item is
         built (default False: the shapes of a run without the key).
+    declared : tuple of int
+        The module status codes (6-8: SURFACED, SETTLED, RETIRED) the run's
+        modules declare, sorted.  Set per instance next to ``expiry`` by
+        ``build_statistics_set`` and ``info_lines`` (default ``()``: a run
+        whose modules declare none of them, or a run without modules).
     """
     type: ClassVar[str] = ""
     table_rule: ClassVar[Dict[str, str]] = {"shards": "concat", "legs": "last", "jobs": "concat"}
@@ -947,6 +952,7 @@ class Statistic(abc.ABC):
     needs_pairs: ClassVar[bool] = False
     primary_array: ClassVar[Optional[str]] = "count"
     expiry: bool = False
+    declared: Tuple[int, ...] = ()
 
     @classmethod
     def table_step_rule(cls, column: str) -> Optional[str]:

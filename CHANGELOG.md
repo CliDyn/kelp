@@ -87,10 +87,29 @@ the tracker was developed privately from 2026-06.
   `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`) and `in_set` are exported from
   `kelp.api`. Failure reasons are tracked automatically whenever a run's modules
   need them (non-default boundary outcomes, status proposals, or kernels reading
-  reasons), `run_single_realization` accepts `modules=`, and a `statistics:`
-  section is refused in this version when a run's modules declare `surfaced`,
-  `settled`, or `retired`. No module of this version produces these statuses,
-  and runs without modules remain byte-identical to 1.3.1.
+  reasons), and `run_single_realization` accepts `modules=`. No module of this
+  version produces these statuses on its own, and runs without modules remain
+  byte-identical to 1.3.1.
+- In-run statistics now handle the `surfaced`, `settled`, and `retired` particle
+  statuses that a run's modules declare: `budget` adds each declared status to
+  its `status` axis; `counts` and `snapshots` accept status lists naming any
+  combination of `alive`, `beached`, `expired`, `surfaced`, `settled`, and
+  `retired` (always including `alive` for `snapshots`, with `snapshots` placing
+  uncounted declared statuses in `end_state` and every declared status in
+  `position_states`); `failures` adds the transitions involving each declared
+  status; the end record adds `settled` and `retired` to `end_status_codes` and
+  records any transition into a labelled non-mobile status (`end_n = g + 1`) or
+  clear from an immobile status to a mobile status; `crossings`,
+  `horizon_crossings`, and `face_transports` include steps starting in
+  `surfaced` and ending in any status other than `outside` or `not_released`;
+  two-pass `statistics.groups` files include the `modules` section in their
+  trajectory key when configured; and `connectivity(kind='at_age')` maps
+  per-particle position states by name (`positions_at_age` forwards the item's
+  `status` attribute). The six item types not yet extended (`field_events`,
+  `field_excursions`, `regions`, `age_moments`, `along_path`, and
+  `pair_separation`) are refused when a run's modules declare these statuses,
+  and `sums` still sums `alive` particles only. Runs without module statuses
+  write the same statistics stores as before.
 
 ### Changed
 

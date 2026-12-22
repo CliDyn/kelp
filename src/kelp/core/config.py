@@ -1105,9 +1105,11 @@ def load_config(path: str) -> AppConfig:
     FileNotFoundError
         If the config file does not exist.
     ValueError
-        If required sections are missing; a ``statistics:`` section next to
-        modules that declare a module status (6-8), which the in-run
-        statistics of this version do not handle.
+        If required sections are missing; a ``statistics:`` section that
+        :func:`kelp.statistics.config.check_statuses` refuses for the run's
+        statuses (an item type that does not handle the module statuses 6-8
+        the run's modules declare, or a ``counts`` / ``snapshots`` status list
+        naming a status the run cannot hold).
     """
     config_path = Path(path).resolve()
     data = _validate_config_dict(_load_yaml(config_path))

@@ -2604,10 +2604,12 @@ def _run_single_realization(
         loop wraps the step function only when SURFACED is declared.
         Refused before any output: an initial state holding a status 6-8
         the modules do not declare (``modules=None`` declares none; resume
-        with the ``modules`` section of the run that wrote the restart), and
-        ``stats`` next to modules that declare a module status (the in-run
-        statistics of this version do not handle them,
-        ``kelp.statistics.config.check_statuses``).
+        with the ``modules`` section of the run that wrote the restart), a
+        ``stats`` set built for other module statuses than the ones
+        ``modules`` declares (``StatisticsSet.declared``), and a ``stats``
+        section that ``kelp.statistics.config.check_statuses`` refuses for
+        this call (an item type that does not handle the declared module
+        statuses; a status set naming a status the call cannot hold).
 
     Returns
     -------
@@ -2681,11 +2683,22 @@ def _run_single_realization(
             "array; a configured run allocates it as under mode.track_failure_reason: true; "
             "valid: init_state.replace(failure_reason=numpy.zeros(n_particles, "
             "dtype=numpy.int8)), or modules that need no reasons")
-    # the statistics check: the in-run statistics of this version do not handle
-    # the module statuses, so a set next to modules that declare one is refused
-    if stats is not None and module_statuses:
+    # the statistics check: the set's labels follow the module statuses it was
+    # built for, so a set built for other ones is refused; then the section
+    # itself against this call's statuses (a set constructed by hand included)
+    if stats is not None:
+        built = tuple(int(c) for c in getattr(stats, "declared", ()))
+        if built != tuple(sorted(int(c) for c in module_statuses)):
+            def _names(codes):
+                return ", ".join(ParticleStatus(c).name.lower() for c in codes) or "none"
+            raise ValueError(
+                f"run_single_realization: the statistics set was built for the module "
+                f"statuses {_names(built)}, but the modules of this run declare "
+                f"{_names(sorted(module_statuses))}; valid: a set built by "
+                "build_statistics_set from the configuration whose modules section this "
+                "run uses (modules=kelp.engine.registry.resolve_config(config))")
         from .statistics.config import check_statuses
-        check_statuses(stats.cfg, declared=modules.declared,
+        check_statuses(stats.cfg, declared=(modules.declared if modules is not None else None),
                        expiry=max_age_steps is not None)
     # the step function is wrapped only when the modules declare SURFACED
     wrap_mobile = int(ParticleStatus.SURFACED) in module_statuses
@@ -4753,11 +4766,11 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     # the refusals of the configuration alone come before any input file is
     # opened, so a reference bound to depth bins in a 2-D run (or not bound in
     # a 3-D one) gets the configuration's message, not a dims message of its file;
-    # the statuses the run's modules declare are checked first
-    _stats_config.check_statuses(
-        stats, declared=_stats_config.declared_of(config),
+    # the statuses the run's modules declare are checked first (inside)
+    _stats_collection._config_refusals(
+        stats, config.mode, config.numerics, ds, mesh=mesh,
+        declared=_stats_config.declared_of(config),
         expiry=getattr(config.time, "max_age_days", None) is not None)
-    _stats_collection._config_refusals(stats, config.mode, config.numerics, ds, mesh=mesh)
     cap = float(stats.max_memory_gb) * 2 ** 30
     stage1 = _stats_config.inputs_estimate(stats)
     need = sum(v for _, v in stage1)
@@ -5047,13 +5060,15 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     if config.modules:
         from .engine.registry import resolve_config
         run_modules = resolve_config(config)
-        if getattr(config, "statistics", None) is not None:
-            # the statistics check of the declared statuses, before the mesh, the
-            # dataset, the seeds or any statistics input is read (load_config makes
-            # it for a YAML file; this covers a config built or changed in Python)
-            from .statistics.config import check_statuses
-            check_statuses(config.statistics, declared=run_modules.declared,
-                           expiry=getattr(config.time, "max_age_days", None) is not None)
+    if getattr(config, "statistics", None) is not None:
+        # the statistics check of the statuses the run can hold, before the mesh,
+        # the dataset, the seeds or any statistics input is read (load_config makes
+        # it for a YAML file; this covers a config built or changed in Python, with
+        # or without modules; the check imports nothing from kelp.engine)
+        from .statistics.config import check_statuses
+        check_statuses(config.statistics,
+                       declared=(run_modules.declared if run_modules is not None else None),
+                       expiry=getattr(config.time, "max_age_days", None) is not None)
 
     # -- Resume mode (kelp.resume): one realization, a destination, the
     # budget clock from here, and a complete run found before the mesh --

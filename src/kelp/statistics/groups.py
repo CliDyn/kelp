@@ -316,8 +316,8 @@ def load_groups(spec: GroupsSpec, values: np.ndarray, *, job: int,
 def trajectory_key(compat: Mapping[str, Any]) -> str:
     """SHA-256 hex digest of what determines the trajectories across jobs.
 
-    Computed from the ``run``, ``resolved`` and ``data_stat`` sections of a
-    compatibility record:
+    Computed from the ``run``, ``resolved``, ``data_stat`` and (when present)
+    ``modules`` sections of a compatibility record:
 
     - ``run`` without the ``time`` keys of
       :data:`~kelp.statistics.merge.JOB_TIME_KEYS`, with a set
@@ -329,7 +329,10 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
       and ``numerics.beaching.dry_mask_var`` is set;
     - ``resolved`` without ``sample_interp`` and without ``kelp_version``;
     - ``data_stat`` without ``data.ncinput_scalars`` under the same dry-mask
-      condition.
+      condition;
+    - ``modules`` as it is, only when the record holds it (a run with a
+      non-empty ``modules:`` section), so the key of a run without modules
+      is the one of earlier versions.
 
     Parameters
     ----------
@@ -379,6 +382,8 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
         resolved.pop("kelp_version", None)
 
     payload = {"run": run, "resolved": resolved, "data_stat": data_stat}
+    if "modules" in compat:
+        payload["modules"] = json.loads(compat["modules"]["text"])
     text = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

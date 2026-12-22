@@ -43,8 +43,8 @@ from .clock import AgeBins, StatsClock
 from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      _check_along_path_extrema_names, _pair_item_body, added_read_vars,
                      band_label_definition, check_statuses, declared_of, derived_label_lines,
-                     derived_line, format_bytes, item_bins, memory_estimate, resolve_destination,
-                     store_format)
+                     derived_line, format_bytes, item_bins, memory_estimate, module_statuses,
+                     resolve_destination, store_format)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
@@ -513,6 +513,11 @@ class StatisticsSet:
         True when the set was built for a run with ``time.max_age_days``
         (every item's ``expiry`` flag and the end record's codes follow it);
         :meth:`begin` refuses a call whose ``max_age_steps`` disagrees.
+    declared : tuple of int
+        The module status codes (6-8) the run's modules declare, sorted
+        (:func:`~kelp.statistics.config.module_statuses`; ``()`` without
+        them): the end record's codes follow it, and ``run_single_realization``
+        refuses a call whose modules declare others.
     continue_store : bool
         True for a resumed call that continues the store its restart names
         (:meth:`begin` reopens it from the restart's generation G, every
@@ -535,6 +540,7 @@ class StatisticsSet:
                  variable_bytes: Optional[Mapping[str, int]] = None,
                  resident_records: int = 2,
                  sample_dump: Optional[list] = None, expiry: bool = False,
+                 declared: Tuple[int, ...] = (),
                  continue_store: bool = False,
                  derived: Optional[Mapping[str, Tuple[str, str, float]]] = None,
                  ts_convention: str = "eos80") -> None:
@@ -549,6 +555,7 @@ class StatisticsSet:
         #: (set by ``begin``; None for a created store, or once retired).
         self._base_generation: Optional[int] = None
         self.expiry = bool(expiry)
+        self.declared: Tuple[int, ...] = tuple(sorted({int(c) for c in declared}))
         self.inputs = inputs
         self.store_path = store_path
         self.trajectories: TrajectorySelection = cfg.trajectories
@@ -575,8 +582,8 @@ class StatisticsSet:
             item.options[key] for item in cfg.items if item.type == "age_moments"
             for key in ("across", "along") if key in item.options)
         self._shared_picks = tuple(name for name, count in picks.items() if count > 1)
-        self._records: Optional[SetRecords] = (SetRecords(expiry=self.expiry)
-                                               if cfg.end_record else None)
+        self._records: Optional[SetRecords] = (
+            SetRecords(expiry=self.expiry, declared=self.declared) if cfg.end_record else None)
         self._R: Optional[np.ndarray] = None
         self.store: Optional[StatisticsStore] = None
         self._streams: Dict[Tuple[str, Optional[str]], EventStream] = {}
@@ -2076,15 +2083,20 @@ def _check_seed_grid(seed_grid: Optional[Tuple[int, ...]],
 # ---------------------------------------------------------------------------
 
 def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
-                     mesh_type=None) -> None:
+                     mesh_type=None, declared=None, expiry: bool = False) -> None:
     """The refusals that need the configuration alone (no input is read).
 
     ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
     decide whether the mesh has sigma coordinates: ``mesh.vertical_coord ==
     "sigma"``, else ``mesh.type: fesomc`` (the one reader that builds a sigma
-    mesh); with neither the sigma check is skipped.
+    mesh); with neither the sigma check is skipped.  ``declared`` (the
+    ``DeclaredCodes`` of the run's modules, None without modules) and
+    ``expiry`` (``time.max_age_days`` set) go to
+    :func:`~kelp.statistics.config.check_statuses`, which runs first.
     """
     from ..readers import time_axis_epoch
+
+    check_statuses(stats, declared=declared, expiry=expiry)
 
     three_d = bool(getattr(mode, "Fdrift3D", False))
     if mesh is not None:
@@ -2381,8 +2393,9 @@ def _particle_groups(stats: StatisticsConfig, inputs: ResolvedInputs, compat: di
         if str(tkey) != own_key:
             raise ValueError(
                 "statistics.groups: the file was written for another flow setup (the mesh, "
-                "the velocity stores, the step, the integrator, diffusion, beaching or the "
-                "rotation differ); valid: the groups file of a first pass with this flow setup")
+                "the velocity stores, the step, the integrator, diffusion, beaching, the "
+                "rotation or the modules section differ); valid: the groups file of a first "
+                "pass with this flow setup")
         jobs_map = ginfo.get("jobs")
         if jobs_map is None or job_id not in jobs_map:
             have = sorted(jobs_map) if jobs_map else []
@@ -2551,8 +2564,9 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         written without ``--keep-pairs``, and the refusals of
         ``resolve_pairs`` and of the member check (single-member or
         oversized clusters, members with different release steps, cohorts or
-        groups); a run whose modules declare a module status (6-8)
-        (:func:`~kelp.statistics.config.check_statuses`).
+        groups); an item type that does not handle the module statuses (6-8)
+        the run's modules declare, and a status set naming a status the run
+        cannot hold (:func:`~kelp.statistics.config.check_statuses`).
     """
     stats: StatisticsConfig = config.statistics
     if stats is None:
@@ -2563,9 +2577,10 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
             "it continues from (restart=load_restart(path)['statistics']); a fresh set "
             "creates its store")
     mode, numerics = config.mode, config.numerics
-    check_statuses(stats, declared=declared_of(config),
-                   expiry=getattr(config.time, "max_age_days", None) is not None)
-    _config_refusals(stats, mode, numerics, ds, mesh=mesh)
+    run_declared = declared_of(config)
+    expiry = getattr(config.time, "max_age_days", None) is not None
+    _config_refusals(stats, mode, numerics, ds, mesh=mesh, declared=run_declared,
+                     expiry=expiry)
     derived = _resolve_derived(stats, ds) if stats.derived else {}
     expected = _expected_particles(config, particle_offset, n_particles)
     _check_seed_grid(stats.seed_grid, expected, int(config.time.n_pulses))
@@ -2588,7 +2603,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                     f"statistics.items[{i}].lines: line {ranged[0]!r} has a depth_range, "
                     "which needs a 3-D run (mode.Fdrift3D: true); this run is 2-D; valid: "
                     "lines without depth_range")
-    expiry = getattr(config.time, "max_age_days", None) is not None
+    declared = module_statuses(run_declared)
     items: Dict[str, Statistic] = {}
     for i, it in enumerate(stats.items):
         cls = ITEM_TYPES.get(it.type)
@@ -2597,6 +2612,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                              f"valid: {', '.join(sorted(ITEM_TYPES)) or '(none registered)'}")
         item = cls(it, inputs)
         item.expiry = expiry
+        item.declared = declared
         if getattr(item, "needs_pairs", False):
             item.bind_pairs(pairs)
         items[it.name] = item
@@ -2627,7 +2643,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          variable_units=_variable_units(stats, ds),
                          read_vars=added_read_vars(config), variable_bytes=variable_bytes,
                          resident_records=resident_records,
-                         sample_dump=sample_dump, expiry=expiry,
+                         sample_dump=sample_dump, expiry=expiry, declared=declared,
                          continue_store=continue_store, derived=derived,
                          ts_convention=getattr(config.data, "ts_convention", "eos80"))
 

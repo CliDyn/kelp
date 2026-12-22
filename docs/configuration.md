@@ -507,9 +507,11 @@ definition that does not exist, an item option given without the `by` key it
 belongs to (and a `by` key without its option) are all refused at load, by
 `kelp run` and `kelp info` alike, with a message that starts with the dotted path of
 the key (`statistics.items[2].grid: ...`) and ends with `valid: ...`. In this
-version, a `statistics:` section is also refused whenever the run's `modules:`
-section declares `surfaced`, `settled`, or `retired` (through a boundary outcome
-other than `clamp_alive` or a status proposal). Definitions
+version, when the run's `modules:` section declares `surfaced`, `settled`, or
+`retired` (through a boundary outcome other than `clamp_alive` or a status
+proposal), the six item types `field_events`, `field_excursions`, `regions`,
+`age_moments`, `along_path`, and `pair_separation` are refused; every other
+item type runs (`statistics.md` §4). Definitions
 that no item uses are allowed, with two exceptions: a calendar window (`every:`),
 used or not, is refused on a time axis without a calendar epoch (§7.5), and
 `weights` without an item with `weighted: true` is refused at load. Without the section the run is unchanged: nothing of
@@ -610,11 +612,11 @@ and the options of its type:
 
 | `type` | `by` keys | Options (default) |
 |---|---|---|
-| `counts` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `status` (`alive`; or `alive_and_beached`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none), `weighted` (`false`) |
+| `counts` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `status` (`alive`; or `alive_and_beached`, or a status list), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none), `weighted` (`false`) |
 | `failures` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `weighted` (`false`) |
 | `crossings` | `line`, `line_segment`, `direction`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `lines` (required), `depth_bins`, `window`, `age_bins`; `max_piece_km` (`5.0`), `per_particle` (`false`), `log` (`false`), `log_properties` (`[]`), `first_of_set` (`false`), `weighted` (`false`) |
 | `horizon_crossings` | `label`, `direction`, `window`, `cohort`, `age`, `class`, `group` | `depth` (required, metres positive down), `area` (none), `window`, `age_bins`; `log` (`false`), `log_properties` (`[]`), `weighted` (`false`) |
-| `snapshots` | `cell`, `label`, `depth`, `window`, `cohort`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`; `ages_days` (required), `status` (`alive`; or `alive_and_beached`), `per_particle` (`false`), `weighted` (`false`) |
+| `snapshots` | `cell`, `label`, `depth`, `window`, `cohort`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`; `ages_days` (required), `status` (`alive`; or `alive_and_beached`, or a status list naming `alive`), `per_particle` (`false`), `weighted` (`false`) |
 | `sums` | `cell`, `label`, `depth`, `window`, `cohort`, `age`, `class`, `group` | `grid`, `labels`, `depth_bins`, `window`, `age_bins`; `quantities` (required, 1–16 names), `products` (`[]`), `reference` (required with `u_eddy` / `v_eddy`), `every_steps` (`1`), `every_steps_origin` (none), `min_follow_up_days` (none), `weighted` (`false`) |
 | `field_events` | `hold`, `field`, `level`, `direction`, `depth`, `label`, `window`, `cohort`, `age`, `class`, `group` | `field` (required), `levels` (`[0.0]`, 1–1024 strictly increasing), `holds` (none, 1–16 entries), `depth_bins`, `labels`, `window`, `age_bins`, `label_per_entry` (`false`), `log` (`false`), `log_properties` (`[]`), `pending_capacity` (`1.0`), `stream` (`false`), `weighted` (`false`), `log_instants` (`false`), `change_sums` (none); at least one of `holds` or `stream` required; with more than one hold `hold` must be in `by` (and in `change_sums.by`), else refused |
 | `regions` | `cohort`, `window`, `age`, `class`, `group` | `labels` (required), `source_labels` (`{labels: <item labels>, layer: 0}`), `window`, `age_bins`, `duration_bins` (none), `first_entries` (`true`), `first_entry_ages_days` (none), `per_particle` (`false`), `log` (`false`), `log_properties` (`[]`), `weighted` (`false`) |
@@ -642,26 +644,43 @@ item with more than one hold must list `hold` in its `by` (and in
 dim the arrays would add the counts of every hold (refused, naming the item and
 the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
 
-- `status` (counts, snapshots): which particles count as present — `alive`, or
-  `alive_and_beached`. A `counts` item counts these particles at a step end; a
-  `snapshots` item counts them in `count` (or `outside`) at an age and puts every
-  other particle that reaches the age into `ended`, so under `alive` a BEACHED
-  particle goes to `ended` (`beached`), under `alive_and_beached` to `count`.
+- `status` (counts, snapshots): which particles count as present — either one of
+  the strings `alive` (default) and `alive_and_beached`, or a non-empty list of
+  distinct status names from `alive`, `beached`, `expired`, `surfaced`,
+  `settled`, `retired` (for `snapshots`, the list must include `alive`). The
+  parser canonicalises every list into code order (`alive`, `beached`,
+  `expired`, `surfaced`, `settled`, `retired`), storing `[alive]` as `"alive"`
+  and `[alive, beached]` (in either order) as `"alive_and_beached"`, and any
+  other list as a tuple of names (written as a list in the item's `status`
+  attribute). Refused at load: any other string (write a list instead), an empty
+  list, a non-string entry, a duplicate name, `outside` or `not_released` (never
+  counted), an unknown name, and for `snapshots` a list without `alive`; refused
+  against the run's statuses (`check_statuses`): `expired` without
+  `time.max_age_days`, and `surfaced`, `settled` or `retired` when the run's
+  modules do not declare them. A `counts` item counts every particle whose
+  post-step status is in the set; a `snapshots` item counts those particles in
+  `count` (or `outside`) at an age and puts every other particle that reaches
+  the age into `ended` (`end_state` holds `beached`, `outside`, `expired` with
+  `time.max_age_days`, and every declared module status not in the set; named
+  `beached` or `expired` keep their `ended` columns, always 0).
 - `ages_days` (snapshots, required): 1 to 256 ages in days after each particle's
   release, strictly increasing, each a whole number of steps (`ages_days · 86400 /
   dt`, to 1e-9 relative); refused at run start otherwise, with the nearest
   whole-step ages, and when two ages resolve to the same step. A particle is counted
   once per age, at the end of the step at which its age reaches it, by its status
   then: `count` (dims of `by`, then `snapshot_age`), `outside` (a `by` key without a
-  bin), `ended` (`end_state`: `beached`, `outside`, and `expired` in a run with
-  `time.max_age_days`) and, with `cohort` in `by`,
+  bin), `ended` (`end_state`: `beached`, `outside`, `expired` in a run with
+  `time.max_age_days`, and every declared module status not in the item's
+  `status` set) and, with `cohort` in `by`,
   `no_cohort` (particles without a cohort); see `statistics.md` §6.1 for the row sum
   that is the denominator of every fraction. The keys `age`, `age_bins`,
   `every_steps` and `min_follow_up_days` are refused on a `snapshots` item.
 - `per_particle` (snapshots, default `false`): also keep where every particle was
   at each of its ages, a table `(particle, snapshot_age)` with `lon`, `lat`, `z`
-  (3-D runs) and `state` (0 not reached, 1 alive, 2 beached, 3 outside, and 4
-  expired in a run with `time.max_age_days`), 25 bytes
+  (3-D runs) and `state` (0 `not_reached`, 1 `alive`, 2 `beached`, 3 `outside`,
+  then `expired` in a run with `time.max_age_days`, then every declared module
+  status `surfaced`, `settled`, `retired` in code order; read codes by name from
+  `position_states`), 25 bytes
   per particle and age (17 bytes in 2-D), and write the release columns
   `release_lon`, `release_lat`, `release_z`, `release_n` into the `_set` table
   (`statistics.md` §6.11).
@@ -682,8 +701,9 @@ the number of holds; valid: add `hold` to `by`). One hold needs no `hold` key.
 - `window` (budget, required): the window definition of the required `window` key of
   `by`. A `budget` item counts every particle of the run, released or not, at every
   sampled step end by its status after the beaching hook: `count` with the `by` dims
-  and `status` last (`not_released`, `alive`, `beached`, `outside`, and `expired`
-  in a run with `time.max_age_days`), the scalar
+  and `status` last (`not_released`, `alive`, `beached`, `outside`, `expired`
+  in a run with `time.max_age_days`, and each declared module status `surfaced`,
+  `settled`, `retired`), the scalar
   `outside` (step ends before the origin of a fixed window) and, with `cohort` in
   `by`, `no_cohort` (`window`, `status`) (`statistics.md` §6.9).
 - `path_length`, `extrema`, `exposure`, `surface_contact` (along_path): the columns of

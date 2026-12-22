@@ -66,6 +66,19 @@ that the two runs write the same files bit for bit (:func:`_twin`)::
     python tests/_gen_golden_stores.py --write tests/data/golden_stores_3d --set jit3d
     NUMBA_DISABLE_JIT=1 python tests/_gen_golden_stores.py --write tests/data/golden_stores_3d_nojit --set nojit3d
 
+The status cases (:data:`CASES_STATUS`, frozen before the module statuses
+reach the statistics, in ``tests/data/golden_stores_status`` and
+``tests/data/golden_stores_status_nojit``) pin every statistics item that
+reads the particle status, through a 3-D z-level run with beaching, two
+pulses, a maximum age and reasons tracked: the run (also with
+``modules: {}``) with the ``kelp info`` lines of its section (a text role,
+``info_txt``), and the same configuration as two resumed jobs and as two
+merged particle shards (the statistics roles ``stats_jobs`` and
+``stats_shards``)::
+
+    python tests/_gen_golden_stores.py --write tests/data/golden_stores_status --set jitstatus
+    NUMBA_DISABLE_JIT=1 python tests/_gen_golden_stores.py --write tests/data/golden_stores_status_nojit --set nojitstatus
+
 ``--check <dir> --set <set>`` builds every case of the set again in a fresh
 directory and compares it with ``<dir>``.
 """
@@ -119,6 +132,14 @@ CASES_3D: Dict[str, Callable[[Path], Dict[str, Path]]] = {}
 NOJIT_CASES_3D: Tuple[str, ...] = (
     "az_healpix_resume", "az_shard_concat", "az_sigma_fesomc",
     "az_var_field_rk4_bwd", "az_zlevel_beach_maxage", "probe_module_zlevel")
+#: The status-reading statistics cases, generated on the source before the
+#: module statuses reach the statistics (their own directories,
+#: ``tests/data/golden_stores_status`` and
+#: ``tests/data/golden_stores_status_nojit``).
+CASES_STATUS: Dict[str, Callable[..., Dict[str, Path]]] = {}
+#: The status cases also stored for ``NUMBA_DISABLE_JIT=1`` (all of them).
+NOJIT_CASES_STATUS: Tuple[str, ...] = (
+    "status_items_zlevel", "status_items_zlevel_split")
 
 
 def _case(name: str):
@@ -126,6 +147,17 @@ def _case(name: str):
         CASES[name] = fn
         return fn
     return deco
+
+
+def _is_stats_role(role: str) -> bool:
+    """A statistics store: ``stats`` or a ``stats_*`` role (``stats_jobs``,
+    ``stats_shards``)."""
+    return role == "stats" or role.startswith("stats_")
+
+
+def _is_text_role(role: str) -> bool:
+    """A text file, one line per row: a ``*_txt`` role (``info_txt``)."""
+    return role.endswith("_txt")
 
 
 # ---------------------------------------------------------------------------
@@ -495,7 +527,8 @@ def _check_sections(compat, where: str) -> None:
 def check_raw(paths: Dict[str, Path]) -> None:
     """The checks on the files AS WRITTEN (before :func:`describe`
     normalises anything); AssertionError naming the file, the record and the
-    field otherwise.
+    field otherwise.  A statistics role is ``stats`` or ``stats_*``; a text
+    role (``*_txt``) has nothing to check.
 
     - every trajectory store: global ``kelp_version`` ==
       ``tracking._kelp_version()``;
@@ -513,7 +546,9 @@ def check_raw(paths: Dict[str, Path]) -> None:
     engine = tracking._kelp_version()
     for role, path in paths.items():
         path = Path(path)
-        if role == "stats":
+        if _is_text_role(role):
+            continue                    # a text file has no attributes to check
+        if _is_stats_role(role):
             import zarr
             attrs = dict(zarr.open_group(str(path), mode="r").attrs)
             got = attrs.get("kelp_version")
@@ -746,21 +781,27 @@ def describe_zarr(path: Path, workdir: Path) -> Dict[str, np.ndarray]:
 def describe(paths: Dict[str, Path], workdir: Path) -> Dict[str, np.ndarray]:
     """The npz-ready description of a case's files: :func:`check_raw`
     first, on the files as written; then ``<role>/meta`` and
-    ``<role>/data__<var>`` per trajectory store or restart and
-    ``stats/manifest`` for the statistics store."""
+    ``<role>/data__<var>`` per trajectory store or restart,
+    ``<role>/manifest`` for a statistics store (role ``stats`` or
+    ``stats_*``) and ``<role>/lines`` for a text file (role ``*_txt``: its
+    lines, the work directory ``<work>``)."""
     from tests._gen_statistics_golden import manifest_of
     check_raw(paths)
     out: Dict[str, np.ndarray] = {}
     for role in sorted(paths):
         path = Path(paths[role])
-        if role == "stats":
+        if _is_stats_role(role):
             man = manifest_of(path)
             root = man["/"]["attrs"]
             if "compat" in root:
                 root["compat"] = normalise_record(root["compat"], workdir,
                                                   form="compat")
             man = _sub_work(man, _prefixes(workdir))
-            out["stats/manifest"] = _dumps(man)
+            out[f"{role}/manifest"] = _dumps(man)
+            continue
+        if _is_text_role(role):
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+            out[f"{role}/lines"] = _dumps(_sub_work(lines, _prefixes(workdir)))
             continue
         desc = (describe_zarr(path, workdir) if str(path).endswith(".zarr")
                 else describe_netcdf(path, workdir))
@@ -769,12 +810,27 @@ def describe(paths: Dict[str, Path], workdir: Path) -> Dict[str, np.ndarray]:
     return out
 
 
-def run_case(name: str, workdir: Path) -> Dict[str, np.ndarray]:
-    """Build case ``name`` in ``workdir`` (created) and describe it."""
+def run_case(name: str, workdir: Path, *,
+             stats: Optional[Dict[str, Any]] = None) -> Dict[str, np.ndarray]:
+    """Build case ``name`` in ``workdir`` (created) and describe it.
+
+    The case is looked up in :data:`CASES`, :data:`CASES_3D`, else
+    :data:`CASES_STATUS`.  ``stats`` (status cases only; None =
+    :data:`_STATS_STATUS`) is the statistics section passed to the status
+    builder, so a test may run a case with another spelling of the same
+    section without editing the generator; ``stats`` for a case of the
+    other two tables raises TypeError."""
     workdir = Path(workdir)
+    if name in CASES or name in CASES_3D:
+        if stats is not None:
+            raise TypeError(f"run_case: stats= is for the status cases only, "
+                            f"not {name!r}")
+        workdir.mkdir(parents=True, exist_ok=True)
+        build = CASES[name] if name in CASES else CASES_3D[name]
+        return describe(build(workdir), workdir)
+    build = CASES_STATUS[name]
     workdir.mkdir(parents=True, exist_ok=True)
-    build = CASES[name] if name in CASES else CASES_3D[name]
-    paths = build(workdir)
+    paths = build(workdir, stats=_STATS_STATUS if stats is None else stats)
     return describe(paths, workdir)
 
 
@@ -818,15 +874,16 @@ def compare(got: Dict[str, np.ndarray], exp: Dict[str, np.ndarray],
         f"members differ: missing {sorted(set(exp) - set(got))}, "
         f"extra {sorted(set(got) - set(exp))}")
     metas = {}
+    json_keys = ("/meta", "/manifest", "/lines")
     for k in sorted(exp):
-        if k.endswith(("/meta", "/manifest")):
+        if k.endswith(json_keys):
             a, b = json.loads(str(got[k])), json.loads(str(exp[k]))
             d = _first_json_diff(a, b)
             assert d is None, f"{k}: {d}"
             if k.endswith("/meta"):
                 metas[k[:-len("/meta")]] = _var_specs(b)
     for k in sorted(exp):
-        if k.endswith(("/meta", "/manifest")):
+        if k.endswith(json_keys):
             continue
         role, var = k.split("/", 1)
         var = var[len("data__"):]
@@ -1401,18 +1458,328 @@ def _probe_module_zlevel(workdir: Path) -> Dict[str, Path]:
 
 
 # ---------------------------------------------------------------------------
+# the status cases: the statistics items that read the particle status
+# ---------------------------------------------------------------------------
+
+def _case_status(name: str):
+    """Register a builder ``fn(workdir, *, stats) -> {role: path}`` into
+    :data:`CASES_STATUS`; the names are unique across the three case
+    tables."""
+    def deco(fn):
+        if name in CASES or name in CASES_3D or name in CASES_STATUS:
+            raise ValueError(f"golden case {name!r} is registered twice")
+        CASES_STATUS[name] = fn
+        return fn
+    return deco
+
+
+def _days(steps: int) -> float:
+    return steps * DT / 86400.0
+
+
+#: Steps of the status cases.
+_STATUS_STEPS = 11
+#: The release offset of the second pulse and the maximum age (steps).
+_STATUS_PULSE = 4
+_STATUS_MAX_AGE = 6
+#: The snapshot ages of the status cases (steps).
+_STATUS_AGES = (2, 4, 8)
+#: Seven seed rows (lon, lat, depth), released in two pulses (14 particles):
+#: two in the drying strip, one that crosses the section line ``m538`` into
+#: the strip, one in a coastal element that crosses the horizon, one in deep
+#: water that crosses the cell face at lon 5.5, and two at the east edge
+#: that leave the mesh.
+_STATUS_SEEDS = [(5.3, 4.6, 0.3), (5.45, 5.0, 0.5), (5.372, 5.1, 0.5),
+                 (4.1, 4.2, 20.0), (5.49, 4.15, 40.0), (5.99, 4.6, 10.0),
+                 (5.995, 5.2, 30.0)]
+#: The statistics section of the status cases: every item that reads the
+#: particle status, with both values of ``status`` on ``counts`` and
+#: ``snapshots``, the per-particle snapshot codes, the end record (with the
+#: reasons and the maximum age), the first line reached, the face transports
+#: and a ``delta_`` quantity.
+_STATS_STATUS: Dict[str, Any] = {
+    "grids": {"g": {"lonlat": {"lon": [4.0, 6.0, 0.5], "lat": [4.0, 6.0, 0.5]}}},
+    "windows": {"q": {"every_days": 0.125, "origin": "2001-01-31T00:00"}},
+    "depth_bins": {"layers": [0.0, 0.5, 1.0, 50.0]},
+    "cohorts": {"by": ["release_time"]},
+    "end_record": True,
+    "items": [
+        {"name": "bgt", "type": "budget", "window": "q", "by": ["window", "cohort"]},
+        {"name": "wet", "type": "counts", "grid": "g", "by": ["cell"],
+         "status": "alive_and_beached"},
+        {"name": "cells", "type": "counts", "grid": "g", "by": ["cell"]},
+        {"name": "lost", "type": "failures", "grid": "g", "by": ["cell"]},
+        {"name": "at_age", "type": "snapshots", "grid": "g", "by": ["cell", "cohort"],
+         "ages_days": [_days(a) for a in _STATUS_AGES], "per_particle": True},
+        {"name": "at_age_ab", "type": "snapshots", "grid": "g", "by": ["cell"],
+         "ages_days": [_days(a) for a in _STATUS_AGES],
+         "status": "alive_and_beached"},
+        {"name": "sec", "type": "crossings", "by": ["line", "direction"],
+         "per_particle": True, "first_of_set": True,
+         "lines": {"inline": [{"name": "m538",
+                               "coords": [[5.38, 4.4], [5.38, 5.6]]}]}},
+        {"name": "h", "type": "horizon_crossings", "depth": 18.5,
+         "by": ["direction"]},
+        {"name": "faces", "type": "face_transports", "grid": "g",
+         "faces": ["east", "north", "down"], "vertical": {"depth_bins": "layers"}},
+        {"name": "zs", "type": "sums", "grid": "g", "by": ["cell"], "quantities": ["z"]},
+        {"name": "dz", "type": "sums", "grid": "g", "by": ["cell"],
+         "quantities": ["delta_z"]},
+    ],
+}
+#: The beaching of the status cases.
+_STATUS_BEACH = {"enabled": True, "criteria": ["depth", "coastal_element"],
+                 "depth_min": 0.3, "use_eta": True, "resuspension": "auto",
+                 "min_wet_steps": 1}
+
+
+def _status_yaml(subdir: Path, *, stats: Dict[str, Any], modules=None,
+                 seeds=None, pulsed: bool = True,
+                 numerics: Optional[Dict[str, Any]] = None) -> Path:
+    """The configuration of the status cases in ``subdir``: the z-level
+    geometry and tide of ``az_zlevel_beach_maxage`` without diffusion, RK2,
+    reasons tracked, depth and coastal-element beaching, the maximum age,
+    ``stats`` (deep-copied) as the statistics section.  ``pulsed``: two
+    pulses by ``time.n_pulses``; otherwise ``seeds`` carries the release
+    offsets in its fourth column (rows or a seed file)."""
+    mesh, data = _zlevel_files(subdir, depth=_strip_depth, eta=_BEACH_ETA,
+                               n_time=len(_BEACH_ETA))
+    time_: Dict[str, Any] = {"start_time_idx": 0, "n_steps": _STATUS_STEPS,
+                             "max_age_days": _days(_STATUS_MAX_AGE)}
+    if pulsed:
+        time_.update(n_pulses=2, pulse_interval=_STATUS_PULSE * DT)
+    return _yaml3d(
+        subdir, mesh={"type": "fesom2", "meshpath": str(mesh)}, data=data,
+        seeds=_STATUS_SEEDS if seeds is None else seeds,
+        mode={**_ZMODE, "track_failure_reason": True},
+        numerics={**_ZNUM, "integrator": "rk2",
+                  "beaching": copy.deepcopy(_STATUS_BEACH), **(numerics or {})},
+        time_=time_, statistics=copy.deepcopy(stats), modules=modules,
+        output="out.nc")
+
+
+def _info_txt(cfg: Path, out: Path) -> Path:
+    """``kelp.statistics.config.info_lines`` of the loaded configuration and
+    the dataset a run opens, one line per row, written to ``out``."""
+    import inspect
+    from kelp.core.config import load_config
+    from kelp.readers import get_reader
+    from kelp.statistics.config import info_lines
+    from kelp.tracking import _open_run_dataset
+    config = load_config(str(cfg))
+    reader = get_reader(config.mesh.type)
+    if "mode_cfg" in inspect.signature(reader.load_mesh).parameters:
+        mesh = reader.load_mesh(config.mesh, mode_cfg=config.mode)
+    else:
+        mesh = reader.load_mesh(config.mesh)
+    ds = _open_run_dataset(reader, mesh, config)
+    try:
+        lines = info_lines(config, ds)
+    finally:
+        ds.close()
+    out.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    return out
+
+
+def _status_items_zlevel_run(workdir: Path, *,
+                             stats: Dict[str, Any] = _STATS_STATUS,
+                             modules: Optional[Dict[str, Any]] = None
+                             ) -> Dict[str, Path]:
+    """The run of ``status_items_zlevel`` in ``workdir`` (resume mode through
+    the CLI, NetCDF, a standalone restart beside the statistics store) and
+    the ``kelp info`` statistics lines of its configuration (role
+    ``info_txt``).  ``stats`` is the statistics section (deep-copied before
+    use), ``modules`` the run's modules section (None = no key)."""
+    from tests import _resume_helpers as rh
+    workdir = Path(workdir)
+    cfg = _status_yaml(workdir, stats=stats, modules=modules)
+    rh.uncut(cfg)
+    out = _outputs(workdir)
+    out["info_txt"] = _info_txt(cfg, workdir / "info.txt")
+    return out
+
+
+def _budget_row_sums(stats_path: Path, n_particles: int) -> None:
+    """The ``budget`` item ``bgt``: per window, the count over every status
+    and cohort plus ``no_cohort`` is ``P`` times the sampled step ends of
+    the window (``steps_in_window``); the store total, with ``outside``, is
+    ``P`` times the steps of the run."""
+    from kelp.statistics.read import open_statistics
+    bgt = open_statistics(str(stats_path)).items["bgt"]
+    count, nc = bgt["count"], bgt["no_cohort"]
+    per_window = (count.sum(dim=[d for d in count.dims if d != "window"]).values
+                  + nc.sum(dim=[d for d in nc.dims if d != "window"]).values)
+    want = n_particles * bgt["steps_in_window"].values
+    assert (per_window == want).all(), (per_window, want)
+    total = int(per_window.sum()) + int(bgt["outside"].values)
+    assert total == n_particles * _STATUS_STEPS, (total, n_particles)
+
+
+def _check_status_items(paths: Dict[str, Path]) -> None:
+    """The run exercises what the case pins: a stranding, a release, an
+    exit, an expiry from ALIVE and one from BEACHED, a stranded particle at
+    a snapshot age, a crossing of the line, of the horizon and of a face, a
+    summed depth change, and the ``budget`` row sums."""
+    from kelp.core.particles import ParticleStatus as S
+    from kelp.statistics.read import open_statistics
+    st = _statuses(_traj(paths["traj"]))
+    A, B, O, E = int(S.ALIVE), int(S.BEACHED), int(S.OUTSIDE), int(S.EXPIRED)
+    assert (st == B).any(), st
+    assert any(((row[:-1] == B) & (row[1:] == A)).any() for row in st), st
+    assert (st == O).any(), st
+    before = []
+    for row in st:
+        k = np.flatnonzero(row == E)
+        if k.size:
+            assert k[0] >= 1, row
+            before.append(int(row[k[0] - 1]))
+    assert B in before and A in before, (before, st)
+    res = open_statistics(str(paths["stats"]))
+    items = res.items
+    n_ab = int(items["at_age_ab"]["count"].values.sum())
+    n_a = int(items["at_age"]["count"].values.sum())
+    assert n_ab > n_a, ("no stranded particle at a snapshot age", n_ab, n_a)
+    assert int(items["wet"]["count"].values.sum()) > int(
+        items["cells"]["count"].values.sum())
+    assert int(items["sec"]["count"].values.sum()) >= 1, items["sec"]
+    assert int(items["h"]["count"].values.sum()) >= 1, items["h"]
+    faces = items["faces"]
+    moved = sum(int(np.abs(faces[f].values).sum()) for f in ("east", "north", "down"))
+    assert moved >= 1, faces
+    assert int(items["dz"]["n"].values.sum()) >= 1, items["dz"]
+    _budget_row_sums(paths["stats"], st.shape[0])
+
+
+@_case_status("status_items_zlevel")
+def _status_items_zlevel(workdir: Path, *,
+                         stats: Dict[str, Any] = _STATS_STATUS) -> Dict[str, Path]:
+    """A 3-D z-level run with RK2, reasons tracked, depth and
+    coastal-element beaching on a falling and rising tide with
+    ``resuspension: auto``, two pulses, ``time.max_age_days`` of six steps
+    and every statistics item that reads the particle status
+    (:data:`_STATS_STATUS`); twice, without a ``modules`` key and with
+    ``modules: {}`` (:func:`_twin`); and the ``kelp info`` statistics lines
+    of its configuration."""
+    paths = _twin(lambda d, m: _status_items_zlevel_run(d, stats=stats, modules=m),
+                  workdir)
+    _check_status_items(paths)
+    return paths
+
+
+def _split_seed_rows():
+    """The seed rows of ``status_items_zlevel_split``: the two pulses of
+    :data:`_STATUS_SEEDS` as rows with the release offset in the fourth
+    column (the first pulse, then the second)."""
+    return [(*row, float(k * _STATUS_PULSE * DT))
+            for k in range(2) for row in _STATUS_SEEDS]
+
+
+#: The root attributes a shards merge writes in place of the uncut run's
+#: (the merge's provenance; the uncut run's ``release_fingerprint`` is not
+#: carried).
+_SHARDS_ROOT_ATTRS = ("covered_span", "jobs", "legs", "merged_from",
+                      "merged_kind", "n_particles_total", "particle_ranges",
+                      "release_fingerprint")
+
+
+def _shards_record_diffs(diff: Dict[str, Any]) -> Dict[str, Any]:
+    """``diff`` (``tests/test_modules_statuses_run._stats_diff`` of the
+    uncut store against the merged shards) without the named record fields:
+    the root attributes of :data:`_SHARDS_ROOT_ATTRS`, and each item's
+    coverage in a generation record, which the merge writes as the list of
+    the one coverage of the uncut run (checked to be exactly that)."""
+    rest = dict(diff)
+    for name in _SHARDS_ROOT_ATTRS:
+        rest.pop(f"stats:/.attrs.{name}", None)
+    for key in list(rest):
+        if "/record.attrs.coverage." in key:
+            want, got = rest[key]
+            if got == [want]:
+                rest.pop(key)
+    return rest
+
+
+@_case_status("status_items_zlevel_split")
+def _status_items_zlevel_split(workdir: Path, *,
+                               stats: Dict[str, Any] = _STATS_STATUS
+                               ) -> Dict[str, Path]:
+    """The configuration of ``status_items_zlevel`` with the release offsets
+    in the seed file's fourth column (a pulsed release is refused with a
+    shard header): (1) as two jobs (``numerics.resume: auto``,
+    ``stop_every: 6``) through the CLI; (2) as two particle shards
+    (``utils/split_seeds.py``), each through the CLI, merged by
+    ``concat_statistics(kind="shards")``; the merged store's content equals
+    the uncut run's, built in a sibling directory."""
+    import yaml
+    from kelp.core.particles import ParticleStatus as S
+    from kelp.statistics.merge import concat_statistics
+    from tests import _resume_helpers as rh
+    from tests.test_modules_statuses_run import _stats_diff
+    utils_dir = str(Path(__file__).resolve().parents[1] / "utils")
+    if utils_dir not in sys.path:
+        sys.path.insert(0, utils_dir)
+    import split_seeds
+    workdir = Path(workdir)
+    rows = _split_seed_rows()
+    n = len(rows)
+
+    jobs_dir = workdir / "jobs"
+    cfg = _status_yaml(jobs_dir, stats=stats, seeds=rows, pulsed=False,
+                       numerics={"resume": "auto", "stop_every": 6})
+    rcs = rh.jobs(cfg, ())
+    assert rcs == [75, 0], rcs
+    jobs_out = _outputs(jobs_dir)
+
+    uncut_dir = workdir / "uncut"
+    rh.uncut(_status_yaml(uncut_dir, stats=stats, seeds=rows, pulsed=False))
+    uncut_stats = _outputs(uncut_dir)["stats"]
+
+    shards_dir = workdir / "shards"
+    shards_dir.mkdir()
+    split_seeds.main([str(uncut_dir / "seeds.dat"), "--shards", "2",
+                      "--outdir", str(shards_dir)])
+    files = sorted(shards_dir.glob("seeds_shard*.dat"))
+    assert len(files) == 2, files
+    base = yaml.safe_load((uncut_dir / "config.yaml").read_text(encoding="utf-8"))
+    shard_stats = []
+    for k, sfile in enumerate(files):
+        sdir = workdir / f"shard_{k}"
+        sdir.mkdir()
+        doc = copy.deepcopy(base)
+        doc["data"]["inicloud"] = str(sfile)
+        doc["data"]["output_path"] = str(sdir / "out.nc")
+        scfg = sdir / "config.yaml"
+        scfg.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+        rh.uncut(scfg)
+        out = _outputs(sdir)
+        st = _statuses(_traj(out["traj"]))
+        assert (st == int(S.BEACHED)).any(), (k, st)
+        shard_stats.append(str(out["stats"]))
+    merged = workdir / "merged_stats.zarr"
+    concat_statistics(shard_stats[::-1], str(merged), kind="shards",
+                      expected_particles=n)
+    diff: Dict[str, Any] = {}
+    _stats_diff(uncut_stats, merged, diff)
+    diff = _shards_record_diffs(diff)
+    assert not diff, ("the merged shards differ from the uncut run", diff)
+    return {"stats_jobs": jobs_out["stats"], "stats_shards": merged}
+
+
+# ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
 
 def _case_names(which: str):
-    if which in ("jit", "jit3d"):
+    if which in ("jit", "jit3d", "jitstatus"):
         if _numba_disable_jit():
             raise SystemExit(f"--set {which}: NUMBA_DISABLE_JIT is set; the JIT "
                              "set is generated with the JIT on")
-        return sorted(CASES) if which == "jit" else sorted(CASES_3D)
+        return sorted({"jit": CASES, "jit3d": CASES_3D,
+                       "jitstatus": CASES_STATUS}[which])
     if not _numba_disable_jit():
         raise SystemExit(f"--set {which}: run with NUMBA_DISABLE_JIT=1")
-    return list(NOJIT_CASES) if which == "nojit" else list(NOJIT_CASES_3D)
+    return list({"nojit": NOJIT_CASES, "nojit3d": NOJIT_CASES_3D,
+                 "nojitstatus": NOJIT_CASES_STATUS}[which])
 
 
 def main(argv=None) -> int:
@@ -1423,7 +1790,8 @@ def main(argv=None) -> int:
     g.add_argument("--check", metavar="DIR", help="compare every case with DIR")
     g.add_argument("--write-restarts", metavar="DIR",
                    help="write the restart fixtures and expected.json")
-    ap.add_argument("--set", choices=("jit", "nojit", "jit3d", "nojit3d"))
+    ap.add_argument("--set", choices=("jit", "nojit", "jit3d", "nojit3d",
+                                      "jitstatus", "nojitstatus"))
     ap.add_argument("--workdir", metavar="DIR", default=None,
                     help="parent of the scratch directories (default: $TMPDIR)")
     args = ap.parse_args(argv)

@@ -175,43 +175,56 @@ def inject_statuses(monkeypatch, rule):
     the module code that sets one in a later version of KELP.
 
     Wraps ``kelp.tracking.resolve_state`` (the loop's status resolver): after
-    the real resolver, every ``ALIVE`` particle that a rule selects gets the
-    rule's status.  ``rule`` is a pair ``(status, select)`` or a list of such
-    pairs (the first rule that selects a particle wins): ``status`` a
+    the real resolver, every particle whose status is a rule's source and
+    that the rule selects gets the rule's status.  ``rule`` is one rule or a
+    list of rules; a rule is a pair ``(status, select)`` (source ``ALIVE``)
+    or a triple ``(status, select, source)``: ``status`` and ``source`` a
     ``ParticleStatus`` member, its code or its lower-case name;
     ``select(lon, lat, z)`` a boolean array of the particles' positions (mesh
-    frame) after the step.  A particle made ``SURFACED`` is put on ``z = 0``.
-    When the state tracks failure reasons, the reason is set too:
-    ``SURFACE_HIT`` for ``SURFACED`` and ``RETIRED``, ``BOTTOM_HIT`` for
-    ``SETTLED`` (other statuses keep theirs).  A rule of the positions alone
-    gives the same statuses in every shard and leg of a run.  The run must
-    declare the statuses (its ``modules``), as a run of a later version does.
+    frame) after the step.  The source is the status after the real
+    resolver; the first rule that selects a particle wins, and a particle
+    changed by one rule is not changed again in the step.  The pair form
+    behaves exactly as before the triples existed.  A particle made
+    ``SURFACED`` is put on ``z = 0``.  When the state tracks failure
+    reasons, the reason is set too: ``SURFACE_HIT`` for ``SURFACED`` and
+    ``RETIRED``, ``BOTTOM_HIT`` for ``SETTLED``, ``NONE`` for ``ALIVE`` (a
+    particle turned back to ALIVE carries no stale reason); other statuses
+    keep theirs.  A rule of the positions alone gives the same statuses in
+    every shard and leg of a run.  The run must declare the statuses (its
+    ``modules``), as a run of a later version does.
     """
     import numpy as np
 
     import kelp.tracking
     from kelp.api import ParticleStatus, StatusReason
 
-    pairs = [rule] if (len(rule) == 2 and callable(rule[1])) else list(rule)
+    def _code(status):
+        return int(ParticleStatus[status.upper()] if isinstance(status, str)
+                   else ParticleStatus(int(status)))
+
+    single = len(rule) in (2, 3) and callable(rule[1])
+    rules = [rule] if single else list(rule)
     codes = []
-    for status, select in pairs:
-        code = (ParticleStatus[status.upper()] if isinstance(status, str)
-                else ParticleStatus(int(status)))
-        codes.append((int(code), select))
+    for entry in rules:
+        status, select = entry[0], entry[1]
+        source = entry[2] if len(entry) == 3 else ParticleStatus.ALIVE
+        codes.append((_code(status), select, _code(source)))
     reasons = {int(ParticleStatus.SURFACED): int(StatusReason.SURFACE_HIT),
                int(ParticleStatus.RETIRED): int(StatusReason.SURFACE_HIT),
-               int(ParticleStatus.SETTLED): int(StatusReason.BOTTOM_HIT)}
+               int(ParticleStatus.SETTLED): int(StatusReason.BOTTOM_HIT),
+               int(ParticleStatus.ALIVE): int(StatusReason.NONE)}
     real = kelp.tracking.resolve_state
 
     def injected(*args, **kwargs):
         out = real(*args, **kwargs)
-        free = out.status == ParticleStatus.ALIVE
+        changed = np.zeros(out.status.shape, dtype=bool)
         hits = []
-        for code, select in codes:
+        for code, select, source in codes:
+            free = (out.status == source) & ~changed
             hit = free & np.asarray(select(out.lon, out.lat, out.z), dtype=bool)
             if hit.any():
                 hits.append((code, hit))
-                free = free & ~hit
+                changed = changed | hit
         if not hits:
             return out
         status = out.status.copy()

@@ -1,8 +1,8 @@
 """The ``face_transports`` item: signed crossings of the faces of a lon-lat grid.
 
-Every eligible step (as for a line crossing: pre-step status ALIVE, post-hook
-status ALIVE, BEACHED or EXPIRED, moved) is walked from its start cell to its
-end cell one grid line at a time (:func:`~kelp.statistics.face_walk.find_face_crossings`,
+Every eligible step (as for a line crossing: pre-step status ALIVE or SURFACED,
+post-hook status ALIVE, BEACHED, EXPIRED, SURFACED, SETTLED or RETIRED, moved) is
+walked from its start cell to its end cell one grid line at a time (:func:`~kelp.statistics.face_walk.find_face_crossings`,
 from the pre-step to the post-hook geographic position).  Each crossed line
 adds ``s = sign of the walk * run direction`` to its face:
 

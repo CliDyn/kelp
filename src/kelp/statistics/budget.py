@@ -4,7 +4,9 @@ At every sampled step end (``every_steps``, ``every_steps_origin``), every
 particle of the run adds 1 (and its integer weight ``q_p`` when ``weighted:
 true``) to the bin of its post-hook status (``not_released``, ``alive``,
 ``beached``, ``outside``, and ``expired`` in a run with ``time.max_age_days``:
-the item flag ``expiry``, :data:`STATUSES_EXPIRY`) and its ``by`` keys
+the item flag ``expiry``, :data:`STATUSES_EXPIRY`; then ``surfaced``,
+``settled``, ``retired`` for each of these statuses the run's modules declare:
+the item flag ``declared``, :func:`budget_statuses`) and its ``by`` keys
 (``window`` required, plus any of ``cohort``, ``class``, ``group``).
 
 Routing of one sampled step end, in order:
@@ -27,7 +29,7 @@ from typing import Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 
-from ..core.particles import ParticleStatus
+from ..core.particles import ParticleStatus, status_to_string
 from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StepView,
                    register_item, scatter_add)
@@ -37,7 +39,7 @@ from .items import (Counts, _COORD_DIM, _coord_dims, _with_weight_accumulators,
                     _with_weight_twins)
 from .quantities import Quantity
 
-__all__ = ["STATUSES", "STATUSES_EXPIRY", "Budget"]
+__all__ = ["STATUSES", "STATUSES_EXPIRY", "Budget", "budget_statuses"]
 
 #: The coordinate of the ``status`` dim of a ``budget`` item, in this order.
 STATUSES: Tuple[str, ...] = ("not_released", "alive", "beached", "outside")
@@ -51,29 +53,35 @@ _STATUS_CODES: Tuple[int, ...] = (
     int(ParticleStatus.BEACHED),
     int(ParticleStatus.OUTSIDE),
 )
-_STATUS_CODES_EXPIRY: Tuple[int, ...] = _STATUS_CODES + (int(ParticleStatus.EXPIRED),)
-
-
-def _status_lut(codes: Tuple[int, ...]) -> np.ndarray:
-    lut = np.full(max(_STATUS_CODES_EXPIRY) + 1, -1, dtype=np.int64)
-    for idx, code in enumerate(codes):
-        lut[code] = idx
-    return lut
-
-
-_STATUS_LUT: np.ndarray = _status_lut(_STATUS_CODES)
-_STATUS_LUT_EXPIRY: np.ndarray = _status_lut(_STATUS_CODES_EXPIRY)
+#: Size of a lookup table over every status code (0-8).
+_N_CODES: int = max(int(c) for c in ParticleStatus) + 1
 
 _BUDGET_COORD_DIM: Dict[str, str] = {**_COORD_DIM, "status": "status"}
 
 
-def _status_index(status: np.ndarray, expiry: bool = False) -> np.ndarray:
-    """Map ``ParticleStatus`` codes to indices into :data:`STATUSES` (or
-    :data:`STATUSES_EXPIRY` with ``expiry``; -1: unknown)."""
-    lut = _STATUS_LUT_EXPIRY if expiry else _STATUS_LUT
-    s = np.asarray(status, dtype=np.int64)
-    ok = (s >= 0) & (s < lut.size)
-    return np.where(ok, lut[np.where(ok, s, 0)], -1)
+def budget_statuses(expiry: bool, declared: Tuple[int, ...]) -> Tuple[Tuple[str, int], ...]:
+    """The entries of the ``status`` axis of a ``budget`` item, in order.
+
+    Parameters
+    ----------
+    expiry : bool
+        The item flag ``expiry`` (``time.max_age_days`` set).
+    declared : tuple of int
+        The item flag ``declared``: the module status codes (6-8) the run's
+        modules declare.
+
+    Returns
+    -------
+    tuple of (str, int)
+        ``(label, status code)`` of each entry: :data:`STATUSES`, then
+        ``expired`` with ``expiry``, then the label of each declared code in
+        code order (``surfaced``, ``settled``, ``retired``).
+    """
+    codes = list(_STATUS_CODES)
+    if expiry:
+        codes.append(int(ParticleStatus.EXPIRED))
+    codes.extend(sorted({int(c) for c in declared}))
+    return tuple((status_to_string(ParticleStatus(c)), c) for c in codes)
 
 
 @register_item("budget")
@@ -88,7 +96,9 @@ class Budget(Counts):
     resolved window table.  With ``weighted: true`` the int64 twins ``weight``,
     ``no_cohort_weight`` and ``outside_weight`` add ``q_p`` at the same places.
     The ``status`` axis is :data:`STATUSES`, or :data:`STATUSES_EXPIRY` with
-    the flag ``expiry`` (``time.max_age_days``).
+    the flag ``expiry`` (``time.max_age_days``), followed by the label of each
+    module status of the flag ``declared`` (:func:`budget_statuses`), so the
+    sum over ``status`` stays ``P`` per sampled step end in every run.
     """
 
     window_rule = "step_end"
@@ -98,10 +108,20 @@ class Budget(Counts):
         self._by_cohort: bool = "cohort" in spec.by
         self._no_cohort: Optional[np.ndarray] = None
         self._no_cohort_weight: Optional[np.ndarray] = None
+        # formed in start(): the flags expiry and declared are set after construction
+        self._status_lut: Optional[np.ndarray] = None
 
     def _statuses(self) -> Tuple[str, ...]:
         """The coordinate of the ``status`` dim of this item."""
-        return STATUSES_EXPIRY if self.expiry else STATUSES
+        return tuple(lab for lab, _ in budget_statuses(self.expiry, self.declared))
+
+    def _status_index(self, status: np.ndarray) -> np.ndarray:
+        """Map ``ParticleStatus`` codes to indices into :meth:`_statuses`
+        (-1: a code not on the axis)."""
+        lut = self._status_lut
+        s = np.asarray(status, dtype=np.int64)
+        ok = (s >= 0) & (s < lut.size)
+        return np.where(ok, lut[np.where(ok, s, 0)], -1)
 
     # -- shapes and headroom -----------------------------------------------
 
@@ -164,8 +184,13 @@ class Budget(Counts):
     # -- run ---------------------------------------------------------------
 
     def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
-        """Allocate the dense arrays of this leg and resolve the sampling phase."""
+        """Allocate the dense arrays of this leg, resolve the sampling phase
+        and form the status table from the flags ``expiry`` and ``declared``."""
         super().start(ctx, state_in)
+        lut = np.full(_N_CODES, -1, dtype=np.int64)
+        for idx, (_, code) in enumerate(budget_statuses(self.expiry, self.declared)):
+            lut[code] = idx
+        self._status_lut = lut
         sh = self.shapes(windows=ctx.windows, cohort_table=ctx.cohort_table,
                          three_d=ctx.three_d, track_reason=ctx.track_reason)
         self._no_cohort = (np.zeros(sh["no_cohort"][1], dtype=np.int64)
@@ -188,7 +213,7 @@ class Budget(Counts):
             if self._weighted:
                 self._outside_weight[()] += np.sum(ctx.weight_q, dtype=np.int64)
             return
-        st = _status_index(view.status1, self.expiry)
+        st = self._status_index(view.status1)
         n_status = len(self._statuses())
         if self._by_cohort:
             none = ctx.cohort < 0
