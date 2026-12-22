@@ -606,7 +606,7 @@ def test_mesh_and_integrator_scope(module, tmp_path):
                      "not defined with temporal_reconstruction: pchip in this version; valid: "
                      "linear")
     for kw, row in ((dict(numerics={"integrator": "rk45"}), "rk45"),
-                    (dict(mesh={"type": "nemo", "nemo_grid": "cgrid"}), "nemo_cgrid_3d")):
+                    (dict(mesh={"type": "nemo", "nemo_grid": "cgrid"}), "side_3d")):
         text = load_refusal(tmp_path, module, SECTIONS[module], head="modules: ", **kw)
         assert text.startswith(f"module '{module}' is not supported with ")
         assert f": row '{row}': " in text

@@ -245,7 +245,7 @@ rows are evaluated from top to bottom and the first matching row decides.
 | Row | Backend | Mesh | Vertical | Integrator | Diffusion | Module | Allowed | Reason |
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
-| nemo_cgrid_3d | numba | nemo_cgrid | z_level | any | any | any | no | the NEMO C-grid 3-D step is its own kernel, without module hooks |
+| side_3d | numba | side | z_level | any | any | any | no | the 3-D step of velocities on the cell sides is its own kernel, without module hooks |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |

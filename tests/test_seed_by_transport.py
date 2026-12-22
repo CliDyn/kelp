@@ -329,6 +329,7 @@ def _dump_run_yaml(cfg, path):
         doc[section] = {f.name: synth._yaml_value(getattr(obj, f.name))
                         for f in dataclasses.fields(obj)
                         if getattr(obj, f.name) != getattr(default, f.name)}
+    doc["mesh"].update(doc["mesh"].pop("options", {}))      # keys of the section in a file
     Path(path).write_text(yaml.safe_dump(doc, sort_keys=False))
     return Path(path)
 
@@ -952,7 +953,7 @@ def test_bed_nemo_cgrid_floor_of_the_cell(tmp_path, partial):
     cfg = AppConfig(
         mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
         numerics=NumericsConfig(dt=600.0, integrator="euler", temporal_interp=True),
-        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"),
+        mesh=MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}),
         data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "none.dat"),
                         output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
         time=TimeConfig(start_date="2020-01-01T00:00", n_steps=2))
@@ -981,8 +982,7 @@ def _nemo_cfg(tmp_path, partial="shrunk"):
     return AppConfig(
         mode=ModeConfig(Fdrift2D=False, Fdrift3D=True),
         numerics=NumericsConfig(dt=600.0, integrator="euler", temporal_interp=True),
-        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid",
-                        nemo_partial_cells=partial),
+        mesh=MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid", "nemo_partial_cells": partial}),
         data=DataConfig(ncinput=gt, inicloud=str(tmp_path / "none.dat"),
                         output_path=str(tmp_path / "out.nc"), time_averaging="instant"),
         time=TimeConfig(start_date="2020-01-01T00:00", n_steps=2))
@@ -1018,6 +1018,26 @@ def test_tool_refuses_porous_partial_cells(tmp_path, monkeypatch):
     assert z.size > 0 and (z < 16.0).all()
     with velocity.FlowSampler(_nemo_cfg(tmp_path / "s", "shrunk")) as fs:
         np.testing.assert_allclose(fs.bed_depth([3.5 * D], [2.5 * D]), 16.0, atol=1e-12)
+
+
+def test_tool_refuses_a_mesh_with_porous_cells(tmp_path, monkeypatch, capsys):
+    """A reader whose declaration says nothing about it: the loaded mesh is
+    asked, and no seed file is written."""
+    import dataclasses
+
+    from kelp import readers
+    from kelp.readers._declare import declaration
+    from tests.test_nemo_cgrid import D
+    tool = _tool()
+    monkeypatch.setitem(readers._DECLARATIONS, "nemo",
+                        dataclasses.replace(declaration("nemo"), needs=None))
+    gate = [{"name": "g", "coords": [[3.5 * D, 1.5 * D], [3.5 * D, 3.5 * D]]}]
+    porous = _dump_run_yaml(_nemo_cfg(tmp_path / "p", "porous"), tmp_path / "porous.yaml")
+    job = _job(tmp_path, porous, thickness=None, depth_edges=[0.0, 10.0, 50.0],
+               section={"inline": gate}, release_sec=[0.0], max_piece_km=1.0e4)
+    assert tool.main([str(job)]) == 1
+    assert "the run's mesh measures a partial bottom cell" in capsys.readouterr().err
+    assert not (tmp_path / "transport_seeds.dat").exists()
 
 
 def test_bed_fesomc_follows_max_levels(tmp_path):

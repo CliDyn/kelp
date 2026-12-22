@@ -654,7 +654,7 @@ nemo:
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   - src/kelp/numerics/side_velocity.py:side_step_3d
-  - src/kelp/tracking.py:_refuse_nemo_cgrid_unsupported
+  - src/kelp/tracking.py:_refuse_side_unsupported
   doc: docs/nemo.md
   verified_at: f1238c6
 oil:

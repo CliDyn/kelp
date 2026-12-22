@@ -102,9 +102,9 @@ CORE_ATTRIBUTES = frozenset({
     "history", "ice_clock", "ice_conc_floor", "ice_conc_interp", "ice_conc_min",
     "ice_conc_units_attribute", "ice_conc_units_decision", "ice_conc_var", "ice_end_meaning",
     "ice_vector_frame", "ice_wet_mask_source", "integrator", "kelp_output_format", "kelp_run_record", "kelp_version",
-    "max_age_days", "max_age_steps", "mesh_type", "mode_3d", "modules", "modules_realization_id",
+    "max_age_days", "max_age_steps", "mesh_layout", "mesh_type", "mode_3d", "modules", "modules_realization_id",
     "modules_record", "modules_seeds", "n_particles_run",
-    "n_pulses", "n_steps", "nemo_cgrid_layout", "nemo_partial_cells", "output_float32",
+    "n_pulses", "n_steps", "output_float32", "partial_cells",
     "particle_offset", "periodic_lat", "periodic_lon", "prefetch_size", "random_draws",
     "release_dates", "rk45_h_min", "rk45_tol_m", "rotation_angles", "sample_interp",
     "start_time_idx", "statistics_trajectories", "temporal_interp", "temporal_reconstruction",
@@ -424,7 +424,7 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         return dz_min(kind, z_levels, depth, z_lo, z_hi, sigma=sigma)
 
     return PreflightContext(
-        mesh_type=facts.mesh, backend=facts.backend, vertical=facts.vertical,
+        mesh_type=str(config.mesh.type), backend=facts.backend, vertical=facts.vertical,
         z_levels=z_levels, depth=depth, Dmin=float(numerics.Dmin),
         z0b_min=float(numerics.z0b_min), dt=float(dt), time_dir=float(time_dir),
         integrator=str(integrator), time_units=str(time_units), calendar=calendar,
@@ -817,10 +817,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         raise ValueError(f"numerics.diffusion.var_az: {context.var_az!r}: an A_z field is not "
                          "supported on sigma meshes; valid: the constant az_const")
     if kick and context.var_az:
-        # the run's own refusal, before the first record is read (mesh.type: the
-        # run facts name the two NEMO grids nemo_cgrid and nemo_tpoint)
-        reader = "nemo" if context.mesh_type.startswith("nemo_") else context.mesh_type
-        refusal = var_az_refusal(reader)
+        # the run's own refusal, before the first record is read
+        refusal = var_az_refusal(context.mesh_type)
         if refusal is not None:
             raise ValueError(refusal)
     context = dataclasses.replace(

@@ -1,0 +1,291 @@
+"""What a reader declares about its model (``kelp.readers._declare``): the options
+of the ``mesh:`` section, older spellings, the layout of its velocities, its
+refusals; and what the core makes of it: the configuration, the records, the
+facts of the engine, the checks of a run.
+"""
+import dataclasses
+import subprocess
+import sys
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+import kelp
+from kelp import readers
+from kelp.core.config import (AppConfig, MeshConfig, ModeConfig, NumericsConfig, load_config,
+                              unknown_keys)
+
+SRC = Path(kelp.__file__).resolve().parents[1]
+
+
+def _doc(mesh, *, three_d=False, **numerics):
+    return {"mode": {"Fdrift2D": not three_d, "Fdrift3D": three_d},
+            "numerics": {"dt": 600.0, **numerics}, "mesh": {"meshpath": "m.nc", **mesh},
+            "data": {"ncinput": "d.nc"}, "time": {"n_steps": 1}}
+
+
+def _load(tmp_path, mesh, **kw):
+    path = tmp_path / "run.yaml"
+    path.write_text(yaml.safe_dump(_doc(mesh, **kw)))
+    return load_config(str(path))
+
+
+CGRID = {"type": "nemo", "nemo_grid": "cgrid"}
+
+
+# -- the configuration --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("named", [None, "nemo_cgrid", "side"])
+def test_a_cgrid_configuration(tmp_path, named):
+    """The option stays a key of the YAML's mesh section; the interpolator is
+    ``side``, also under its older name."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                              # no unknown key
+        cfg = _load(tmp_path, CGRID, **({"uv_interp": named} if named else {}))
+    assert cfg.mesh.options == {"nemo_grid": "cgrid", "nemo_partial_cells": "shrunk"}
+    assert cfg.numerics.uv_interp == "side"
+
+
+@pytest.mark.parametrize("named", ["leastsq", "barycentric", "edge_leastsq"])
+def test_another_interpolator_is_refused(tmp_path, named):
+    text = ("mesh.type 'nemo' with velocities on the cell sides uses numerics.uv_interp: side "
+            f"(set automatically); got '{named}'")
+    with pytest.raises(ValueError) as err:
+        _load(tmp_path, CGRID, uv_interp=named)
+    assert str(err.value) == text
+    if named != "leastsq":                              # the default of the dataclass
+        with pytest.raises(ValueError) as err:
+            AppConfig(mesh=MeshConfig(type="nemo", options={"nemo_grid": "cgrid"}),
+                      numerics=NumericsConfig(uv_interp=named))
+        assert str(err.value) == text
+
+
+def test_python_spelling():
+    cfg = AppConfig(mesh=MeshConfig(type="nemo", options={"nemo_grid": "cgrid"}))
+    assert cfg.numerics.uv_interp == "side"
+    assert AppConfig(mesh=MeshConfig(type="nemo")).numerics.uv_interp == "leastsq"
+    assert MeshConfig(type="nemo").options == {"nemo_grid": "tpoint", "nemo_partial_cells": "shrunk"}
+    assert MeshConfig(type="fesom2").options == {} == MeshConfig(type="no_such_model").options
+    again = dataclasses.replace(cfg.mesh, meshpath="other")
+    assert again.options == cfg.mesh.options and again.options is not cfg.mesh.options
+    with pytest.raises(TypeError, match="nemo_grid"):
+        MeshConfig(type="nemo", nemo_grid="cgrid")
+    with pytest.raises(ValueError, match="numerics.uv_interp must be one of .*'side'.*'nemo_cgrid'"):
+        NumericsConfig(uv_interp="nemo_cgrid")
+    with pytest.raises(ValueError, match="mesh.options: 'nemo_gird' is an option of no reader; "
+                                         "valid: nemo_grid, nemo_partial_cells"):
+        MeshConfig(type="nemo", options={"nemo_gird": "cgrid"})
+
+
+@pytest.mark.parametrize("stray", [{"nemo_grid": "tpoint"}, {"nemo_partial_cells": "shrunk"},
+                                   {"zzz_top": 3}, {"options": {"nemo_grid": "cgrid"}}])
+def test_a_stray_mesh_key_changes_nothing(tmp_path, stray):
+    with warnings.catch_warnings(record=True) as told:
+        warnings.simplefilter("always")
+        cfg = _load(tmp_path, {"type": "fesom2", **stray})
+    assert cfg == _load(tmp_path, {"type": "fesom2"})
+    unknown = [w for w in told if "unknown key" in str(w.message)]
+    assert len(unknown) == (0 if "nemo" in next(iter(stray)) else 1)
+
+
+@pytest.mark.parametrize("mesh_type,key,value,text", [
+    ("fesom2", "nemo_grid", "cgrid", "mesh.nemo_grid applies to mesh.type 'nemo' only"),
+    ("healpix", "nemo_partial_cells", "porous",
+     "mesh.nemo_partial_cells applies to mesh.type 'nemo' only"),
+    ("nemo", "nemo_grid", "x", "mesh.nemo_grid must be 'tpoint' or 'cgrid', got 'x'"),
+    ("nemo", "nemo_partial_cells", None,
+     "mesh.nemo_partial_cells must be 'shrunk' or 'porous', got None"),
+    ("fesom2", "nemo_grid", "x", "mesh.nemo_grid must be 'tpoint' or 'cgrid', got 'x'"),
+])
+def test_option_refusals(tmp_path, mesh_type, key, value, text):
+    for call in (lambda: _load(tmp_path, {"type": mesh_type, key: value}),
+                 lambda: MeshConfig(type=mesh_type, options={key: value})):
+        with pytest.raises(ValueError) as err:
+            call()
+        assert str(err.value) == text
+
+
+def test_unknown_keys_know_the_declared_options():
+    assert unknown_keys(_doc({**CGRID, "nemo_partial_cells": "porous"})) == []
+    assert unknown_keys(_doc({"type": "fesom2", "nemo_grid": "tpoint"})) == []
+    found = dict(unknown_keys({**_doc({"type": "nemo", "nemo_gird": "cgrid", "options": {}}),
+                               "nemo_grid": "cgrid"}))
+    assert found["mesh.nemo_gird"] == "did you mean nemo_grid?"
+    assert found["nemo_grid"] == "it belongs at mesh.nemo_grid"
+    assert "mesh.options" in found                      # the readers' options are keys of mesh
+
+
+# -- the records --------------------------------------------------------------------------------
+
+#: The mesh section every run and statistics record holds, spelled out: a record
+#: that differs refuses the resumption of a run and the merge of its shards.
+_SECTION = {"meshpath": "", "r_earth": None, "grid_hash_cell_size": None, "exact_nearest": True,
+            "grid_hash_cell_rule": "occupancy", "rotation": None, "healpix_zoom": None,
+            "crop_bbox": None, "levels": None, "healpix_geometry": "dual", "wet_mask_vars": None,
+            "nemo_grid": "tpoint", "nemo_partial_cells": "shrunk", "input_rotation": None}
+
+
+@pytest.mark.parametrize("mesh_type", ["fesom2", "healpix", "fesomc", "fesom14", "nemo"])
+def test_mesh_section_of_the_records(mesh_type):
+    from kelp.readers._declare import record_mesh_section
+    from kelp.resume import run_sections
+    cfg = AppConfig(mesh=MeshConfig(type=mesh_type))
+    want = {"type": mesh_type, **_SECTION}
+    assert record_mesh_section(cfg.mesh) == want
+    assert run_sections(cfg, skip={})["run"]["mesh"] == want
+
+
+def test_mesh_section_of_a_cgrid_run():
+    from kelp.readers._declare import record_mesh_section
+    mesh = MeshConfig(type="nemo", options={"nemo_grid": "cgrid", "nemo_partial_cells": "porous"})
+    assert record_mesh_section(mesh) == {"type": "nemo", **_SECTION, "nemo_grid": "cgrid",
+                                         "nemo_partial_cells": "porous"}
+
+
+def test_an_option_of_one_reader_stays_in_its_records(monkeypatch):
+    """Without ``in_every_record`` an option enters the records of its own reader only."""
+    from kelp.readers._declare import MeshOption, ReaderDeclaration, record_mesh_section
+    monkeypatch.setattr(readers, "_READERS", dict(readers._READERS))
+    monkeypatch.setattr(readers, "_DECLARATIONS", dict(readers._DECLARATIONS))
+    readers.register("probe_model", ReaderDeclaration(mesh_options=(
+        MeshOption("probe_tiles", 6),)))(type("Probe", (), {}))
+    assert record_mesh_section(MeshConfig(type="fesom2")) == {"type": "fesom2", **_SECTION}
+    assert record_mesh_section(MeshConfig(type="probe_model", options={"probe_tiles": 13})) == {
+        "type": "probe_model", **_SECTION, "probe_tiles": 13}
+    with pytest.raises(ValueError, match="mesh.probe_tiles applies to mesh.type 'probe_model' only"):
+        MeshConfig(type="fesom2", options={"probe_tiles": 13})
+
+
+def test_the_cache_tag_holds_the_same_mesh_section(monkeypatch):
+    """The tag of a run is that of its mesh section, whatever wrote it."""
+    import json
+
+    from kelp import tracking
+    seen = []
+    real = json.dumps
+    monkeypatch.setattr(json, "dumps", lambda o, **k: seen.append(o) or real(o, **k))
+    cfg = AppConfig(mesh=MeshConfig(type="fesom2"),
+                    numerics=NumericsConfig(shared_fields_generation="g"))
+    tracking._shared_fields_tag(cfg)
+    want = {"type": "fesom2", **_SECTION}
+    del want["wet_mask_vars"]
+    assert seen[-1]["mesh"] == want
+
+
+# -- imports ------------------------------------------------------------------------------------
+
+def _fresh(code):
+    done = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(SRC)!r})\n"
+                           + code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_a_configuration_imports_no_reader(tmp_path):
+    for mesh in ({"type": "fesom2"}, CGRID):
+        path = tmp_path / f"{mesh['type']}.yaml"
+        path.write_text(yaml.safe_dump(_doc(mesh)))
+        out = _fresh(f"from kelp.core.config import load_config\nload_config({str(path)!r})\n"
+                     "print([m for m in ('xarray', 'numba', 'kelp.readers.nemo.reader', "
+                     "'kelp.tracking') if m in sys.modules])\n"
+                     "print('kelp.readers.nemo._declare' in sys.modules)")
+        assert out.split() == ["[]", "True"], out
+
+
+def test_the_reader_is_found_after_its_declaration():
+    out = _fresh("from kelp.readers import get_reader\nfrom kelp.readers._declare import declaration\n"
+                 "d = declaration('nemo')\nprint([o.name for o in d.mesh_options])\n"
+                 "r = get_reader('nemo')\nfrom kelp.readers.nemo import NemoReader\n"
+                 "print(r is NemoReader)")
+    assert out.splitlines() == ["['nemo_grid', 'nemo_partial_cells']", "True"]
+
+
+# -- the engine ---------------------------------------------------------------------------------
+
+def test_the_engine_reads_the_layout_from_the_declaration():
+    from kelp.engine.capabilities import check_capabilities, run_facts
+    mesh = MeshConfig(type="nemo", options={"nemo_grid": "cgrid"})
+    facts = run_facts(AppConfig(mesh=mesh, mode=ModeConfig(Fdrift3D=True)))
+    assert (facts.mesh, facts.vertical) == ("side", "z_level")
+    for name in ("buoyancy", "a_module_of_the_user"):
+        with pytest.raises(ValueError, match="row 'side_3d': the 3-D step of velocities on the "
+                                             "cell sides is its own kernel"):
+            check_capabilities(facts, [name])
+    assert run_facts(AppConfig(mesh=mesh)).mesh == "side"
+    for name in ("nemo", "fesom2", "healpix"):
+        assert run_facts(AppConfig(mesh=MeshConfig(type=name))).mesh == name
+
+
+def test_the_preflight_names_the_mesh_type(tmp_path):
+    """The modules' context holds ``mesh.type``, which the refusal of an ``A_z``
+    field names, not the fact ``side``."""
+    from kelp.core.config import var_az_refusal
+    from tests.test_module_preflight import _context
+    context = _context(AppConfig(mesh=MeshConfig(type="nemo", options={"nemo_grid": "cgrid"})))
+    assert "mesh.type='nemo' runs" in var_az_refusal(context.mesh_type)
+
+
+# -- the checks of a run ------------------------------------------------------------------------
+
+def _case(tmp_path, *, grid="cgrid", uv_interp="side"):
+    from tests.test_nemo_cgrid import D, _cfg, _faces, _grid, _write
+    (flon, flat), _ = _grid(6, 6)
+    wet = np.ones((6, 6))
+    gt, mm = _write(tmp_path, 6, 6, 0.0, wet, *_faces(flon, flat, wet, vx=0.1, vy=0.0))
+    return _cfg(tmp_path, gt, mm, [(2.5 * D, 2.5 * D)], 1, nemo_grid=grid,
+                uv_interp=uv_interp)
+
+
+@pytest.mark.parametrize("broken,text", [
+    ("undeclared", "no by the reader's declaration, yes in the loaded mesh, yes in the records"),
+    ("no sides", "yes by the reader's declaration, no in the loaded mesh, no in the records"),
+    ("mesh", "yes by the reader's declaration, no in the loaded mesh, yes in the records"),
+    ("records", "yes by the reader's declaration, yes in the loaded mesh, no in the records")])
+def test_declaration_mesh_and_records_must_agree(tmp_path, monkeypatch, broken, text):
+    """A reader whose declaration, mesh and records differ about the layout is
+    refused before any output: the engine has decided on the declaration."""
+    from kelp.readers._declare import declaration
+    from kelp.tracking import run_tracking
+
+    def declare(layout):
+        monkeypatch.setitem(readers._DECLARATIONS, "nemo", dataclasses.replace(
+            declaration("nemo"), velocity_layout=lambda options: layout))
+    if broken == "undeclared":
+        declare(None)
+    elif broken in ("no sides", "mesh"):
+        declare("side")
+    if broken in ("mesh", "records"):
+        found = "side" if broken == "mesh" else "node"
+        monkeypatch.setattr(readers.get_reader("nemo"), "probe_uv_layout",
+                            staticmethod(lambda ds, mode_cfg=None, mesh=None: found))
+    cfg, out = _case(tmp_path, grid="tpoint" if broken in ("no sides", "mesh") else "cgrid")
+    with pytest.raises(ValueError, match="mesh.type 'nemo': velocities on the cell sides: "
+                                         + text):
+        run_tracking(cfg, temporal_interp=False)
+    assert not out.exists()
+
+
+def test_a_run_with_a_sound_declaration(tmp_path):
+    import netCDF4
+    from kelp.tracking import run_tracking
+    cfg, out = _case(tmp_path)
+    run_tracking(cfg, temporal_interp=False)
+    with netCDF4.Dataset(out) as nc:
+        assert nc.uv_interp == "side" and nc.mesh_layout.startswith("no fold")
+        assert not [a for a in nc.ncattrs() if "nemo" in a or a == "partial_cells"]
+
+
+def test_three_d_off_the_cgrid_is_the_readers_refusal(tmp_path):
+    from kelp.readers._declare import declaration
+    from kelp.tracking import run_tracking
+    cfg, out = _case(tmp_path, grid="tpoint", uv_interp="barycentric")
+    cfg.mode = ModeConfig(Fdrift2D=False, Fdrift3D=True)
+    text = "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set mode.Fdrift3D: false"
+    with pytest.raises(NotImplementedError, match=text):
+        declaration("nemo").refuse_config(cfg)
+    with pytest.raises(NotImplementedError, match=text):
+        run_tracking(cfg, temporal_interp=False)
+    assert not out.exists()

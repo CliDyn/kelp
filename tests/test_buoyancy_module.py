@@ -828,7 +828,7 @@ def test_capability_rows(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
         registry.resolve_modules({"sinker": {}}, _facts(mesh="fesomc", vertical="sigma"))
     for facts, row in ((_facts(integrator="rk45"), "rk45"),
-                       (_facts(mesh="nemo_cgrid"), "nemo_cgrid_3d"),
+                       (_facts(mesh="side"), "side_3d"),
                        (_facts(vertical="2d"), "buoyancy_2d")):
         with pytest.raises(ValueError, match=f"row '{row}'"):
             registry.resolve_modules({"buoyancy": _section()}, facts)

@@ -3553,19 +3553,19 @@ def interp_edge_leastsq(
 #: methods whose vectorised form accepts the ``elems=`` pre-validated
 #: containing-element hints (edge-walk tracker); ``leastsq`` needs no
 #: containment and ignores the walk entirely.
-UV_INTERP_USES_ELEMS = frozenset({"barycentric", "edge_leastsq", "nemo_cgrid"})
+UV_INTERP_USES_ELEMS = frozenset({"barycentric", "edge_leastsq", "side"})
 
 _UV_INTERPOLATORS = {
     "leastsq": interp_leastsq,
     "barycentric": interp_barycentric,
     "edge_leastsq": interp_edge_leastsq,
-    "nemo_cgrid": interp_side_velocity,
+    "side": interp_side_velocity,
 }
 _UV_INTERPOLATORS_SINGLE = {
     "leastsq": interp_leastsq_single,
     "barycentric": interp_barycentric_single,
     "edge_leastsq": interp_edge_leastsq_single,
-    "nemo_cgrid": interp_side_single,
+    "side": interp_side_single,
 }
 
 

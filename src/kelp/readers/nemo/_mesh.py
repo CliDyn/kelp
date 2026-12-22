@@ -47,7 +47,7 @@ def build_nemo_cgrid_mesh(glamf, gphif, tmask2d, *, depth2d=None, e2u=None, e1v=
                      name: str = "nemo", partial_cells: str = "shrunk",
                      r_earth: Optional[float] = None, zps_refusal: Optional[str] = None) -> Mesh:
     """Build the exact-C-grid quad :class:`Mesh`: nodes = F-points, elements =
-    wet T-cells (the cell a ``numerics.uv_interp: nemo_cgrid`` particle lives in).
+    wet T-cells (the cell a ``numerics.uv_interp: side`` particle lives in).
 
     NEMO convention: ``T(j,i)`` is the cell centre, ``u(j,i)`` sits on its EAST
     face, ``v(j,i)`` on its NORTH face and ``F(j,i)`` at its NE corner.  The

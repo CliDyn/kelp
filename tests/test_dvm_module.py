@@ -685,10 +685,10 @@ def test_declaration_and_capability(rule, tmp_path):
                         "policy refuse)"), text
     cfg = _load(tmp_path, {"dvm": _section(rule)}, mesh_type="fesomc", name="s.yaml")
     assert registry.resolve_config(cfg).modules[0].capability.row_id == "dvm_sigma"
-    facts = capabilities.RunFacts(backend="numba", mesh="nemo_cgrid", vertical="z_level",
+    facts = capabilities.RunFacts(backend="numba", mesh="side", vertical="z_level",
                                   integrator="rk2", diffusion="off", composition=None,
                                   time_dir=1.0)
-    assert capabilities.verdict(facts, "dvm").row_id == "nemo_cgrid_3d"
+    assert capabilities.verdict(facts, "dvm").row_id == "side_3d"
     for mesh in ("fesom2", "fesom14", "healpix"):
         row = capabilities.verdict(
             capabilities.RunFacts(backend="numba", mesh=mesh, vertical="z_level",

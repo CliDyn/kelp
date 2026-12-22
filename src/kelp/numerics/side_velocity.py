@@ -253,11 +253,11 @@ def _side_args(mesh, vel, three_d):
     fluxes by ``e3side / e3cell``)."""
     sides = mesh.sides
     if sides is None:
-        raise ValueError("uv_interp 'nemo_cgrid' needs a mesh with velocities on the cell "
+        raise ValueError("uv_interp 'side' needs a mesh with velocities on the cell "
                          "sides (mesh.sides)")
     if vel.uv_layout != "side":
         raise ValueError(
-            f"uv_interp 'nemo_cgrid' needs uv_layout='side', got {vel.uv_layout!r}")
+            f"uv_interp 'side' needs uv_layout='side', got {vel.uv_layout!r}")
     zl = _FLAT if sides.vertical is None else sides.vertical
     n_if, n_sides, n_elem = zl.zw.size, sides.n_sides, mesh.n_elements
     if not (vel.u.shape == (n_if - 1, n_sides) and vel.w.shape == (n_if, n_elem) if three_d

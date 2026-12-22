@@ -34,9 +34,10 @@ GOLDEN_DIR = Path(__file__).resolve().parent / "data" / "golden_cgrid"
 EXACT = golden_env_matches(GOLDEN_DIR)
 RTOL = ATOL = 1e-9
 #: name of a global attribute in the files -> its present name
-RENAMED_ATTRS: dict = {}
+RENAMED_ATTRS: dict = {"nemo_cgrid_layout": "mesh_layout",
+                       "nemo_partial_cells": "partial_cells"}
 #: (present name, value in the files) -> its present value
-RENAMED_VALUES: dict = {}
+RENAMED_VALUES: dict = {("uv_interp", "nemo_cgrid"): "side"}
 
 #: per case, the least number of particles that meet a feature
 #: (``_gen_golden_cgrid.coverage``)
@@ -132,7 +133,7 @@ def test_compare_modes():
     """A change of one unit in the last place fails the exact mode only; a
     larger one, another dtype and another integer fail both modes; the sign of
     a zero fails neither."""
-    exp = _load("3d_zps_shrunk_rk4")
+    exp = _present(_load("3d_zps_shrunk_rk4"))
     i = np.flatnonzero(np.isfinite(exp["lon"]))[0]
 
     def changed(key, value=None, **kw):

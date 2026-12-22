@@ -1034,7 +1034,7 @@ def _cg_sampler(mesh, *, three_d=True, R=None, dump=None, variables=()):
     from types import SimpleNamespace
     from kelp.core.config import ModeConfig
     mode = ModeConfig(Fdrift2D=not three_d, Fdrift3D=three_d)
-    return _sampler(SimpleNamespace(mesh=mesh), _numerics(uv_interp="nemo_cgrid"), mode=mode,
+    return _sampler(SimpleNamespace(mesh=mesh), _numerics(uv_interp="side"), mode=mode,
                     three_d=three_d, R=R, dump=dump, variables=variables)
 
 
@@ -1235,7 +1235,7 @@ def _cg_reader_case(tmp_path, *, three_d=True, rotation=None):
     gt, mm = _write_case(tmp_path, nl, np.full((NY, NX), DZ), u, v, thetao=thetao, n_time=3)
     mode = ModeConfig(Fdrift2D=not three_d, Fdrift3D=three_d, sample_vars=["thetao"])
     reader = get_reader("nemo")
-    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid",
+    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"},
                                        rotation=rotation))
     ds = reader.open_dataset(gt, mode_cfg=mode)
     file_times, file_dt = extract_time_info(ds)
@@ -1252,7 +1252,7 @@ def test_cgrid_rotated_run_samples_the_recorded_geographic_velocity(three_d, tmp
     assert case.mesh.rotation_angles is not None
     lon, lat, z, _cells = _cg_points()
     r_lon, r_lat = rotate_lonlat(lon, lat, euler_matrix(*case.mesh.rotation_angles))
-    num = _numerics(dt=case.file_dt / 4.0, uv_interp="nemo_cgrid")
+    num = _numerics(dt=case.file_dt / 4.0, uv_interp="side")
     needs = ("u", "v", "w", "thetao") if three_d else ("u", "v", "thetao")
     dump = []
     stats = _set(case, tmp_path, needs, n_particles=lon.size, planned_steps=4, numerics=num,
@@ -1269,7 +1269,7 @@ def test_cgrid_3d_run_samples_both_ends_of_every_step(tmp_path):
     the depth change of the Euler step (m/s, positive down)."""
     case = _cg_reader_case(tmp_path)
     ds, file_dt = case.ds, case.file_dt
-    num = _numerics(dt=float(file_dt) / 4.0, uv_interp="nemo_cgrid")
+    num = _numerics(dt=float(file_dt) / 4.0, uv_interp="side")
     lon, lat, z, _cells = _cg_points()
     needs = ("u", "v", "w", "thetao")
     dump = []

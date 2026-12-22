@@ -39,7 +39,7 @@ def _domain_cfg(tmp_path, *, tmask=False, top=1, e3_bad=False, no_e3=False, attr
 
 
 def _load(path):
-    return get_reader("nemo").load_mesh(MeshConfig(type="nemo", meshpath=str(path), nemo_grid="cgrid"))
+    return get_reader("nemo").load_mesh(MeshConfig(type="nemo", meshpath=str(path), options={"nemo_grid": "cgrid"}))
 
 
 def test_domain_cfg_without_tmask_equals_the_mesh_mask_form(tmp_path):

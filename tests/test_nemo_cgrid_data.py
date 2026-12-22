@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(not _d, reason="KELP_TEST_NEMO_DATA not set")
 def _read(mesh_file, grid_t, var_u, var_v):
     mode = ModeConfig(Fdrift3D=True, var_u=var_u, var_v=var_v)
     rd = get_reader("nemo")
-    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(mesh_file), nemo_grid="cgrid"))
+    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(mesh_file), options={"nemo_grid": "cgrid"}))
     ds = rd.open_dataset(str(grid_t), mode_cfg=mode)
     rd.prepare(mesh, ds)
     return mesh, ds, rd.read_velocities(ds, 0, mesh, mode_cfg=mode)
@@ -70,7 +70,7 @@ def _sib(*parts):
 
 def _mesh(mesh_file, rotation=None):
     return get_reader("nemo").load_mesh(MeshConfig(
-        type="nemo", meshpath=str(mesh_file), nemo_grid="cgrid", rotation=rotation))
+        type="nemo", meshpath=str(mesh_file), options={"nemo_grid": "cgrid"}, rotation=rotation))
 
 
 def _link_eorca025(tmp_path, region):
@@ -135,8 +135,8 @@ def test_orca05_arctic_fold_flux_balance_and_particles_stay_alive(tmp_path):
     sf.write_text("".join(f"{a:.9f} {b:.9f}\n" for a, b in seeds))
     out = tmp_path / "t.nc"
     cfg = AppConfig(
-        mode=mode, numerics=NumericsConfig(dt=3600.0, integrator="rk4", output_freq=24, uv_interp="nemo_cgrid"),
-        mesh=MeshConfig(type="nemo", meshpath=str(d / "orca05_arctic_mesh.nc"), nemo_grid="cgrid",
+        mode=mode, numerics=NumericsConfig(dt=3600.0, integrator="rk4", output_freq=24, uv_interp="side"),
+        mesh=MeshConfig(type="nemo", meshpath=str(d / "orca05_arctic_mesh.nc"), options={"nemo_grid": "cgrid"},
                         rotation="fesom2"),
         data=DataConfig(ncinput=str(d / "orca05_arctic_grid_T.nc"), inicloud=str(sf),
                         output_path=str(out), time_averaging="instant"),
@@ -211,8 +211,7 @@ def test_eorca025_files_split_in_time_join_along_time():
     ds = rd.open_dataset(str(sp / "*_grid_T.nc"), mode_cfg=mode)
     one = rd.open_dataset(str(d / "eorca025_equatorial_split" / "eorca025_1m_19760301_19760331_grid_T.nc"), mode_cfg=mode)
     assert ds.sizes["time"] == 3 and (ds["time"].values[2:] == one["time"].values).all()
-    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(d / "eorca025_equatorial_domain_cfg.nc"),
-                                   nemo_grid="cgrid"))
+    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(d / "eorca025_equatorial_domain_cfg.nc"), options={"nemo_grid": "cgrid"}))
     for t in (0, 2):
         u = rd.read_velocities(ds, t, mesh, mode_cfg=mode).u
         assert np.isfinite(u).all() and np.abs(u).max() > 0

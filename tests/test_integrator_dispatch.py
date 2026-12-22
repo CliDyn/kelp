@@ -468,13 +468,13 @@ def test_fused_choice_side_and_unknown():
     vel = dataclasses.replace(_rng_field(m, 1, three_d=True), uv_layout="side")
     flat = dataclasses.replace(vel, u=vel.u[0], v=vel.v[0], w=None)
     for name in ("euler", "rk2", "rk4"):
-        kw = dict(uv_interp="nemo_cgrid")
+        kw = dict(uv_interp="side")
         assert integ._fused_choice(st, vel, None, m, name, **kw) == "side_3d"
         assert integ._fused_choice(st, flat, None, m, name, **kw) == "unfused"
     with pytest.raises(ValueError, match="rk45"):
         integ._fused_choice(st, vel, None, m, "rk45")
     with pytest.raises(ValueError, match="rk45"):
-        integ._fused_choice(st, vel, None, m, "rk45", uv_interp="nemo_cgrid")
+        integ._fused_choice(st, vel, None, m, "rk45", uv_interp="side")
 
 
 # ---------------------------------------------------------------------------

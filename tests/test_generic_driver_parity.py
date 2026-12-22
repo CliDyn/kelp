@@ -976,7 +976,7 @@ def test_rk45_and_refused_families(gen):
         generic_step("pchip_rk4_2d", st, vel, m, 600.0, 1.0, 0, VelocityTerms(c=C["rk4"]))
     vel3 = dataclasses.replace(_rng_field(m, 1, three_d=True), uv_layout="side")
     with pytest.raises(ValueError, match="side_3d"):
-        integ.rk2_step(_state(m, three_d=True), vel3, m, 600.0, 1.0, 0, uv_interp="nemo_cgrid",
+        integ.rk2_step(_state(m, three_d=True), vel3, m, 600.0, 1.0, 0, uv_interp="side",
                        terms=VelocityTerms(c=C["rk2"]))
     with pytest.raises(ValueError, match="terms and ice cannot be combined"):
         integ.euler_step(st, vel, m, 600.0, 1.0, 0, ice=object(),

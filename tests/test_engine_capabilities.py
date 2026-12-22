@@ -20,7 +20,7 @@ from kelp.engine.capabilities import RunFacts, check_capabilities, render_markdo
 def _config(mesh="fesom2", d3=False, integrator="euler", diffusion=None, nemo_grid="tpoint",
             time_dir=1.0):
     return AppConfig(mode=ModeConfig(Fdrift3D=d3, time_dir=time_dir),
-                     mesh=MeshConfig(type=mesh, nemo_grid=nemo_grid),
+                     mesh=MeshConfig(type=mesh, options={"nemo_grid": nemo_grid}),
                      numerics=NumericsConfig(integrator=integrator,
                                              diffusion=diffusion or DiffusionConfig()))
 
@@ -37,9 +37,9 @@ def _facts(mesh="fesom2", vertical="2d", integrator="rk2", diffusion="off", comp
     (dict(mesh="fesomc"), dict(mesh="fesomc", vertical="2d")),
     (dict(mesh="healpix", d3=True), dict(mesh="healpix", vertical="z_level")),
     (dict(mesh="fesom14", d3=True), dict(mesh="fesom14", vertical="z_level")),
-    (dict(mesh="nemo", nemo_grid="cgrid", d3=True), dict(mesh="nemo_cgrid", vertical="z_level")),
-    (dict(mesh="nemo", nemo_grid="cgrid"), dict(mesh="nemo_cgrid", vertical="2d")),
-    (dict(mesh="nemo"), dict(mesh="nemo_tpoint", vertical="2d")),
+    (dict(mesh="nemo", nemo_grid="cgrid", d3=True), dict(mesh="side", vertical="z_level")),
+    (dict(mesh="nemo", nemo_grid="cgrid"), dict(mesh="side", vertical="2d")),
+    (dict(mesh="nemo"), dict(mesh="nemo", vertical="2d")),
     (dict(diffusion=DiffusionConfig(enabled=True, scheme="em")),
      dict(diffusion="em", composition="combined")),
     (dict(integrator="rk4", diffusion=DiffusionConfig(enabled=True, scheme="uniform")),
@@ -73,8 +73,8 @@ def test_run_facts_describe():
 
 @pytest.mark.parametrize("facts,row", [
     (_facts(mesh="healpix", integrator="rk45"), "rk45"),
-    (_facts(mesh="nemo_cgrid", vertical="z_level", integrator="rk2"), "nemo_cgrid_3d"),
-    (_facts(mesh="nemo_cgrid", vertical="2d", integrator="rk2"), "default"),
+    (_facts(mesh="side", vertical="z_level", integrator="rk2"), "side_3d"),
+    (_facts(mesh="side", vertical="2d", integrator="rk2"), "default"),
     (_facts(mesh="fesomc", vertical="sigma"), "fesomc_sigma"),
     (_facts(mesh="fesomc", vertical="2d"), "default"),
     (_facts(mesh="fesom2", vertical="z_level", integrator="rk4", diffusion="em",
@@ -149,9 +149,9 @@ def test_healpix_and_fesom2_rows_for_sea_ice_and_buoyancy():
 
 
 @pytest.mark.parametrize("name", ["probe", "sea_ice", "buoyancy", "oil"])
-def test_nemo_cgrid_3d_and_rk45_refuse_every_module(name):
-    """Mutant: the ``nemo_cgrid_3d`` row dropped."""
-    for facts, row in ((_facts(mesh="nemo_cgrid", vertical="z_level"), "nemo_cgrid_3d"),
+def test_side_3d_and_rk45_refuse_every_module(name):
+    """Mutant: the ``side_3d`` row dropped."""
+    for facts, row in ((_facts(mesh="side", vertical="z_level"), "side_3d"),
                        (_facts(integrator="rk45"), "rk45")):
         with pytest.raises(ValueError) as exc:
             check_capabilities(facts, [name])

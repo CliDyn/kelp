@@ -263,7 +263,9 @@ class PreflightContext:
 
     Attributes
     ----------
-    mesh_type, backend, vertical, integrator : str
+    mesh_type : str
+        ``mesh.type``.
+    backend, vertical, integrator : str
         As in the engine's run facts (``vertical``: ``"2d"``, ``"z_level"``
         or ``"sigma"``).
     z_levels : ndarray or None

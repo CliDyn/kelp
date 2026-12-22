@@ -130,6 +130,7 @@ def test_compat_record_unchanged(tmp_path):
     Mutant: the keys missing from ``_COMPAT_SKIP["numerics"]`` -> the ``run``
     text carries ``resume`` and ``max_wall_minutes`` and differs from the
     text built with the old skip list."""
+    from kelp.readers._declare import record_mesh_section
     from kelp.statistics.collection import _COMPAT_DROP_IF_NONE, _canonical_json
 
     cfg = synth.case_2d_config(tmp_path, statistics=COUNTS, n_steps=4)
@@ -139,7 +140,8 @@ def test_compat_record_unchanged(tmp_path):
 
     run = {}
     for name in ("mode", "numerics", "mesh", "data", "time"):
-        d = dataclasses.asdict(getattr(keyed, name))
+        section = getattr(keyed, name)
+        d = record_mesh_section(section) if name == "mesh" else dataclasses.asdict(section)
         for key in OLD_COMPAT_SKIP.get(name, ()):
             d.pop(key, None)
         d.pop("resume", None)

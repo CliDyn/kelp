@@ -407,7 +407,7 @@ def _nemo_case():
     pts = [(3.3 * D, 3.4 * D), (4.6 * D, 2.7 * D), (2.2 * D, 5.1 * D)]
     st = _props_state([p[0] for p in pts], [p[1] for p in pts],
                       nearest_node=[_nearest(mesh, *p) for p in pts])
-    return st, vel, mesh, 600.0, {"uv_interp": "nemo_cgrid"}
+    return st, vel, mesh, 600.0, {"uv_interp": "side"}
 
 
 def _case(path):

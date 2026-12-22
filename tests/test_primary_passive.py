@@ -433,7 +433,7 @@ _CONFIG_REFUSALS = {
               "defined with temporal_reconstruction: pchip in this version; valid: linear"),
     "nemo_cgrid": (dict(mesh={"type": "nemo", "nemo_grid": "cgrid"},
                         numerics={"uv_interp": None}),
-                   "available on the NEMO C-grid path in this version; valid: the module's "
+                   "available with velocities on the cell sides in this version; valid: the module's "
                    "settings that read no field, or another mesh type"),
     "pixel": (dict(mesh={"type": "healpix", "healpix_geometry": "pixel"}),
               "available on the HEALPix pixel geometry in this version; valid: "

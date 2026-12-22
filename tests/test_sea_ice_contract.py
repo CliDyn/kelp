@@ -247,8 +247,8 @@ def test_pure_ice_facts_accepted_values(sandbox):
     (_facts(mesh="fesom2", integrator="euler"), "sea_ice_fesom2", True),
     (_facts(mesh="healpix", integrator="rk2"), "sea_ice_healpix", True),
     (_facts(mesh="fesomc"), "sea_ice_other", False),
-    (_facts(mesh="nemo_cgrid"), "sea_ice_other", False),
-    (_facts(mesh="nemo_tpoint"), "sea_ice_other", False),
+    (_facts(mesh="side"), "sea_ice_other", False),
+    (_facts(mesh="nemo"), "sea_ice_other", False),
     (_facts(mesh="fesom14"), "sea_ice_other", False),
     (_facts(mesh="fesom2", vertical="z_level"), "sea_ice_other", False),
     (_facts(mesh="healpix", vertical="z_level"), "sea_ice_other", False),
@@ -256,7 +256,7 @@ def test_pure_ice_facts_accepted_values(sandbox):
     (_facts(mesh="healpix", diffusion="em"), "sea_ice_other", False),
     (_facts(mesh="fesom2", integrator="rk45"), "rk45", False),
     (_facts(mesh="fesomc", vertical="sigma"), "fesomc_sigma", False),
-    (_facts(mesh="nemo_cgrid", vertical="z_level"), "nemo_cgrid_3d", False),
+    (_facts(mesh="side", vertical="z_level"), "side_3d", False),
 ])
 def test_sea_ice_capability_rows(facts, row, allowed):
     """``sea_ice`` runs 2-D on fesom2 and healpix with diffusion off; RK45 is

@@ -75,6 +75,7 @@ if str(_REPO_SRC) not in sys.path:
 
 from kelp.core.config import load_config as _load_run_config  # noqa: E402
 from kelp.core.config import resolve_n_steps  # noqa: E402
+from kelp.readers._declare import declaration  # noqa: E402
 from kelp.statistics.config import _parse_inline_lines  # noqa: E402
 from kelp.statistics.lines import build_line_set, load_lines  # noqa: E402
 from kelp.statistics.seeding import (DIRECTIONS, seeds_by_transport,  # noqa: E402
@@ -235,15 +236,9 @@ def load_job(path, *, force: bool = False) -> Job:
                          "weights are the transport at the release instants of the first "
                          "realization; valid: time.num_runs: 1")
 
-    if (three_d and cfg.mesh.type == "nemo"
-            and getattr(cfg.mesh, "nemo_grid", "tpoint") == "cgrid"
-            and getattr(cfg.mesh, "nemo_partial_cells", "shrunk") == "porous"):
-        raise ValueError("mesh.nemo_partial_cells: porous in the run configuration: a partial "
-                         "bottom cell then spans the full reference layer in metres while the "
-                         "velocity is the physical one, so velocity x depth overstates its "
-                         "transport by the reference thickness over the cell's own; valid: "
-                         "mesh.nemo_partial_cells: shrunk (the same fluxes, the bottom cell "
-                         "in its own thickness)")
+    needs = declaration(cfg.mesh.type).needs
+    if needs is not None:                       # in the words of the model's options
+        needs(cfg)
 
     # the depth cells
     has_e, has_h = "depth_edges" in raw, "thickness" in raw
@@ -380,6 +375,13 @@ def compute_rows(job: Job) -> Dict[str, np.ndarray]:
     """
     from kelp.statistics import FlowSampler
     with FlowSampler(job.config) as sampler:
+        sides = sampler._mesh.sides
+        if (sampler.three_d and sides is not None and sides.vertical is not None
+                and sides.vertical.cell_metres == "porous"):
+            raise ValueError(
+                "the run's mesh measures a partial bottom cell on the full reference layer in "
+                "metres, so velocity x depth overstates its transport; valid: a mesh whose "
+                "partial cells have their own thickness")
         rows = seeds_by_transport(
             sampler_velocity(sampler), lon_a=job.lon_a, lat_a=job.lat_a, lon_b=job.lon_b,
             lat_b=job.lat_b, depth_edges=job.depth_edges, thickness=job.thickness,

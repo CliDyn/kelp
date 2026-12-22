@@ -7,7 +7,7 @@ The layers of the package import each other in one direction only:
   ``kelp.numerics.rng``, and of the third-party packages only NumPy;
 - ``kelp.core`` imports none of ``kelp.api``, ``kelp.engine``,
   ``kelp.writers``, ``kelp.tracking``, ``kelp.statistics``, ``kelp.readers``,
-  ``kelp.modules`` (three lazy imports of ``core/config.py`` and the lazy
+  ``kelp.modules`` (four lazy imports of ``core/config.py`` and the lazy
   registry import of ``load_config`` are the named exceptions);
 - ``kelp.engine`` and ``kelp.numerics`` import none of ``kelp.statistics``,
   ``kelp.writers``, ``kelp.modules`` (and ``kelp.engine`` not
@@ -43,6 +43,7 @@ the enclosing function and the target, never by a line number.
 
 Imports by string are not seen by this walker. The sites are:
 ``readers/__init__.py`` (``importlib.import_module`` of the reader modules),
+``readers/_declare.py`` (the declaration modules of the readers),
 ``statistics/__init__.py`` (``import_module`` of the item modules) and
 ``engine/registry.py`` (the lazy loading of the built-in module table).
 """
@@ -263,6 +264,8 @@ EXCEPTIONS: Dict[Tuple[str, str, str], str] = {
         "core/config.py, load_config (the modules section)",
     ("kelp.core.config", "parse_aux_streams", "kelp.readers"):
         "core/config.py, parse_aux_streams (the reader name of a stream)",
+    ("kelp.core.config", "_reader_declarations", "kelp.readers._declare"):
+        "core/config.py, _reader_declarations (what the readers declare; imports no reader)",
     ("kelp.engine.streams", "planned_steps", "kelp.tracking"):
         "engine/streams.py, planned_steps (the loop's step clock, replayed for the streams)",
     ("kelp.numerics.integrators", "_run_generic", "kelp.backends.numba.rk_driver"):

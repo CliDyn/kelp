@@ -1396,9 +1396,9 @@ def _check_primary_passive_facts(fields: Sequence[PrimaryField], facts: RunFacts
     if facts.pchip:
         raise ValueError(f"{head} defined with temporal_reconstruction: pchip in this version; "
                          "valid: linear")
-    if facts.mesh == "nemo_cgrid":
-        raise ValueError(f"{head} available on the NEMO C-grid path in this version; valid: the "
-                         "module's settings that read no field, or another mesh type")
+    if facts.mesh == "side":
+        raise ValueError(f"{head} available with velocities on the cell sides in this version; "
+                         "valid: the module's settings that read no field, or another mesh type")
     if facts.mesh == "healpix" and facts.healpix_geometry == "pixel":
         raise ValueError(f"{head} available on the HEALPix pixel geometry in this version; valid: "
                          "mesh.healpix_geometry: dual, or the module's settings that read no field")

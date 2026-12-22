@@ -297,9 +297,9 @@ def test_partial_cells_refused_when_invalid():
     import pytest
     from kelp.core.config import MeshConfig
     with pytest.raises(ValueError, match="nemo_partial_cells"):
-        MeshConfig(type="nemo", nemo_grid="cgrid", nemo_partial_cells="bogus")
+        MeshConfig(type="nemo", options={"nemo_grid": "cgrid", "nemo_partial_cells": "bogus"})
     with pytest.raises(ValueError, match="nemo_partial_cells"):
-        MeshConfig(type="fesom2", nemo_partial_cells="porous")
+        MeshConfig(type="fesom2", options={"nemo_partial_cells": "porous"})
 
 
 # --- halo-free fold layouts, 3-D, partial bottom cells on the fold row ----------
@@ -362,7 +362,7 @@ def test_halo_free_fold_3d_load_flux_w_and_sampling(tmp_path, fold):
         "e3t_1d": (("z",), np.full(K3, DZ)), "e3t_0": d3(e3t), "e3u_0": d3(e3u), "e3v_0": d3(e3v)},
         attrs=dict(Iperio=1, Jperio=0, NFold=1, NFtype=fold)).to_netcdf(tmp_path / "mesh_mask.nc")
     rd = get_reader("nemo")
-    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(tmp_path / "mesh_mask.nc"), nemo_grid="cgrid"))
+    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=str(tmp_path / "mesh_mask.nc"), options={"nemo_grid": "cgrid"}))
     mode = ModeConfig(Fdrift3D=True, sample_vars=["thetao"])
     ds = rd.open_dataset(str(tmp_path / "E_grid_T.nc"), mode_cfg=mode)
     with warnings.catch_warnings():
@@ -615,7 +615,7 @@ def _run(tmp_path, gt, mm, seeds, *, three_d, n_steps, dt, tag, integrator="rk4"
     cfg = AppConfig(
         mode=ModeConfig(Fdrift2D=not three_d, Fdrift3D=three_d, sample_vars=sample_vars or []),
         numerics=NumericsConfig(dt=dt, integrator=integrator, output_freq=1),
-        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"),
+        mesh=MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}),
         data=DataConfig(ncinput=gt, inicloud=str(sf), output_path=str(out),
                         time_averaging="instant"),
         time=TimeConfig(start_time_idx=0, n_steps=n_steps))
@@ -627,7 +627,7 @@ def _run(tmp_path, gt, mm, seeds, *, three_d, n_steps, dt, tag, integrator="rk4"
 
 def test_2d_run_is_the_same_with_the_3d_and_the_2d_mesh_file(tmp_path):
     """The same 2-D run (Fdrift3D false) on a standard 3-D mesh_mask and on its
-    2-D form: identical trajectories, and no ``nemo_partial_cells`` attribute
+    2-D form: identical trajectories, and no ``partial_cells`` attribute
     (a 3-D-only setting)."""
     nl, e3b = _surface_partial_case()
     u = np.full((K, NY, NX), 0.5); v = np.zeros_like(u)
@@ -639,14 +639,14 @@ def test_2d_run_is_the_same_with_the_3d_and_the_2d_mesh_file(tmp_path):
     for f in ("lon", "lat", "vel_u", "vel_v", "status"):
         np.testing.assert_array_equal(tr3[f], tr2[f], err_msg=f)
     np.testing.assert_allclose(tr3["vel_u"][0, 0], 0.5, rtol=1e-3)
-    assert "nemo_partial_cells" not in at3 and "nemo_partial_cells" not in at2
+    assert "partial_cells" not in at3 and "partial_cells" not in at2
 
 
 def test_3d_run_samples_nan_below_the_floor_and_records_partial_cells(tmp_path):
     """Configured 3-D run: a seed below its column's floor (in the partial bottom
     cell's column, and below zw[K] in a full column) stays on land with zero
     velocity and samples NaN; a seed in the water samples its cell; the output
-    carries ``nemo_partial_cells``."""
+    carries ``partial_cells``."""
     nl = np.full((NY, NX), K); nl[2:4, 3:6] = 2
     e3b = np.full((NY, NX), DZ); e3b[2:4, 3:6] = 4.0
     u = np.full((K, NY, NX), 0.2); v = np.zeros_like(u)
@@ -659,4 +659,4 @@ def test_3d_run_samples_nan_below_the_floor_and_records_partial_cells(tmp_path):
     np.testing.assert_array_equal(tr["vel_u"][:2, 0], [0.0, 0.0])                # on land
     assert np.isnan(tr["thetao"][:2]).all()
     np.testing.assert_array_equal(tr["thetao"][2], 18.5)
-    assert attrs["nemo_partial_cells"] == "shrunk"
+    assert attrs["partial_cells"] == "shrunk"

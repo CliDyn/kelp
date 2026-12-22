@@ -40,6 +40,7 @@ from ...core.mesh import Mesh
 from .. import register, _detect_engine
 from .._sides import gather, w_from_side_fluxes
 from ..structured import build_structured_mesh, c_grid_to_t, field_to_nodes
+from ._declare import is_cgrid
 from ._layout import _read_layout_flags, detect_nemo_cgrid_layout, nemo_cgrid_to_canonical
 from ._mesh import build_nemo_cgrid_mesh
 from ._vertical import _check_zps_rule, _refuse_unsupported_vertical
@@ -185,7 +186,7 @@ def _surface_2d(da: xr.DataArray) -> np.ndarray:
 
 
 def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=False):
-    """The ONLY way the nemo_cgrid path reads a raster: ``da`` (a DataArray or array,
+    """The ONLY way the C-grid path reads a raster: ``da`` (a DataArray or array,
     trailing dims the raw ``(ny, nx)`` of ``layout``; ``surface`` takes the
     surface level of a depth dimension) -> its canonical float64 form
     (:func:`nemo_cgrid_to_canonical`), so no raw halo / fold array ever meets a
@@ -331,10 +332,11 @@ class NemoReader:
 
     @staticmethod
     def load_mesh(mesh_cfg) -> Mesh:
+        options = getattr(mesh_cfg, "options", {})
         if (getattr(mesh_cfg, "rotation", None) is not None
-                and getattr(mesh_cfg, "nemo_grid", "tpoint") != "cgrid"):
+                and not is_cgrid(options)):
             # The T-point path has no vector-rotation of its averaged u/v
-            # (mirrors FESOM-C); the nemo_cgrid path needs none (its u/v come from
+            # (mirrors FESOM-C); the C-grid path needs none (its u/v come from
             # the cell geometry in the mesh frame).
             raise ValueError(
                 "mesh.rotation is not supported by the NEMO reader with "
@@ -343,7 +345,7 @@ class NemoReader:
         path = str(mesh_cfg.meshpath)
         ds = _open_nemo(path)
         try:
-            if getattr(mesh_cfg, "nemo_grid", "tpoint") == "cgrid":
+            if is_cgrid(options):
                 return NemoReader._load_nemo_cgrid_mesh(ds, path, mesh_cfg)
             lon_n = _first(ds, _LON_ALIASES)
             lat_n = _first(ds, _LAT_ALIASES)
@@ -518,7 +520,7 @@ class NemoReader:
                   "(pole-safe)")
         mesh = build_nemo_cgrid_mesh(glamf, gphif, wet, depth2d=depth2d, name="nemo",
                                 layout=layout,
-                                partial_cells=getattr(mesh_cfg, "nemo_partial_cells", "shrunk"),
+                                partial_cells=mesh_cfg.options["nemo_partial_cells"],
                                 r_earth=getattr(mesh_cfg, "r_earth", None),
                                 zps_refusal=zps_refusal, **widths, **vert)
         mesh.rotation_angles = angles
@@ -699,7 +701,7 @@ class NemoReader:
 
     @staticmethod
     def prepare(mesh, ds) -> None:
-        """z*/vvl check (3-D nemo_cgrid only; changes nothing): when ``grid_T`` carries
+        """z*/vvl check (3-D C-grid only; changes nothing): when ``grid_T`` carries
         ``e3t`` (read here from the files ``open_dataset`` recorded, never merged
         into the run's fields), warn if records 0 / last deviate from the
         reference thickness.  Fixed reference thicknesses (``e3*_0``) are

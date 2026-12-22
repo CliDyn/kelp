@@ -1677,7 +1677,9 @@ def _shared_fields_tag(config, primary_mask=None, ice_thick=None,
     import hashlib
     import json
     from dataclasses import asdict
-    mesh_ident = asdict(config.mesh)
+
+    from .readers._declare import record_mesh_section
+    mesh_ident = record_mesh_section(config.mesh)
     if mesh_ident.get("wet_mask_vars") is None:
         mesh_ident.pop("wet_mask_vars", None)
     ident = {
@@ -1839,9 +1841,9 @@ def _statistics_variable_bytes(reader, ds, mesh, mode, index, names, shared, *,
 # Time-averaging midpoint shift
 # ---------------------------------------------------------------------------
 
-def _refuse_nemo_cgrid_unsupported(config) -> None:
-    """Exact C-grid (``uv_interp: nemo_cgrid``): refuse the options that would read
-    node/element fields it does not carry."""
+def _refuse_side_unsupported(config) -> None:
+    """Velocities on the cell sides (``uv_interp: side``): refuse the options
+    that would read node/element fields they do not carry."""
     n = config.numerics
     bad = []
     if n.integrator == "rk45":
@@ -1858,42 +1860,53 @@ def _refuse_nemo_cgrid_unsupported(config) -> None:
         bad.append("elem_search 'walk' in 3-D")
     if bad:
         raise NotImplementedError(
-            "numerics.uv_interp 'nemo_cgrid' (exact C-grid) does not support: "
+            "numerics.uv_interp 'side' (exact C-grid) does not support: "
             + ", ".join(bad))
 
 
-def _refuse_nemo_3d_tpoint(config) -> None:
-    """NEMO: 3-D tracking only on the exact C-grid path (``mesh.nemo_grid:
-    cgrid``); the T-point path is 2-D."""
-    if (config.mesh.type == "nemo" and config.mode.Fdrift3D
-            and getattr(config.mesh, "nemo_grid", "tpoint") != "cgrid"):
-        raise NotImplementedError(
-            "the NEMO reader is 3-D only with mesh.nemo_grid: cgrid; set "
-            "mode.Fdrift3D: false for the T-point path.")
+def _check_side_layout(config, mesh, probed: Optional[str]) -> None:
+    """The reader's declaration, on which the configuration and the engine have
+    decided, the loaded mesh and the records (``probed``: the layout its
+    ``probe_uv_layout`` found, None without one) agree about velocities on the
+    cell sides."""
+    from .readers._declare import velocity_layout
+    declared, built = velocity_layout(config.mesh) == "side", mesh.sides is not None
+    records = declared if probed is None else probed == "side"
+    if not declared == built == records:
+        yes = {True: "yes", False: "no"}
+        raise ValueError(
+            f"mesh.type {config.mesh.type!r}: velocities on the cell sides: {yes[declared]} by "
+            f"the reader's declaration, {yes[built]} in the loaded mesh, {yes[records]} in the "
+            "records; the three must agree")
 
 
 def _refuse_run_options(config, reader, mesh, ds) -> None:
     """The refusals of option combinations a run makes before any output
     exists, on the loaded mesh and the opened dataset (metadata only): the
-    u/v layout against ``numerics.uv_interp``, the exact C-grid options, NEMO
-    3-D off the C-grid, spatial Kh on the readers without it and in 3-D, the combined
+    u/v layout against ``numerics.uv_interp``, the exact C-grid options, what
+    the reader refuses itself, spatial Kh on the readers without it and in 3-D, the combined
     diffusion drift, the periodic windows, the rk45 limits and the Az
     source.  ``run_tracking`` and ``kelp.statistics.FlowSampler`` call it."""
     # -- uv_interp x uv_layout fail-fast (pre-writer; spec 2026-06-06) --
     # The probe is metadata-only (dims/sizes).  Readers without it keep
     # the step-0 in-loop guard as backstop.
+    from .readers._declare import declaration
     probe_fn = getattr(reader, "probe_uv_layout", None)
-    if probe_fn is not None:
+    probed = None if probe_fn is None else probe_fn(ds, config.mode, mesh)
+    _check_side_layout(config, mesh, probed)
+    if probed is not None:
         # mode.uv_vertical: linear also refuses element u/v on a mesh
         # without the element bottoms or with ice-shelf cavities here
-        _validate_uv_compat(probe_fn(ds, config.mode, mesh),
+        _validate_uv_compat(probed,
                             config.numerics.uv_interp,
                             uv_vertical_option=_uv_vertical_option(
                                 config.mode),
                             mesh=mesh)
-    if config.numerics.uv_interp == "nemo_cgrid":
-        _refuse_nemo_cgrid_unsupported(config)
-    _refuse_nemo_3d_tpoint(config)
+    if config.numerics.uv_interp == "side":
+        _refuse_side_unsupported(config)
+    refuse_config = declaration(config.mesh.type).refuse_config
+    if refuse_config is not None:
+        refuse_config(config)
     if (getattr(mesh, "metadata", None)
             and mesh.metadata.get("healpix_geometry") == "pixel"
             and config.numerics.diffusion.enabled
@@ -2131,9 +2144,9 @@ def _validate_uv_compat(uv_layout: str, uv_interp: str,
     u/v on a z-level ``mesh`` (when given) need the element bottoms and no
     ice-shelf cavities (:func:`_check_linear_element_mesh`; a sigma mesh
     needs neither)."""
-    if (uv_layout == "side") != (uv_interp == "nemo_cgrid"):
+    if (uv_layout == "side") != (uv_interp == "side"):
         raise ValueError(
-            "numerics.uv_interp 'nemo_cgrid' and velocities on the cell sides "
+            "numerics.uv_interp 'side' and velocities on the cell sides "
             f"(uv_layout='side') go together; got uv_layout={uv_layout!r}, "
             f"uv_interp={uv_interp!r}.")
     if uv_layout == "node" and uv_interp in ("leastsq", "edge_leastsq"):
@@ -3761,7 +3774,7 @@ def _run_single_realization(
         writer.set_global_attr("temporal_interp", int(bool(temporal_interp)))
         writer.set_global_attr("temporal_reconstruction", str(
             getattr(numerics, "temporal_reconstruction", "linear")))
-        if getattr(mode, "Fdrift3D", False) and numerics.uv_interp != "nemo_cgrid":   # nemo_cgrid: W is recomputed
+        if getattr(mode, "Fdrift3D", False) and numerics.uv_interp != "side":   # side: W is recomputed
             writer.set_global_attr("w_interp", str(
                 getattr(numerics, "w_interp", "leastsq")))
             writer.set_global_attr("w_positive", str(
@@ -6956,7 +6969,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             if attrs:
                 sample_var_attrs[name] = attrs
         print(f"  Sampling:          {', '.join(user_sample_vars)} "
-              f"(method={'cell value' if config.numerics.uv_interp == 'nemo_cgrid' else sample_interp})")
+              f"(method={'cell value' if config.numerics.uv_interp == 'side' else sample_interp})")
 
     # the option, layout, periodic-window, rk45 and Az refusals, before any
     # output exists (one function with kelp.statistics.sample_velocity)
@@ -7177,10 +7190,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 "kelp_version": _kelp_version(),
             }
             if mesh.sides is not None:
-                meta["nemo_cgrid_layout"] = mesh.reader_data.layout.label()    # incl. the open edges
+                meta["mesh_layout"] = mesh.reader_data.layout.label()    # incl. the open edges
                 if getattr(config.mode, "Fdrift3D", False):    # metres of a partial cell: 3-D only
-                    meta["nemo_partial_cells"] = mesh.sides.vertical.cell_metres
-            if getattr(config.mode, "Fdrift3D", False) and config.numerics.uv_interp != "nemo_cgrid":
+                    meta["partial_cells"] = mesh.sides.vertical.cell_metres
+            if getattr(config.mode, "Fdrift3D", False) and config.numerics.uv_interp != "side":
                 meta["w_interp"] = str(config.numerics.w_interp)
                 # the file-side W convention and the 2026-09-23 reader
                 # contract (readers convert producer W to the internal
@@ -7296,7 +7309,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 _pw = getattr(config.numerics, _pn, None)
                 if _pw is not None:
                     meta[_pn] = [float(_pw[0]), float(_pw[1])]
-            if user_sample_vars and config.numerics.uv_interp != "nemo_cgrid":   # nemo_cgrid: cell values
+            if user_sample_vars and config.numerics.uv_interp != "side":   # side: cell values
                 meta["sample_interp"] = sample_interp
             if config.numerics.uv_interp != "leastsq":
                 meta["uv_interp"] = config.numerics.uv_interp

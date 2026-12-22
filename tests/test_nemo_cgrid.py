@@ -1,5 +1,5 @@
 """Exact Arakawa C-grid u/v for NEMO (``mesh.nemo_grid: cgrid`` +
-``numerics.uv_interp: nemo_cgrid``), synthetic grids only.
+``numerics.uv_interp: side``), synthetic grids only.
 
 Grid frame: F(j,i) sits at (i, j) * d, T(j,i) at (i - 1/2, j - 1/2) * d, the
 frame is rotated by ``theta`` (and optionally sheared) and put at the equator,
@@ -137,7 +137,7 @@ def _write(tmp_path, ny, nx, theta, tmask, u, v, n_time=3, dt=3600.0,
     return str(tmp_path / "EXP_grid_T.nc"), str(tmp_path / "mesh_mask.nc")
 
 
-def _cfg(tmp_path, gt, mm, seeds, n_steps, dt=3600.0, uv_interp="nemo_cgrid",
+def _cfg(tmp_path, gt, mm, seeds, n_steps, dt=3600.0, uv_interp="side",
          nemo_grid="cgrid", integrator="rk4", **kw):
     sf = tmp_path / "seeds.dat"
     sf.write_text("".join(f"{a:.9f} {b:.9f}\n" for a, b in seeds))
@@ -148,7 +148,7 @@ def _cfg(tmp_path, gt, mm, seeds, n_steps, dt=3600.0, uv_interp="nemo_cgrid",
         numerics=NumericsConfig(dt=dt, integrator=integrator, output_freq=1,
                                 uv_interp=uv_interp,
                                 **kw.pop("numerics", {})),
-        mesh=MeshConfig(type="nemo", meshpath=mm, nemo_grid=nemo_grid),
+        mesh=MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": nemo_grid}),
         data=DataConfig(ncinput=gt, inicloud=str(sf), output_path=str(out),
                         time_averaging="instant"),
         time=TimeConfig(start_time_idx=0, n_steps=n_steps),
@@ -328,7 +328,7 @@ def test_rotated_grid_accepted_only_in_nemo_cgrid(tmp_path):
     u, v = _faces(flon, flat, tmask, vx=0.1, vy=0.0)
     _gt, mm = _write(tmp_path, ny, nx, 45.0, tmask, u, v)
     reader = get_reader("nemo")
-    mesh = reader.load_mesh(SimpleNamespace(meshpath=mm, nemo_grid="cgrid"))
+    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}))
     assert mesh.sides is not None and mesh.n_elements == (ny - 1) * (nx - 1)
     with pytest.raises(NotImplementedError, match="east/north"):
         reader.load_mesh(SimpleNamespace(meshpath=mm))          # default tpoint
@@ -351,17 +351,17 @@ def _fail_case(name, tmp_path):
         kw["mode"] = ModeConfig(Fdrift2D=True, Fdrift3D=False, sample_vars=["thetao"])
     elif name == "pchip":
         extra["numerics"] = {"temporal_reconstruction": "pchip"}
-    elif name == "bary_on_nemo_cgrid":
+    elif name == "bary_on_cgrid":
         extra["uv_interp"] = "barycentric"
-    elif name == "nemo_cgrid_on_tpoint":
+    elif name == "side_on_tpoint":
         extra["nemo_grid"] = "tpoint"
     return _cfg(tmp_path, gt, mm, seeds, 1, **extra, **kw)[0]
 
 
 @pytest.mark.parametrize("name,match", [
-    ("no_f", "glamf"), ("rk45", "nemo_cgrid|rk45"), ("beaching", "beaching"),
-    ("sample", "sampl"), ("pchip", "temporal|nemo_cgrid"),
-    ("bary_on_nemo_cgrid", "nemo_cgrid"), ("nemo_cgrid_on_tpoint", "nemo_cgrid")])
+    ("no_f", "glamf"), ("rk45", "'side'.*rk45"), ("beaching", "beaching"),
+    ("sample", "sampl"), ("pchip", "'side'.*temporal"),
+    ("bary_on_cgrid", "uv_interp: side"), ("side_on_tpoint", "'side' and velocities on the cell")])
 def test_refusals(tmp_path, name, match):
     from kelp.tracking import run_tracking
     with pytest.raises((ValueError, NotImplementedError, KeyError), match=match):
@@ -375,7 +375,7 @@ def test_missing_sampled_variable_names_the_statistics_variables(tmp_path):
     u, v = _faces(flon, flat, tmask, vx=0.1, vy=0.0)
     gt, mm = _write(tmp_path, ny, nx, 0.0, tmask, u, v)
     reader = get_reader("nemo")
-    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"))
+    mesh = reader.load_mesh(MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}))
     mode = ModeConfig(Fdrift2D=True, Fdrift3D=False)
     ds = reader.open_dataset(gt, mode_cfg=mode)
     with pytest.raises(ValueError, match=r"'thetao'.*mode\.sample_vars or statistics\.variables"):
@@ -383,11 +383,11 @@ def test_missing_sampled_variable_names_the_statistics_variables(tmp_path):
 
 
 def test_default_nemo_grid_is_tpoint():
-    assert MeshConfig(type="nemo").nemo_grid == "tpoint"
+    assert MeshConfig(type="nemo").options["nemo_grid"] == "tpoint"
     with pytest.raises(ValueError, match="nemo_grid"):
-        MeshConfig(type="nemo", nemo_grid="x")
+        MeshConfig(type="nemo", options={"nemo_grid": "x"})
     with pytest.raises(ValueError, match="nemo"):
-        MeshConfig(type="fesom2", nemo_grid="cgrid")
+        MeshConfig(type="fesom2", options={"nemo_grid": "cgrid"})
 
 
 def test_nemo_360d_calendar_alias_decodes(tmp_path):
@@ -598,8 +598,8 @@ def test_orca_particles_cross_seam_and_fold_rotation_invariant(tmp_path):
         tracks[fold, halo, rotation] = np.stack([tr["lon"], tr["lat"]])
         import xarray as xr
         with xr.open_dataset(out) as ds:                      # the layout, open edges included
-            assert f"{fold}-pivot north fold" in ds.attrs["nemo_cgrid_layout"]
-            assert "unjoined raster edges (open where wet): S" in ds.attrs["nemo_cgrid_layout"]
+            assert f"{fold}-pivot north fold" in ds.attrs["mesh_layout"]
+            assert "unjoined raster edges (open where wet): S" in ds.attrs["mesh_layout"]
     for fold in "TF":
         np.testing.assert_array_equal(tracks[fold, False, None], tracks[fold, True, None])
         np.testing.assert_allclose(tracks[fold, True, "fesom2"], tracks[fold, True, None], atol=1e-4)
@@ -704,7 +704,7 @@ def _step_corner():
     st = st.replace(nearest_node=np.array([_nearest(mesh, 4.9 * D, 4.9 * D)], np.int32),
                     failure_reason=np.zeros(1, np.int8))
     dt = 0.3 * D * METERS_PER_DEG_LAT        # 1 m/s: the half step passes the corner by ~0.15 D
-    return rk4_step(st, vel, mesh, dt, 1.0, uv_interp="nemo_cgrid"), mesh
+    return rk4_step(st, vel, mesh, dt, 1.0, uv_interp="side"), mesh
 
 
 def test_convex_corner_stage_stays_alive_in_ring():
@@ -716,15 +716,15 @@ def test_convex_corner_stage_stays_alive_in_ring():
 
 def test_nemo_cgrid_mesh_derives_uv_interp_and_refuses_contradictions():
     from kelp.core.config import AppConfig, MeshConfig, NumericsConfig
-    mk = lambda **kw: AppConfig(mesh=MeshConfig(type="nemo", nemo_grid="cgrid"),
+    mk = lambda **kw: AppConfig(mesh=MeshConfig(type="nemo", options={"nemo_grid": "cgrid"}),
                                 numerics=NumericsConfig(**kw))
-    assert mk().numerics.uv_interp == "nemo_cgrid"
-    assert mk(uv_interp="nemo_cgrid").numerics.uv_interp == "nemo_cgrid"
-    with pytest.raises(ValueError, match="uv_interp: nemo_cgrid"):
+    assert mk().numerics.uv_interp == "side"
+    assert mk(uv_interp="side").numerics.uv_interp == "side"
+    with pytest.raises(ValueError, match="uv_interp: side"):
         mk(uv_interp="barycentric")
 
 
-@pytest.mark.parametrize("named,ok", [("leastsq", False), ("barycentric", False), ("nemo_cgrid", True), (None, True)])
+@pytest.mark.parametrize("named,ok", [("leastsq", False), ("barycentric", False), ("nemo_cgrid", True), ("side", True), (None, True)])
 def test_load_config_refuses_an_explicit_other_uv_interp_with_nemo_cgrid(tmp_path, named, ok):
     from kelp.core.config import load_config
     num = f", uv_interp: {named}" if named else ""
@@ -736,9 +736,9 @@ data: {{path: d.nc}}
 time: {{n_steps: 1}}
 """)
     if ok:
-        assert load_config(str(p)).numerics.uv_interp == "nemo_cgrid"
+        assert load_config(str(p)).numerics.uv_interp == "side"
     else:
-        with pytest.raises(ValueError, match="uv_interp: nemo_cgrid"):
+        with pytest.raises(ValueError, match="uv_interp: side"):
             load_config(str(p))
 
 
@@ -757,9 +757,9 @@ def test_checkpoint_restart_chain_equals_the_uncut_run(tmp_path):
     gt, mm = _write(tmp_path, n, n, 0.0, tmask, u, v, n_time=10)
     mode = ModeConfig(Fdrift2D=True, Fdrift3D=False, time_dir=1.0)
     rd = get_reader("nemo")
-    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=mm, nemo_grid="cgrid"))
+    mesh = rd.load_mesh(MeshConfig(type="nemo", meshpath=mm, options={"nemo_grid": "cgrid"}))
     ds = rd.open_dataset(gt, mode_cfg=mode)
-    num = NumericsConfig(dt=3600.0, integrator="rk4", output_freq=1, uv_interp="nemo_cgrid")
+    num = NumericsConfig(dt=3600.0, integrator="rk4", output_freq=1, uv_interp="side")
     seeds = make_state(np.array([3.3, 4.6, 5.1]) * D, np.array([3.2, 5.2, 4.1]) * D)
 
     def run(name, state, n_steps, step0=0, checkpoint_freq=0):

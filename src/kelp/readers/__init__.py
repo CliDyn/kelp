@@ -38,21 +38,30 @@ import numpy as np
 if TYPE_CHECKING:
     import xarray as xr
 
+    from ._declare import ReaderDeclaration
     from .fesom14._timeaxis import TimeOptions
 
 _READERS = {}
+#: the declarations given to ``register`` or loaded by ``_declare.declaration``
+_DECLARATIONS: Dict[str, ReaderDeclaration] = {}
 
 
-def register(name: str):
-    """Decorator to register a reader module by model name."""
+def register(name: str, declaration: Optional[ReaderDeclaration] = None):
+    """Decorator to register a reader module by model name, with what it
+    declares (:mod:`kelp.readers._declare`) unless its row of
+    ``_KNOWN_READERS`` names a module for that."""
     def decorator(cls):
         _READERS[name] = cls
+        if declaration is not None:
+            _DECLARATIONS[name] = declaration
         return cls
     return decorator
 
 
-#: reader modules imported on first use by ``get_reader``
-_KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": ".fesom2", "nemo": ".nemo",
+#: reader modules imported on first use by ``get_reader``; a pair: the reader
+#: module and the light module of its declaration
+_KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": ".fesom2",
+                  "nemo": (".nemo.reader", ".nemo._declare"),
                   "healpix": ".healpix", "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
 
@@ -78,7 +87,8 @@ def get_reader(name: str):
         # Auto-import known reader modules
         if name in _KNOWN_READERS:
             import importlib
-            importlib.import_module(_KNOWN_READERS[name], package=__name__)
+            row = _KNOWN_READERS[name]
+            importlib.import_module(row[0] if isinstance(row, tuple) else row, package=__name__)
     if name not in _READERS:
         available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
         raise KeyError(f"No reader registered for '{name}'. Available: {available}")
