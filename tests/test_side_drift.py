@@ -265,6 +265,21 @@ def test_a_seed_on_land_ends_at_once(tmp_path, capsys):
     assert "outside: 4 started on land\n" in log and "left the water" not in log
 
 
+@pytest.mark.parametrize("scheme", ["euler", "rk4"])
+def test_a_seed_on_land_at_the_rim_of_the_mesh(tmp_path, capsys, scheme):
+    """The first step from x = -23.9 leaves the mesh itself, so the step function has ended the
+    particle: it started on land all the same.  The one beside it leaves by the open edge."""
+    _write(tmp_path, Flow.uniform(0.0, 0.0), dt_file=SPAN)
+    more = _wind(tmp_path, -10.0, -1.0)
+    more["time"] = {"start_date": "2020-01-01T00:00", "n_steps": 4, "n_pulses": 2,
+                    "pulse_interval": 2 * DT}
+    seeds = np.array([[-23.9, 5.5], [5.5, -23.99]])
+    *_, out, log = _run(_config(tmp_path, "rim", seeds, more, n_steps=4, integrator=scheme), capsys)
+    assert (out["status"][:, -1] == OUTSIDE).all()
+    assert (out["failure_reason"][[0, 2], -1] == FailureReason.OUT_OF_BOUNDS).all()
+    assert "outside: 2 started on land\n" in log
+
+
 def test_a_trial_point_on_land_is_no_end(tmp_path):
     """The zonal wind turns from west to east within one step: the second RK4 stage lies on
     land, the end point where the particle was.  On land the stage has no current, only

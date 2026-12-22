@@ -2281,11 +2281,11 @@ def _end_on_land(before, after, mesh):
     velocities on the cell sides (``mesh.sides``).
 
     No current crosses a closed side, but wind, waves and the diffusion kick
-    know of none.  A particle still drifting ``after`` the step whose start or
-    end point lies in a dry cell (``cell_levels == 0``, found from the
-    coordinates) is ``OUTSIDE`` / ``OUT_OF_BOUNDS`` at its step-start position,
-    with the anchor of that position and its step-start element, as where the
-    end point leaves the mesh.  A trial point of the integrator on land is no
+    know of none.  A particle that drifted into the step and whose start point,
+    or whose end point if it is drifting still, lies in a dry cell
+    (``cell_levels == 0``, found from the coordinates) is ``OUTSIDE`` /
+    ``OUT_OF_BOUNDS`` at its step-start position, with the anchor of that
+    position and its step-start element, as where the end point leaves the mesh.  A trial point of the integrator on land is no
     end: it has zero current and the terms.
 
     Parameters
@@ -2303,7 +2303,7 @@ def _end_on_land(before, after, mesh):
         How many of the ended particles started the step in the water, and how
         many on land.
     """
-    idx = np.flatnonzero(in_set(after.status, MOBILE_STATUSES))
+    idx = np.flatnonzero(in_set(before.status, MOBILE_STATUSES))
     if not idx.size:
         return after, 0, 0
 
@@ -2314,7 +2314,8 @@ def _end_on_land(before, after, mesh):
     lon, lat = before.lon[idx], before.lat[idx]
     nn0 = find_nearest_nodes(mesh, lon, lat)      # fresh: -1 for a particle released this step
     start = dry(lon, lat, nn0)
-    lost = start | dry(after.lon[idx], after.lat[idx], after.nearest_node[idx])
+    lost = start | (in_set(after.status[idx], MOBILE_STATUSES)
+                    & dry(after.lon[idx], after.lat[idx], after.nearest_node[idx]))
     if not lost.any():
         return after, 0, 0
     gone = idx[lost]
