@@ -195,8 +195,9 @@ class VelocityTerms:
     """
     adds: Tuple[Any, ...] = ()
     active: Tuple[ActiveSource, ...] = ()
-    passive: Mapping[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = _EMPTY
-    properties: Mapping[str, np.ndarray] = _EMPTY
+    passive: Mapping[Tuple[str, int, str], Tuple[np.ndarray, np.ndarray]] = field(
+        default_factory=lambda: _EMPTY)
+    properties: Mapping[str, np.ndarray] = field(default_factory=lambda: _EMPTY)
     constants: Tuple[Optional[np.ndarray], ...] = ()
     t_start: float = 0.0
     age0: Optional[np.ndarray] = None

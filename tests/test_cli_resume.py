@@ -354,7 +354,7 @@ def test_info_resume_not_resumable_store(tmp_path):
 
     import netCDF4
     with netCDF4.Dataset(restart, "a") as ds:
-        ds.variables["restart_valid"][0] = 0
+        ds.variables["restart_valid"][...] = 0
     block = _block(_info(cfg))
     assert block[2] == "    last checkpoint: not complete"
     assert block[-1].startswith("    state:           not resumable: the checkpoint ")

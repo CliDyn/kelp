@@ -634,7 +634,7 @@ def test_mark_restart_complete(tmp_path):
     bad = tmp_path / "bad.nc"
     write_restart_file(str(bad), _restart_state(), 4, 1, run_record=RUN)
     with nc4.Dataset(str(bad), "a") as ds:
-        ds.variables["restart_valid"][0] = 0
+        ds.variables["restart_valid"][...] = 0
     h = _hash(bad)
     with pytest.raises(ValueError, match="restart_valid"):
         mark_restart_complete(str(bad))

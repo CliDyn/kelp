@@ -1176,7 +1176,7 @@ class _NetCDF4Backend:
         if "restart_valid" in ds.variables:
             return
         ds.createVariable("restart_valid", "i4")
-        ds.variables["restart_valid"][0] = 0
+        ds.variables["restart_valid"][...] = 0
         ds.sync()
         for name in self._RESTART_F8:
             ds.createVariable(name, "f8", ("trajectory",))
@@ -1193,15 +1193,15 @@ class _NetCDF4Backend:
         # Invalidate FIRST and validate LAST: an interrupted rewrite (an
         # exception, a killed process) must leave restart_valid = 0, never
         # a mixture of two steps under a valid flag (review 2026-09-22).
-        self._ds.variables["restart_valid"][0] = 0
+        self._ds.variables["restart_valid"][...] = 0
         self._ds.sync()
         self._ds.variables["restart_lon"][:] = state.lon
         self._ds.variables["restart_lat"][:] = state.lat
         self._ds.variables["restart_z"][:] = state.z
         self._ds.variables["restart_status"][:] = state.status
         self._ds.variables["restart_nearest_node"][:] = state.nearest_node
-        self._ds.variables["restart_step_i"][0] = step_i
-        self._ds.variables["restart_file_idx"][0] = file_idx
+        self._ds.variables["restart_step_i"][...] = step_i
+        self._ds.variables["restart_file_idx"][...] = file_idx
         if state.failure_reason is not None:
             if "restart_failure_reason" not in self._ds.variables:
                 self._ds.createVariable(
@@ -1256,7 +1256,7 @@ class _NetCDF4Backend:
                     self._ds.delncattr(k)
         self._ds.setncattr("restart_optional", " ".join(
             _restart_optional_present(state, release_step, wet_streak)))
-        self._ds.variables["restart_valid"][0] = 1
+        self._ds.variables["restart_valid"][...] = 1
         self._ds.sync()
 
     def set_global_attr(self, name: str, value) -> None:
@@ -2870,9 +2870,9 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
             _put(name, dtype, val)
         for name in ("restart_step_i", "restart_file_idx", "restart_valid"):
             ds.createVariable(name, "i4")
-        ds.variables["restart_step_i"][0] = int(step_i)
-        ds.variables["restart_file_idx"][0] = int(file_idx)
-        ds.variables["restart_valid"][0] = 0
+        ds.variables["restart_step_i"][...] = int(step_i)
+        ds.variables["restart_file_idx"][...] = int(file_idx)
+        ds.variables["restart_valid"][...] = 0
         if state.failure_reason is not None:
             _put("restart_failure_reason", "i1", state.failure_reason)
         rs = release_step if release_step is not None else getattr(
@@ -2915,7 +2915,7 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
             _restart_optional_present(state, rs, wet_streak)))
         if statistics is not None:
             _put_restart_statistics(ds, statistics, P)
-        ds.variables["restart_valid"][0] = 1
+        ds.variables["restart_valid"][...] = 1
         if statistics is not None:
             from .statistics import store as _stats_store
             _stats_store._fault("restart")
