@@ -23,13 +23,13 @@ The topic documentation for users is one level up, in `docs/` (entry point
 |---|---|
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
-| [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
+| [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py`, `core/side_grid.py` |
 | [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_cadence.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`, `seawater.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py`, `modules/bgc_traits.py`, `modules/biofouling.py`, `modules/regulated_sinking.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
-| [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`, `backends/numba/rk_driver.py`; the 3-D step of `numerics/nemo_cgrid.py`; the ice step of `numerics/ice_drift.py` |
-| [tracking.md](tracking.md) | `tracking.py`, `resume.py`, `cli/main.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/az_substeps.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/side_velocity.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`, `backends/numba/rk_driver.py`; the 3-D step of `numerics/side_velocity.py`; the ice step of `numerics/ice_drift.py` |
+| [tracking.md](tracking.md) | `tracking.py`, `side_checks.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
 | [visualization.md](visualization.md) | `visualization/` |
 | [statistics.md](statistics.md) | `statistics/` (in-run statistics) |
@@ -230,6 +230,11 @@ Paths are below `src/kelp/`.
   publishes each snapshot, sibling shard processes map the same bytes read-only;
   any error falls back to local reads. Notes: only in [config.md](config.md),
   bullet `NumericsConfig.shared_fields_dir`.
+- **`core/side_grid.py`** — quadrilateral cells with normal velocities on their
+  sides (Arakawa C-grid): `SideGrid` (hung on `Mesh.sides`), `ZLevelSides`,
+  side slot constants `W, E, S, N`, and `check_side_grid` (validates corner
+  matching, opposite outward signs, dry-side rules and vertical thicknesses at
+  load). Notes: [core.md](core.md); reader guide [../writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md).
 
 ### engine/
 
@@ -665,14 +670,17 @@ Paths are below `src/kelp/`.
   evaluated; an outside stage wins over an all-masked one, and an all-masked step
   reverts the particle without a status change. Notes: [numerics.md](numerics.md)
   (the mask), [integrators.md](integrators.md) (the step).
-- **`numerics/nemo_cgrid.py`** — the numerics of the NEMO C-grid path
-  (`uv_interp: nemo_cgrid`): the flux interpolator (Numba kernel
-  `_interp_nemo_cgrid_core`, the `nemo_cgrid` entry of the `interpolate.py`
-  registry), the 3-D Euler / RK2 / RK4 step on the fractional level coordinate
-  (`nemo_cgrid3d_step`, called from the integrators' 3-D dispatch) and the T-cell
-  sampling (`sample_field_nemo_cgrid`). Notes: [numerics.md](numerics.md) (the
-  interpolator), [integrators.md](integrators.md) (the 3-D step); user page
-  [../nemo.md](../nemo.md).
+- **`numerics/side_velocity.py`** — the numerics of meshes with velocities on
+  cell sides (`Mesh.sides`, `uv_interp: side`): the flux interpolator (Numba
+  kernel `_interp_side_core`, the `side` entry of the `interpolate.py`
+  registry, `interp_side_velocity`, `interp_side_velocity_3d`), the 3-D
+  Euler / RK2 / RK4 step on the fractional level coordinate (`side_step_3d`,
+  called from the integrators' 3-D dispatch via `_is_side_3d`), the vertical
+  helpers (`level_coord`, `cell_thickness`, `cell_floor`), and cell scalar
+  sampling (`sample_side_cells`, dispatched by `sampling.sample_field`). Notes:
+  [numerics.md](numerics.md) (the interpolator and sampling),
+  [integrators.md](integrators.md) (the 3-D step); user pages
+  [../nemo.md](../nemo.md), [../writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md).
 
 ### readers/
 
@@ -754,18 +762,30 @@ Paths are below `src/kelp/`.
   stream), `SourceVar`, `MeshGrid`, `LatLonGrid`; the CF latitude-longitude
   stream reader (`stream_only`: refused as `mesh.type`). Notes:
   [readers.md](readers.md).
+- **`readers/_declare.py`** — light reader declarations (`MeshOption`,
+  `ReaderDeclaration`, `declaration`, `declared_options`, `velocity_layout`,
+  `resolve_mesh_options`, `split_mesh_section`, `record_mesh_section`) queried
+  by `core/config.py`, `engine/capabilities.py`, `resume.py`, and `tracking.py`
+  without importing xarray or any reader. Notes: [readers.md](readers.md),
+  [config.md](config.md).
+- **`readers/_sides.py`** — model-agnostic helpers for C-grid readers:
+  `compact_sides`, `gather`, and `w_from_side_fluxes`. Notes:
+  [readers.md](readers.md); reader guide
+  [../writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md).
 - **`readers/structured.py`** — maps a logically rectangular grid onto a quad
   `Mesh` (a quad of four neighbouring cell centres is kept only when all four are
   wet; the nodes are the wet cell centres that belong to at least one such quad).
   Notes: [readers.md](readers.md).
-- **`readers/nemo/`** — NEMO (a package: `reader.py` with `NemoReader`; `_layout.py`,
-  `_mesh.py`, `_vertical.py`). Default T-point path: 2-D, grids aligned with east and
-  north only (others are refused), the `structured.py` mesh, node-layout u/v. Exact
-  C-grid path `mesh.nemo_grid: cgrid`: raster layouts, seam and north fold and their
-  detection (`_layout.py`), the F-point / T-cell mesh (`_mesh.py`), partial-step checks,
-  thicknesses and W from continuity (`_vertical.py`); any grid orientation incl. global
-  ORCA, 2-D + 3-D z-levels / zps; numerics in `numerics/nemo_cgrid.py`. Notes:
-  [readers.md](readers.md); user page [../nemo.md](../nemo.md).
+- **`readers/nemo/`** — NEMO (a package: `_declare.py` with `DECLARATION`;
+  `reader.py` with `NemoReader`; `_layout.py`, `_mesh.py`, `_vertical.py`).
+  Default T-point path: 2-D, grids aligned with east and north only (others are
+  refused), the `structured.py` mesh, node-layout u/v. Exact C-grid path
+  `mesh.nemo_grid: cgrid`: raster layouts, seam and north fold and their
+  detection (`_layout.py`), the F-point / T-cell `SideGrid` mesh (`_mesh.py`),
+  partial-step checks and thicknesses (`_vertical.py`); any grid orientation
+  incl. global ORCA, 2-D + 3-D z-levels / zps; W via `readers/_sides.py` and
+  numerics in `numerics/side_velocity.py`. Notes: [readers.md](readers.md);
+  user page [../nemo.md](../nemo.md).
 
 ### Top level
 
@@ -774,6 +794,11 @@ Paths are below `src/kelp/`.
   warnings. `run_tracking` hands the nearest nodes it found to
   `run_single_realization(start_nodes=)`, so a run searches them once. Notes:
   [tracking.md](tracking.md).
+- **`side_checks.py`** — pre-output checks for side-velocity runs (`refuse_run`
+  allow-list + optional `reader.check_run`, `check_layout` checking agreement of
+  declaration, `mesh.sides`, `probe_uv_layout`, and 3-D `mesh.sigma` vs
+  `sides.vertical.zw`), shared by `run_tracking`, `kelp info`, and `FlowSampler`
+  without importing `tracking` or `integrators`. Notes: [tracking.md](tracking.md).
 - **`tracking.py`** — orchestration: `run_tracking` (config → mesh → reader →
   realizations → writer), `run_single_realization`, `track_particles`; the record
   clock, the lazy temporal-interp payload, the beaching, sampling, rotation and
@@ -885,17 +910,18 @@ of them exported):
 
 ## Dependency graph (imports)
 
-Generated from the import statements (2026-10-04; `vertical_uv` added 2026-10-17, `readers/fesom14/` 2026-10-19, `readers/nemo/` and `numerics/nemo_cgrid.py` 2026-11-18, `w_reconstruct_healpix.py` 2026-11-29); "lazy" = imported inside a
+Generated from the import statements; "lazy" = imported inside a
 function. Third-party: numpy everywhere, numba optional in the kernels, xarray
 in the readers, netCDF4/zarr in the writer.
 
 ```
-core/config.py            ← standalone (yaml; lazy: release, readers.fesom14._timeaxis when a data.time_* key is set,
+core/config.py            ← standalone (yaml; lazy: release, readers._declare, readers.fesom14._timeaxis when a data.time_* key is set,
                             statistics.config when statistics is present, engine.registry when modules is non-empty)
 core/geometry.py          ← standalone
 core/io.py                ← standalone (VelocityField, LazyLerpField)
 core/rotation.py          ← standalone
 core/shared_fields.py     ← standalone (mmap/flock snapshot cache)
+core/side_grid.py         ← standalone (SideGrid, ZLevelSides, check_side_grid)
 core/properties.py        ← standalone (PropertySpec, Extras, WET_STREAK)
 core/particles.py         ← properties (lazy: particles_gen)
 core/mesh.py              ← geometry
@@ -914,13 +940,13 @@ backends/numba/hook_drivers.py ← api, backends.numba.{driver_gen,fingerprint},
 backends/numba/rk_driver.py ← numerics.{integrators,interpolate,vertical} (numpy, numba; named exceptions of the backends boundary; imported only by numerics.integrators._run_generic)
 engine/status.py          ← particles
 engine/resources.py       ← standalone
-engine/capabilities.py    ← core.config (resolve_composition)
+engine/capabilities.py    ← core.config (resolve_composition; lazy: readers._declare)
 engine/solar_time.py      ← standalone (numpy; lazy: cftime)
 engine/registry.py        ← api, core.properties, core.particles, engine.resources, engine.capabilities, engine.status, engine.primary_ice (CLOCK_REFUSAL)
 engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, engine.solar_time, core.release, readers.{fesom2,healpix,fesom14.reader} in primary_depths, backends.numba.{driver_gen,fingerprint,hook_drivers})
 engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: engine.solar_time, core.rotation, numerics.integrators, backends.numba.{driver_gen,hook_drivers})
 engine/primary_ice.py     ← standalone (numpy; lazy: cftime, core.geometry, core.mesh, engine.preflight, numerics.ice_drift, readers, readers.fesom2, readers.healpix)
-engine/primary_cadence.py ← standalone (numpy; lazy: engine.{preflight,primary_ice,streams}, readers, readers.fesom2, readers.healpix, readers.nemo.reader, xarray)
+engine/primary_cadence.py ← standalone (numpy; lazy: engine.{preflight,primary_ice,streams}, readers, readers.fesom2, readers.healpix, xarray)
 engine/streams.py         ← standalone (numpy; lazy: api.preflight, cftime, engine.units, readers, readers.fesom14._timeaxis, readers.streams, tracking in planned_steps)
 engine/units.py           ← standalone (stdlib only)
 engine/velocity_terms.py  ← core.rotation, engine.streams (lazy: numerics.{sampling,stream_sampling})
@@ -932,26 +958,29 @@ modules/stokes.py         ← api (numpy; imported lazily by engine.registry whe
 modules/bgc_traits.py     ← api (numpy; imported lazily by engine.registry when modules.bgc_traits is configured)
 modules/biofouling.py     ← api (ops, seawater; numpy; imported lazily by engine.registry when modules.biofouling is configured)
 modules/regulated_sinking.py ← api (ops; numpy; imported lazily by engine.registry when modules.regulated_sinking is configured)
-resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
+resume.py                 ← standalone (lazy: netCDF4, zarr, readers._declare, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
+side_checks.py            ← core.side_grid (lazy: readers._declare)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
 numerics/temporal_reconstruct.py ← io
 numerics/vertical_uv.py   ← io, mesh
-numerics/interpolate.py   ← geometry, io, mesh, particles, nemo_cgrid, temporal_reconstruct, vertical_uv
+numerics/interpolate.py   ← geometry, io, mesh, particles, side_velocity, temporal_reconstruct, vertical_uv
 numerics/vertical.py      ← mesh, temporal_reconstruct
 numerics/vertical_sigma.py ← mesh
 numerics/rng.py           ← standalone (numba optional)
 numerics/diffusion.py     ← geometry, mesh, interpolate
 numerics/az_substeps.py   ← standalone (lazy: diffusion)
 numerics/beaching.py      ← particles, diffusion
-numerics/sampling.py      ← mesh, vertical, vertical_sigma
+numerics/sampling.py      ← mesh, vertical, vertical_sigma (lazy: side_velocity)
 numerics/stream_sampling.py ← core.rotation (numpy, numba)
 numerics/integrators.py   ← geometry, io, mesh, particles, diffusion, interpolate, vertical,
-                            vertical_uv (lazy: temporal_reconstruct, vertical_sigma, nemo_cgrid, backends.numba.rk_driver in _run_generic)
-numerics/nemo_cgrid.py    ← geometry, mesh, particles (lazy: integrators)
+                            vertical_uv (lazy: temporal_reconstruct, vertical_sigma, side_velocity, backends.numba.rk_driver in _run_generic)
+numerics/side_velocity.py ← geometry, mesh, particles, side_grid (lazy: integrators)
 numerics/ice_drift.py     ← geometry, mesh, particles, integrators
-readers/__init__.py       ← standalone (registry + shared helpers)
+readers/__init__.py       ← standalone (registry + shared helpers; lazy: _declare)
+readers/_declare.py       ← standalone (stdlib only; lazy: readers registry)
+readers/_sides.py         ← core.side_grid (numpy)
 readers/streams.py        ← readers.fesom14._timeaxis (numpy, xarray)
 readers/cf_latlon.py      ← readers helpers, readers.streams (numpy, xarray; lazy: fsspec for kerchunk)
 readers/fesom2.py, fesomc.py ← config, io, mesh, readers helpers (fesom2 lazy: rotation, readers.streams, numerics.sampling)
@@ -960,17 +989,18 @@ readers/fesom14/          ← reader.py: io, mesh, rotation, readers helpers, fe
 readers/healpix.py        ← geometry, mesh, readers helpers (lazy: io, rotation, Kh name helpers,
                             vertical_uv)
 readers/structured.py     ← mesh
-readers/nemo/             ← reader.py: io, mesh, readers helpers, structured, _layout, _mesh, _vertical
-                            (lazy: fesom2 rotation helpers, rotation); _mesh: mesh, _layout, _vertical (scipy)
+readers/nemo/             ← _declare.py: readers._declare; reader.py: io, mesh, readers helpers, _sides, structured,
+                            _declare, _layout, _mesh, _vertical (lazy: fesom2 rotation helpers, rotation);
+                            _mesh: mesh, side_grid, _sides, _layout, _vertical (scipy)
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
-                            diffusion, integrators, vertical_uv, readers (lazy: writers, shared_fields,
-                            beaching, sampling, nemo_cgrid, temporal_reconstruct, rotation, readers.fesom2,
+                            diffusion, integrators, vertical_uv, readers, side_checks (lazy: writers, shared_fields,
+                            beaching, sampling, temporal_reconstruct, rotation, readers.{_declare,fesom2},
                             engine.{registry,preflight,column,primary_ice}, resume, __version__)
 statistics/collection.py  ← statistics.*, resume (run_sections, modules_section → lazy engine.registry when modules is non-empty)
 statistics/items.py       ← particles, engine.status, statistics.*
-statistics/velocity.py    ← tracking, readers, integrators, statistics.sampler (lazy: engine.registry when modules is non-empty)
+statistics/velocity.py    ← tracking, readers, integrators, side_checks, statistics.sampler (lazy: engine.registry when modules is non-empty)
 visualization/*           ← core.geometry, core.mesh, core.particles (lazy: rotation)
-cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, resume, engine.{registry,preflight,primary_cadence,primary_ice})
+cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, side_checks, resume, engine.{registry,preflight,primary_cadence,primary_ice})
 ```
 
 `interpolate.py` re-exports `VelocityField` from `core.io` (some tests import it

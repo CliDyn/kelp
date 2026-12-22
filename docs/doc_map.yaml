@@ -218,6 +218,9 @@ dev_core:
   - src/kelp/core/io.py:VelocityField
   - src/kelp/core/io.py:LazyLerpField
   - src/kelp/core/rotation.py:euler_matrix
+  - src/kelp/core/side_grid.py:SideGrid
+  - src/kelp/core/side_grid.py:ZLevelSides
+  - src/kelp/core/side_grid.py:check_side_grid
   doc: docs/dev/core.md
   verified_at: f1238c6
 dev_engine:
@@ -369,6 +372,12 @@ dev_readers:
   - src/kelp/readers/structured.py:build_structured_mesh
   - src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh
   - src/kelp/readers/nemo/reader.py:NemoReader
+  - src/kelp/readers/nemo/_declare.py:is_cgrid
+  - src/kelp/readers/_sides.py:compact_sides
+  - src/kelp/readers/_sides.py:gather
+  - src/kelp/readers/_sides.py:w_from_side_fluxes
+  - src/kelp/readers/_declare.py:ReaderDeclaration
+  - src/kelp/readers/_declare.py:MeshOption
   - src/kelp/readers/fesom14/
   - src/kelp/readers/fesom2.py:_elem_level_metadata
   - src/kelp/readers/__init__.py:apply_time_options
@@ -464,6 +473,8 @@ dev_tracking:
   - src/kelp/tracking.py:_check_linear_element_mesh
   - src/kelp/tracking.py:_statistics_bracket
   - src/kelp/readers/__init__.py:exact_cycle
+  - src/kelp/side_checks.py:refuse_run
+  - src/kelp/side_checks.py:check_layout
   doc: docs/dev/tracking.md
   verified_at: f1238c6
 dev_visualization:
@@ -913,4 +924,20 @@ w_reconstruction:
   - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
   - utils/reconstruct_w_healpix.py:run
   doc: docs/w_reconstruction.md
+  verified_at: f1238c6
+writing_a_cgrid_reader:
+  code:
+  - src/kelp/core/side_grid.py:SideGrid
+  - src/kelp/core/side_grid.py:ZLevelSides
+  - src/kelp/core/side_grid.py:check_side_grid
+  - src/kelp/readers/_sides.py:compact_sides
+  - src/kelp/readers/_sides.py:gather
+  - src/kelp/readers/_sides.py:w_from_side_fluxes
+  - src/kelp/readers/_declare.py:ReaderDeclaration
+  - src/kelp/readers/_declare.py:MeshOption
+  - src/kelp/side_checks.py:refuse_run
+  - src/kelp/side_checks.py:check_layout
+  - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
+  - tests/_side_reader.py:SideReader
+  doc: docs/writing_a_cgrid_reader.md
   verified_at: f1238c6

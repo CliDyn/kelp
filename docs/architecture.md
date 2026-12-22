@@ -391,7 +391,7 @@ to their pre-step position and marked OUTSIDE.
   restores every kicked array where `kh_scale == 0` right after the horizontal
   kick and before any `A_z` kick. When every velocity term is zero and
   `alpha == 0`, the generic driver reproduces the reference step bit for bit.
-  Unsupported families (`pchip_*`, `*_dl` depth-linear, `nemo_cgrid`,
+  Unsupported families (`pchip_*`, `*_dl` depth-linear, `side_3d`,
   `euler_combined_em`, and `rk45`) are refused before any output.
 - In a pure sea-ice run
   (`ResolvedModules.primary_mask` set by `modules.sea_ice`), `euler_step` /

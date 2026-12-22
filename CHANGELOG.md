@@ -7,6 +7,62 @@ the tracker was developed privately from 2026-06.
 
 ## [Unreleased]
 
+### Added
+
+- **Guide for writing an Arakawa C-grid reader**
+  (`docs/writing_a_cgrid_reader.md`). Structured C-grid models now map onto
+  unstructured quadrilateral meshes carrying normal velocities on cell sides
+  (`kelp.core.side_grid.SideGrid`, `ZLevelSides`, `check_side_grid`), compact
+  side helpers (`kelp.readers._sides`), reader declarations
+  (`kelp.readers._declare.ReaderDeclaration`), and a contract test template
+  (`tests/_side_reader.py`, `tests/test_side_reader_contract.py`), so adding
+  another C-grid reader needs no changes outside `readers/`.
+
+### Changed
+
+- **Side-velocity interpolator and output attribute names.** On exact C-grid
+  meshes, `numerics.uv_interp` is now `side` (the older YAML value
+  `nemo_cgrid` is still accepted in NEMO configuration files; nobody needs to
+  write either because `mesh.nemo_grid: cgrid` sets `side` automatically).
+  Trajectory outputs now carry the global attributes `uv_interp = "side"`,
+  `mesh_layout` (previously `nemo_cgrid_layout`), and in 3-D `partial_cells`
+  (previously `nemo_partial_cells`); `kelp info` prints `mesh layout:` in place
+  of `NEMO C-grid layout:`. For the same seeds, NEMO runs give the
+  numbers of 1.4.0 bit for bit.
+- **Resuming and merging 1.4.0 C-grid runs.** Because `uv_interp` changed in
+  the run record and output attributes, a NEMO C-grid run begun with 1.4.0
+  cannot be continued with `--resume` in this version (finish it with 1.4.0; a
+  plain restart loaded from a restart file still continues). Trajectory files
+  and statistics stores of C-grid runs written by 1.4.0 and by this version
+  cannot be merged together, and a `statistics.groups` file from a 1.4.0 C-grid
+  run is refused. Runs of FESOM2, FESOM 1.4, FESOM-C, HEALPix, and the NEMO
+  T-point path keep byte-identical run and compatibility records.
+- **Python configuration spelling of reader options.** Model-specific `mesh:`
+  options are now declared by each reader and stored in `MeshConfig.options`
+  in Python, e.g. `MeshConfig(type="nemo", options={"nemo_grid": "cgrid"})`;
+  the old keyword arguments (`nemo_grid=`, `nemo_partial_cells=`) and
+  `NumericsConfig(uv_interp="nemo_cgrid")` in Python now raise an error. YAML
+  files (`mesh.nemo_grid`, `mesh.nemo_partial_cells`) are unchanged.
+- **`kelp info` refuses what a C-grid or NEMO run refuses.** `kelp info` now
+  runs the same option allow-list, layout consistency check, and reader
+  `check_run` hook as `kelp run` and `FlowSampler`, refusing unsupported
+  combinations (`rk45`, `pchip`, `em`/`m1` diffusion, 3-D diffusion, beaching,
+  3-D `elem_search: walk`, `mode.uv_vertical: linear`, 3-D on the NEMO T-point
+  grid, and a 3-D C-grid run on a 2-D mesh file or a partial-step mesh lacking
+  `e3t_0`/`e3u_0`/`e3v_0`) before any output exists.
+- **`mode.max_levels` cutting a 3-D C-grid mesh is refused.** Setting
+  `mode.max_levels` below the mesh's full interface count in a 3-D C-grid run
+  is now refused before any output and in `kelp info`; previously the key was
+  printed and had no effect on the 3-D step, which always used all interfaces.
+  Remove the key to keep the same result.
+- **Lower memory use and faster reading of 3-D C-grid records.** Side-velocity
+  records now store only the active cell sides rather than full model rasters,
+  reducing memory use per record and speeding up 3-D C-grid reads with
+  bit-identical results.
+- **Names seen by physics modules.** `RunFacts.mesh` and the 3-D capability row
+  are now `side` and `side_3d` (previously `nemo_cgrid` and `nemo_cgrid_3d`),
+  and `PreflightContext.mesh_type` is always `mesh.type`.
+
 ### Fixed
 
 - **Generated seeds on an exact C-grid stay in the water.** Without a seed file,
@@ -14,6 +70,10 @@ the tracker was developed privately from 2026-06.
   the water, where the velocity is zero, and stayed there for the whole run.
   **Whose results change:** NEMO runs with `mesh.nemo_grid: cgrid` and generated
   seeds have fewer particles; seed files are not touched.
+- **2-D scalar fields sampled in a 3-D NEMO C-grid run.** A variable without a
+  depth axis (such as sea surface height) listed in `mode.sample_vars` or
+  `statistics.variables` now samples in a 3-D C-grid run instead of failing on
+  its shape.
 
 ## [1.4.0] - 2026-12-22
 

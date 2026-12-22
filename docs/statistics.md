@@ -1137,11 +1137,12 @@ instant alone (returning `NaN` outside the mask):
   the particle's layer or depth) with `time_dir = +1` (flow velocity in both
   forward and backward runs). `w` uses `numerics.w_interp` in m s⁻¹ **positive
   down** (matching the trajectory output) and is refused at start on sigma meshes
-  (where vertical velocity is a dia-sigma flux) and in 2-D runs. On the NEMO
-  C-grid path (`mesh.nemo_grid: cgrid`), 2-D runs evaluate surface face fluxes,
-  3-D runs evaluate the fractional level coordinate, the 3-D face fluxes and
-  `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the masked particles; points
-  outside wet cells return NaN), and scalars use `sample_field_nemo_cgrid`. Other
+  (where vertical velocity is a dia-sigma flux) and in 2-D runs. On side-velocity
+  meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid`), 2-D runs
+  evaluate surface side fluxes, 3-D runs evaluate the fractional level coordinate,
+  the 3-D side fluxes and `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the
+  masked particles; points outside wet cells return NaN), and scalars use
+  `sample_side_cells` (dispatched by `sample_field`). Other
   meshes sample scalars via `sample_field` with `numerics.sample_interp` (using
   each snapshot's `eta` on sigma meshes). `z` and `age` come directly from the
   particle state and clock (no snapshot interpolation).
@@ -3385,8 +3386,8 @@ line with `depth_range`, an existing output without `--force`, the refusals of
 `FlowSampler` (§6.18), and, after the sampling, a job that yields no seed (with the
 reason: every sub-cell below the run's bed, no velocity across the section, or the
 direction filter took every sub-cell; the message counts the sub-cells without
-velocity, with zero transport and below the bed). A 3-D NEMO C-grid run with
-`mesh.nemo_partial_cells: porous` is refused as well, before any data are opened:
+velocity, with zero transport and below the bed). A 3-D side-velocity run with `cell_metres == "porous"` (for NEMO,
+`mesh.nemo_partial_cells: porous`) is refused as well, before any data are opened:
 there the depth of a partial bottom cell spans the full reference layer while the
 velocity is the physical one, so velocity times layer thickness would overstate the
 bottom cell's transport. Use `shrunk`, which carries the same fluxes.

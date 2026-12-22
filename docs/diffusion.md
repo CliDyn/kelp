@@ -161,7 +161,7 @@ What to do:
 - Otherwise leave a margin of a few `sqrt(4·K·t)` between the coast and the region of
   interest, and report the share that ended at the coast.
 
-On the NEMO C-grid path the first land cell is open to the kick instead (`nemo.md`).
+On side-velocity meshes with a dry ring (such as the NEMO C-grid path, `nemo.md`), the first land cell is open to the kick instead.
 
 ### `uniform` — constant diffusivity, plain Brownian kick
 
@@ -336,8 +336,8 @@ The kicks never read `u`/`v`, so a horizontal velocity linear in depth
 uniform kick and the Az kick unchanged: the deterministic part of the step is
 the depth-linear step, the kicks follow as above; `em`/`m1` stay 2-D only.
 
-On the NEMO C-grid path (`mesh.nemo_grid: cgrid`) only the uniform-Kh kick in
-2-D is available; `em`/`m1` and any diffusion in 3-D are refused (`nemo.md` §6).
+On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid`) only the uniform-Kh kick in
+2-D is available; `em`/`m1` and any diffusion in 3-D are refused (`side_checks.py`, `nemo.md` §6).
 
 
 ## 6. What is called when

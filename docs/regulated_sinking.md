@@ -166,7 +166,7 @@ Total per-particle state is `24` bytes (all carried in restarts; no random draws
 
 - **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, or `healpix` (`mesh.healpix_geometry: dual`) with `euler`, `rk2`, or `rk4`.
   - Refused in 2-D, on FESOM-C sigma meshes, (capability rows `regulated_sinking_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, requiring a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
-  - Refused with `numerics.integrator: rk45` (row `rk45`) and `mesh.nemo_grid: cgrid` in 3-D (row `nemo_cgrid_3d`).
+  - Refused with `numerics.integrator: rk45` (row `rk45`) and 3-D side-velocity meshes (`mesh.nemo_grid: cgrid`, row `side_3d`).
   - When reading `din_var` from the primary dataset, `numerics.temporal_reconstruction: pchip` is refused and `time.on_exhausted: cycle` is allowed (checking the cycle seam); when reading `din` from `bgc_stream`, auxiliary streams never cycle (`time.on_exhausted: cycle` is refused).
 - **Incompatible modules:**
   - Refused with **`modules.oil`** (rule `oil_regulated`, regardless of `oil.vertical`): an oil particle starts at the surface as a slick rather than a cell in the water column.

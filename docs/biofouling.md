@@ -310,7 +310,7 @@ Total per-particle state is `44` bytes (all carried in restarts; the module make
 
 - **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, or `healpix` (`mesh.healpix_geometry: dual`) with `euler`, `rk2`, or `rk4` and `numerics.temporal_reconstruction: linear`.
   - Refused in 2-D, on FESOM-C sigma meshes, (capability rows `biofouling_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, which requires a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
-  - Refused with `numerics.integrator: rk45` (row `rk45`), `mesh.nemo_grid: cgrid` in 3-D (row `nemo_cgrid_3d`), and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
+  - Refused with `numerics.integrator: rk45` (row `rk45`), 3-D side-velocity meshes (`mesh.nemo_grid: cgrid`, row `side_3d`), and `numerics.temporal_reconstruction: pchip` (because primary passive `temp`/`salt` sampling is not defined with PCHIP).
   - `time.on_exhausted: cycle` is allowed when BGC fields come from the primary dataset (with the seam checked by cadence preflight) and refused when `bgc_stream` is used (auxiliary streams never cycle).
 - **Incompatible modules:**
   - Refused with **`modules.oil`** (rule `oil_biofouling`, regardless of `oil.vertical`): an oil particle starts at the surface as a slick rather than a plastic sphere in the water column.

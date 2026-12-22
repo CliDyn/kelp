@@ -270,7 +270,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `output_flush_every` | `0` | NetCDF only: buffer N records then flush so the file is readable mid-run (`0` = keep open). Zarr is always lock-free |
 | `temporal_interp` | `false` | linearly blend velocity between file snapshots (then `dt` may be < file step) |
 | `temporal_reconstruction` | `linear` | `linear` / `pchip` (4-snapshot monotone cubic; lets RK4 beat RK2 at coarse cadence) |
-| `uv_interp` | `leastsq` | u/v interpolation: `leastsq` (element-layout only) / `barycentric` (node-layout, e.g. FESOM2 `unod`/`vnod` or HEALPix) / `edge_leastsq` (FESOM-style: containing element + edge neighbors; element-layout only) / `nemo_cgrid` (exact Arakawa C-grid, NEMO; set by `mesh.nemo_grid: cgrid`, no need to name it) |
+| `uv_interp` | `leastsq` | u/v interpolation: `leastsq` (element-layout only) / `barycentric` (node-layout, e.g. FESOM2 `unod`/`vnod` or HEALPix) / `edge_leastsq` (FESOM-style: containing element + edge neighbors; element-layout only) / `side` (velocities on cell sides of an Arakawa C-grid mesh; set automatically by `mesh.nemo_grid: cgrid`, no need to name it; legacy YAML value `nemo_cgrid` accepted for NEMO) |
 | `edge_leastsq_bc` | `freeslip` | `edge_leastsq` coastal ghosts: `freeslip` / `noslip` (inert for other methods) |
 | `elem_search` | `local` | containing-element search: `local` (per-step scan) / `walk` (search once at release, then cross edges; identical results; faster on unfused runs — element-layout `barycentric`, `edge_leastsq` — but it switches off the fused node-layout barycentric kernels) |
 | `w_interp` | `leastsq` | 3D W: `nearest` / `leastsq` / `barycentric` / `idw` |
@@ -350,7 +350,7 @@ annotated template: [`config.yaml`](config.yaml).
 | Key | Default | Meaning |
 |-----|---------|---------|
 | `ncinput` | `""` | **required**: velocity file or directory (u-file if split); NEMO: a file, glob or list of grid_T files |
-| `ncinput_u` | `""` | NEMO only: grid_U file(s) when their names lack the `grid_T` token |
+| `ncinput_u` | `""` | separate u file(s) for readers whose `open_dataset` accepts `u_path` (NEMO: grid_U file(s) when their names lack the `grid_T` token) |
 | `ncinput_v` | `""` | separate v file (NEMO: a file, glob or list; HEALPix: v's own store) |
 | `ncinput_w` | `""` | separate w file (3D); refused for `nemo` (W from continuity); HEALPix: a w-only store, e.g. from `utils/reconstruct_w_healpix.py` |
 | `ncinput_eta` | `""` | separate SSH store (HEALPix two-store recipes) |
@@ -474,12 +474,14 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   effect of the remapping: for a uniform global release the 30-day median
   separation was 4.4, 1.4 and 0.39 km at pixel spacings of 102, 51 and
   25.5 km.
-- **NEMO reader** — NEMO output on its own Arakawa C-grid
-  (`mesh.nemo_grid: cgrid`), with the face fluxes interpolated exactly; 2D and
-  3D (z-levels with partial cells), regional boxes and global ORCA layouts
-  (seam, north fold); validated on ORCA05 and eORCA025 output
-  ([`docs/nemo.md`](docs/nemo.md)). The default T-point path
-  (`nemo_grid: tpoint`) is early 2D work.
+- **NEMO reader and C-grid meshes** — NEMO output on its own Arakawa C-grid
+  (`mesh.nemo_grid: cgrid`), with the side fluxes interpolated exactly
+  (`uv_interp: side`); 2D and 3D (z-levels with partial cells), regional boxes
+  and global ORCA layouts (seam, north fold); validated on ORCA05 and eORCA025
+  output ([`docs/nemo.md`](docs/nemo.md)). Structured C-grid models map onto an
+  unstructured quadrilateral mesh with `Mesh.sides`
+  ([`docs/writing_a_cgrid_reader.md`](docs/writing_a_cgrid_reader.md)). The
+  default NEMO T-point path (`nemo_grid: tpoint`) is early 2D work.
 - **Time integrators** Euler / RK2 / RK4, with time-aware stages and an optional
   4-snapshot PCHIP temporal reconstruction; plus an adaptive RK45
   (Dormand–Prince, per-particle substepping under a metre error tolerance —
