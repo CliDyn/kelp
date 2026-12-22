@@ -520,18 +520,45 @@ FIRST_STEPS = {
 @pytest.mark.parametrize("module", sorted(FIRST_STEPS))
 def test_every_allowed_module_runs(tmp_path, monkeypatch, module):
     """The first step of every module: the change of each depth, or the weight left, by hand."""
-    _case(tmp_path, monkeypatch, contract.Flow.uniform(0.0, 0.0), bottom=24.0,
+    _case(tmp_path, monkeypatch, contract.Flow.uniform(0.0, 0.0), bottom=8.0,
           fields={n: (np.full((4, 48, 48), a), u) for n, (a, u) in FIELDS.items()})
     section, way = FIRST_STEPS[module]
-    seeds = np.column_stack([np.arange(5) + 0.5, np.arange(5) - 2.5, [12, 22, 40, 55, 70]])
+    seeds = np.column_stack([np.arange(5) + 0.5, np.arange(5) - 2.5, [12, 22, 40, 55, 62]])
     _, _, z, out, at = _run(tmp_path, module, seeds, {module: section})
-    assert at.get(f"{module}_dz_min_m", 10.0) == 10.0       # of the layers above the lowest one
+    if module in ("biofouling", "regulated_sinking"):
+        assert at[f"{module}_dz_min_m"] == pytest.approx(8.0, rel=1e-12)    # the partial bottom layer
     if way is None:
         np.testing.assert_allclose(out["bgc_n"][:, 0], np.exp(-2e-5 * 0.5 * HOUR), rtol=1e-13)
         way = np.zeros_like
     else:
         assert (np.abs(way(z[:, 0])) > 0.1).sum() >= 4
     np.testing.assert_allclose(z[:, 1] - z[:, 0], way(z[:, 0]), rtol=1e-9, atol=1e-12)
+
+
+@pytest.mark.parametrize("bed", ["to_settled", "clamp_alive"])
+def test_a_grain_seeded_on_land_is_no_settled_grain(tmp_path, monkeypatch, capsys, bed):
+    """West of x = -23 is land.  A grain released there ends OUTSIDE at once, as on a node mesh,
+    also in a later pulse; the one beside it sinks, the one released below its floor lies on it.
+    The seed message does not promise that they never move."""
+    _case(tmp_path, monkeypatch, contract.Flow.uniform(0.0, 0.0), bottom=24.0,
+          levels=np.where(np.arange(2 * N)[:, None] == 0, 0, 4))
+    seeds = np.array([[-23.5, 0.5, 5.0], [-22.5, 0.5, 5.0], [-20.5, 0.5, 90.0]])
+    path = contract._yaml(tmp_path, "sidea", "land", seeds, n_steps=3, three_d=True,
+                          modules=_sinking(0.002, bed))
+    raw = yaml.safe_load(path.read_text())
+    raw["time"].update(n_pulses=2, pulse_interval=HOUR)
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.warns(UserWarning, match="lie on land or below the floor") as seen:
+        assert kelp(["run", str(path)]) == 0
+    text = " ".join(str(w.message) for w in seen)
+    assert "2 of 3 seeds" in text and "without a module" in text
+    out = load_trajectories(str(tmp_path / "land.zarr"))
+    end = SETTLED if bed == "to_settled" else contract.ALIVE
+    np.testing.assert_array_equal(out["status"][:, -1], 2 * [int(ParticleStatus.OUTSIDE),
+                                                             contract.ALIVE, end])
+    np.testing.assert_allclose(out["z"][[2, 5], -1], 84.0 - 1e-3, rtol=1e-12)
+    np.testing.assert_allclose(out["z"][[1, 4], -1], 5.0 + 7.2 * np.array([3, 2]), rtol=1e-12)
+    assert "outside: 2 started on land\n" in capsys.readouterr().out
 
 
 def test_a_grain_reenters_above_the_floor_of_its_cell(tmp_path, monkeypatch):

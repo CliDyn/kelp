@@ -2277,11 +2277,11 @@ def _apply_periodic_wrap(state, mesh, periodic_lon, periodic_lat,
 
 
 def _end_on_land(before, after, mesh):
-    """End the particles that velocity terms carry onto land, on a mesh with
-    velocities on the cell sides (``mesh.sides``).
+    """End the particles on land in a run with modules that move particles, on a
+    mesh with velocities on the cell sides (``mesh.sides``).
 
     No current crosses a closed side, but wind, waves and the diffusion kick
-    know of none.  A particle that drifted into the step and whose start point,
+    know of none, and a sinking particle on land would settle at the surface.  A particle that drifted into the step and whose start point,
     or whose end point if it is drifting still, lies in a dry cell
     (``cell_levels == 0``, found from the coordinates) is ``OUTSIDE`` /
     ``OUT_OF_BOUNDS`` at its step-start position, with the anchor of that
@@ -3686,9 +3686,10 @@ def _run_single_realization(
     if add_drivers or lock_step is not None or field_lock is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator,
                                             init_state.n_particles)
-    # velocity terms on cell sides: a particle they carry onto land ends there
-    # (_end_on_land); how many were pushed and how many started on land in this call
-    coast_rule = terms_setup is not None and mesh.sides is not None
+    # velocities on cell sides with modules that move particles: one that is carried onto
+    # land or starts there ends (_end_on_land), before the column step, which knows no bed
+    # there; how many were pushed and how many started on land in this call
+    coast_rule = mesh.sides is not None and (terms_setup is not None or column_step is not None)
     on_land = [0, 0]
 
     # Copy initial state
@@ -4927,7 +4928,7 @@ def _run_single_realization(
                 print(_text)
     # where the particles are at the end of this call.  With velocities on the
     # cell sides no flow crosses a coast: outside is the open edge there, but for
-    # the particles that velocity terms carried onto land
+    # the particles that _end_on_land ended
     for _line in _end_lines(
             state, 0 if last_global_step_i is None else last_global_step_i + 1,
             int(start_step_i) + int(n_steps),
