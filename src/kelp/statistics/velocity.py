@@ -100,7 +100,7 @@ from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
 from ..core.config import resolve_n_steps
 from ..core.release import resolve_max_age_steps
 from ..numerics.integrators import _sigma_col_H, _sigma_stage_field
-from ..numerics.nemo_cgrid import cell_floor
+from ..numerics.side_velocity import cell_floor
 from ..tracking import (_apply_periodic_wrap, _build_vel_payload, _check_discrete_dt,
                         _check_uv_vertical_option, _eta_at_time, _index_to_sim_time,
                         _maybe_rotate_seeds, _probe_scalars, _refuse_beaching_inputs,
@@ -612,8 +612,8 @@ class FlowSampler:
         state = _apply_periodic_wrap(state, mesh, self._periodic[0], self._periodic[1],
                                      include_dormant=True)
         nn = find_nearest_nodes(mesh, state.lon, state.lat)
-        if getattr(mesh, "_nemo_cgrid", False):
-            # the floor of the containing T cell
+        if mesh.sides is not None:
+            # the floor of the containing cell
             return cell_floor(mesh, *find_containing_elements(mesh, state.lon, state.lat, nn))
         if self._sigma:
             # the column the run's sigma step clamps a particle to, at the instant

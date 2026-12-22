@@ -85,8 +85,9 @@ def w_from_side_fluxes(u: np.ndarray, sides: SideGrid) -> np.ndarray:
 
     Parameters
     ----------
-    u : np.ndarray, (K, S) float64
-        Speeds on the sides (m/s), 0 on land.
+    u : np.ndarray, (K, S)
+        Speeds on the sides (m/s), 0 on land; float32 speeds are taken as they
+        are, the fluxes are float64.
     sides : SideGrid
         The cells, with ``vertical``, ``side_width`` and ``cell_area``.
 

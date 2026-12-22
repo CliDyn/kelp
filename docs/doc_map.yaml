@@ -298,7 +298,7 @@ dev_integrators:
   - src/kelp/numerics/temporal_reconstruct.py:reconstruct_pchip
   - src/kelp/numerics/vertical_uv.py:check_depth_linear_record
   - src/kelp/numerics/integrators.py:_check_depth_linear_entry
-  - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
+  - src/kelp/numerics/side_velocity.py:side_step_3d
   - src/kelp/engine/column.py:ColumnStep
   - src/kelp/engine/column.py:hand_over_kick
   - src/kelp/numerics/ice_drift.py:ice_step_2d
@@ -332,7 +332,7 @@ dev_numerics:
   - src/kelp/numerics/beaching.py:evaluate_beaching
   - src/kelp/numerics/beaching.py:_bernoulli_draws
   - src/kelp/numerics/sampling.py:sample_field
-  - src/kelp/numerics/nemo_cgrid.py:sample_field_nemo_cgrid
+  - src/kelp/numerics/side_velocity.py:sample_side_cells
   - src/kelp/numerics/ice_drift.py:_masked_bary_elem
   - src/kelp/numerics/ice_drift.py:ice_post_eval
   - src/kelp/numerics/ice_drift.py:ice_post_eval_ext
@@ -353,8 +353,8 @@ dev_numerics:
   - src/kelp/numerics/stream_sampling.py:rotate_record_vectors
   - src/kelp/numerics/stream_sampling.py:sample_latlon_vector_stage
   - src/kelp/numerics/stream_sampling.py:stage_inputs
-  - src/kelp/numerics/nemo_cgrid.py:_interp_nemo_cgrid_core
-  - src/kelp/numerics/nemo_cgrid.py:interp_nemo_cgrid3d
+  - src/kelp/numerics/side_velocity.py:_interp_side_core
+  - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
   doc: docs/dev/numerics.md
   verified_at: f1238c6
@@ -506,7 +506,7 @@ doc-sync:
 field_sampling:
   code:
   - src/kelp/numerics/sampling.py:sample_field
-  - src/kelp/numerics/nemo_cgrid.py:sample_field_nemo_cgrid
+  - src/kelp/numerics/side_velocity.py:sample_side_cells
   - src/kelp/numerics/sampling.py:_combine_horizontal
   - src/kelp/tracking.py:_sample_record_fields
   - src/kelp/readers/fesom2.py:read_scalar_fields
@@ -652,8 +652,8 @@ nemo:
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
-  - src/kelp/numerics/nemo_cgrid.py:interp_nemo_cgrid3d
-  - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
+  - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
+  - src/kelp/numerics/side_velocity.py:side_step_3d
   - src/kelp/tracking.py:_refuse_nemo_cgrid_unsupported
   doc: docs/nemo.md
   verified_at: f1238c6
@@ -889,8 +889,8 @@ velocity_interpolation:
   - src/kelp/numerics/interpolate.py:_interp_edge_leastsq_core_dl
   - src/kelp/numerics/interpolate.py:_interp_bary_elem_core_dl
   - src/kelp/numerics/vertical_uv.py:uv_wet
-  - src/kelp/numerics/nemo_cgrid.py:_interp_nemo_cgrid_core
-  - src/kelp/numerics/nemo_cgrid.py:interp_nemo_cgrid3d
+  - src/kelp/numerics/side_velocity.py:_interp_side_core
+  - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   doc: docs/velocity_interpolation.md
   verified_at: f1238c6
 vertical:

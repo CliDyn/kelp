@@ -32,7 +32,7 @@ except Exception:  # pragma: no cover - exercised only without numba
 
 
 _VALID_KH_LAYOUTS = ("node", "element")
-_VALID_UV_LAYOUTS = ("element", "node", "nemo_cgrid")
+_VALID_UV_LAYOUTS = ("element", "node", "side")
 #: Placement of the 3-D horizontal velocity data points in the vertical:
 #: ``"layer"`` (layer centres, piecewise constant in depth — the default),
 #: ``"level"`` (on the levels, linear in depth) and ``"layer_linear"``
@@ -206,9 +206,11 @@ class VelocityField:
         fields are absent.
     uv_layout : str
         Mesh location of ``u`` / ``v``: ``"element"`` (the FESOM default,
-        velocities on element centres) or ``"node"`` (velocities projected
-        on nodes, e.g. FESOM2 ``unod`` / ``vnod``).  Readers auto-detect it
-        from the variable dim names; defaults to ``"element"``.
+        velocities on element centres), ``"node"`` (velocities projected
+        on nodes, e.g. FESOM2 ``unod`` / ``vnod``) or ``"side"`` (one normal
+        speed per cell side, ``mesh.sides``: ``u`` ``(S,)`` or ``(K, S)``, ``v``
+        empty, ``w`` ``(K+1, E)``, scalars ``(E,)`` or ``(K, E)``).  Readers
+        auto-detect it from the variable dim names; defaults to ``"element"``.
     scalars : dict or None
         Optional dictionary of node-based scalar fields for trajectory
         sampling, keyed by variable name.  Each value is a NumPy array
@@ -241,7 +243,7 @@ class VelocityField:
     kh_zonal: Optional[np.ndarray] = None
     kh_meridional: Optional[np.ndarray] = None
     kh_layout: Optional[str] = None
-    uv_layout: str = "element"  # "element" (centres), "node" (FESOM2 unod/vnod) or "nemo_cgrid" (NEMO face rasters)
+    uv_layout: str = "element"  # "element" (centres), "node" (FESOM2 unod/vnod) or "side" (cell sides)
     scalars: Optional[Dict[str, np.ndarray]] = None  # {varname: (N,) | (K-1, N) | (K, N)} node fields
     az: Optional[np.ndarray] = None  # vertical diffusivity (K, N) at interfaces
     uv_vertical: str = "layer"  # "layer" | "level" | "layer_linear"

@@ -31,15 +31,15 @@ A sample is a function of the sampled point and the instant alone:
 * **rotated meshes**: ``u``, ``v`` are turned to geographic east and north
   at the point (:func:`~kelp.statistics.grids.geographic_vectors`, after
   the blend);
-* **NEMO C-grid meshes** (``mesh.nemo_grid: cgrid``): 2-D ``u``, ``v``
-  from the surface faces (the interpolator of the run); in 3-D ``u``, ``v``
-  and ``w`` are the first stage of the 3-D C-grid step at the point — the
-  containing cell, the fractional level of the depth in it, the face
-  fluxes of that level, and ``w`` = ds/dt times the cell's own thickness
+* **meshes with velocities on the cell sides** (``mesh.sides``): 2-D ``u``,
+  ``v`` from the surface speeds (the interpolator of the run); in 3-D ``u``,
+  ``v`` and ``w`` are the first stage of the 3-D step at the point — the
+  containing cell, the fractional level of the depth in it, the fluxes
+  through the sides at that level, and ``w`` = ds/dt times the cell's own thickness
   (m/s, positive down; a level at or below the column's floor is land,
   zero velocity) — computed on the sampled particles alone; a scalar is
   the value of the containing cell (and level).  A point outside every
-  cell samples NaN.  On a rotated C-grid mesh the interpolated ``u``, ``v``
+  cell samples NaN.  On a rotated mesh of this kind the interpolated ``u``, ``v``
   are in the rotated frame and turned to geographic like those of every
   rotated mesh; ``w`` and the scalars need no turn.
 
@@ -58,9 +58,8 @@ from ..core.mesh import find_containing_elements, find_nearest_nodes
 from ..numerics.integrators import (UV_INTERP_USES_ELEMS, _compute_layers, _compute_w,
                                     _interp_uv_at, _scatter, _sigma_col_H, _sigma_frac_for_uv,
                                     get_interpolator)
-from ..numerics.nemo_cgrid import (_cell_thickness, _level_coord, interp_nemo_cgrid3d,
-                                   sample_field_nemo_cgrid)
 from ..numerics.sampling import sample_field, sample_scalars_bracketed_compact
+from ..numerics.side_velocity import cell_thickness, interp_side_velocity_3d, level_coord
 from .base import SAMPLE_ENDS, Bracket, StepFields
 from .grids import geographic_vectors
 
@@ -100,7 +99,7 @@ class EndpointSampler:
     def __init__(self, *, mesh: Any, mode: Any, numerics: Any, three_d: bool,
                  R: Optional[np.ndarray] = None, dump: Optional[list] = None,
                  variables: Sequence[str] = ()) -> None:
-        self.cgrid = bool(getattr(mesh, "_nemo_cgrid", False))
+        self.on_sides = mesh.sides is not None
         self.mesh = mesh
         self.mode = mode
         self.numerics = numerics
@@ -223,10 +222,10 @@ class EndpointSampler:
         return (np.where(good, np.asarray(U, dtype=np.float64), np.nan),
                 np.where(good, np.asarray(V, dtype=np.float64), np.nan))
 
-    def _cgrid3d_one(self, snap: Any, where: str, st: Any, idx: np.ndarray
-                     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """u, v, w of one snapshot on the 3-D C-grid at the points of the
-        particles ``idx``: the first stage of the 3-D C-grid step, call for
+    def _side3d_one(self, snap: Any, where: str, st: Any, idx: np.ndarray
+                    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """u, v, w of one snapshot on the cell sides at the points of the
+        particles ``idx``: the first stage of the 3-D step on sides, call for
         call, on the compact arrays of these particles (every call is per
         particle).  Full length, NaN elsewhere, where no cell contains the
         point and where the depth gives no level."""
@@ -236,12 +235,12 @@ class EndpointSampler:
         nn = nn_all[idx]
         e = self._containing(where, st, idx, nn_all)[idx]
         ok0 = e >= 0
-        s = _level_coord(mesh, e, ok0, z=st.z[idx])
+        s = level_coord(mesh, e, ok0, z=st.z[idx])
         good = ok0 & np.isfinite(s)
         s = np.where(good, s, 0.0)                     # no NaN reaches the level index
-        U, V, W, ok = interp_nemo_cgrid3d(st.lon[idx], st.lat[idx], s, good, mesh, snap, nn,
-                                          1.0, elems=np.where(good, e, -1))
-        w = W * _cell_thickness(mesh, e, good, np.floor(s).astype(int))[1]
+        U, V, W, ok = interp_side_velocity_3d(st.lon[idx], st.lat[idx], s, good, mesh, snap,
+                                              nn, 1.0, elems=np.where(good, e, -1))
+        w = W * cell_thickness(mesh, e, good, np.floor(s).astype(int))[1]
         out = []
         for x in (U, V, w):
             full = np.full(P, np.nan)
@@ -272,10 +271,6 @@ class EndpointSampler:
                     nn_full: np.ndarray) -> np.ndarray:
         values = self._get_scalar_array(snap, name, where)
         num = self.numerics
-        if self.cgrid:
-            x = sample_field_nemo_cgrid(values, self.mesh, st.lon, st.lat, st.z, alive=mask,
-                                        nearest=nn_full)
-            return np.where(mask, np.asarray(x, dtype=np.float64), np.nan)
         x = sample_field(values, self.mesh, st.lon, st.lat,
                          zs=st.z if np.ndim(values) == 2 else None, nearest=nn_full,
                          alive=mask, eta=getattr(snap, "eta", None),
@@ -286,7 +281,7 @@ class EndpointSampler:
                        mask: np.ndarray) -> List[np.ndarray]:
         """Sample one or more node-based scalars at ``where`` for ``mask``.
 
-        Uses the fused bracketed kernel when neither NEMO C-grid nor
+        Uses the fused bracketed kernel when neither a mesh with sides nor
         diagnostic ``dump`` recording is active, computing the neighbourhood,
         local projection and vertical brackets once per masked particle across
         all requested scalars and both snapshots of the bracket.
@@ -300,7 +295,7 @@ class EndpointSampler:
         if idx.size == 0:
             return [np.full(P, np.nan) for _ in names]
 
-        if self.cgrid or self.dump is not None:
+        if self.on_sides or self.dump is not None:
             nn_full = _scatter(self._nearest(where, st, idx)[idx], idx, P)
 
             def one(snap):
@@ -434,9 +429,9 @@ class EndpointSampler:
         P = st.n_particles
         if idx.size == 0:
             return np.full(P, np.nan), np.full(P, np.nan)
-        if self.cgrid and self.three_d:
+        if self.on_sides and self.three_d:
             def one(snap):
-                return list(self._cgrid3d_one(snap, where, st, idx)[:2])
+                return list(self._side3d_one(snap, where, st, idx)[:2])
         else:
             nn_full, elems = self._anchors(where, st, idx)
 
@@ -496,16 +491,16 @@ class EndpointSampler:
         P = st.n_particles
         if idx.size == 0:
             return np.full(P, np.nan)
-        if quantity == "w" and self.cgrid:
+        if quantity == "w" and self.on_sides:
             def one(snap):
-                return [self._cgrid3d_one(snap, where, st, idx)[2]]
+                return [self._side3d_one(snap, where, st, idx)[2]]
         elif quantity == "w":
             nn_full = _scatter(self._nearest(where, st, idx)[idx], idx, P)
 
             def one(snap):
                 return [self._w_one(snap, st, mask, nn_full)]
         else:
-            if not self.cgrid and self.dump is None:
+            if not self.on_sides and self.dump is None:
                 return self.sample_scalars((quantity,), where, mask)[0]
             nn_full = _scatter(self._nearest(where, st, idx)[idx], idx, P)
 

@@ -1,9 +1,9 @@
-"""NEMO z-level vertical grid: partial-step checks, layer thicknesses, W.
+"""NEMO z-level vertical grid: partial-step checks and thicknesses.
 
 The checks refuse what the C-grid path does not support (s-coordinates,
 ice-shelf cavities, face thicknesses off the partial-step rule);
-:func:`nemo_cgrid_thickness` expands the compact one-partial-level-per-point
-form; :func:`nemo_cgrid_w_from_continuity` integrates the face fluxes into W.
+:func:`_partial_level` brings face thicknesses to the form one partial level
+per face.
 """
 from __future__ import annotations
 
@@ -71,81 +71,14 @@ def _check_zps_rule(zw, nlev, e3b, e3u0, e3v0):
             "z-levels with partial steps (zps) are supported")
 
 
-def _partial_level(zw, e3, shape):
-    """Compact form of a zps thickness field ``e3 (K, ny, nx)``: per column the
-    first level whose thickness differs from the reference layer and that
-    thickness -> flat ``(kb int32, th)``; ``kb = -1`` where none does (also
-    for ``e3 is None``: pure reference layers).  Only a face's bottom wet level
-    can differ (zps; the reader checks it); levels below it are land."""
-    n = shape[0] * shape[1]
-    if e3 is None:
-        return np.full(n, -1, np.int32), np.zeros(n)
-    e3 = np.asarray(e3, np.float64)
-    ref = np.diff(zw)[:, None, None]
+def _partial_level(zw, e3):
+    """Compact form of zps thicknesses ``e3 (K, n)``: per point the first level
+    whose thickness differs from the reference layer and that thickness ->
+    ``(kb int32, th)``, both ``(n,)``; ``kb = -1`` where none does.  Only a
+    face's bottom wet level can differ (zps; the reader checks it); levels
+    below it are land."""
+    ref = np.diff(zw)[:, None]
     diff = np.abs(e3 - ref) > 1e-4 * ref
-    kb = np.where(diff.any(0), diff.argmax(0), -1)
+    kb = np.where(diff.any(0), diff.argmax(0), -1).astype(np.int32)
     th = np.take_along_axis(e3, np.maximum(kb, 0)[None], 0)[0]
-    return kb.astype(np.int32).reshape(-1), np.where(kb >= 0, th, 0.0).reshape(-1)
-
-
-def nemo_cgrid_thickness(zw, kb, e3) -> np.ndarray:
-    """Layer thicknesses with partial levels.
-
-    Parameters
-    ----------
-    zw : array_like (K+1,)
-        Reference layer interfaces (m, positive down).
-    kb : ndarray of int (ny, nx)
-        The one partial level per point, ``-1`` = none (cells: ``nlev - 1``;
-        faces: the mesh's ``_nemo_cgrid_kbu`` / ``_nemo_cgrid_kbv``).
-    e3 : ndarray (ny, nx)
-        Thickness of that level (cells: the bottom thickness; faces:
-        ``_nemo_cgrid_e3u`` / ``_nemo_cgrid_e3v``).
-
-    Returns
-    -------
-    ndarray (K, ny, nx)
-        The reference layers, with level ``kb[j, i]`` replaced by ``e3[j, i]``
-        where ``kb >= 0``.
-    """
-    K = len(zw) - 1
-    out = np.broadcast_to(np.diff(zw)[:, None, None], (K,) + kb.shape).copy()
-    jj, ii = np.nonzero(kb >= 0)
-    out[kb[jj, ii], jj, ii] = e3[jj, ii]
-    return out
-
-
-def nemo_cgrid_w_from_continuity(u, v, e2u, e1v, e3u, e3v, area, nlev) -> np.ndarray:
-    """Vertical velocity (positive down) from the continuity of the face fluxes.
-
-    The fluxes ``u*e2u*e3u`` and ``v*e1v*e3v`` are integrated upward from
-    ``w = 0`` at the sea floor.
-
-    Parameters
-    ----------
-    u, v : ndarray (K, ny, nx)
-        Face velocities (m/s, land 0) on the east / north faces of each cell.
-    e2u, e1v : ndarray (ny, nx)
-        Face widths (m).
-    e3u, e3v : ndarray (K, ny, nx)
-        Face thicknesses (m), from :func:`nemo_cgrid_thickness`.
-    area : ndarray (ny, nx)
-        T-cell area ``e1t*e2t`` (m^2).
-    nlev : ndarray of int (ny, nx)
-        Wet levels per column.
-
-    Returns
-    -------
-    ndarray (K+1, ny, nx)
-        ``w`` (m/s) on the layer interfaces; the discrete field is exactly
-        non-divergent in every cell (the surface value is the residual).
-    """
-    fu = u * e2u * e3u
-    fv = v * e1v * e3v
-    H = fu + fv
-    H[:, :, 1:] -= fu[:, :, :-1]
-    H[:, 1:, :] -= fv[:, :-1, :]
-    H *= np.arange(u.shape[0])[:, None, None] < nlev
-    w = np.zeros((u.shape[0] + 1,) + u.shape[1:])
-    w[:-1] = np.cumsum(H[::-1], axis=0)[::-1] / area
-    return w
+    return kb, np.where(kb >= 0, th, 0.0)

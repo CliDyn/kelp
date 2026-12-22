@@ -16,6 +16,7 @@ displacement; a final hook holds particles at their start.
 """
 from __future__ import annotations
 
+import dataclasses
 import warnings
 
 import numpy as np
@@ -23,7 +24,7 @@ import pytest
 import xarray as xr
 
 import kelp.numerics.integrators as integ
-import kelp.numerics.nemo_cgrid as nemo_mod
+import kelp.numerics.side_velocity as side_mod
 from kelp.core.config import ModeConfig, NumericsConfig
 from kelp.core.geometry import DEG2RAD, METERS_PER_DEG_LAT
 from kelp.core.io import LazyLerpField, VelocityField
@@ -140,9 +141,8 @@ class _Spy:
         self._depth = 0
         for name in SPIED:
             monkeypatch.setattr(integ, name, self._wrap(name, getattr(integ, name)))
-        monkeypatch.setattr(nemo_mod, "nemo_cgrid3d_step",
-                            self._wrap("nemo_cgrid3d_step",
-                                       nemo_mod.nemo_cgrid3d_step))
+        monkeypatch.setattr(side_mod, "side_step_3d",
+                            self._wrap("side_step_3d", side_mod.side_step_3d))
         for key in ("euler", "rk2", "rk4"):
             monkeypatch.setitem(integ.INTEGRATORS, key,
                                 self._step(key, integ.INTEGRATORS[key]))
@@ -452,24 +452,25 @@ def test_family_sets():
         "rk2_2d_ls_tinterp", "rk2_2d_bary_tinterp", "rk2_3d_bary_tinterp",
         "rk4_2d_ls", "rk4_2d_ls_tinterp", "rk4_2d_bary_tinterp"}
     assert not twins & refused
-    named = set(FAMILY_OF.values()) | {"nemo_cgrid"}
+    named = set(FAMILY_OF.values()) | {"side_3d"}
     assert named <= twins | refused | {"unfused"}
-    assert {"nemo_cgrid", "euler_combined_em", "euler_3d_dl",
+    assert {"side_3d", "euler_combined_em", "euler_3d_dl",
             "pchip_rk2_2d", "pchip_rk4_2d", "pchip_rk2_3d_bary",
             "pchip_rk2_3d_bary_dl", "rk2_3d_bary_tinterp_dl"} == refused
 
 
-def test_fused_choice_nemo_and_unknown():
-    """A 3-D field with ``uv_interp="nemo_cgrid"`` is the ``nemo_cgrid``
-    family for every integrator; an unknown integrator name is refused,
-    also next to ``uv_interp="nemo_cgrid"`` on a 3-D field (the name is
-    checked before any family)."""
+def test_fused_choice_side_and_unknown():
+    """A 3-D field with ``uv_layout="side"`` is the ``side_3d`` family for
+    every integrator, a 2-D one is not; an unknown integrator name is refused,
+    also with a 3-D field on sides (the name is checked before any family)."""
     m = _mesh()
     st = _state(m, three_d=True)
-    vel = _rng_field(m, 1, three_d=True)
+    vel = dataclasses.replace(_rng_field(m, 1, three_d=True), uv_layout="side")
+    flat = dataclasses.replace(vel, u=vel.u[0], v=vel.v[0], w=None)
     for name in ("euler", "rk2", "rk4"):
-        assert integ._fused_choice(st, vel, None, m, name,
-                                   uv_interp="nemo_cgrid") == "nemo_cgrid"
+        kw = dict(uv_interp="nemo_cgrid")
+        assert integ._fused_choice(st, vel, None, m, name, **kw) == "side_3d"
+        assert integ._fused_choice(st, flat, None, m, name, **kw) == "unfused"
     with pytest.raises(ValueError, match="rk45"):
         integ._fused_choice(st, vel, None, m, "rk45")
     with pytest.raises(ValueError, match="rk45"):

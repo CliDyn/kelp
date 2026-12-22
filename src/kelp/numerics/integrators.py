@@ -1096,6 +1096,12 @@ def _is_3d(vel: VelocityField) -> bool:
     return u is not None and u.ndim == 2
 
 
+def _is_side_3d(vel: VelocityField) -> bool:
+    """A 3-D field with velocities on the cell sides: its steps are
+    :func:`.side_velocity.side_step_3d`."""
+    return getattr(vel, "uv_layout", "element") == "side" and _is_3d(vel)
+
+
 def _validate_time_aware_kwargs(vel_next, dt_to_next):
     """Reject partial specification of time-aware parameters.
 
@@ -5360,10 +5366,10 @@ FUSED_TWIN_FAMILIES = (
 )
 
 #: Families of :func:`_fused_choice` without such a twin: the PCHIP kernels,
-#: the depth-linear kernels, the exact C-grid 3-D step and the combined
+#: the depth-linear kernels, the 3-D step on cell sides and the combined
 #: Euler-Maruyama step.
 REFUSED_FAMILIES = (
-    "nemo_cgrid", "euler_combined_em", "euler_3d_dl",
+    "side_3d", "euler_combined_em", "euler_3d_dl",
     "pchip_rk2_2d", "pchip_rk4_2d",
     "pchip_rk2_3d_bary", "pchip_rk2_3d_bary_dl",
     "rk2_3d_bary_tinterp_dl",
@@ -5405,9 +5411,9 @@ def _fused_choice(state, vel, vel_next, mesh, integrator: str,
     Notes
     -----
     The step functions keep their early exits (``ice``, the 3-D
-    ``nemo_cgrid`` step, the depth-linear entry check, the diffusion
+    step on cell sides, the depth-linear entry check, the diffusion
     refusals, the return without an alive particle) before this call, so
-    ``"nemo_cgrid"`` is named here but never dispatched from it.  The
+    ``"side_3d"`` is named here but never dispatched from it.  The
     density-certificate gates are evaluated exactly where the step
     functions evaluate them (short-circuit order kept), including their
     one-time warning.
@@ -5417,8 +5423,8 @@ def _fused_choice(state, vel, vel_next, mesh, integrator: str,
             f"_fused_choice: integrator must be 'euler', 'rk2' or 'rk4', "
             f"got {integrator!r}")
     uv_interp = kwargs.get("uv_interp", "leastsq")
-    if uv_interp == "nemo_cgrid" and _is_3d(vel):
-        return "nemo_cgrid"
+    if _is_side_3d(vel):
+        return "side_3d"
     w_interp = kwargs.get("w_interp", "leastsq")
     is3d = _is_3d(vel)
     placement = getattr(vel, "uv_vertical", "layer")
@@ -5545,12 +5551,12 @@ def euler_step(
         if terms is not None:
             raise ValueError("terms and ice cannot be combined in this version")
         return _ice_dispatch(state, vel, mesh, dt, time_dir, ice, 1, kwargs)
-    if kwargs.get("uv_interp") == "nemo_cgrid" and _is_3d(vel):
+    if _is_side_3d(vel):
         if terms is not None:
-            return _run_generic("nemo_cgrid", state, vel, mesh, dt, time_dir, layer, terms,
+            return _run_generic("side_3d", state, vel, mesh, dt, time_dir, layer, terms,
                                 integrator="euler", **kwargs)
-        from .nemo_cgrid import nemo_cgrid3d_step
-        return nemo_cgrid3d_step(state, vel, mesh, dt, time_dir, "euler", kwargs)
+        from .side_velocity import side_step_3d
+        return side_step_3d(state, vel, mesh, dt, time_dir, "euler", kwargs)
     _check_depth_linear_entry(vel, mesh, kwargs.get("uv_interp", "leastsq"),
                               "euler", vel_next=kwargs.get("vel_next"),
                               recon=kwargs.get("recon"))
@@ -6030,12 +6036,12 @@ def rk2_step(
         if terms is not None:
             raise ValueError("terms and ice cannot be combined in this version")
         return _ice_dispatch(state, vel, mesh, dt, time_dir, ice, 2, kwargs)
-    if kwargs.get("uv_interp") == "nemo_cgrid" and _is_3d(vel):
+    if _is_side_3d(vel):
         if terms is not None:
-            return _run_generic("nemo_cgrid", state, vel, mesh, dt, time_dir, layer, terms,
+            return _run_generic("side_3d", state, vel, mesh, dt, time_dir, layer, terms,
                                 integrator="rk2", **kwargs)
-        from .nemo_cgrid import nemo_cgrid3d_step
-        return nemo_cgrid3d_step(state, vel, mesh, dt, time_dir, "rk2", kwargs)
+        from .side_velocity import side_step_3d
+        return side_step_3d(state, vel, mesh, dt, time_dir, "rk2", kwargs)
     _check_depth_linear_entry(vel, mesh, kwargs.get("uv_interp", "leastsq"),
                               "rk2", vel_next=kwargs.get("vel_next"),
                               recon=kwargs.get("recon"))
@@ -6524,12 +6530,12 @@ def rk4_step(
         if terms is not None:
             raise ValueError("terms and ice cannot be combined in this version")
         return _ice_dispatch(state, vel, mesh, dt, time_dir, ice, 4, kwargs)
-    if kwargs.get("uv_interp") == "nemo_cgrid" and _is_3d(vel):
+    if _is_side_3d(vel):
         if terms is not None:
-            return _run_generic("nemo_cgrid", state, vel, mesh, dt, time_dir, layer, terms,
+            return _run_generic("side_3d", state, vel, mesh, dt, time_dir, layer, terms,
                                 integrator="rk4", **kwargs)
-        from .nemo_cgrid import nemo_cgrid3d_step
-        return nemo_cgrid3d_step(state, vel, mesh, dt, time_dir, "rk4", kwargs)
+        from .side_velocity import side_step_3d
+        return side_step_3d(state, vel, mesh, dt, time_dir, "rk4", kwargs)
     _check_depth_linear_entry(vel, mesh, kwargs.get("uv_interp", "leastsq"),
                               "rk4", vel_next=kwargs.get("vel_next"),
                               recon=kwargs.get("recon"))

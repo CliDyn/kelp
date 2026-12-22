@@ -54,6 +54,7 @@ except ImportError:  # pragma: no cover
 
 
 from ..core.mesh import Mesh, find_nearest_nodes, _polygon_weights, _seam_safe_lon0
+from .side_velocity import sample_side_cells
 from .vertical import (
     _MAX_NEIGHBOURS,
     _collect_neighbour_nodes,
@@ -2133,7 +2134,11 @@ def sample_field(
 
     Supports node-based fields of shape ``(N,)`` (2D), ``(K-1, N)``
     (3D mid-layer) or ``(K, N)`` (3D interface).  Four horizontal
-    interpolation methods are provided (see module docstring).
+    interpolation methods are provided (see module docstring).  On a mesh with
+    ``mesh.sides`` the fields are cell values, ``(E,)`` or ``(K, E)``, and the
+    result is the value of the containing cell
+    (:func:`.side_velocity.sample_side_cells`; ``method``, ``eta`` and ``Dmin``
+    are not used).
 
     Direction-free: outputs are plain scalars, not multiplied by any
     integration-direction sign.  All internal delegations to W-machinery
@@ -2200,6 +2205,9 @@ def sample_field(
     filter — a poisoned neighbour there still yields NaN (interface
     scalars are rare; the W kernels' own contract is unchanged).
     """
+    if mesh.sides is not None:
+        return sample_side_cells(values, mesh, lons, lats, zs, alive=alive, nearest=nearest)
+
     # -- Validate method ----------------------------------------------------
     if method not in _METHOD_CODES:
         raise ValueError(

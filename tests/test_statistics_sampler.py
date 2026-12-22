@@ -366,7 +366,7 @@ def test_w_is_positive_down_and_refused_on_sigma(tmp_path):
     # refused on a sigma mesh and in a 2-D run
     from types import SimpleNamespace
     init = _state(LON, LAT, Z)
-    sig = SimpleNamespace(mesh=SimpleNamespace(vertical_coord="sigma"))
+    sig = SimpleNamespace(mesh=SimpleNamespace(vertical_coord="sigma", sides=None))
     s = _bound(_sampler(sig, num, mode=mode, three_d=True), init, init,
                _bracket(_snap(case, 1, mode)))
     with pytest.raises(ValueError, match="w is refused on a sigma mesh"):
@@ -1039,12 +1039,8 @@ def _cg_sampler(mesh, *, three_d=True, R=None, dump=None, variables=()):
 
 
 def _cg_field(mesh, u, v, w=None, **scalars):
-    from kelp.core.io import VelocityField
-    k = u.shape[0] if u.ndim == 3 else None
-    return VelocityField(
-        u=u.reshape(k, -1) if k else u.reshape(-1), v=v.reshape(k, -1) if k else v.reshape(-1),
-        w=None if w is None else w.reshape(w.shape[0], -1), eta=np.zeros(mesh.n_nodes),
-        uv_layout="nemo_cgrid", scalars=scalars or None)
+    from tests.test_nemo_cgrid import _field
+    return _field(mesh, u, v, w, **scalars)
 
 
 @pytest.fixture
@@ -1060,10 +1056,10 @@ def cgrid3d():
     nl[2:4, 3:6] = 3
     e3b = np.full((NY, NX), DZ)
     e3b[2:4, 3:6] = 4.0
-    mesh, e2u, e1v, nl = _box(nl, e3b)
+    mesh, _e2u, _e1v, nl = _box(nl, e3b)
     kk = np.arange(K)[:, None, None]
     T = np.where(kk < nl, 100.0 * kk + np.arange(NY * NX).reshape(NY, NX) + 0.5,
-                 np.nan).reshape(K, -1)
+                 np.nan)
     snaps = []
     for seed, dT in ((1, 0.0), (2, 10.0)):
         rng = np.random.default_rng(seed)
@@ -1071,18 +1067,18 @@ def cgrid3d():
         v = 1e-2 * rng.normal(size=(K, NY, NX))
         u[:, :, :-1] *= kk < np.minimum(nl[:, :-1], nl[:, 1:])
         v[:, :-1] *= kk < np.minimum(nl[:-1], nl[1:])
-        snaps.append(_cg_field(mesh, u, v, _w(mesh, u, v, e2u, e1v), thetao=T + dT))
-    return SimpleNamespace(mesh=mesh, a=snaps[0], b=snaps[1], T=T, NX=NX)
+        snaps.append(_cg_field(mesh, u, v, _w(mesh, u, v), thetao=T + dT))
+    return SimpleNamespace(mesh=mesh, a=snaps[0], b=snaps[1], T=T.reshape(K, -1), NX=NX)
 
 
 def test_cgrid_3d_velocity_below_the_surface():
     from tests.test_nemo_cgrid import D
     from tests.test_nemo_cgrid3d import K, NX, NY, _box, _w
-    mesh, e2u, e1v, _nl = _box()
+    mesh, *_ = _box()
     uk = np.array([0.1, -0.2, 0.3, 0.0, 0.05])
     u = np.broadcast_to(uk[:, None, None], (K, NY, NX)).copy()
     v = np.zeros_like(u)
-    snap = _cg_field(mesh, u, v, _w(mesh, u, v, e2u, e1v))
+    snap = _cg_field(mesh, u, v, _w(mesh, u, v))
     z = np.array([5.0, 15.0, 25.0, 45.0])                  # levels 0, 1, 2, 4
     st = _state(np.full(4, 4.5 * D), np.full(4, 3.5 * D), z)
     s = _bound(_cg_sampler(mesh), st, st, _bracket(snap))
@@ -1092,12 +1088,12 @@ def test_cgrid_3d_velocity_below_the_surface():
 
 
 def test_cgrid_3d_w_equals_the_step_stamp(cgrid3d):
-    from kelp.numerics.nemo_cgrid import nemo_cgrid3d_step
+    from kelp.numerics.side_velocity import side_step_3d
     lon, lat, z, _cells = _cg_points()
     st = _state(lon, lat, z)
     st = st.replace(status=np.where(np.arange(st.n_particles) == 5, NOT_RELEASED,
                                     ALIVE).astype(st.status.dtype))
-    out = nemo_cgrid3d_step(st, cgrid3d.a, cgrid3d.mesh, 600.0, 1.0, "euler", {})
+    out = side_step_3d(st, cgrid3d.a, cgrid3d.mesh, 600.0, 1.0, "euler", {})
     s = _bound(_cg_sampler(cgrid3d.mesh), st, st, _bracket(cgrid3d.a))
     mask = st.alive_mask
     for q, ref in (("u", out.u), ("v", out.v), ("w", out.w)):
@@ -1113,7 +1109,7 @@ def test_cgrid_2d_uses_the_surface_faces():
     """A 2-D field on a mesh that carries the 3-D tables: the surface faces
     without the 3-D thickness weights (next to a 3 m surface cell the sample is
     the face value, not the value weighted by 3/10)."""
-    from kelp.numerics.nemo_cgrid import interp_nemo_cgrid
+    from kelp.numerics.side_velocity import interp_side_velocity
     from kelp.statistics.sampler import find_nearest_nodes
     from tests.test_nemo_cgrid import D
     from tests.test_nemo_cgrid3d import NX, NY, _box, _surface_partial_case
@@ -1122,20 +1118,20 @@ def test_cgrid_2d_uses_the_surface_faces():
     tm = (nl > 0).astype(float)
     u = np.where((tm[:, :-1] * tm[:, 1:]) > 0, 0.5, 0.0)
     u = np.concatenate([u, np.zeros((NY, 1))], 1)
-    T2 = np.where(nl > 0, np.arange(NY * NX).reshape(NY, NX) + 0.5, np.nan).reshape(-1)
+    T2 = np.where(nl > 0, np.arange(NY * NX).reshape(NY, NX) + 0.5, np.nan)
     snap = _cg_field(mesh, u, np.zeros((NY, NX)), thetao=T2)
     lon = np.array([1.95, 2.5, 2.05, 4.5]) * D
     lat = np.array([1.5, 1.5, 1.5, 3.5]) * D
     st = _state(lon, lat)
     s = _bound(_cg_sampler(mesh, three_d=False), st, st, _bracket(snap))
     mask = st.alive_mask
-    U, V, ok = interp_nemo_cgrid(st, mesh, snap, find_nearest_nodes(mesh, lon, lat))
+    U, V, ok = interp_side_velocity(st, mesh, snap, find_nearest_nodes(mesh, lon, lat))
     assert ok.all()
     assert_bitwise(s.sample("u", "start", mask), np.asarray(U, dtype=np.float64), "u")
     assert_bitwise(s.sample("v", "start", mask), np.asarray(V, dtype=np.float64), "v")
     np.testing.assert_allclose(s.sample("u", "start", mask)[0], 0.5, rtol=1e-3)
     flat = [2 * NX + 2, 2 * NX + 3, 2 * NX + 3, 4 * NX + 5]
-    np.testing.assert_array_equal(s.sample("thetao", "start", mask), T2[flat])
+    np.testing.assert_array_equal(s.sample("thetao", "start", mask), T2.reshape(-1)[flat])
 
 
 def test_cgrid_scalar_is_the_cell_value(cgrid3d):

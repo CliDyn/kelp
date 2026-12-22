@@ -104,16 +104,16 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
     elem, inside = find_containing_elements(mesh, lon, lat, nearest)
     inside = np.asarray(inside, dtype=bool)
     out = np.flatnonzero(~inside)
-    if getattr(mesh, "_nemo_cgrid", False):
+    if mesh.sides is not None:
         # a particle on land or below the floor of its cell has zero velocity
         kind = "cell floor"
         if three_d:
-            from .numerics.nemo_cgrid import cell_floor
+            from .numerics.side_velocity import cell_floor
             over = z - cell_floor(mesh, elem, inside)
             hit = inside & (over >= 0.0)
         else:
             over = np.zeros(z.size)
-            hit = inside & (np.asarray(mesh._nemo_cgrid_nlev)[np.where(inside, elem, 0)] == 0)
+            hit = inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
     else:
         # the clamp of the step: the depth of the nearest node, on a sigma mesh
         # plus the sea surface height, which is not known here

@@ -13,10 +13,8 @@ from kelp.core.mesh import Mesh
 from kelp.core.side_grid import E, N, S, W, SideGrid, ZLevelSides, check_side_grid
 from kelp.readers._sides import compact_sides, gather, w_from_side_fluxes
 from kelp.readers.nemo._layout import (NemoCgridLayout, detect_nemo_cgrid_layout,
-                                       nemo_cgrid_canonical, nemo_cgrid_to_canonical)
+                                       nemo_cgrid_canonical)
 from kelp.readers.nemo._mesh import build_nemo_cgrid_mesh
-from kelp.readers.nemo._vertical import (_partial_level, nemo_cgrid_thickness,
-                                         nemo_cgrid_w_from_continuity)
 from tests._nemo_cgrid_orca import NC, NY
 from tests.test_nemo_cgrid import ORCA_IDS, ORCA_LAYOUTS, _orca_fields
 
@@ -299,72 +297,6 @@ def _face_min(a):
     fx[..., :, :-1] = np.minimum(a[..., :, :-1], a[..., :, 1:])
     fy[..., :-1, :] = np.minimum(a[..., :-1, :], a[..., 1:, :])
     return fx, fy
-
-
-def _compare_w(lay, nlev, e3b, zw, e2u, e1v, area, seed, masked):
-    """Raster form against side form on random speeds; returns the side grid."""
-    ny, nx = lay.shape
-    K = len(zw) - 1
-    canon = lambda a, kind, vector=False: nemo_cgrid_to_canonical(a, lay, kind, vector=vector)
-    e3t = nemo_cgrid_thickness(zw, np.where(nlev > 0, nlev - 1, -1), e3b)
-    e3 = [canon(a, k) for a, k in zip(_face_min(e3t), "UV")]
-    # masked: 0 on land, as in a record; else speeds below the floor too, which must not count
-    rng = np.random.default_rng(seed)
-    u, v = (canon(rng.normal(size=(K, ny, nx)), k, True) for k in "UV")
-    lev = _face_min(nlev)
-    if masked:
-        u, v = (a * (np.arange(K)[:, None, None] < fl) for a, fl in zip((u, v), lev))
-    kb, th = zip(*(_partial_level(zw, a, (ny, nx)) for a in e3))
-    e3u, e3v = (nemo_cgrid_thickness(zw, a.reshape(ny, nx), b.reshape(ny, nx)) for a, b in zip(kb, th))
-    raster = nemo_cgrid_w_from_continuity(u, v, e2u, e1v, e3u, e3v, area, nlev)
-
-    j, i, ids, signs, corners = _cells_of_raster(nlev, lay)
-    cs, sg, used = compact_sides(ids, signs, 3)
-    both = lambda a, b: gather(np.concatenate([a.reshape(a.shape[:-2] + (-1,)),
-                                               b.reshape(b.shape[:-2] + (-1,))], axis=-1), used)
-    ring = np.zeros(3)
-    flat = [np.concatenate(p)[used] for p in (kb, th)]
-    grid = SideGrid(cell_sides=cs, cell_side_sign=sg, side_width=both(e2u, e1v),
-                    cell_area=np.r_[area[j, i], ring], cell_levels=np.r_[nlev[j, i], ring].astype(np.int32),
-                    n_wet=j.size,
-                    vertical=ZLevelSides(zw=zw, cell_bottom_e3=np.r_[e3b[j, i], ring],
-                                         side_kb=flat[0], side_e3=flat[1], cell_metres="shrunk"))
-    check_side_grid(grid, np.r_[corners, np.zeros((3, 4), corners.dtype)], both(*lev) == 0)
-    w = w_from_side_fluxes(both(u, v), grid)
-    assert (flat[0] >= 0).any() and np.abs(w[0]).max() > 0
-    np.testing.assert_array_equal(w[:, :j.size], raster[:, j, i])
-    np.testing.assert_array_equal(w[:, j.size:], 0.0)
-    assert (w[np.arange(K + 1)[:, None] >= grid.cell_levels] == 0).all()
-    return grid
-
-
-@pytest.mark.parametrize("masked", [False, True], ids=["all", "masked"])
-@pytest.mark.parametrize("seed", range(4))
-def test_w_matches_raster_form(seed, masked):
-    rng = np.random.default_rng(100 + seed)
-    ny, nx, K = 7, 9, 5
-    zw = np.r_[0.0, np.cumsum(rng.uniform(5.0, 50.0, K))]
-    nlev = rng.integers(0, K + 1, (ny, nx))
-    e3b = np.where(nlev > 0, np.diff(zw)[np.maximum(nlev - 1, 0)] * rng.uniform(0.2, 1.0, (ny, nx)), 0.0)
-    e2u, e1v, area = rng.uniform(0.5e3, 2e3, (3, ny, nx))
-    _compare_w(NemoCgridLayout((ny, nx)), nlev, e3b, zw, e2u, e1v, area * 1e3, seed, masked)
-
-
-@pytest.mark.parametrize("masked", [False, True], ids=["all", "masked"])
-@pytest.mark.parametrize("fold", ["T", "F"])
-def test_w_matches_raster_form_across_a_fold(fold, masked):
-    g, _lon, _lat, tmask, e2u, e1v, _u, _v = _orca_fields(fold, True)
-    lay = g.canon
-    K = 4
-    rng = np.random.default_rng(7)
-    zw = np.r_[0.0, np.cumsum(rng.uniform(5.0, 50.0, K))]
-    nlev = np.where(tmask > 0.5, rng.integers(1, K + 1, lay.shape), 0)
-    nlev = nemo_cgrid_to_canonical(nlev, lay, "T").astype(np.int32)
-    thin = nemo_cgrid_to_canonical(rng.uniform(0.2, 1.0, lay.shape), lay, "T")
-    e3b = np.where(nlev > 0, np.diff(zw)[np.maximum(nlev - 1, 0)] * thin, 0.0)
-    area = nemo_cgrid_to_canonical(e2u * e1v, lay, "T")
-    grid = _compare_w(lay, nlev, e3b, zw, e2u, e1v, area, 11, masked)
-    assert (grid.cell_side_sign[:grid.n_wet] == -1).sum() > 5
 
 
 # ---------------------------------------------------------------------------

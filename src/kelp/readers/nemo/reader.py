@@ -6,8 +6,8 @@ Two paths, chosen by ``mesh.nemo_grid``:
   mesh is built on the model's own staggering (F-point nodes, wet T-cell
   elements, one dry ring; :mod:`._mesh`) from the canonical form of every
   raster (:mod:`._layout`: E-W seam, T- and F-point-pivot north fold, with or
-  without the halo); u/v stay on the faces (``uv_layout="nemo_cgrid"``,
-  interpolated by :mod:`kelp.numerics.nemo_cgrid`).  2-D, and 3-D on z-levels
+  without the halo); u/v stay on the faces, the cell sides of the mesh
+  (``uv_layout="side"``, interpolated by :mod:`kelp.numerics.side_velocity`).  2-D, and 3-D on z-levels
   with partial bottom cells, W from continuity (:mod:`._vertical`).
   ``mesh.rotation`` is supported.
 - ``tpoint`` (default): 2-D, grids whose axes are aligned with east / north
@@ -38,11 +38,11 @@ import xarray as xr
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
 from .. import register, _detect_engine
+from .._sides import gather, w_from_side_fluxes
 from ..structured import build_structured_mesh, c_grid_to_t, field_to_nodes
 from ._layout import _read_layout_flags, detect_nemo_cgrid_layout, nemo_cgrid_to_canonical
 from ._mesh import build_nemo_cgrid_mesh
-from ._vertical import (_check_zps_rule, _refuse_unsupported_vertical, nemo_cgrid_thickness,
-                        nemo_cgrid_w_from_continuity)
+from ._vertical import _check_zps_rule, _refuse_unsupported_vertical
 
 
 # Variable-name aliases (NEMO output naming varies by config / XIOS field defs).
@@ -184,8 +184,7 @@ def _surface_2d(da: xr.DataArray) -> np.ndarray:
     return _squeeze_to_2d(da.values)
 
 
-def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=False,
-                 face_levels=None):
+def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=False):
     """The ONLY way the nemo_cgrid path reads a raster: ``da`` (a DataArray or array,
     trailing dims the raw ``(ny, nx)`` of ``layout``; ``surface`` takes the
     surface level of a depth dimension) -> its canonical float64 form
@@ -198,13 +197,31 @@ def _read_raster(da, layout, kind, name, *, vector=False, check=False, surface=F
     and the file's ``e3t`` are canonicalised silently (their stale copies
     -- ``bathy_metry`` on the fold row, eddy-induced velocities -- are real)."""
     a = _surface_2d(da) if surface else np.asarray(da)
-    a = nemo_cgrid_to_canonical(a, layout, kind, vector=vector, check=check, name=name)
-    if face_levels is not None:
-        # u / v live on faces: zero wherever the face mask (derived from tmask,
-        # not from what the file holds on land faces) says land
-        a = np.where(np.arange(a.shape[0])[:, None, None] < face_levels, a, 0.0) \
-            if a.ndim == 3 else np.where(face_levels > 0, a, 0.0)
-    return a
+    return nemo_cgrid_to_canonical(a, layout, kind, vector=vector, check=check, name=name)
+
+
+def _read_sides(ds, timestep, mesh, vd, *, surface) -> np.ndarray:
+    """u and v of one record on the sides of the mesh, ``(S,)`` (``surface``) or
+    ``(K, S)``, dtype ``vd``.  Zero wherever the face mask (derived from tmask,
+    not from what the file holds on land faces) says land."""
+    rd = mesh.reader_data
+    if surface:
+        closed = rd.face_levels == 0
+    else:
+        K = mesh.sides.vertical.zw.size - 1
+        closed = np.arange(K)[:, None] >= rd.face_levels
+    out = np.empty(closed.shape, vd)
+    n_u = rd.u_faces.size
+    for nm, kind, faces, part in (("u", "U", rd.u_faces, np.s_[..., :n_u]),
+                                  ("v", "V", rd.v_faces, np.s_[..., n_u:])):
+        a = _read_raster(ds[nm].isel(time=timestep), rd.layout, kind, nm, vector=True,
+                         check=True, surface=surface)
+        if not surface and a.shape != (K,) + rd.layout.shape:
+            raise ValueError(f"NEMO {nm} shape {a.shape} != (K, ny, nx) "
+                             f"{(K,) + rd.layout.shape}")
+        out[part] = gather(a.reshape(a.shape[:-2] + (-1,)), faces)
+    out[closed] = 0.0
+    return out
 
 
 def _max_axis_misalignment_deg(lon2d: np.ndarray, lat2d: np.ndarray) -> float:
@@ -503,9 +520,8 @@ class NemoReader:
                                 layout=layout,
                                 partial_cells=getattr(mesh_cfg, "nemo_partial_cells", "shrunk"),
                                 r_earth=getattr(mesh_cfg, "r_earth", None),
-                                **widths, **vert)
+                                zps_refusal=zps_refusal, **widths, **vert)
         mesh.rotation_angles = angles
-        mesh._nemo_cgrid_zps_refusal = zps_refusal
         return mesh
 
     @staticmethod
@@ -627,8 +643,8 @@ class NemoReader:
         # NEMO u/v are averaged onto T-points -> node layout (needs barycentric),
         # or kept on the faces for the exact C-grid scheme (mesh.nemo_grid: cgrid).
         # Surfacing it here lets run_tracking fail fast BEFORE creating a writer.
-        if mesh is not None and getattr(mesh, "_nemo_cgrid", False):
-            return "nemo_cgrid"
+        if mesh is not None and mesh.sides is not None:
+            return "side"
         return "node"
 
     @staticmethod
@@ -645,19 +661,14 @@ class NemoReader:
                 "NEMO T-point path: only uniform diffusion is supported "
                 "(em/m1 read spatial Kh fields, not yet mapped to T-points).")
         vd = np.float32 if velocity_float32 else np.float64
-        if getattr(mesh, "_nemo_cgrid", False):
-            lay = mesh._nemo_cgrid_layout
+        if mesh.sides is not None:
             scal = (NemoReader.read_scalar_fields(ds, timestep, mesh, sample_vars,
                                                   mode_cfg) if sample_vars else None)
             if getattr(mode_cfg, "Fdrift3D", False):
                 return NemoReader._read_nemo_cgrid_3d(ds, timestep, mesh, vd, scal)
-            faces = [_read_raster(ds[nm].isel(time=timestep), lay, k, nm, vector=True,
-                                  check=True, surface=True,
-                                  face_levels=mesh._nemo_cgrid_face_levels[k]).reshape(-1).astype(vd, copy=False)
-                     for nm, k in (("u", "U"), ("v", "V"))]
             return VelocityField(
-                u=faces[0], v=faces[1], eta=np.zeros(mesh.n_nodes), w=None,
-                uv_layout="nemo_cgrid", scalars=scal)
+                u=_read_sides(ds, timestep, mesh, vd, surface=True), v=np.empty(0, vd),
+                eta=np.zeros(mesh.n_nodes), w=None, uv_layout="side", scalars=scal)
         if getattr(mode_cfg, "Fdrift3D", False):
             raise NotImplementedError(
                 "NEMO reader: mode.Fdrift3D needs mesh.nemo_grid: cgrid; the T-point "
@@ -693,20 +704,22 @@ class NemoReader:
         into the run's fields), warn if records 0 / last deviate from the
         reference thickness.  Fixed reference thicknesses (``e3*_0``) are
         used either way, so z* transports are off by about eta/H."""
-        if not (getattr(mesh, "_nemo_cgrid", False) and mesh._nemo_cgrid_zw.size
-                and "nemo_t_files" in ds.attrs):
+        sides = mesh.sides
+        if sides is None or sides.vertical is None or "nemo_t_files" not in ds.attrs:
             return
-        ny, nx = mesh._structured_shape
-        nlev = mesh._nemo_cgrid_nlev_raster
-        ref = nemo_cgrid_thickness(mesh._nemo_cgrid_zw, np.where(nlev > 0, nlev - 1, -1),
-                              mesh._nemo_cgrid_e3b.reshape(ny, nx))
-        wet = np.arange(ref.shape[0])[:, None, None] < nlev
+        zl, n = sides.vertical, sides.n_wet
+        cells, nlev = mesh.reader_data.cells[:n], sides.cell_levels[:n]
+        lvl = np.arange(zl.zw.size - 1)[:, None]
+        ref = np.where(lvl == nlev - 1, zl.cell_bottom_e3[:n], np.diff(zl.zw)[:, None])
+        wet = lvl < nlev
         raw = _open_nemo(ds.attrs["nemo_t_files"])
         try:
             e3t = _rename_tz_da(raw["e3t"])
-            dev = max(float(np.nanmax(np.abs(_read_raster(e3t.isel(time=r), mesh._nemo_cgrid_layout,
-                                                          "T", "e3t") - ref)[wet] / ref[wet]))
-                      for r in (0, e3t.sizes["time"] - 1))
+            dev = 0.0
+            for r in (0, e3t.sizes["time"] - 1):
+                a = _read_raster(e3t.isel(time=r), mesh.reader_data.layout, "T", "e3t")
+                a = gather(a.reshape(a.shape[0], -1), cells)
+                dev = max(dev, float(np.nanmax((np.abs(a - ref) / ref)[wet])))
         finally:
             raw.close()
         if dev > 1e-4:
@@ -720,59 +733,38 @@ class NemoReader:
 
     @staticmethod
     def _read_nemo_cgrid_3d(ds, timestep, mesh, vd, scalars):
-        """3-D faces of one record on the partial-step cells, plus the W
-        that makes them non-divergent up to float32 rounding (``nemo_cgrid_w_from_continuity``)."""
-        if getattr(mesh, "_nemo_cgrid_zps_refusal", None):
-            raise ValueError(mesh._nemo_cgrid_zps_refusal)
-        ny, nx = mesh._structured_shape
-        zw = mesh._nemo_cgrid_zw
-        if zw.size == 0:
+        """3-D side speeds of one record on the partial-step cells, plus the W
+        that makes them non-divergent up to float32 rounding
+        (:func:`~kelp.readers._sides.w_from_side_fluxes`, on the stored speeds)."""
+        if mesh.reader_data.zps_refusal:
+            raise ValueError(mesh.reader_data.zps_refusal)
+        if mesh.sides.vertical is None:
             raise ValueError("mode.Fdrift3D with mesh.nemo_grid: cgrid needs a "
                              "3-D mesh_mask (3-D tmask, e3t_1d, e1t, e2t)")
-        lay = mesh._nemo_cgrid_layout
-        uv = []
-        for nm, k in (("u", "U"), ("v", "V")):
-            a = _read_raster(ds[nm].isel(time=timestep), lay, k, nm, vector=True, check=True,
-                             face_levels=mesh._nemo_cgrid_face_levels[k])
-            if a.shape != (zw.size - 1, ny, nx):
-                raise ValueError(f"NEMO {nm} shape {a.shape} != (K, ny, nx) "
-                                 f"{(zw.size - 1, ny, nx)}")
-            uv.append(a.astype(vd).astype(np.float64))   # w consistent with stored u/v
-        e2u, e1v = (m.reshape(ny, nx) for m in (mesh._nemo_cgrid_e2u, mesh._nemo_cgrid_e1v))
-        e3u, e3v = (nemo_cgrid_thickness(zw, getattr(mesh, f"_nemo_cgrid_kb{n}").reshape(ny, nx),
-                                    getattr(mesh, f"_nemo_cgrid_e3{n}").reshape(ny, nx))
-                    for n in ("u", "v"))
-        w = nemo_cgrid_w_from_continuity(uv[0], uv[1], e2u, e1v, e3u, e3v,
-                                    mesh._nemo_cgrid_area.reshape(ny, nx),
-                                    mesh._nemo_cgrid_nlev_raster)
+        u = _read_sides(ds, timestep, mesh, vd, surface=False)
         return VelocityField(
-            u=uv[0].reshape(uv[0].shape[0], -1).astype(vd),
-            v=uv[1].reshape(uv[1].shape[0], -1).astype(vd),
-            w=w.reshape(w.shape[0], -1).astype(vd), eta=np.zeros(mesh.n_nodes),
-            uv_layout="nemo_cgrid", scalars=scalars)
+            u=u, v=np.empty(0, vd), w=w_from_side_fluxes(u, mesh.sides).astype(vd, copy=False),
+            eta=np.zeros(mesh.n_nodes), uv_layout="side", scalars=scalars)
 
     @staticmethod
     def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict:
         _refuse_unsupported_mode(mode_cfg, "read_scalar_fields")
-        if getattr(mesh, "_nemo_cgrid", False):
-            # T-cell values on the raster (land -> NaN: the files carry 0.0
-            # there), flattened (ny*nx,) / (K, ny*nx) for sample_field_nemo_cgrid
-            ny, nx = mesh._structured_shape
-            out = {}
+        if mesh.sides is not None:
+            # the values of the wet cells, NaN on land (the files carry 0.0 there)
+            three, n = getattr(mode_cfg, "Fdrift3D", False), mesh.sides.n_wet
+            rd, out = mesh.reader_data, {}
             for nm in varnames:
                 if nm not in ds.variables:
                     raise ValueError(f"NEMO reader: sampled variable {nm!r} not "
                                      "in the dataset (grid_T, mode.sample_vars or "
                                      "statistics.variables).")
-                three = getattr(mode_cfg, "Fdrift3D", False)
-                a = _read_raster(ds[nm].isel(time=timestep), mesh._nemo_cgrid_layout, "T", nm,
+                a = _read_raster(ds[nm].isel(time=timestep), rd.layout, "T", nm,
                                  surface=not three)
+                a = a.reshape(a.shape[:-2] + (-1,))
+                out[nm] = np.full(a.shape[:-1] + (mesh.n_elements,), np.nan)
+                out[nm][..., :n] = gather(a, rd.cells[:n])
                 if three:
-                    nl = mesh._nemo_cgrid_nlev_raster
-                    a = np.where(np.arange(a.shape[0])[:, None, None] < nl, a, np.nan)
-                    out[nm] = a.reshape(a.shape[0], -1)
-                else:
-                    out[nm] = np.where(mesh._nemo_cgrid_nlev_raster > 0, a, np.nan).reshape(-1)
+                    out[nm][np.arange(a.shape[0])[:, None] >= mesh.sides.cell_levels] = np.nan
             return out
         node_id = mesh._structured_node_id
         out = {}

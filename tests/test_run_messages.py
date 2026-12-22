@@ -154,12 +154,11 @@ def test_sigma_bed_is_the_still_water_depth(sloping):
 
 def test_nemo_cells_without_water():
     """NEMO C-grid: a seed on land or below the floor of its cell never moves."""
-    from tests.test_nemo_cgrid3d import DZ, NX, NY, _box
+    from tests.test_nemo_cgrid3d import DZ, NX, NY, _box, _elem
     nlev = np.full((NY, NX), 2)
     nlev[3, 3] = 0
     mesh = _box(nlev)[0]
-    ji = mesh._nemo_cgrid_elem_ji.tolist()
-    at = [ji.index([2, 5]), ji.index([2, 5]), ji.index([3, 3])]        # water, water, land
+    at = [_elem(mesh, 2, 5), _elem(mesh, 2, 5), _elem(mesh, 3, 3)]        # water, water, land
     lon, lat = mesh.elem_center_lon[at], mesh.elem_center_lat[at]
     z = np.array([1.5 * DZ, 2.5 * DZ, 0.0])
     check = seedcheck.check_seeds(mesh, lon, lat, z, three_d=True)

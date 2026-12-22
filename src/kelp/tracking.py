@@ -205,17 +205,11 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
     keep = None if names is None else set(names)
     if keep is not None and not keep:
         return None
-    from .numerics.nemo_cgrid import sample_field_nemo_cgrid
     from .numerics.sampling import sample_field
     alive = in_set(state.status, MOBILE_STATUSES)
     out = {}
     for name, arr in vel.scalars.items():
         if keep is not None and name not in keep:
-            continue
-        if getattr(mesh, "_nemo_cgrid", False):
-            out[name] = sample_field_nemo_cgrid(arr, mesh, state.lon, state.lat,
-                                           state.z, alive=alive,
-                                           nearest=state.nearest_node)
             continue
         out[name] = sample_field(
             arr, mesh, state.lon, state.lat,
@@ -2137,11 +2131,11 @@ def _validate_uv_compat(uv_layout: str, uv_interp: str,
     u/v on a z-level ``mesh`` (when given) need the element bottoms and no
     ice-shelf cavities (:func:`_check_linear_element_mesh`; a sigma mesh
     needs neither)."""
-    if (uv_layout == "nemo_cgrid") != (uv_interp == "nemo_cgrid"):
+    if (uv_layout == "side") != (uv_interp == "nemo_cgrid"):
         raise ValueError(
-            "numerics.uv_interp 'nemo_cgrid' and the C-grid face layout go "
-            f"together (NEMO with mesh.nemo_grid: cgrid); got uv_layout="
-            f"{uv_layout!r}, uv_interp={uv_interp!r}.")
+            "numerics.uv_interp 'nemo_cgrid' and velocities on the cell sides "
+            f"(uv_layout='side') go together; got uv_layout={uv_layout!r}, "
+            f"uv_interp={uv_interp!r}.")
     if uv_layout == "node" and uv_interp in ("leastsq", "edge_leastsq"):
         raise ValueError(
             "node-based velocities (uv_layout='node', e.g. FESOM2 "
@@ -4894,12 +4888,12 @@ def _run_single_realization(
             _text = _monitor.summary()
             if _text is not None:
                 print(_text)
-    # where the particles are at the end of this call.  On the NEMO C-grid no flow
-    # crosses a coast: outside is the open edge there
+    # where the particles are at the end of this call.  With velocities on the
+    # cell sides no flow crosses a coast: outside is the open edge there
     for _line in _end_lines(
             state, 0 if last_global_step_i is None else last_global_step_i + 1,
             int(start_step_i) + int(n_steps),
-            coast=not beach_enabled and not getattr(mesh, "_nemo_cgrid", False)):
+            coast=not beach_enabled and mesh.sides is None):
         print(_line)
 
     # Time-aware downgrade summary
@@ -7182,10 +7176,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 **_time_metadata(config, str(time_avg)),
                 "kelp_version": _kelp_version(),
             }
-            if getattr(mesh, "_nemo_cgrid_layout", None) is not None:
-                meta["nemo_cgrid_layout"] = mesh._nemo_cgrid_layout.label()    # incl. the open edges
+            if mesh.sides is not None:
+                meta["nemo_cgrid_layout"] = mesh.reader_data.layout.label()    # incl. the open edges
                 if getattr(config.mode, "Fdrift3D", False):    # metres of a partial cell: 3-D only
-                    meta["nemo_partial_cells"] = mesh._nemo_cgrid_partial
+                    meta["nemo_partial_cells"] = mesh.sides.vertical.cell_metres
             if getattr(config.mode, "Fdrift3D", False) and config.numerics.uv_interp != "nemo_cgrid":
                 meta["w_interp"] = str(config.numerics.w_interp)
                 # the file-side W convention and the 2026-09-23 reader
