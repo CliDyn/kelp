@@ -307,7 +307,9 @@ corners, and the velocities stay on the cell faces ($u$ on the east face, $v$ on
 they are interpolated with the flux scheme of \citet{delandmeter2019parcels} (\conf{uv\_interp: side},
 set by the key; \cref{sec:mesh-sides}). The fluxes use the model's face widths \code{e2u}, \code{e1v}, so no flow crosses a
 closed face and the model's discrete continuity carries over; land has zero velocity, and one ring of
-dry cells around the wet region holds a particle that reaches the coast, alive and at rest. The layout
+dry cells around the wet region holds a particle that reaches the coast, alive and at rest (in
+two-dimensional runs with \conf{windage} or \conf{stokes}, a particle pushed onto land ends \code{OUTSIDE}
+instead; \cref{sec:mod-sides}). The layout
 of the raster --- east-west halo columns, a T- or F-point-pivot north fold, with or without the halo, or
 a crop with open edges --- is read from the coordinates, and every raster is brought to one canonical
 form, so the seam and the fold become ordinary interior sides of \fn{Mesh.sides}. Three-dimensional runs use z-levels with partial
@@ -522,8 +524,12 @@ refusals through \fn{check\_run} (for example, the NEMO reader refuses three-dim
 and mesh files without the partial-cell thicknesses). \fn{check\_layout} further verifies that the
 reader declaration, \code{Mesh.sides} and the probed record layout agree, and in three dimensions that
 \code{mesh.sigma} equals \code{sides.vertical.zw}. Physics modules follow the capability matrix
-(\cref{sec:mod-capabilities}, where row \code{side\_3d} refuses all modules in three dimensions on side
-meshes, and primary passive scalars are refused on side meshes). The seeding helpers \fn{generate\_grid} and
+(\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity
+mesh runs \code{buoyancy} (constant speeds and settling laws), \code{dvm}, \code{biofouling},
+\code{regulated\_sinking}, and \code{bgc\_traits} (row \code{side\_3d} refuses all other modules), and in
+two dimensions \code{windage}, \code{stokes} (also with \code{uniform} horizontal diffusion), and
+\code{bgc\_traits}; \code{windage} and \code{stokes} in three dimensions, \code{oil}, \code{sea\_ice}, and
+auxiliary streams whose reader is the C-grid mesh itself are refused. The seeding helpers \fn{generate\_grid} and
 \fn{generate\_around\_point} retain only points that fall inside wet cells (\code{cell\_levels > 0}).
 
 \paragraph{Adding another C-grid reader.} Because the core reads only \code{Mesh.sides},
@@ -538,8 +544,8 @@ helper functions are documented in \code{docs/writing\_a\_cgrid\_reader.md}.
 (\srcfile{readers/\_sides.py}); \fn{MeshOption} and \fn{ReaderDeclaration}
 (\srcfile{readers/\_declare.py}); \fn{refuse\_run} and \fn{check\_layout} (\srcfile{side\_checks.py});
 \fn{interp\_side\_single}, \fn{interp\_side\_velocity}, \fn{interp\_side\_velocity\_3d},
-\fn{side\_step\_3d}, \fn{sample\_side\_cells}, \fn{level\_coord}, \fn{cell\_thickness} and
-\fn{cell\_floor} (\srcfile{numerics/side\_velocity.py}).}
+\fn{side\_step\_3d}, \fn{sample\_side\_cells}, \fn{level\_coord}, \fn{cell\_thickness},
+\fn{cell\_floor}, \fn{BED\_GAP}, \fn{module\_bed} and \fn{module\_layer} (\srcfile{numerics/side\_velocity.py}).}
 
 
 \section{Convex quadrilaterals and derived tables}\label{sec:mesh-derived}

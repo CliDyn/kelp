@@ -521,18 +521,23 @@ output.
 Because both modules declare `velocity_add` kernels, they inherit the
 `velocity_add` run scope (`aux_streams.md` §9):
 
-- **Supported:** `mesh.type: fesom2` or `healpix` (`dual`), 2-D or 3-D
-  z-level with `mode.uv_vertical: layer`, integrators `euler`, `rk2`, or
-  `rk4`, `temporal_reconstruction: linear`, diffusion off or
-  `split`/`split_rk`, vertical `A_z` kick, and any `mesh.rotation`.
-- **Refused:** `fesomc`, `fesom14`, `nemo`, HEALPix `pixel`, `rk45`,
-  `pchip`, `uv_vertical: linear`, `combined` diffusion, `time.on_exhausted:
-  cycle`, and in-run statistics consumers of horizontal velocity (`sums`
-  `u`/`v`/`u_eddy`/`v_eddy`, `statistics.references`, `age_moments`
-  `velocity`/`davis`, `log_properties` or `along_path.extrema` naming `u`/`v`,
-  and `FlowSampler`/`sample_velocity`). Position-based statistics items
-  (`counts`, `crossings`, `regions`, `snapshots`, `face_transports`, `budget`,
-  `failures`, etc.) work unchanged on the drifted positions.
+- **Supported:** `mesh.type: fesom2` or `healpix` (`dual`) in 2-D or 3-D
+  z-level with `mode.uv_vertical: layer`, and side-velocity C-grid meshes
+  (`mesh.nemo_grid: cgrid`, `nemo.md` §5b) in 2-D only (with diffusion off or
+  `uniform` horizontal diffusion); integrators `euler`, `rk2`, or `rk4`,
+  `temporal_reconstruction: linear`, diffusion off or `split`/`split_rk`
+  (`fesom2` and `healpix`), vertical `A_z` kick (3-D `fesom2` and `healpix`),
+  and any `mesh.rotation`.
+- **Refused:** `fesomc`, `fesom14`, `nemo` with `nemo_grid: tpoint`,
+  side-velocity C-grid meshes in 3-D (`mode.Fdrift3D: true`), HEALPix `pixel`,
+  `rk45`, `pchip`, `uv_vertical: linear`, `combined` diffusion,
+  `time.on_exhausted: cycle`, and in-run statistics consumers of horizontal
+  velocity (`sums` `u`/`v`/`u_eddy`/`v_eddy`, `statistics.references`,
+  `age_moments` `velocity`/`davis`, `log_properties` or `along_path.extrema`
+  naming `u`/`v`, and `FlowSampler`/`sample_velocity`). Position-based
+  statistics items (`counts`, `crossings`, `regions`, `snapshots`,
+  `face_transports`, `budget`, `failures`, etc.) work unchanged on the drifted
+  positions.
 
 ---
 
@@ -624,7 +629,10 @@ non-finite; weights are not renormalised over the remaining corners,
   runs.
 
 On the ocean side, windage and Stokes drift push particles towards downwind
-coasts and the core's beaching and resuspension rules apply unchanged.
+coasts and the core's beaching and resuspension rules apply unchanged. On a
+2-D side-velocity C-grid mesh (`nemo.md` §5b), where beaching is refused, a
+particle whose step (including any horizontal diffusion kick) ends in a dry
+cell is marked `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position.
 
 ### 4.3 Sea ice
 

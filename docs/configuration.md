@@ -1598,7 +1598,7 @@ behaviour, capabilities, drivers, attributes, and records.
 | `fixed_water` | `null` | `{temp: <°C>, salt: <number>}` with finite real `temp` and finite `salt >= 0`, evaluated with `data.ts_convention` and depth `p [dbar] = z [m]` instead of sampling primary fields. Mutually exclusive with `temp_var`/`salt_var`. |
 | `particle.<p>` | *(per law, required with `law`)* | `{source: constant, value: <float>}` or `{source: seed_column, column: <int >= 7>}`. Every law requires `a`, `b`, `c` (m, `a >= b >= c > 0`; a sphere is `a = b = c`) and `rho_p` (`kg m-3`, `> 0`); `dietrich1982` adds `powers` (`0 <= powers <= 6`, with `CSF = c/sqrt(a*b) > 0.2`); `maggi2013` adds `l_p` (`0 < l_p <= (a*b*c)^(1/3)`), `delta_f` (`1 <= delta_f <= 3`), `gamma_f` (`-0.2 <= gamma_f <= 0`), and checks `1 <= delta_f * ((a*b*c)^(1/3)/l_p)^gamma_f <= 3` (with `1e-12` relative round-off allowance on the `l_p` upper bound and fractal dimension bounds); `waldschlager2019_*` adds `is_fibre` (`0` or `1`) and `powers` (`0 < powers <= 6` where `is_fibre = 0`; optional when `is_fibre` is constant `1`). `francalanci2021` warns at preflight when `CSF < 0.068`. |
 
-  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D z-level run (refused in 2-D and on FESOM-C sigma — via the kernel-input `layer_dz` check with sampled water, or via capability rows `buoyancy_v3_2d` / `fesomc_sigma` with `fixed_water`; sampled water also refuses `temporal_reconstruction: pchip`, NEMO C-grid, and HEALPix pixel geometry). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see `buoyancy.md` §8.
+  With `law` and sampled water (`temp_var`/`salt_var`), two 1-D `(trajectory,)` `int32` counters are declared (`buoyancy_invalid_ts_steps` and `buoyancy_layer_cross_steps`, persisted in restarts, continuing across resumed legs, concatenated by `utils/concat_trajectories.py`, and totalled per leg in the run log as the running total so far); neither counter is declared with `fixed_water`. No static preflight guard limits the step in settling-law mode: `buoyancy_layer_cross_steps` reports the steps where `|w_sink| * |dt| > guard.layer_fraction * layer_dz`. Seed-column parameters are stored as `float64` `buoyancy_<p>` properties (`to_write=False`, `restart=True`); on `--resume`, already-released particles take their values from the restart while seed columns are still read and checked on every leg and used for delayed particles released in that leg. Settling laws require a 3-D z-level run (refused in 2-D and on FESOM-C sigma — via the kernel-input `layer_dz` check with sampled water, or via capability rows `buoyancy_v3_2d` / `fesomc_sigma` with `fixed_water`; sampled water also refuses `temporal_reconstruction: pchip` and HEALPix pixel geometry; supported on NEMO C-grid 3-D via row `side_3d_buoyancy_v3`, `nemo.md` §5b). Changing `data.ts_convention` is refused on resume and in both trajectory and statistics merges with a settling law, whereas in prescribed-speed (`w_sink`) runs without `statistics.derived` it changes nothing. Global attributes replace `buoyancy_w_sink_source`/`_params` with `buoyancy_law`, optional `buoyancy_variant`, `buoyancy_particle_sources`, `buoyancy_temp_offset`, `buoyancy_pressure`, optional `buoyancy_fixed_water`, and optional `buoyancy_ts_convention` (`teos10` only); see `buoyancy.md` §8.
 
 - **Parse-time refusals** (all raised as `ValueError` prefixed with
   `modules.buoyancy: ` before any output and in `kelp info`):
@@ -1627,12 +1627,14 @@ behaviour, capabilities, drivers, attributes, and records.
     refused by the module (backward policy refuse)"`); either way the run is
     refused before any output.
   - Supported on FESOM2, FESOM 1.4, and HEALPix 3-D z-level meshes (capability
-    row `default`), and on FESOM-C 3-D sigma meshes (capability row
+    row `default`), on NEMO C-grid 3-D (`mesh.nemo_grid: cgrid`, capability
+    rows `side_3d_buoyancy` and `side_3d_buoyancy_v3`, `nemo.md` §5b; no
+    diffusion in 3-D), and on FESOM-C 3-D sigma meshes (capability row
     `buoyancy_sigma`: `"the vertical column step on the end-of-step sigma column"`,
     with constant `az_const` or no `A_z`). An `A_z` field
     (`numerics.diffusion.var_az`) is read on FESOM2 only; on the other readers
-    it is refused in preflight, so use `az_const` there. Refused with `numerics.integrator: rk45` and
-    NEMO C-grid 3-D (`mesh.nemo_grid: cgrid`).
+    it is refused in preflight, so use `az_const` there. Refused with
+    `numerics.integrator: rk45`.
   - **Backward 3-D runs (`mode.time_dir < 0`)** are allowed only when both
     `surface_outcome` and `bed_outcome` are `clamp_alive` (and therefore without
     `reentrain`). Any absorbing outcome — including `to_surfaced` when paired
@@ -1974,10 +1976,13 @@ runs reproduce the uncut run bit for bit.
     capability row `dvm_2d`
     (`"diel migration needs a 3-D run (mode.Fdrift3D: true)"`).
   - Supported on FESOM2, FESOM 1.4, and HEALPix 3-D z-level meshes (capability
-    row `default`) and on FESOM-C 3-D sigma meshes (capability row `dvm_sigma`:
+    row `default`), on 3-D side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`,
+    capability row `side_3d_dvm`, `nemo.md` §5b; `Δz_min` is the smallest layer
+    thickness over all wet cells, including partial bottom cells), and on
+    FESOM-C 3-D sigma meshes (capability row `dvm_sigma`:
     `"the vertical column step on the end-of-step sigma column"`, with constant
     `az_const` or no `A_z`). Refused with `numerics.integrator: rk45` (row
-    `rk45`) and 3-D side-velocity meshes (`mesh.nemo_grid: cgrid`, row `side_3d`).
+    `rk45`).
   - **Backward runs (`mode.time_dir < 0`) are refused** (`backward_policy() =
     BackwardPolicy.REFUSE`:
     `"modules.dvm: backward tracking refused by the module (backward policy refuse)"`;
@@ -2427,12 +2432,14 @@ modules:
     alongside two-state sea ice (`mode: two_state`), where water particles
     receive windage and frozen-in particles discard it.
   - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9):
-    `fesom2` and `healpix` (`dual`), 2-D or 3-D z-level with
-    `mode.uv_vertical: layer`, `euler`/`rk2`/`rk4`, linear time
-    reconstruction, diffusion off or `uniform` with `split` (in 2-D RK2/RK4 runs
-    also `em`/`m1` with `split_rk`), any `mesh.rotation`,
-    `time.on_exhausted: stop`, and no horizontal-velocity statistics
-    consumers. Backward runs are allowed (`BackwardPolicy.ALLOW`).
+    `fesom2` and `healpix` (`dual`) in 2-D or 3-D z-level with
+    `mode.uv_vertical: layer`, and side-velocity C-grid meshes
+    (`mesh.nemo_grid: cgrid`, `nemo.md` §5b) in 2-D only (with diffusion off or
+    `uniform` horizontal diffusion; refused in 3-D), `euler`/`rk2`/`rk4`, linear
+    time reconstruction, diffusion off or `uniform` with `split` (in 2-D RK2/RK4
+    runs on `fesom2`/`healpix` also `em`/`m1` with `split_rk`), any
+    `mesh.rotation`, `time.on_exhausted: stop`, and no horizontal-velocity
+    statistics consumers. Backward runs are allowed (`BackwardPolicy.ALLOW`).
   - A missing wind sample fails the particle (`OUTSIDE` /
     `INTERPOLATION_FAILED`, subject to `beaching.on_failure`) only where
     `α · w(d) > 0`; a particle below the taper or with `α = 0` does not fail.
@@ -2502,7 +2509,9 @@ modules:
     the period is missing; a finite `|u_s0| > 0` with missing or invalid `hs`
     (`not in [0, 100] m`), invalid period (`< 0.1 s`), or `V_s = 0` fails the
     particle under both `on_missing` settings.
-  - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9) and is
+  - Inherits the `velocity_add` run scope (`docs/aux_streams.md` §9; on
+    side-velocity C-grid meshes such as `mesh.nemo_grid: cgrid`, runs in 2-D
+    only and is refused in 3-D, `nemo.md` §5b) and is
     refused with pure sea-ice mode (`modules.sea_ice` with `mode: pure`,
     `masked_primary_add`); allowed alongside two-state sea ice
     (`mode: two_state`), where frozen-in particles discard the Stokes term.
@@ -2593,13 +2602,14 @@ modules:
     <temperature|rate> sample so far, mortality 0 for them`).
   - A primary `temp_var` or `rate_var` is sampled once per step at the
     step-start position, depth (3-D), and time (same records and linear blend
-    as the step-start velocity; single snapshot in discrete mode), and is
-    refused with `temporal_reconstruction: pchip`, on the NEMO C-grid path, and
-    on HEALPix pixel geometry (`docs/bgc_traits.md` §3).
-  - Runs in 2-D and 3-D on the default module capability row (`fesom2`,
-    `fesom14`, `healpix` dual, 2-D `nemo` T-point, 2-D `fesomc`; refused on
-    FESOM-C sigma,
-    3-D NEMO C-grid, and `rk45`). Backward runs freeze `bgc_n` at start values
+    as the step-start velocity; single snapshot in discrete mode; on NEMO
+    C-grid, cell value without spatial interpolation, `nemo.md` §5b), and is
+    refused with `temporal_reconstruction: pchip` and on HEALPix pixel
+    geometry (`docs/bgc_traits.md` §3).
+  - Runs in 2-D and 3-D on `fesom2`, `fesom14`, `healpix` dual, and NEMO
+    C-grid (`mesh.nemo_grid: cgrid`, capability row `side_3d_bgc_traits` in
+    3-D, `nemo.md` §5b), and in 2-D on `nemo` T-point and `fesomc`; refused on
+    FESOM-C sigma and with `rk45`. Backward runs freeze `bgc_n` at start values
     (`BackwardPolicy.FREEZE_STATE`, `backward_frozen_modules`) when
     `retire_below` is unset, and are refused when `retire_below` is set.
     Combines freely with `buoyancy`, `dvm`, `sea_ice`, `windage`, and `stokes`.
@@ -2813,10 +2823,11 @@ modules:
 | `max_bgc_interval_s` | s | `432000.0` | Finite `> 0` (BGC record-interval limit, plus `60 s` tolerance; checked on unshifted source stamps; the refusal names this key). |
 
 - **Scope, incompatibilities, and output:**
-  - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`;
-    `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`). Refused in 2-D,
-    on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, on NEMO C-grid 3-D,
-    with `pchip`, and in backward runs (`BackwardPolicy.REFUSE`). Every field
+  - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`,
+    and NEMO C-grid with `mesh.nemo_grid: cgrid`, row `side_3d_biofouling`,
+    `nemo.md` §5b; `euler`/`rk2`/`rk4`; `temporal_reconstruction: linear`).
+    Refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, with
+    `pchip`, and in backward runs (`BackwardPolicy.REFUSE`). Every field
     must have a vertical dimension (2-D and `cf_latlon` stream fields are
     refused). On a stream list role, members must share one `units` attribute
     unless overridden by `data.aux_streams.<name>.variables.<role>.units`
@@ -2900,10 +2911,11 @@ modules:
 | `max_bgc_interval_s` | s | `432000.0` | Finite `> 0` (DIN record-interval limit, plus `60 s` tolerance; checked on unshifted source stamps; the refusal names this key). |
 
 - **Scope, incompatibilities, and output:**
-  - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`;
-    `euler`/`rk2`/`rk4`). Refused in 2-D, on FESOM-C sigma, on HEALPix
-    `pixel`, with `rk45`, on NEMO C-grid 3-D, and in backward runs
-    (`BackwardPolicy.REFUSE`). Primary `din_var` also refuses
+  - **3-D z-level forward runs only** (`fesom2`, `fesom14`, `healpix` `dual`,
+    and NEMO C-grid with `mesh.nemo_grid: cgrid`, row
+    `side_3d_regulated_sinking`, `nemo.md` §5b; `euler`/`rk2`/`rk4`). Refused
+    in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with `rk45`, and in backward
+    runs (`BackwardPolicy.REFUSE`). Primary `din_var` also refuses
     `temporal_reconstruction: pchip`, whereas `bgc_stream` refuses
     `time.on_exhausted: cycle`. DIN must have a vertical dimension (2-D and
     `cf_latlon` stream fields are refused).

@@ -388,9 +388,9 @@ statistics:
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
 load. This version ships nine built-in modules. For 3-D vertical motion
-(`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or — for
-prescribed-speed `buoyancy` and `dvm` — FESOM-C sigma; refused in 2-D, with
-`rk45`, and with NEMO C-grid 3-D), **`buoyancy`** (settling or rising
+(`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix, and side-velocity
+z-level meshes such as NEMO `cgrid`, or — for prescribed-speed `buoyancy` and
+`dvm` — FESOM-C sigma; refused in 2-D and with `rk45`), **`buoyancy`** (settling or rising
 particles: prescribed `w_sink` or nine seawater drag laws; a settling `law:`
 requires 3-D z-levels and refuses FESOM-C sigma) and **`dvm`** (diel vertical
 migration) write `velocity.vertical` and may run together in the same
@@ -405,7 +405,8 @@ pure 2-D sea-ice drift (FESOM2 node meshes or HEALPix dual meshes with
 horizontal diffusion off) or two-state ocean+ice switching (2-D or 3-D z-level
 with a `data.aux_streams` ice stream and optional horizontal diffusion), and
 **`windage`** (10-m wind drag) and **`stokes`** (wave-induced Stokes drift),
-for 2-D or 3-D z-level runs on FESOM2 or HEALPix dual meshes, read
+for 2-D or 3-D z-level runs on FESOM2 or HEALPix dual meshes and 2-D runs on
+side-velocity meshes (such as NEMO `cgrid`), read
 `data.aux_streams` (`velocity_add` scope, `docs/aux_streams.md` §9) and may
 run together or alongside `buoyancy`, `dvm`, `biofouling`,
 `regulated_sinking`, and `sea_ice` (`mode: two_state`; refused with
@@ -482,14 +483,14 @@ modules:
   #   # diagnostics: false        # both modes: write ice_time_in, ice_conc_min (+ thickness summaries if configured)
   #   # thickness_source: null    # mode: two_state with diagnostics: thickness | volume (pure uses thickness_var | volume_var)
   #   # backward: refuse          # mode: two_state: refuse | symmetric
-  # windage:                      # 2-D or 3-D z-level (fesom2 or healpix dual; needs data.aux_streams)
+  # windage:                      # 2-D or 3-D z-level (fesom2 or healpix dual), or 2-D on C-grid (needs data.aux_streams)
   #   stream: atmos               # required: data.aux_streams entry with roles u10, v10 (m s-1)
   #   wind_factor: 0.03           # required: fraction in [0, 0.1] (0.03 = 3 %), or {source: seed_column, column: 7}
   #   depth: 0.1                  # 3-D taper depth in (0, 10] m, or surface_only (2-D always w = 1)
   #   relative_wind: false        # true subtracts stage physical ocean velocity
   #   stokes_attribution: fitted_without_stokes   # required with stokes (source: waves); refused without stokes
   #   max_forcing_interval_h: 6.0 # longest accepted wind record interval, hours
-  # stokes:                       # 2-D or 3-D z-level (fesom2 or healpix dual; needs data.aux_streams)
+  # stokes:                       # 2-D or 3-D z-level (fesom2 or healpix dual), or 2-D on C-grid (needs data.aux_streams)
   #   source: waves               # waves (default) | wind_fraction (2-D only, refused with windage)
   #   stream: waves               # required: roles ust0, vst0 (+ hs, tm01/tm02/tp in 3-D) or u10, v10 (wind_fraction)
   #   profile: phillips           # phillips | exponential | monochromatic (waves)
@@ -661,11 +662,14 @@ modules:
     `examples/config_sea_ice_two_state.yaml`. Full guide: `docs/sea_ice.md`,
     `docs/configuration.md` §8.3.
 - **Key rules (`windage` and `stokes`):** 2-D or 3-D z-level (`mode.uv_vertical:
-  layer`) on `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
-  reconstruction, diffusion off or `uniform` with `split` (2-D RK2/RK4: also
-  `em`/`m1` with `split_rk`), any `mesh.rotation`,
-  forward or backward (`time.on_exhausted: stop`; refused on `fesomc`,
-  `fesom14`, `nemo`, HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
+  layer`) on `fesom2` or `healpix` (`dual`), or 2-D only on side-velocity meshes
+  (such as NEMO `cgrid`, with `uniform` diffusion only and the coast rule ending
+  particles pushed onto land as `OUTSIDE`; keep `dt` below one cell width per
+  step), `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or
+  `uniform` with `split` (2-D RK2/RK4 on `fesom2`/`healpix`: also `em`/`m1`
+  with `split_rk`), any `mesh.rotation`, forward or backward
+  (`time.on_exhausted: stop`; refused on `fesomc`, `fesom14`, `nemo` `tpoint`
+  or 3-D `cgrid`, HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
   `modules.sea_ice` in `mode: pure` — allowed with `mode: two_state`, where
   locked particles discard the terms — with horizontal-velocity statistics
   items, and in 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean:
@@ -689,10 +693,11 @@ modules:
   summary `stokes_missing_steps` (unaffected by `output_float32`). Template:
   `examples/config_surface_drift.yaml`. Full guide: `docs/surface_drift.md`,
   `docs/configuration.md` §8.4–§8.5.
-- **Key rules (`bgc_traits`):** 2-D or 3-D on the default module capability row
-  (`fesom2`, `fesom14`, `healpix` dual, 2-D `nemo` T-point; refused on FESOM-C
-  sigma, 3-D NEMO C-grid, and `rk45`; primary scalar sampling also refused with
-  `pchip`, NEMO C-grid, and HEALPix pixel). Give **exactly one** mortality
+- **Key rules (`bgc_traits`):** 2-D or 3-D on the `default` and
+  `side_3d_bgc_traits` capability rows (`fesom2`, `fesom14`, `healpix` dual,
+  2-D `nemo` T-point, and 2-D or 3-D side-velocity meshes such as NEMO `cgrid`;
+  refused on FESOM-C sigma and `rk45`; primary scalar sampling also refused
+  with `pchip` and HEALPix pixel). Give **exactly one** mortality
   source: constant `m0 >= 0` (`s-1`), drawn `m0_median > 0` + `m0_sigma_ln >= 0`
   (optional `seed` in `[0, 2**64)`), or field `rate_var` (primary) /
   `rate_stream` (auxiliary role `rate`, no `rate_var`) with required
@@ -731,8 +736,9 @@ modules:
   warns with the step to take. Template: `examples/config_oil_3d.yaml`. Full guide:
   `docs/oil.md`, `docs/configuration.md` §8.7.
 - **Key rules (`biofouling` and `regulated_sinking`):** 3-D z-level **forward
-  only** (`fesom2`, `fesom14`, `healpix` `dual`; refused in 2-D, on FESOM-C
-  sigma, on HEALPix `pixel`, with `rk45`, on NEMO C-grid 3-D, and backward).
+  only** (`fesom2`, `fesom14`, `healpix` `dual`, and side-velocity meshes such
+  as NEMO `cgrid`; refused in 2-D, on FESOM-C sigma, on HEALPix `pixel`, with
+  `rk45`, and backward).
   Both are exclusive vertical writers (refused with `buoyancy`, `dvm`, `oil`,
   and each other; allowed with `bgc_traits`, `windage`, `stokes`). Both
   require `surface_outcome: clamp_alive` (`to_surfaced` is refused), require

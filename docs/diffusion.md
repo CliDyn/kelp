@@ -161,7 +161,7 @@ What to do:
 - Otherwise leave a margin of a few `sqrt(4·K·t)` between the coast and the region of
   interest, and report the share that ended at the coast.
 
-On side-velocity meshes with a dry ring (such as the NEMO C-grid path, `nemo.md`), the first land cell is open to the kick instead.
+On side-velocity meshes with a dry ring (such as the NEMO C-grid path, `nemo.md`), the first land cell is open to the kick instead. In 2-D runs with `windage` or `stokes`, a step ending in a dry cell (including after the horizontal diffusion kick) marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`nemo.md` §5b).
 
 ### `uniform` — constant diffusivity, plain Brownian kick
 
@@ -337,7 +337,7 @@ uniform kick and the Az kick unchanged: the deterministic part of the step is
 the depth-linear step, the kicks follow as above; `em`/`m1` stay 2-D only.
 
 On side-velocity meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid`) only the uniform-Kh kick in
-2-D is available; `em`/`m1` and any diffusion in 3-D are refused (`side_checks.py`, `nemo.md` §6).
+2-D is available; `em`/`m1` and any diffusion in 3-D (including vertical `A_z` diffusion) are refused (`side_checks.py`, `nemo.md` §6).
 
 
 ## 6. What is called when

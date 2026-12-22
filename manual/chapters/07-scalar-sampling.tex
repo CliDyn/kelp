@@ -82,6 +82,17 @@ FESOM2, whose bed may reach down to the mid-depth of the next, dry layer. An int
 to the lower interface of the last wet layer. HEALPix and FESOM~1.4 fields need no such rule, since their
 readers continue every column downward from its last value, and on a sigma mesh the layers end at the bed.
 
+On a side-velocity mesh (\cref{sec:mesh-sides,sec:mod-sides}), a scalar of the run's own output read by a
+physics module is the value of the containing cell and layer, with no spatial interpolation between cells
+or layer midpoints, blended linearly in time between the two bracketing records (\fn{sample\_primary}
+delegating to \fn{sample\_side\_cells} with \code{hold\_bed=True}). At and below the floor of a wet cell
+the value of its lowest wet layer holds, and a dry cell never yields a valid value; a missing value in a
+wet layer stays missing. Because a node mesh interpolates a profile between layer midpoints whereas a
+side-velocity mesh reads the value of the containing cell and layer, the two mesh types give slightly
+different speeds in a strong vertical gradient. For a side-velocity reader, the vertical dimension of a
+three-dimensional scalar read by a module must be named \code{z} or one of the reader's known depth names
+(\fn{primary\_depths} in \srcfile{engine/preflight.py}).
+
 \section{Horizontal combination and element type}\label{sec:samp-horiz}
 
 The horizontal combination offers the same four methods as the vertical velocity ---
@@ -117,6 +128,8 @@ of the direction of integration.
 
 \codeanchor{Sampling is implemented in \fn{sample\_field} and the direction-free combine
 \fn{\_combine\_horizontal} (\srcfile{numerics/sampling.py}), dispatching side-velocity meshes to
-\fn{sample\_side\_cells} (\srcfile{numerics/side\_velocity.py}); the per-record sampling is
+\fn{sample\_side\_cells} (\srcfile{numerics/side\_velocity.py}); once-per-step primary module fields are
+read by \fn{sample\_primary} (\srcfile{numerics/stream\_sampling.py}, passing \code{hold\_bed=True} to
+\fn{sample\_side\_cells} on side-velocity meshes); the per-record sampling is
 driven by \fn{\_sample\_record\_fields} (\srcfile{tracking.py}); each reader's
 \fn{read\_scalar\_fields} prepares the fields and serves the startup probe.}

@@ -356,8 +356,11 @@ dev_numerics:
   - src/kelp/numerics/stream_sampling.py:rotate_record_vectors
   - src/kelp/numerics/stream_sampling.py:sample_latlon_vector_stage
   - src/kelp/numerics/stream_sampling.py:stage_inputs
+  - src/kelp/numerics/stream_sampling.py:sample_primary
   - src/kelp/numerics/side_velocity.py:_interp_side_core
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
+  - src/kelp/numerics/side_velocity.py:module_bed
+  - src/kelp/numerics/side_velocity.py:module_layer
   - src/kelp/w_reconstruct_healpix.py:reconstruct_w_record
   doc: docs/dev/numerics.md
   verified_at: ebbf3ce
@@ -472,6 +475,8 @@ dev_tracking:
   - src/kelp/readers/__init__.py:_prepare_dataset
   - src/kelp/tracking.py:_check_linear_element_mesh
   - src/kelp/tracking.py:_statistics_bracket
+  - src/kelp/tracking.py:_end_on_land
+  - src/kelp/tracking.py:_end_lines
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/side_checks.py:refuse_run
   - src/kelp/side_checks.py:check_layout
@@ -665,6 +670,10 @@ nemo:
   - src/kelp/readers/nemo/_layout.py:detect_nemo_cgrid_layout
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
   - src/kelp/numerics/side_velocity.py:side_step_3d
+  - src/kelp/numerics/side_velocity.py:module_bed
+  - src/kelp/numerics/side_velocity.py:module_layer
+  - src/kelp/numerics/side_velocity.py:sample_side_cells
+  - src/kelp/tracking.py:_end_on_land
   - src/kelp/side_checks.py:refuse_run
   doc: docs/nemo.md
   verified_at: ebbf3ce
@@ -938,6 +947,9 @@ writing_a_cgrid_reader:
   - src/kelp/side_checks.py:refuse_run
   - src/kelp/side_checks.py:check_layout
   - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
+  - src/kelp/numerics/side_velocity.py:module_bed
+  - src/kelp/numerics/side_velocity.py:module_layer
+  - src/kelp/numerics/side_velocity.py:sample_side_cells
   - tests/_side_reader.py:SideReader
   doc: docs/writing_a_cgrid_reader.md
   verified_at: ebbf3ce

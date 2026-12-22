@@ -739,7 +739,11 @@ declare `surfaced`, `settled` or `retired` also the module transitions of §4,
 such as `alive_to_settled`)
 and, when the run tracks failure reasons
 (`mode.track_failure_reason`), the dim `reason`: the run's declared `StatusReason` / `FailureReason` codes in code order, `0 … 4` in every run whose modules declare no other reason, `0 1 2 3 4 5 9` in a pure-ice run with `landfast: true` (`ICE_ABSENT` and `LANDFAST`), `0 1 2 3 4 11` in a two-state sea-ice run (`FROZEN_IN`), or `0 1 2 3 4 9 11` in a two-state run with `landfast: true`. The coordinate holds codes, not indices: a reason is binned at the position of its code in the coordinate. Stores whose `reason` coordinates differ are not merged.
-Binned at the post-step position and the step end (§4).
+Binned at the post-step position and the step end (§4). On a 2-D side-velocity
+C-grid run with `windage` or `stokes`, particles pushed onto land or starting
+on land also count under `alive_to_outside` with reason `OUT_OF_BOUNDS`; so do
+particles on land in a 3-D C-grid run with a module that moves particles in the
+vertical (`nemo.md` §5b).
 
 **`crossings`** — one count per crossing of a line (§5.4), binned by `line`,
 `line_segment`, `direction`, the interpolated depth, the window and age of the
@@ -1920,7 +1924,9 @@ special sources `none` (`source_label = -1`), `released_inside` (`-2`) and
 (text). On the `cause` dimension, codes are `0` (`left`), `1` (`beached`) and
 `2` (`outside`), and in a run with `time.max_age_days` also `3` (`expired`): a
 particle inside a region at the end of its last step of motion leaves it with
-cause `expired` at the end of the next step.
+cause `expired` at the end of the next step. On a 2-D side-velocity C-grid run
+with `windage` or `stokes`, a particle pushed onto land exits with cause
+`outside` (`nemo.md` §5b).
 
 **Dense arrays and binning instants.** With `by` drawn from `cohort`, `window`,
 `age` and `group` (all optional; default `[]`), the item writes int64 dense
@@ -2297,7 +2303,8 @@ status after the beaching hook: not released, alive, beached or outside, in a
 run with `time.max_age_days` also expired, and in a run whose modules declare
 `surfaced`, `settled` or `retired` also those declared statuses. It answers
 how many particles (or, with weights, how much mass) are still drifting, stranded or
-lost through an open boundary in each window, without the trajectories. It is
+lost through an open boundary (or pushed onto land on a 2-D side-velocity C-grid run
+with `windage` or `stokes`, `nemo.md` §5b) in each window, without the trajectories. It is
 written like every other dense item: `by` lists `window`, which is required, and any
 of `cohort`, `class` and `group`; the item key `window` names the window definition:
 
@@ -2529,7 +2536,10 @@ time. `ftle_from_positions` applies the same rule to arrays given directly.
 
 With `statistics.end_record: true` the run keeps, for every particle, the outcome
 that stands at the end: whether it is still drifting, stranded or gone out of the
-domain, when and where that happened, and how often it was resuspended. The record
+domain (on a 2-D side-velocity C-grid run with `windage` or `stokes`, `outside`
+with reason `OUT_OF_BOUNDS` also includes particles pushed onto land or starting
+on land, `nemo.md` §5b), when and where that happened, and how often it was
+resuspended. The record
 belongs to the set, not to an item, and is written as columns of the `_set` table:
 
 | Column | Type | Meaning |
@@ -3620,7 +3630,9 @@ step 48         15         4                    10                          1
 
 Each row adds up to its particles as long as every end is `settled`; count `outside`
 and `beached` the same way where they occur (in a regional mesh `outside` holds what
-left through the open boundary, §4). A particle that is not released yet has no end
+left through the open boundary, §4; on a 2-D side-velocity C-grid run with `windage`
+or `stokes`, it also holds particles pushed onto land or starting on land, `nemo.md`
+§5b). A particle that is not released yet has no end
 either. Without a section line the split by `end_status` alone needs only
 `end_record`.
 

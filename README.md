@@ -477,9 +477,11 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
 - **NEMO reader and C-grid meshes** — NEMO output on its own Arakawa C-grid
   (`mesh.nemo_grid: cgrid`), with the side fluxes interpolated exactly
   (`uv_interp: side`); 2D and 3D (z-levels with partial cells), regional boxes
-  and global ORCA layouts (seam, north fold); validated on ORCA05 and eORCA025
-  output ([`docs/nemo.md`](docs/nemo.md)). Structured C-grid models map onto an
-  unstructured quadrilateral mesh with `Mesh.sides`
+  and global ORCA layouts (seam, north fold), and physics modules in 3D
+  (`buoyancy`, `dvm`, `biofouling`, `regulated_sinking`, `bgc_traits`) and 2D
+  (`windage`, `stokes`, `bgc_traits`); transport and topology validated on
+  ORCA05 and eORCA025 output ([`docs/nemo.md`](docs/nemo.md)). Structured
+  C-grid models map onto an unstructured quadrilateral mesh with `Mesh.sides`
   ([`docs/writing_a_cgrid_reader.md`](docs/writing_a_cgrid_reader.md)). The
   default NEMO T-point path (`nemo_grid: tpoint`) is early 2D work.
 - **Time integrators** Euler / RK2 / RK4, with time-aware stages and an optional
@@ -511,7 +513,9 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   node-based field, recorded at each particle.
 - **Physics modules** (`modules:`) — processes that act on the particles beside the
   current. A run without this section is unchanged; several modules can run
-  together, and `kelp info` names every combination that is refused.
+  together, and `kelp info` names every combination that is refused (for the
+  subset running on NEMO C-grid meshes in 2-D and 3-D, see
+  [`docs/nemo.md`](docs/nemo.md) §5b).
   - `sea_ice` — drift with the sea ice until it melts, or two states with
     freezing in and release; landfast ice ([`docs/sea_ice.md`](docs/sea_ice.md)).
   - `windage`, `stokes` — wind drag and Stokes drift, added to the current at

@@ -396,7 +396,8 @@ and leaves every output byte-identical to a run without the section; any non-map
 Unlike the five core sections, \conf{modules} is validated strictly at load (in \code{kelp run} and
 \code{kelp info}) and again before any output is created: unknown module names, unknown keys, wrong types,
 non-finite numbers, conflicting single-writer resources, resource cycles, disallowed capability-matrix rows
-(such as \code{rk45}, 3-D side-velocity meshes, or 2-D runs for \code{buoyancy} and \code{dvm}), absorbing boundary
+(such as \code{rk45}, 2-D runs for \code{buoyancy} and \code{dvm}, or unsupported modules on 3-D side-velocity
+meshes), absorbing boundary
 outcomes in backward 3-D runs, status proposals of a \code{post\_step} kernel in backward runs that the module
 does not declare reversible, and written properties whose name is also in \conf{mode.sample\_vars} are all refused
 before any output exists. Compiled drivers are written into \code{\$KELP\_GENERATED\_DIR}, else
@@ -528,8 +529,10 @@ counts & bool & \code{false} & Writes nine \code{int32} per-particle switch coun
 Built-in module id~35 (\cref{sec:surf-windage}); adds horizontal wind drag at every Runge--Kutta stage through
 \code{velocity\_add}. Supported on FESOM2 and HEALPix (\code{dual}) meshes in 2-D (surface only:
 \conf{mode.sigma\_layer} null or 0, \conf{mode.sigma\_mean: false}) or 3-D z-level with \conf{mode.uv\_vertical:
-layer}, fixed-step \code{euler}, \code{rk2}, or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear},
-diffusion off or \code{split}/\code{split\_rk}, and \conf{time.on\_exhausted: stop}. Backward runs are allowed
+layer}, and on side-velocity meshes (such as NEMO with \conf{mesh.nemo\_grid: cgrid}) in 2-D only (with the
+coast rule of \cref{sec:mod-sides} and \code{uniform} diffusion only), with fixed-step \code{euler},
+\code{rk2}, or \code{rk4}, \conf{numerics.temporal\_reconstruction: linear}, diffusion off or
+\code{split}/\code{split\_rk}, and \conf{time.on\_exhausted: stop}. Backward runs are allowed
 (\code{BackwardPolicy.ALLOW}). A boolean or a non-finite number given for a numeric key is refused at load.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.23\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.11\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.46\linewidth}@{}}
@@ -616,7 +619,9 @@ seed & int & \code{numerics.\allowbreak diffusion.seed} & Unsigned integer seed 
 \end{longtable}
 
 \subsection*{\texttt{modules.bgc\_traits} --- super-individual weight and mortality}
-Built-in module id~38 (\cref{sec:col-bgc-traits}); 2-D and 3-D runs on the default capability row (refused on FESOM-C sigma, 3-D side-velocity meshes, and \code{rk45}; primary scalars also refuse \code{pchip}, side-velocity meshes, and HEALPix \code{pixel}). Carries per-particle weight \code{bgc\_n} (initialized on all slots from the fifth seed column or \conf{n0}) decaying exponentially on \code{ALIVE} particles; exactly one mortality source (\conf{m0}, \conf{m0\_median}/\conf{m0\_sigma\_ln}, or a rate field) is required. Keys given as \code{null} count as unset.
+Built-in module id~38 (\cref{sec:col-bgc-traits}); 2-D and 3-D runs on the \code{default} and
+\code{side\_3d\_bgc\_traits} capability rows (refused on FESOM-C sigma and \code{rk45}; primary scalars also
+refuse \code{pchip} and HEALPix \code{pixel}). Carries per-particle weight \code{bgc\_n} (initialized on all slots from the fifth seed column or \conf{n0}) decaying exponentially on \code{ALIVE} particles; exactly one mortality source (\conf{m0}, \conf{m0\_median}/\conf{m0\_sigma\_ln}, or a rate field) is required. Keys given as \code{null} count as unset.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.45\linewidth}@{}}
 \toprule
@@ -638,7 +643,10 @@ retire\_below & float & unset & Finite real $>0$: proposes \code{(RETIRED, MORTA
 \end{longtable}
 
 \subsection*{\texttt{modules.biofouling} --- algal biofouling of microplastic spheres}
-Built-in module id~39 (\cref{sec:col-biofouling}); 3-D z-level forward runs only (\code{fesom2}, \code{fesom14}, \code{healpix} \code{dual}; \code{euler}/\code{rk2}/\code{rk4}; \code{linear} temporal reconstruction; refused backward, with \conf{modules.oil}, and with any other writer of \code{velocity.vertical}). Advances \code{bf\_a}, \code{bf\_r\_tot}, \code{bf\_rho\_tot}, and \code{bf\_w} in \code{update\_state} with exponential sub-steps; declares 1-D \code{int32} counters \code{bf\_invalid\_ts\_steps}, \code{bf\_invalid\_bgc\_steps}, and \code{bf\_layer\_cross\_steps}; reads \conf{data.ts\_convention}.
+Built-in module id~39 (\cref{sec:col-biofouling}); 3-D z-level forward runs only (\code{fesom2},
+\code{fesom14}, \code{healpix} \code{dual}, and side-velocity meshes such as NEMO \code{cgrid};
+\code{euler}/\code{rk2}/\code{rk4}; \code{linear} temporal reconstruction; refused backward, with
+\conf{modules.oil}, and with any other writer of \code{velocity.vertical}). Advances \code{bf\_a}, \code{bf\_r\_tot}, \code{bf\_rho\_tot}, and \code{bf\_w} in \code{update\_state} with exponential sub-steps; declares 1-D \code{int32} counters \code{bf\_invalid\_ts\_steps}, \code{bf\_invalid\_bgc\_steps}, and \code{bf\_layer\_}\allowbreak\code{cross\_steps}; reads \conf{data.ts\_convention}.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.21\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.44\linewidth}@{}}
 \toprule
@@ -672,7 +680,10 @@ max\_bgc\_interval\_s & float (s) & \code{432000.0} & Largest allowed BGC record
 \end{longtable}
 
 \subsection*{\texttt{modules.regulated\_sinking} --- nutrient-regulated phytoplankton sinking}
-Built-in module id~40 (\cref{sec:col-regulated}); 3-D z-level forward runs only (\code{fesom2}, \code{fesom14}, \code{healpix} \code{dual}; \code{euler}/\code{rk2}/\code{rk4}; refused backward, with \conf{modules.oil}, and with any other writer of \code{velocity.vertical}). Advances sinking index \code{rs\_s} in $[0,1]$ and velocity \code{rs\_w} (\si{m\,s^{-1}}, positive down) from 3-D DIN; declares 1-D \code{int32} counters \code{rs\_invalid\_din\_steps} and \code{rs\_layer\_\allowbreak cross\_steps}. Keys belonging to the other law are refused.
+Built-in module id~40 (\cref{sec:col-regulated}); 3-D z-level forward runs only (\code{fesom2},
+\code{fesom14}, \code{healpix} \code{dual}, and side-velocity meshes such as NEMO \code{cgrid};
+\code{euler}/\code{rk2}/\code{rk4}; refused backward, with \conf{modules.oil}, and with any other writer of
+\code{velocity.vertical}). Advances sinking index \code{rs\_s} in $[0,1]$ and velocity \code{rs\_w} (\si{m\,s^{-1}}, positive down) from 3-D DIN; declares 1-D \code{int32} counters \code{rs\_invalid\_din\_steps} and \code{rs\_layer\_\allowbreak cross\_steps}. Keys belonging to the other law are refused.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.12\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.14\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.44\linewidth}@{}}
 \toprule

@@ -290,7 +290,7 @@ Fields of `ReaderDeclaration`:
 
 Besides `load_mesh`, `open_dataset`, and `read_velocities`, a reader may define any of these optional `@staticmethod`s:
 
-- **`read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict`**: required for `mode.sample_vars` and `statistics.variables`; returns `{name: (E,) or (K, E)}` with `NaN` on dry cells and below each column's floor.
+- **`read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None) -> dict`**: required for `mode.sample_vars`, `statistics.variables`, and physics modules that read scalars of the run's own output; returns `{name: (E,) or (K, E)}` with `NaN` on dry cells and below each column's floor. For a 3-D scalar read by a physics module (`PreflightContext.field_has_depth` / `engine/preflight.py:primary_depths`), its vertical dimension in `ds` must be named `z` or one of the standard depth dimension names in `kelp.readers._VERTICAL_DIM_HINTS`.
 - **`probe_uv_layout(ds, mode_cfg=None, mesh=None) -> str`**: metadata-only layout probe called before any output file is created. For a side-velocity mesh it **must return `"side"`**. `kelp.side_checks.check_layout` verifies that the declaration's `velocity_layout`, `mesh.sides is not None`, and `probe_uv_layout` (when present) all agree, and in 3-D that `mesh.sigma` equals `sides.vertical.zw`.
 - **`prepare(mesh, ds[, *, mode_cfg=None]) -> None`**: check-only validation of the opened dataset against the mesh, run by `run_tracking` and `kelp info` before output files are created.
 - **`check_run(mesh, config) -> None`**: raises `ValueError` or `NotImplementedError` for unsupported run combinations before the dataset is opened (called by `kelp.side_checks.refuse_run` in `run_tracking`, `kelp info`, and `FlowSampler`).
@@ -337,7 +337,10 @@ Only integration tests against flows with known analytic solutions (such as soli
 - **`mode.max_levels` in 3-D:** any value smaller than `sides.vertical.zw.size` is refused (the 3-D step uses all interfaces of the mesh).
 - **Vertical grid:** `sides.vertical` must be `None` or `ZLevelSides`; a 3-D run (`mode.Fdrift3D: true`) on a mesh with `sides.vertical is None` is refused.
 - **`numerics.uv_interp`:** automatically set to `"side"` from `velocity_layout`; an explicit other value in YAML is refused at load, and `side` with a reader that has no velocities on cell sides is refused by the run and by `kelp info`.
-- **Physics modules:** refused in 3-D (`engine/capabilities.py` row `side_3d`) and whenever a module requests primary passive scalar sampling (`facts.mesh == "side"` in `engine/registry.py`).
+- **Physics modules:** any C-grid reader gets the side-velocity module support automatically with no reader-specific code (`nemo.md` §5b):
+  - in 3-D (`mode.Fdrift3D: true`), `buoyancy` (prescribed speeds and settling laws), `dvm`, `biofouling`, `regulated_sinking`, and `bgc_traits` are allowed (`engine/capabilities.py` rows `side_3d_*`), using each containing cell's floor minus `BED_GAP` (`1e-3 m`), its layer thickness (`cell_thickness`), `dz_min` across all wet cells, and cell scalar values from `read_scalar_fields` (with the lowest wet layer holding at the bed); every other module is refused in 3-D by row `side_3d`;
+  - in 2-D (`mode.Fdrift2D: true`), `windage`, `stokes` (including with uniform horizontal diffusion), and `bgc_traits` are allowed, and in runs with velocity terms any step ending in a dry cell marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`tracking._end_on_land`);
+  - still refused on any side-velocity mesh: `windage` and `stokes` in 3-D, `oil`, `sea_ice`, and using the C-grid reader itself in `data.aux_streams` (stream readers are `cf_latlon`, `fesom2`, and `healpix`).
 
 ---
 

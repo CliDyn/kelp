@@ -676,9 +676,12 @@ Paths are below `src/kelp/`.
   registry, `interp_side_velocity`, `interp_side_velocity_3d`), the 3-D
   Euler / RK2 / RK4 step on the fractional level coordinate (`side_step_3d`,
   called from the integrators' 3-D dispatch via `_is_side_3d`), the vertical
-  helpers (`level_coord`, `cell_thickness`, `cell_floor`), and cell scalar
-  sampling (`sample_side_cells`, dispatched by `sampling.sample_field`). Notes:
-  [numerics.md](numerics.md) (the interpolator and sampling),
+  helpers (`level_coord`, `cell_thickness`, `cell_floor`), the physics-module
+  column helpers (`BED_GAP`, `module_bed`, `module_layer`), and cell scalar
+  sampling (`sample_side_cells`, with `hold_bed=True` and multi-field batching
+  for `stream_sampling.sample_primary`, and dispatched by
+  `sampling.sample_field`). Notes:
+  [numerics.md](numerics.md) (the interpolator, column helpers, and sampling),
   [integrators.md](integrators.md) (the 3-D step); user pages
   [../nemo.md](../nemo.md), [../writing_a_cgrid_reader.md](../writing_a_cgrid_reader.md).
 
@@ -943,8 +946,8 @@ engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition; lazy: readers._declare)
 engine/solar_time.py      ← standalone (numpy; lazy: cftime)
 engine/registry.py        ← api, core.properties, core.particles, engine.resources, engine.capabilities, engine.status, engine.primary_ice (CLOCK_REFUSAL)
-engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, engine.solar_time, core.release, readers.{fesom2,healpix,fesom14.reader} in primary_depths, backends.numba.{driver_gen,fingerprint,hook_drivers})
-engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: engine.solar_time, core.rotation, numerics.integrators, backends.numba.{driver_gen,hook_drivers})
+engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, engine.solar_time, core.release, numerics.side_velocity, readers.{fesom2,healpix,fesom14.reader} in primary_depths, backends.numba.{driver_gen,fingerprint,hook_drivers})
+engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: engine.solar_time, core.rotation, numerics.{integrators,side_velocity}, backends.numba.{driver_gen,hook_drivers})
 engine/primary_ice.py     ← standalone (numpy; lazy: cftime, core.geometry, core.mesh, engine.preflight, numerics.ice_drift, readers, readers.fesom2, readers.healpix)
 engine/primary_cadence.py ← standalone (numpy; lazy: engine.{preflight,primary_ice,streams}, readers, readers.fesom2, readers.healpix, xarray)
 engine/streams.py         ← standalone (numpy; lazy: api.preflight, cftime, engine.units, readers, readers.fesom14._timeaxis, readers.streams, tracking in planned_steps)
@@ -973,7 +976,7 @@ numerics/diffusion.py     ← geometry, mesh, interpolate
 numerics/az_substeps.py   ← standalone (lazy: diffusion)
 numerics/beaching.py      ← particles, diffusion
 numerics/sampling.py      ← mesh, vertical, vertical_sigma (lazy: side_velocity)
-numerics/stream_sampling.py ← core.rotation (numpy, numba)
+numerics/stream_sampling.py ← core.rotation (numpy, numba; lazy: core.{io,mesh,particles}, numerics.{sampling,side_velocity} in sample_primary)
 numerics/integrators.py   ← geometry, io, mesh, particles, diffusion, interpolate, vertical,
                             vertical_uv (lazy: temporal_reconstruct, vertical_sigma, side_velocity, backends.numba.rk_driver in _run_generic)
 numerics/side_velocity.py ← geometry, mesh, particles, side_grid (lazy: integrators)

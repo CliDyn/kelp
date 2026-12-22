@@ -128,6 +128,10 @@ counted by the module.
 - *HEALPix and FESOM 1.4* need no rule: their readers continue every 3-D scalar
   downward from the column's last value. On *FESOM-C sigma meshes* the layers end
   at the bed of each column; nothing lies below.
+- *Side-velocity C-grid meshes* (`mesh.sides`, such as NEMO with `mesh.nemo_grid:
+  cgrid`, `nemo.md` §5b): the sample is the value of the containing wet cell and
+  layer (`sample_side_cells(..., hold_bed=True)`), with the lowest wet layer
+  holding at and below the cell's floor and dry cells returning no valid value.
 
 So on a FESOM2 mesh a variable listed in `mode.sample_vars` can be missing in the
 output near the bed while the module beside it had a value.

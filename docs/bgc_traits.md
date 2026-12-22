@@ -190,7 +190,11 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
   at the tracked level. Horizontal interpolation uses `numerics.sample_interp`.
   Below the mid-depth of a node's last wet layer the value of that layer holds,
   whatever the store has below the bed (`field_sampling.md` §2, "The scalars a
-  module reads"); a wet layer without data is an invalid sample.
+  module reads"); a wet layer without data is an invalid sample. On a
+  side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, `nemo.md` §5b), the
+  sample is the containing wet cell and layer without spatial interpolation
+  between cells, the lowest wet layer holds at and below the cell floor, and a
+  dry cell gives an invalid sample.
 - **Time:** sampled at the **step-start time** `t_start`, using the exact same
   record snapshots and time weight as the step-start velocity:
   - with `numerics.temporal_interp: true` between two forcing records, each
@@ -203,11 +207,12 @@ auxiliary stream. `bgc_traits` uses this path by default for `temp_var` (when
 - **Supported datasets and refusals:** primary passive scalars are opened on
   FESOM2 (single file, directory, and multi-year `<var>.fesom.<YYYY>.nc`),
   FESOM 1.4, HEALPix dual meshes (including `data.ncinput_scalars`, listed
-  under `Separate stores:` in `kelp info`), NEMO T-point meshes, and FESOM-C in
+  under `Separate stores:` in `kelp info`), NEMO C-grid (`mesh.nemo_grid:
+  cgrid`, 2-D and 3-D, `nemo.md` §5b), NEMO T-point meshes, and FESOM-C in
   2-D (in 3-D the sigma run refuses the module). Sampling a
   scalar of the run's own output is refused before any output (at load and in
-  `kelp info`) with `numerics.temporal_reconstruction: pchip`, on the NEMO
-  C-grid path (`mesh.nemo_grid: cgrid`), and on HEALPix pixel geometry. A
+  `kelp info`) with `numerics.temporal_reconstruction: pchip` and on HEALPix
+  pixel geometry. A
   missing variable in the run's dataset is refused before module preflight in
   both runs and `kelp info`.
 
@@ -377,12 +382,12 @@ are refused). Unknown keys are refused; keys given as `null` count as unset.
 
 ### 7.2 Scope and module combinations
 
-- **Grids and integrators:** runs in 2-D and 3-D wherever modules run on the
-  default capability row (`fesom2`, `fesom14`, `healpix` dual, `nemo` T-point
-  in 2-D, `fesomc` in 2-D, `euler`/`rk2`/`rk4`). Refused on 3-D FESOM-C (sigma),
-  3-D NEMO C-grid, and
-  `rk45`. On 2-D NEMO C-grid and HEALPix pixel geometry, runs only when no
-  primary scalar is sampled (`q10 == 1` and not a primary `rate_var`).
+- **Grids and integrators:** runs in 2-D and 3-D on `fesom2`, `fesom14`,
+  `healpix` dual, and NEMO C-grid (`mesh.nemo_grid: cgrid`, capability row
+  `side_3d_bgc_traits` in 3-D, `nemo.md` §5b), and in 2-D on `nemo` T-point
+  and `fesomc`, with `euler`, `rk2`, or `rk4`. Refused on 3-D FESOM-C (sigma)
+  and with `rk45`. On HEALPix pixel geometry, runs only when no primary scalar
+  is sampled (`q10 == 1` and not a primary `rate_var`).
 - **Module combinations:** `bgc_traits` writes no velocity (only its own
   properties, plus `status.proposal` when `retire_below` is set), so it
   combines with `buoyancy`, `dvm`, `sea_ice` (both modes), `windage`, and
