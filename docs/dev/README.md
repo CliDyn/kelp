@@ -803,7 +803,8 @@ Paths are below `src/kelp/`.
 
 - **`seedcheck.py`** — the seeds of a run against its mesh, one set of functions for
   `kelp run` and `kelp info`: the refusal of negative depths, the `Seeds:` line and its
-  warnings. `run_tracking` hands the nearest nodes it found to
+  warnings; `count_at_rest`, the alive particles without velocity at the end of a run on a
+  mesh with `sides`. `run_tracking` hands the nearest nodes it found to
   `run_single_realization(start_nodes=)`, so a run searches them once. Notes:
   [tracking.md](tracking.md).
 - **`side_checks.py`** — pre-output checks for side-velocity runs (`refuse_run`

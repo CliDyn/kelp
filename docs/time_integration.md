@@ -120,7 +120,7 @@ current moment. There are two ways to produce one, selected by the
 step. Step `i` reads the velocity at file index `start + i·direction`, and the
 payload is a plain `VelocityField` straight from the reader, while the particles
 move by the configured `dt`. The two clocks agree only when `dt` equals the file
-spacing, so a `dt` unlike it is refused at startup (`tracking._check_discrete_dt`,
+spacing, so a `dt` unlike it is refused at startup (`readers._check_discrete_dt`,
 since 2026-09-24, in `run_tracking` and in `run_single_realization`, so direct
 callers cannot bypass it: a regular axis allows `max(0.1 s, 1e-3·file_dt)` of
 jitter; irregular record times — calendar months, a gap — fit no single `dt` and

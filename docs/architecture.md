@@ -324,13 +324,13 @@ distinction matters for everything downstream.
 - *Discrete mode* (the default) advances exactly one file snapshot per tracking
   step: step `i` reads the velocity at file index `start + i·direction`, while
   the particles move by the configured `dt`; a `dt` unlike the record spacing is
-  therefore refused at startup (`tracking._check_discrete_dt`). The payload is a
+  therefore refused at startup (`readers._check_discrete_dt`). The payload is a
   plain `VelocityField` read straight from the reader.
 
 - *Temporal-interpolation mode* (`temporal_interp: true`) lets the tracking
   `dt` be smaller than the file spacing; with RK2/RK4/RK45 every record the run
   reaches must lie on the step grid (`readers._check_step_grid`, shared with
-  `kelp info` for pure-ice runs via `readers.refuse_step_grid_starts` and
+  `kelp info` via `readers.refuse_step_grid_starts` and
   re-imported by `tracking`; refused at startup otherwise). The simulation tracks its own clock in seconds, set to
   each record a step ends on; each step resolves which two adjacent snapshots bracket the current
   time (`_resolve_time_bracket`) and builds a blended payload from them

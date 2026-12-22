@@ -44,11 +44,14 @@ averaged onto cell centres and no vector rotation is needed:
   and are omitted from the mesh (not added to the dry ring). A particle that
   crosses an open boundary leaves the mesh and ends `OUTSIDE` (`OUT_OF_BOUNDS`
   or `INTERPOLATION_FAILED` if a Runge-Kutta stage leaves first).
-- **Land.** Land has zero velocity. Without a physics module, a particle that
-  enters the dry ring or moves below its column floor stays `ALIVE` with zero
-  velocity; with a physics module, any step ending on land ends the particle
-  `OUTSIDE` at its step-start position. The dry-ring and coast rules are the
-  same as on every C-grid mesh (`nemo.md` §1 and §5b).
+- **Land.** Land has zero velocity, and no flow crosses a closed side. A step of
+  finite length can still cut the corner of a coast: in runs of 44 days with 5000
+  particles this happened to none at the surface and to 1-3 in 3-D; it is more
+  frequent for seeds placed exactly on a coastal side (12 % in 10 days). Without a
+  physics module such a particle stays `ALIVE` with zero velocity; with a physics
+  module, any step ending on land ends the particle `OUTSIDE` at its step-start
+  position. The dry-ring and coast rules are the same as on every C-grid mesh
+  (`nemo.md` §1 and §5b).
 - **Geometry check and poles.** Corner distances (on a sphere of radius
   6 370 km) are checked against `dxG` and `dyG` at mesh load (median relative
   difference below 2 %), which catches Cartesian grids, index coordinates, and
@@ -112,6 +115,64 @@ keep = {"xg", "yg", "hfacc", "hfacw", "hfacs", "dxg", "dyg", "drf", "ra", "rac",
 parts = [xr.open_dataset(f, decode_times=False).reset_coords() for f in files]
 xr.merge([d[[v for v in d.variables if v.lower() in keep]] for d in parts], compat="override").to_netcdf("grid.nc")
 ```
+
+### Preparing files
+
+**A box of a large grid.** `mesh.crop_bbox` is not supported, and a 3-D step
+with `numerics.temporal_interp: true` costs time in proportion to the whole grid
+in the files, whatever the number of particles (about 0.5 s with 4 threads for
+1128 x 336 cells and 51 levels). Cut the grid file and the data files with the
+same index ranges; keep all levels:
+
+```python
+import xarray as xr
+
+i, j = slice(300, 700), slice(100, 260)
+box = dict(XC=i, XG=i, X=i, Xp1=i, YC=j, YG=j, Y=j, Yp1=j)      # xmitgcm and mnc names of the dimensions
+for name in ("grid.nc", "UVEL.nc", "VVEL.nc", "THETA.nc"):
+    d = xr.open_dataset(name, decode_times=False)
+    d = d.isel({k: v for k, v in box.items() if k in d.dims})
+    d.attrs = {k: v for k, v in d.attrs.items() if k not in ("Nx", "Ny")}   # mnc: the size of the whole run
+    d.to_netcdf("box_" + name)
+```
+
+A particle that reaches the edge of the box ends `OUTSIDE`.
+
+**Only `UVELMASS` and `VVELMASS` saved.** They are the velocity times the open
+fraction of the side. Divide them by the `hFacW` and `hFacS` of the grid file
+where these are above zero, and store the result as `UVEL` and `VVEL`. The reader
+multiplies by the same fractions again, so its side transports are those of the
+model, also in a run with a moving free surface:
+
+```python
+import xarray as xr
+
+u = xr.open_dataset("UVELMASS.nc", decode_times=False)["UVELMASS"]
+hw = xr.open_dataset("grid.nc")["hFacW"].reset_coords(drop=True)
+(u / hw.where(hw > 0)).fillna(0.0).rename("UVEL").to_netcdf("UVEL.nc")    # the same for V with hFacS
+```
+
+**An idealised run in metres.** The corner coordinates must be degrees. Place the
+domain on the equator and divide by the radius of the sphere; the lengths
+`dxG`, `dyG` and the area `rA` stay in metres:
+
+```python
+import numpy as np
+import xarray as xr
+
+deg = np.degrees(1.0 / 6.37e6)                                  # degrees per metre
+g = xr.open_dataset("grid.nc").reset_coords()
+y_mid = float(g["YG"].mean())
+g["XG"], g["YG"] = g["XG"] * deg, (g["YG"] - y_mid) * deg
+g[["XG", "YG", "hFacC", "hFacW", "hFacS", "dxG", "dyG", "drF", "rA"]].to_netcdf("grid_deg.nc")
+```
+
+If the velocity files carry `XG` and `YG`, convert them there in the same way.
+A degree of longitude shrinks with the cosine of the latitude, so distances in x
+are wrong by 0.4 % at 5 degrees from the equator and by 1.5 % at 10 degrees (about
+550 km and 1100 km); a grid on which half of the cells differ by more than 2 % is
+refused. A channel that is periodic in x has open east and west sides after this
+(§7).
 
 ### Velocity and scalar files (`data.ncinput`, `data.ncinput_v`)
 
@@ -226,6 +287,14 @@ A commented 3-D template is also shipped in `examples/config_mitgcm.yaml`.
   is numeric and equals the file's `iter` variable (for two or more records),
   the reader emits a `RuntimeWarning` telling you to reopen the run with
   `delta_t` and rewrite the files.
+- **Start of a run.** Under `mean` a run from `start_time_idx: 0` begins at the
+  centre of the first window, half an interval before the first stamp, and can go
+  on to the centre of the last window.
+- **One record, or a run longer than the files.** Under
+  `time.on_exhausted: stop` (the default) a run ends with the forcing, so a file
+  with a single record gives no trajectory. To track in a steady flow, or to
+  repeat the records, set `time.on_exhausted: cycle` and `numerics.dt`. A backward
+  run starts from a late record: with `start_time_idx: 0` nothing lies before it.
 - **Multi-file epochs.** Each file of a glob or list is decoded with its own
   epoch and calendar before concatenation; the joined timestamps of every
   variable must strictly increase and must match U's timestamps record for
@@ -258,7 +327,14 @@ A commented 3-D template is also shipped in `examples/config_mitgcm.yaml`.
   refused), and accepts either full 3-D velocity files or surface-only files
   (level 1, size-1 vertical axis, or no vertical axis).
 
-## 5. Sampling
+## 5. Output and sampling
+
+**Longitudes.** `lon` is written in -180 .. 180 whatever the range of the grid,
+and `release_lon` as it stands in the seed file. Wrap a difference of the two:
+`(lon - release_lon + 180) % 360 - 180`. The first record is one output interval
+after the release; the release position is in `release_lon`, `release_lat` and
+`release_z` (`io_and_time.md` §5.3).
+
 
 `mode.sample_vars` (as well as `statistics.variables` and primary scalars read
 by physics modules) returns the containing cell's value in the particle's layer
@@ -404,7 +480,7 @@ and the module capability table enforce the shared C-grid refusals listed in
   grid and run refusals.
 - **Real MITgcm output.** Checked on three public datasets — a global 4-degree
   example in `mnc` form, an idealised channel store (Cartesian in the original,
-  converted to degrees by hand before, and read with open east and west sides as in
+  converted to degrees as in §2, and read with open east and west sides as in
   §7), and a 1/6-degree tropical Pacific state estimate:
   - temperature and salinity along the path equal the file's cell values;
   - the speeds at a step's start agree with the file within 1.3 mm/s (median

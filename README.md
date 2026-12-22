@@ -93,7 +93,7 @@ numerics:
   integrator: rk2                # euler / rk2 / rk4
   temporal_interp: true          # blend velocity between file snapshots
 mesh:
-  type: fesom2                   # fesom2 / fesomc / healpix
+  type: fesom2                   # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm
   meshpath: path/to/fesom.mesh.diag.nc   # the mesh — usually a separate
 data:                                      # directory from the velocity data
   ncinput:  path/to/fesom2_output         # file or directory of <var>.fesom.<year>.nc

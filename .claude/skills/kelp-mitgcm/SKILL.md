@@ -59,6 +59,9 @@ MITgcm diagnostics averages (`frequency > 0`) are stamped at the **END** of the 
 - **Free-surface motion**: the reader uses `hFac` at rest (the layout line prints `layer thicknesses at rest`), so W near the surface carries a small error on runs with a moving free surface; `UVELMASS`/`VVELMASS` are refused as velocities.
 - **Misleading metadata**: `mnc` writes `degree_east`/`degree_north` on Cartesian grids too (caught by checking corner distances against `dxG`/`dyG`), `xmitgcm` writes `positive: down` on negative depths, and `mnc` salinity `S` carries no `units`. Land values (`0`, `NaN`, or `missing_value`) are masked from `hFac`; open sides with `NaN` are refused.
 - **Periodic channels**: a domain that is periodic in the model but does not go round the globe is read as open in x (`kelp info` says `open in x`); particles that reach its edge end `OUTSIDE`.
+- **Recipes on the page**: cutting a box (the way to a fast 3-D run on a large grid), `UVELMASS`/`VVELMASS` into velocities, an idealised grid in metres into degrees: `docs/mitgcm.md` §2 "Preparing files".
+- **Steady flow or one record**: set `time.on_exhausted: cycle` with `numerics.dt`; under `stop` a run ends with the last record. A backward run starts from a late `start_time_idx`.
+- **Longitudes**: `lon` comes back in -180 .. 180, `release_lon` as in the seed file; wrap the difference. Do not place seeds exactly on cell sides at a coast.
 - **Refused grids and options**: multi-face/tile grids (cubed sphere, llc), single tiles, Cartesian grids, pressure coordinates, ice shelves, `mesh.crop_bbox`, and all C-grid refusals (`rk45`, `pchip`, `em`/`m1`, 3-D diffusion/`A_z`, beaching, `oil`, `sea_ice`, 3-D `windage`/`stokes`, C-grid auxiliary streams). See `docs/mitgcm.md` and `docs/nemo.md` §5b for the full list and supported physics modules.
 
 ## Minimal config (3-D, xmitgcm or joined mnc)

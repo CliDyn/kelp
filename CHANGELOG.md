@@ -54,6 +54,14 @@ the tracker was developed privately from 2026-06.
 
 ### Changed
 
+- **A run says when it starts, how far its records reach and why it ended**
+  (`docs/running.md`), for every reader. New `Run:` line in the run log and in
+  `kelp info`; `Ended early:` when the records are used up, with a warning when
+  the output then holds no record; a warning when `data.time_averaging`
+  contradicts the `cell_methods` of U. `kelp info` now refuses, as the run
+  does, a missing seed file, a `start_date` outside the records and a `dt` that
+  does not fit them. An empty `mesh.meshpath` is refused by name. Trajectories
+  and output files are unchanged.
 - **Side-velocity interpolator and output attribute names.** On exact C-grid
   meshes, `numerics.uv_interp` is now `side` (the older YAML value
   `nemo_cgrid` is still accepted in NEMO configuration files; nobody needs to

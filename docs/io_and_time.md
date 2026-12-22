@@ -262,7 +262,7 @@ tracker blends adjacent snapshots to produce a velocity at each sub-step time.
 That blending — and the accuracy caveat that comes with linear interpolation
 between snapshots — is the subject of `time_integration.md`. In discrete mode a
 `dt` unlike the file step, or irregular record times, are refused at startup
-(`tracking._check_discrete_dt`); in a pure sea-ice run (`modules.sea_ice`),
+(`readers._check_discrete_dt`); in a pure sea-ice run (`modules.sea_ice`),
 that whole-axis check is replaced by a cumulative grid check over only the
 records the run traverses (`engine/primary_ice.py:check_discrete_clock`:
 `|t_rec[start + g·dir] − (t_rec[start] + g·dir·|dt|)| <= max(0.1 s,
@@ -785,8 +785,10 @@ variables at the start of every call, so each segment of a resumed chain
 carries the same values and is self-contained; a chain driver needs no change
 for that. The positions are NaN only when they are unknown: a run resumed from
 a restart written before format 2 (one `RuntimeWarning` says so). The
-displacement of a particle from its release point is `lon − release_lon` and
-`lat − release_lat`; do not use the first record for that.
+displacement of a particle from its release point is `lon − release_lon`, wrapped
+into [−180, 180), and `lat − release_lat`; do not use the first record for that.
+The wrap is needed with seeds in 0 .. 360 too: `lon` is written in −180 .. 180,
+`release_lon` as given in the seed file.
 
 ### 5.4 Velocities
 
@@ -928,8 +930,7 @@ import xarray as xr
 ds = xr.open_dataset("trajectories.nc")                       # NetCDF
 ds = xr.open_zarr("trajectories.zarr", consolidated=False)    # Zarr
 ds.sel(time="2005-03-01")                     # the records of that day, by date
-dx = ds["lon"] - ds["release_lon"]            # displacement from the release
-                                              # (wrap into [-180, 180) at the dateline)
+dx = (ds["lon"] - ds["release_lon"] + 180) % 360 - 180   # degrees from the release
 raw = xr.open_dataset("trajectories.nc", decode_times=False)
 raw["time"].values                            # seconds, for time arithmetic
 ```

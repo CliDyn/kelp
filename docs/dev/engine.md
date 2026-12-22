@@ -376,7 +376,7 @@ the readers, the resolved axis or the run clock. `kelp.readers` and `cftime` are
   advances one record per step: record <k> (<label>) is <d> s off the step grid at boundary <g>; set numerics.dt
   to the record interval, or numerics.temporal_interp: true")` (`<label>` the time in seconds when `labels` is
   None). Cumulative, so a `dt` a little off the record interval is refused once the labels drift past the
-  tolerance (86 399 s on daily records at boundary 87), which the legacy per-axis `tracking._check_discrete_dt`
+  tolerance (86 399 s on daily records at boundary 87), which the legacy per-axis `readers._check_discrete_dt`
   accepts; records outside the run's range are never looked at, so a gap after the run's last record passes, which
   the legacy check refuses. In a pure-ice run this check takes the place of both calls of `_check_discrete_dt`;
   every other run keeps the legacy check.

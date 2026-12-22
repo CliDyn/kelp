@@ -208,6 +208,17 @@ With pulses the line reads `500 x 12 pulses = 6000 particles`; a shard counts th
 of its own file. A leg that continues from a checkpoint does not compare the seeds again,
 and `kelp info` skips the comparison above 2 million seeds and says so.
 
+The next line says when the run starts, how far it can go and at which instants the
+records lie; `kelp info` prints the same one:
+
+```text
+  Run:               2010-01-01 12:00:00 -> 2010-01-08 13:00:00, only 169 of 200 steps: the forcing ends at 2010-01-08 12:00:00 (time.on_exhausted: stop; cycle repeats the records); records at the centres of their windows, half an interval before the stamps (mean)
+```
+
+With several realizations (`time.num_runs`) there is a line for the first and one for the
+last. A step that starts on the last record is still made, so the run can end one step
+after it. A forcing without calendar dates gives the instants in seconds.
+
 At the end of every run, realization and leg one line says where the particles are, with
 the reason where the run tracks it (`mode.track_failure_reason: true`, or a module that
 needs it):
@@ -215,6 +226,13 @@ needs it):
 ```text
   Particles at end:  alive 812, outside 60, settled 96, retired (ice_absent) 32
 ```
+
+A run that used up its records adds a line, `Ended early: the forcing ends at ...; 169 of
+200 steps made`; it still ends with exit status 0. If that happens before the first record
+is due (`numerics.output_freq` steps), the output holds no record and a warning says so.
+The usual cause is a single record, or a start near the end of the files (near their
+beginning in a backward run): start elsewhere, or set `time.on_exhausted: cycle`, which
+repeats the records and turns a single one into a steady flow.
 
 A leg that stopped early adds `(after step 120 of 480)`. Every particle of the run is
 counted, whatever the trajectory file keeps. When no particle is left moving after the
@@ -235,6 +253,10 @@ wind, waves, or a horizontal diffusion kick can carry a particle onto land, wher
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
 particles were pushed onto land and how many started in a land cell. How to tell the coast from the
 open edge in the output: `nemo.md` §5b.
+
+On such a mesh a run without physics modules also counts, in a line of its own, the alive
+particles that `stand still on land or below the floor of their cell`: seeds placed there,
+and the few whose step cut a corner of the coast (`mitgcm.md` §1).
 
 ## Optional subsystems
 

@@ -255,7 +255,10 @@ the mesh, below the bed, at the surface and under it, with a warning for the fir
 status \code{OUTSIDE} and never moves, a seed below the bed starts at the bed. On a sigma mesh the count is made against
 the still-water depth, without a warning, since the sea surface may stand higher; on a side-velocity mesh
 (such as the NEMO C-grid) it holds the seeds
-on land or below the floor of their cell, which never move unless a module moves them (\cref{sec:mod-sides}). The last line of a run, realization or leg gives the number
+on land or below the floor of their cell, which never move unless a module moves them (\cref{sec:mod-sides}). The next line, printed by \code{kelp info} too, gives the
+first instant of the run, the last one its records allow and the number of steps; a run that uses up its records before
+the planned end says so (\code{Ended early}), with a warning when not even the first output record was reached.
+The last line of a run, realization or leg gives the number
 of particles in each status, with the reason where the run tracks it, and a warning follows the first step when it left
 no particle moving and none that resuspension or a module can bring back. Without the beaching model \code{OUTSIDE} also holds the particles that reached the coast, and the
 log says so. On a side-velocity mesh with physics modules, the end of the run prints

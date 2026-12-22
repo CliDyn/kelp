@@ -294,7 +294,7 @@ misses it is refused before any output and by `kelp info` (exit 1) with the
 same message.
 
 With `numerics.temporal_interp: false` (discrete mode), pure-ice runs replace
-the core whole-axis check (`tracking._check_discrete_dt`) with a **cumulative
+the core whole-axis check (`readers._check_discrete_dt`) with a **cumulative
 grid check over the traversed records only**
 (`engine/primary_ice.py:check_discrete_clock`): for every boundary
 `g = 0 … n_steps` whose record `k = start_idx + g · time_dir` exists on the
