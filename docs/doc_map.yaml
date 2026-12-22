@@ -7,7 +7,7 @@ architecture:
   - src/kelp/core/particles.py:ParticleState
   - src/kelp/engine/capabilities.py:render_markdown
   doc: docs/architecture.md
-  verified_at: 5be8b08
+  verified_at: 16b65f1
 beaching:
   code:
   - src/kelp/numerics/beaching.py:evaluate_beaching
@@ -36,7 +36,7 @@ configuration:
   - src/kelp/statistics/config.py:check_statuses
   - src/kelp/engine/registry.py:resolve_config
   doc: docs/configuration.md
-  verified_at: e0ec5fb
+  verified_at: 16b65f1
 coordinate_frame:
   code:
   - src/kelp/core/rotation.py:euler_matrix
@@ -117,7 +117,7 @@ dev_engine:
   - src/kelp/api/preflight.py:Preflight
   - src/kelp/api/preflight.py:PreflightContext
   doc: docs/dev/engine.md
-  verified_at: e0ec5fb
+  verified_at: 16b65f1
 dev_integrators:
   code:
   - src/kelp/numerics/integrators.py:get_integrator
@@ -365,6 +365,17 @@ localization:
   - src/kelp/core/mesh.py:_gh_sample_stats
   doc: docs/localization.md
   verified_at: 1cea96c
+modules:
+  code:
+  - src/kelp/modules/buoyancy.py:Buoyancy
+  - src/kelp/modules/buoyancy.py:init_w_constant
+  - src/kelp/modules/buoyancy.py:init_w_column
+  - src/kelp/modules/buoyancy.py:init_w_uniform
+  - src/kelp/modules/buoyancy.py:init_w_normal
+  - src/kelp/modules/buoyancy.py:init_w_lognormal
+  - src/kelp/modules/buoyancy.py:w_term
+  doc: docs/configuration.md
+  verified_at: 16b65f1
 nemo:
   code:
   - src/kelp/readers/nemo/reader.py:NemoReader

@@ -122,8 +122,12 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "the adaptive RK45 step has no module hooks"),
     CapabilityRow("nemo_cgrid_3d", "numba", "nemo_cgrid", "z_level", "*", "*", "*", False,
                   "the NEMO C-grid 3-D step is its own kernel, without module hooks"),
+    CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
+                  "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
+    CapabilityRow("buoyancy_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy", True,
+                  "the vertical column step on the end-of-step sigma column"),
     CapabilityRow("fesomc_sigma", "numba", "fesomc", "sigma", "*", "*", "*", False,
-                  "no module supports sigma coordinates in this version"),
+                  "no other module supports sigma coordinates in this version"),
     CapabilityRow("default", "*", "*", "*", "*", "*", "*", True,
                   "the fixed-step Euler, RK2 and RK4 paths"),
 )

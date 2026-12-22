@@ -33,6 +33,18 @@ __all__ = ["Boundaries", "OuterGuard", "Outcome", "Preflight", "PreflightContext
 SUBSTEP_ACTIONS = ("set", "warn")
 
 
+def _bounds(where: str, value) -> Optional[np.ndarray]:
+    """``value`` as a read-only one-dimensional float64 copy (None stays None)."""
+    if value is None:
+        return None
+    array = np.array(value, dtype=np.float64)
+    if array.ndim != 1:
+        raise ValueError(f"{where}: particle_bounds of shape {array.shape}; valid: one bound per "
+                         "particle (a one-dimensional array), or None")
+    array.flags.writeable = False
+    return array
+
+
 class Outcome(enum.IntEnum):
     """What the core does with a particle that reaches the sea surface or the bed by a module's motion.
 
@@ -85,24 +97,43 @@ class SubstepGuard:
         Anything else is refused (``ValueError``).
     detail : str
         The numbers behind the bound, printed with the warning.
+    particle_bounds : ndarray or None
+        Optional: each particle's own bound, s (``inf`` where the particle
+        sets none), when the bound is the smallest of them.  With it, the
+        warning also gives the number and the share of the particles whose
+        own bound the run's sub-step exceeds.  Stored as a read-only float64
+        copy; not compared.
     """
     name: str
     dt_sub_max: float
     action: str
     detail: str = ""
+    particle_bounds: Optional[np.ndarray] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.action not in SUBSTEP_ACTIONS:
             raise ValueError(f"SubstepGuard {self.name!r}: action {self.action!r}; valid: "
                              f"{', '.join(SUBSTEP_ACTIONS)}")
+        object.__setattr__(self, "particle_bounds",
+                           _bounds(f"SubstepGuard {self.name!r}", self.particle_bounds))
 
 
 @dataclass(frozen=True)
 class OuterGuard:
-    """A bound on the outer time step: a warning when ``|dt| > dt_max`` (s)."""
+    """A bound on the outer time step: a warning when ``|dt| > dt_max`` (s).
+
+    ``detail`` and the optional ``particle_bounds`` as for
+    :class:`SubstepGuard`, with the run's outer step in place of the
+    sub-step.
+    """
     name: str
     dt_max: float
     detail: str = ""
+    particle_bounds: Optional[np.ndarray] = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "particle_bounds",
+                           _bounds(f"OuterGuard {self.name!r}", self.particle_bounds))
 
 
 def _count(value) -> int:

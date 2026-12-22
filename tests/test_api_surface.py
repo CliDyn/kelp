@@ -102,8 +102,8 @@ def test_specs_are_frozen():
 
 def test_builtin_ids_in_range_and_unique():
     """Every built-in id is an int (not a bool) in ``[MODULE_ID_MIN, 2**16)``, all
-    different; the table is read-only. Empty in this version, so only a mutant
-    that adds a bad id (``{"x": 3}``) turns it red."""
+    different; the table is read-only. Mutant: a bad id added (``{"x": 3}``) or
+    the buoyancy id changed to a bool."""
     ids = api.BUILTIN_MODULE_IDS
     for name, mid in ids.items():
         assert isinstance(name, str)

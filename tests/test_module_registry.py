@@ -73,7 +73,10 @@ def test_register_refusals(sandbox, kw, rule):
 
 
 def test_register_accepts_bounds(sandbox):
-    """Mutant: ``<=`` at ``MODULE_ID_MIN`` (32 refused), ``<=`` at the limit."""
+    """Mutant: ``<=`` at ``MODULE_ID_MIN`` (32 refused), ``<=`` at the limit.
+    Without built-in modules, so that id 32 is free."""
+    sandbox.setattr(api_ids, "BUILTIN_MODULE_IDS", {})
+    sandbox.setattr(registry, "BUILTIN_MODULES", {})
     registry.register_module(make_module("low", 32))
     registry.register_module(make_module("high", 2 ** 16 - 1))
     assert registry.known_modules() == ("high", "low")
@@ -152,12 +155,19 @@ def test_bad_top_level_refused(sandbox, raw):
 def test_unknown_and_bad_raw(sandbox):
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: none in this version"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy"
     _with_probe()
     registry.register_module(Echo)
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: echo, probe"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, echo, probe"
+    sandbox.setattr(registry, "BUILTIN_MODULES", {})
+    sandbox.setattr(registry, "_RUNTIME_MODULES", {})
+    with pytest.raises(ValueError) as exc:
+        registry.resolve_modules({"icebergs": {}}, _facts())
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: none in this version"
+    _with_probe()
+    registry.register_module(Echo)
     with pytest.raises(ValueError, match="the settings of 'probe' must be a mapping"):
         registry.resolve_modules({"probe": [1]}, _facts())
     with pytest.raises(ValueError, match="module names"):

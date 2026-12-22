@@ -24,7 +24,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/preflight.py`, `engine/column.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`) |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/preflight.py`, `engine/column.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
@@ -53,7 +53,7 @@ Paths are below `src/kelp/`.
   those core/rng sources (`numerics.rng` loads Numba when installed). Notes:
   [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
-  names to permanent 16-bit module ids (empty in this version); standard library
+  names to permanent 16-bit module ids (`{"buoyancy": 32}`); standard library
   only. Notes: [engine.md](engine.md).
 - **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
   `KernelSpec`, `Resources`), `BackwardPolicy` enum (`allow`, `freeze_state`,
@@ -209,8 +209,8 @@ Paths are below `src/kelp/`.
   `verdict`, `check_capabilities`, and `render_markdown` (generates the table in
   [../architecture.md](../architecture.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
-- **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`, empty
-  in this version, lazy import via `_load_builtin`), runtime registration
+- **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
+  `buoyancy`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
   driven hooks (`DRIVEN_HOOKS = {"init_particles", "vertical_velocity"}`),
   `column_active` / `column_active_config`, full section resolution
@@ -243,6 +243,24 @@ Paths are below `src/kelp/`.
   `kelp.numerics.integrators` lazily inside functions/classes. Notes:
   [engine.md](engine.md), [integrators.md](integrators.md),
   [tracking.md](tracking.md).
+
+### modules/
+
+- **`modules/__init__.py`** — package docstring for built-in physics modules;
+  imports nothing. Notes: [engine.md](engine.md).
+- **`modules/buoyancy.py`** — first built-in physics module (`Buoyancy`,
+  id `32`, version `"1"`): assigns a per-particle settling or rise speed
+  `w_sink` (m/s, positive down) once at release from `constant`,
+  `seed_column` (column `>= 7`), `uniform`, `normal`, or `lognormal` and
+  applies `w_sink * time_dir` plus surface (`clamp_alive` / `to_surfaced`) and
+  bed (`clamp_alive` / `to_settled` / `to_retired`) outcomes inside the
+  vertical column step on 3-D z-level and FESOM-C sigma meshes; imports only
+  `kelp.api`, NumPy, and the standard library; kernels enrolled in
+  `tests/test_physics_ast.py`. Trap: `w_sink` is positive down in m/s (negative
+  values rise), `to_surfaced` is refused when `z_levels[0] != 0`, absorbing
+  outcomes cannot run backward, and the `|w_sink| > 0.1 m/s` notice is a
+  Python `UserWarning` on stderr rather than a line of `plan.lines`. Notes:
+  [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.1.
 
 ### numerics/
 
@@ -555,6 +573,7 @@ engine/capabilities.py    ← core.config (resolve_composition)
 engine/registry.py        ← api, core.properties, core.particles, engine.resources, engine.capabilities, engine.status
 engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, core.release, backends.numba.{driver_gen,fingerprint,hook_drivers})
 engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: numerics.integrators, backends.numba.{driver_gen,hook_drivers})
+modules/buoyancy.py       ← api (numpy; imported lazily by engine.registry when modules.buoyancy is configured)
 resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)

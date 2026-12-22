@@ -15,8 +15,11 @@ module of a :class:`~kelp.engine.registry.ResolvedModules` for its
   numerics.diffusion.az_dt_sub_max)`` when the column step runs with the
   ``A_z`` kick and the key is set, and the nominal sub-step ``|dt| / N_sub``;
 - the warnings of the modules' "warn" sub-step guards and outer-step guards
-  and of the core's ``A_z`` curvature guard (:func:`az_curvature_bound`, from
-  the first record, with an ``A_z`` field only);
+  (with a guard's ``particle_bounds``, also the number and share of the
+  particles whose own bound the step exceeds; the bounds are dropped from
+  the stored results) and of the core's ``A_z`` curvature guard
+  (:func:`az_curvature_bound`, from the first record, with an ``A_z`` field
+  only);
 - the global attributes: the core's ``column_*`` (only when the column step
   runs) and each module's ``<module>_*``, all independent of the particles
   of a shard;
@@ -546,6 +549,31 @@ def _warn(text: str, lines: List[str]) -> None:
     lines.append(f"  warning: {text}")
 
 
+def _beyond(bounds, step: float, label: str) -> str:
+    """The count text of a guard's per-particle bounds: the particles whose own bound the
+    run's ``step`` exceeds (empty without bounds)."""
+    if bounds is None:
+        return ""
+    total = int(bounds.size)
+    n = int(np.count_nonzero(bounds < step))
+    share = n / total if total else 0.0
+    return (f"; the {label} of {step:g} s exceeds the own bound of {n} of {total} particles "
+            f"({share:.3%})")
+
+
+def _without_particle_bounds(pf: Preflight) -> Preflight:
+    """``pf`` with its guards' per-particle bounds dropped (one float per particle each)."""
+    if not any(g.particle_bounds is not None
+               for g in pf.substep_guards + pf.outer_guards):
+        return pf
+    return dataclasses.replace(
+        pf,
+        substep_guards=tuple(dataclasses.replace(g, particle_bounds=None)
+                             for g in pf.substep_guards),
+        outer_guards=tuple(dataclasses.replace(g, particle_bounds=None)
+                           for g in pf.outer_guards))
+
+
 def _value_text(value) -> str:
     if isinstance(value, float):
         return f"{value:g}"
@@ -680,14 +708,17 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                     detail = f" ({g.detail})" if g.detail else ""
                     _warn(f"modules.{m.name}: the sub-step guard {g.name!r}{detail} needs dt_sub "
                           f"<= {float(g.dt_sub_max):g} s; the run's dt_sub is {dt_sub:g} s; "
-                          f"N_sub = {need} satisfies it", lines)
+                          f"N_sub = {need} satisfies it"
+                          + _beyond(g.particle_bounds, dt_sub, "dt_sub"), lines)
         for g in pf.outer_guards:
             if dt > float(g.dt_max):
                 detail = f" ({g.detail})" if g.detail else ""
                 _warn(f"modules.{m.name}: the outer-step guard {g.name!r}{detail} needs "
                       f"|dt| <= {float(g.dt_max):g} s; the run's dt is {dt:g} s; "
-                      f"dt = {float(g.dt_max):g} s satisfies it (more sub-steps do not)",
-                      lines)
+                      f"dt = {float(g.dt_max):g} s satisfies it (more sub-steps do not)"
+                      + _beyond(g.particle_bounds, dt, "dt"), lines)
+    # the per-particle bounds served the lines only: the stored results keep none
+    results = {name: _without_particle_bounds(pf) for name, pf in results.items()}
 
     # the A_z curvature guard of the first record
     f = DEFAULT_AZ_GUARD_F if f_key is None else float(f_key)

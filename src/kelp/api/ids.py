@@ -9,5 +9,5 @@ from types import MappingProxyType
 
 __all__ = ["BUILTIN_MODULE_IDS"]
 
-#: module name -> module id; each MODULE_ID_MIN <= id < 2**16, all different. None in this version.
-BUILTIN_MODULE_IDS = MappingProxyType({})
+#: module name -> module id; each MODULE_ID_MIN <= id < 2**16, all different.
+BUILTIN_MODULE_IDS = MappingProxyType({"buoyancy": 32})

@@ -71,7 +71,8 @@ from kelp.api import ops as kelp_ops
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 
-PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column")
+PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
+                   "kelp.modules.buoyancy")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -688,6 +689,18 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_column.echo_float": _speed_rows() + [(-179.5,), (3.1536e9,)],
     "tests._physics_column.echo_uint": [(0,), (1,), (2**53,), (2**64 - 1,)],
     "tests._physics_column.echo_term": _echo_term_rows(),
+    "kelp.modules.buoyancy.init_w_constant": _speed_rows(),
+    "kelp.modules.buoyancy.init_w_column": _speed_rows(),
+    "kelp.modules.buoyancy.init_w_uniform": [(lo, hi) + row[1:] for row in _draw_rows()
+                                             for lo, hi in ((0.0, 0.0), (-1e-3, 2e-3),
+                                                            (-0.5, 10.0))],
+    "kelp.modules.buoyancy.init_w_normal": [(mean, sd) + row[1:] for row in _draw_rows()
+                                            for mean, sd in ((0.0, 0.0), (5e-4, 1e-3),
+                                                             (-0.5, 10.0))],
+    "kelp.modules.buoyancy.init_w_lognormal": [(m, s_ln) + row[1:] for row in _draw_rows()
+                                               for m, s_ln in ((100.0 / 86400.0, 0.5),
+                                                               (-1e-3, 2.0), (0.0, 0.0))],
+    "kelp.modules.buoyancy.w_term": [(w, d) for (w,) in _speed_rows() for d in (1.0, -1.0)],
 }
 
 #: the kernels whose rows carry the edge cases of a particle's size and density
@@ -1084,6 +1097,45 @@ def test_every_kernel_file_is_enrolled(tmp_path):
     assert missing == ["kelp/modules/x.py (kelp.modules.x)", "kelp/modules/y/physics.py (kelp.modules.y.physics)"]
     enrolled = PHYSICS_MODULES + ("kelp.modules.x", "kelp.modules.y.physics")
     assert kernel_files_not_enrolled(src, enrolled) == []
+
+
+def _configured_modules():
+    """``(kernel module, configured module)`` of every module class whose kernels an enrolled
+    physics module holds: the buoyancy module in each source and outcome pair, the test modules
+    in each kernel choice."""
+    from kelp.modules import buoyancy
+    from tests import _module_column, _physics_column
+    out = []
+    sources = ({"source": "constant", "value": 1e-3}, {"source": "seed_column", "column": 7},
+               {"source": "uniform", "low": 0.0, "high": 1e-3},
+               {"source": "normal", "mean": 0.0, "sd": 1e-3},
+               {"source": "lognormal", "median": 1e-3, "sigma_ln": 0.5})
+    for w_sink in sources:
+        for surface, bed in (("clamp_alive", "clamp_alive"), ("to_surfaced", "to_retired")):
+            out.append((buoyancy, buoyancy.Buoyancy.parse_config(
+                {"w_sink": w_sink, "surface_outcome": surface, "bed_outcome": bed})))
+    for raw in ({}, {"seed_column": 7}, {"draw": True}):
+        out.append((_physics_column, _module_column.Sinker.parse_config(raw)))
+    for raw in ({}, {"seed_column": None}):
+        out.append((_physics_column, _module_column.ColumnEcho.parse_config(raw)))
+    return out
+
+
+def test_kernels_name_only_kernel_functions():
+    """Every ``kernels()`` of a configured module names only functions of its physics module's
+    ``KERNEL_FUNCTIONS`` (the functions the rules above check), and together the configurations
+    reach every one of them.
+
+    Mutant: a buoyancy kernel bound to a function outside ``KERNEL_FUNCTIONS`` (e.g. its
+    ``w_term`` replaced by a lambda) -> red."""
+    reached = {}
+    for physics, module in _configured_modules():
+        allowed = physics.KERNEL_FUNCTIONS
+        for spec in module.kernels():
+            assert any(spec.function is fn for fn in allowed), (physics.__name__, spec)
+            reached.setdefault(physics.__name__, set()).add(spec.function.__name__)
+    from kelp.modules import buoyancy
+    assert reached["kelp.modules.buoyancy"] == {fn.__name__ for fn in buoyancy.KERNEL_FUNCTIONS}
 
 
 @pytest.mark.parametrize("spelling, n_findings", [

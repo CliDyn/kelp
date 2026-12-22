@@ -186,9 +186,10 @@ properties, the resources it writes and reads, its random-stream identifiers,
 its backward-tracking policy, its boundary outcomes, and kernels on the two
 hooks this version drives: `init_particles` and `vertical_velocity` (the
 vertical column step; `configuration.md` §8, `dev/engine.md`), and (in later
-versions) its required fields. In this version
-of KELP no built-in module ships; properties are carried, checkpointed, and
-resumed, and runs without modules remain byte-identical.
+versions) its required fields. `buoyancy` (`kelp.modules.buoyancy`, id `32`)
+ships as the first built-in physics module (per-particle settling or rise
+velocity with sea-surface and bed outcomes); properties are carried,
+checkpointed, and resumed, and runs without modules remain byte-identical.
 
 Before any output is opened, the module registry checks every configured module
 against the facts of the run (backend, mesh family, vertical coordinate,
@@ -202,7 +203,9 @@ rows are evaluated from top to bottom and the first matching row decides.
 |---|---|---|---|---|---|---|---|---|
 | rk45 | numba | any | any | rk45 | any | any | no | the adaptive RK45 step has no module hooks |
 | nemo_cgrid_3d | numba | nemo_cgrid | z_level | any | any | any | no | the NEMO C-grid 3-D step is its own kernel, without module hooks |
-| fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no module supports sigma coordinates in this version |
+| buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
+| buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
+| fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
 | default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
 
 The first matching row decides.

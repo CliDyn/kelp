@@ -58,8 +58,10 @@ __all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "OP
            "column_active", "column_active_config", "info_lines", "known_modules", "register_module",
            "resolve_config", "resolve_modules"]
 
-#: name -> "package.module:Class" of every built-in module, imported on first use; none yet
-BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({})
+#: name -> "package.module:Class" of every built-in module, imported on first use
+BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
+    "buoyancy": "kelp.modules.buoyancy:Buoyancy",
+})
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity"})
 #: a run whose modules write one of these resources has an active vertical column step in 3-D
@@ -562,9 +564,6 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         if not isinstance(backward, BackwardPolicy):
             raise TypeError(f"modules.{name}: backward_policy must return a BackwardPolicy, got "
                             f"{_type_name(backward)}")
-        if backward is BackwardPolicy.REFUSE and facts.time_dir < 0:
-            raise ValueError(f"modules.{name}: backward tracking refused by the module "
-                             f"(backward policy {backward.value})")
         declared = inst.resources()
         if not isinstance(declared, Resources):
             raise TypeError(f"modules.{name}: resources must return a Resources, got "
@@ -577,7 +576,11 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         bounds = optional["boundaries"] if "boundaries" in optional else Boundaries()
         props = optional["proposals"] if "proposals" in optional else ()
         bounds = _check_boundaries(name, bounds, writes)
+        # the outcome check first: its message names the side and the outcome to change
         _check_backward_outcomes(name, bounds, facts)
+        if backward is BackwardPolicy.REFUSE and facts.time_dir < 0:
+            raise ValueError(f"modules.{name}: backward tracking refused by the module "
+                             f"(backward policy {backward.value})")
         props = _check_proposals(name, props, writes)
         if "boundaries" in optional:
             optional["boundaries"] = bounds

@@ -56,9 +56,9 @@ the tracker was developed privately from 2026-06.
   `extras.<property>` ownership, deterministic writer-before-reader topological
   ordering with cycle-member reporting, and data-driven `PAIR_RULES` starting
   with `lock_combined`), and capability matrix (`kelp.engine.capabilities`:
-  `RunFacts`, `run_facts`, first-match `ROWS` refusing `rk45`, `nemo_cgrid_3d`
-  and `fesomc_sigma`, and `render_markdown` pinned against
-  `docs/architecture.md`).
+  `RunFacts`, `run_facts`, first-match `ROWS` covering `rk45`, `nemo_cgrid_3d`,
+  `buoyancy_2d`, `buoyancy_sigma`, and `fesomc_sigma`, and `render_markdown`
+  pinned against `docs/architecture.md`).
 - Optional `modules:` configuration section (`AppConfig.modules`, raw mapping
   validated at `load_config` and again in `run_tracking` before any output;
   `resolve_composition` moved verbatim to `kelp.core.config` with
@@ -70,8 +70,8 @@ the tracker was developed privately from 2026-06.
   check, in `kelp info --resume`, and in `concat_statistics`), write the
   `modules = "<name>:<version> ..."` global trajectory attribute in run order
   (compared by `utils/concat_trajectories.py`), and print a `Modules:` block in
-  `kelp info` without importing `kelp.tracking`. No built-in module ships in
-  this version yet; runs without modules remain byte-identical to 1.3.0.
+  `kelp info` without importing `kelp.tracking`. Runs without modules remain
+  byte-identical to 1.3.0.
 - Optional physics-module methods `boundaries()` (returning `kelp.api.Boundaries`
   of `Outcome` values for the sea surface and the bed) and `proposals()`
   (declaring the `(status, reason)` pairs a module may propose), each checked
@@ -171,6 +171,40 @@ the tracker was developed privately from 2026-06.
     reports module/preflight refusals as `error: modules: <message>` on stderr
     with exit code 1. Runs without configured modules remain byte-identical to
     1.3.1.
+- Built-in **buoyancy** physics module (`modules.buoyancy`,
+  `kelp.modules.buoyancy:Buoyancy`, module id `32`) for tracking sinking or
+  rising particles such as microplastics, detritus, or fish eggs in 3-D runs on
+  z-level meshes (FESOM2, FESOM 1.4, HEALPix) and FESOM-C sigma meshes:
+  - Each particle receives a fixed settling velocity `w_sink` (m/s, positive
+    down; negative values rise) once at release from one of five sources
+    (`constant`, `seed_column` from column 7 or higher of `data.inicloud`,
+    `uniform`, `normal`, or `lognormal` taking the sign of `median`), carried
+    as a `float64` per-particle property and persisted across checkpoints and
+    restarts as `restart_extra_w_sink`. Counter-based draws use the module's
+    optional `seed` (defaulting to `numerics.diffusion.seed`) so sharded and
+    resumed runs reproduce the unsharded run bit for bit.
+  - Configurable surface (`clamp_alive` or `to_surfaced`) and bed
+    (`clamp_alive`, `to_settled`, or `to_retired`) outcomes apply on strict
+    boundary crossings inside the vertical column step; settled particles on
+    FESOM-C sigma meshes follow the moving end-of-step bed depth, and
+    `to_surfaced` is refused on z-level meshes whose top interface is not at
+    `0 m`. Backward 3-D runs are allowed with `clamp_alive` at both boundaries
+    (reversing `w_sink` in time) and refused with a message naming the side and
+    outcome whenever either boundary is absorbing. Two-dimensional runs are
+    refused.
+  - Preflight warns on stderr when any particle exceeds `0.1 m/s` (and for a
+    `constant` source above `0.1 m/s` even without a seed file), refuses
+    non-finite draws before any output, and checks outer-step and (when the
+    vertical `A_z` kick is active) sub-step layer-crossing guards
+    `c_w · Δz_min / max|w_sink|`, reporting the count and share of particles
+    exceeding their own bound for non-constant sources (supported via the
+    optional `particle_bounds` field on `SubstepGuard` and `OuterGuard`). Eight
+    shard-invariant `buoyancy_*` global attributes are stamped on trajectory
+    output. Validated in `tests/test_buoyancy_module.py`,
+    `tests/test_buoyancy_runs.py`, and the slow-tier suite
+    `tests/test_buoyancy_validation.py` (well-mixed column with and without
+    sub-steps, closed-column equilibrium forward and backward, rising fish
+    eggs, settling microplastics, mixed-layer residence, and a sigma column).
 
 ### Changed
 

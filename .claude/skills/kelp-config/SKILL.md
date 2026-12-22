@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (such as buoyancy for settling or rising particles), resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -255,7 +255,7 @@ data:
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
   # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var and statistics.variables
-  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster]   (weight: statistics.weights only; cluster: statistics.pairs only)
+  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: statistics.weights; cluster: statistics.pairs; extra: e.g. modules.buoyancy seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
   # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10 (CT + SA: NEMO ln_teos10); read by statistics.derived; set from the model run's namelist
@@ -380,6 +380,42 @@ statistics:
   §7; reading guide: `docs/statistics.md`; template:
   `examples/config_statistics.yaml`).
 
+## Physics modules (`modules:`)
+
+An optional `modules:` section configures physics modules; unlike the five core
+sections it refuses unknown module names, unknown keys, and invalid values at
+load. This version ships the built-in **`buoyancy`** module for settling or
+rising particles in 3-D (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix
+z-levels, or FESOM-C sigma; refused in 2-D, with `rk45`, and with NEMO C-grid
+3-D):
+
+```yaml
+modules:
+  buoyancy:
+    w_sink:
+      source: constant          # constant {value} | seed_column {column >= 7} | uniform {low, high} | normal {mean, sd} | lognormal {median, sigma_ln}
+      value: 1.0e-3             # m/s, positive down (negative rises); write decimals with dot + exponent
+    surface_outcome: clamp_alive  # required: clamp_alive | to_surfaced (needs z_levels[0] == 0)
+    bed_outcome: to_settled       # required: clamp_alive | to_settled | to_retired
+    guard:
+      layer_fraction: 0.5         # optional c_w in (0, 1], default 0.5
+    # seed: 7                     # optional integer in [0, 2**64); defaults to numerics.diffusion.seed
+```
+
+- **Key rules:** `w_sink` is in m/s, **positive down** (negative values rise),
+  assigned once at release and fixed thereafter (persisted in restarts as
+  `restart_extra_w_sink`, not written as a trajectory variable yet). Backward
+  runs (`mode.time_dir < 0`) require `clamp_alive` at both boundaries; any
+  absorbing outcome is refused naming the side and outcome. Re-entrainment is
+  not supported (`reentrain` refused). Vertical sub-step control and the `A_z`
+  curvature guard live on the core keys `numerics.diffusion.az_dt_sub_max` and
+  `numerics.diffusion.az_guard_f` (not under `modules.buoyancy`; `dt_vert` and
+  `guard.f` are refused). On FESOM-C sigma meshes use `az_const` (or no `A_z`),
+  never `var_az`. Check `kelp info config.yaml` before launching to inspect
+  `N_sub`, layer-crossing guard warnings (including fast-particle counts for
+  non-constant sources), and any `|w_sink| > 0.1 m/s` warning on stderr. Full
+  schema and refusals: `docs/configuration.md` §8.1.
+
 ## Beaching on a coastal mesh
 
 Counting strandings (which criterion can fire on this mesh, the default block, coast versus open sea) and the
@@ -436,8 +472,8 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
 
 ## Review checklist (when checking an existing config)
 
-- Every key spelled exactly as in `docs/configuration.md`? (silent-drop risk; the
-  `statistics:` section refuses unknown keys instead)
+- Every key spelled exactly as in `docs/configuration.md`? (silent-drop risk in
+  the five core sections; `statistics:` and `modules:` refuse unknown keys instead)
 - All five sections present, empty ones as `{}`?
 - Files pinned explicitly, or is directory discovery intentional and the
   directory clean?

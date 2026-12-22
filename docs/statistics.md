@@ -294,8 +294,9 @@ corresponding labels in code order (6, 7, 8) after the base entries (and after
 A `counts` or `snapshots` status list naming a status the run cannot hold
 (`expired` without `time.max_age_days`, or a module status no module declares)
 is likewise refused before any input is read. Runs without declared module
-statuses write the same coordinates, attributes and bytes as before; no module
-of this version emits these statuses on its own.
+statuses write the same coordinates, attributes and bytes as before. The
+built-in `buoyancy` module emits `surfaced`, `settled` or `retired` when its
+`surface_outcome` or `bed_outcome` is `to_surfaced`, `to_settled` or `to_retired`.
 
 **Closing every open interval inside the run.** Whatever is still open at the
 store's last covered step — a pending pass of `field_events`, an open stay of

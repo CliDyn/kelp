@@ -127,13 +127,18 @@ def test_every_column_is_matched(column, value, other):
 
 
 def test_healpix_never_refused_for_sea_ice_or_buoyancy():
-    """No row refuses HEALPix or FESOM2. Mutant: a refusing row for HEALPix 3-D."""
+    """No row refuses HEALPix or FESOM2; buoyancy only in 2-D (its own row, any mesh).
+    Mutant: a refusing row for HEALPix 3-D."""
     for mesh in ("healpix", "fesom2"):
         for vertical, integ, diff in itertools.product(("2d", "z_level"), ("euler", "rk2", "rk4"),
                                                        ("off", "uniform", "em", "m1")):
             facts = _facts(mesh=mesh, vertical=vertical, integrator=integ, diffusion=diff)
             for name in ("sea_ice", "buoyancy"):
-                assert verdict(facts, name).allowed, (facts, name)
+                row = verdict(facts, name)
+                if name == "buoyancy" and vertical == "2d":
+                    assert (row.row_id, row.allowed) == ("buoyancy_2d", False), (facts, name)
+                else:
+                    assert row.allowed, (facts, name)
         assert not any(r.mesh == mesh and not r.allowed for r in capabilities.ROWS)
 
 
@@ -147,12 +152,14 @@ def test_nemo_cgrid_3d_and_rk45_refuse_every_module(name):
         assert f"row {row!r}" in str(exc.value) and f"module {name!r}" in str(exc.value)
 
 
-@pytest.mark.parametrize("name", ["buoyancy", "probe"])
+@pytest.mark.parametrize("name", ["sea_ice", "probe"])
 def test_sigma_refused_in_this_version(name):
-    """FESOM-C in 3-D refuses every module in this version. The buoyancy module
-    brings its own row for sigma coordinates, placed before this one."""
+    """FESOM-C in 3-D refuses every module but buoyancy in this version; buoyancy
+    has its own row for sigma coordinates, placed before this one."""
     with pytest.raises(ValueError, match="row 'fesomc_sigma'"):
         check_capabilities(_facts(mesh="fesomc", vertical="sigma"), [name])
+    got = check_capabilities(_facts(mesh="fesomc", vertical="sigma"), ["buoyancy"])
+    assert (got["buoyancy"].row_id, got["buoyancy"].allowed) == ("buoyancy_sigma", True)
 
 
 def test_check_capabilities_message():
