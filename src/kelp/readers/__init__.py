@@ -74,6 +74,7 @@ def register(name: str, declaration: Optional[ReaderDeclaration] = None):
 #: module and the light module of its declaration
 _KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": ".fesom2",
                   "nemo": (".nemo.reader", ".nemo._declare"),
+                  "mitgcm": (".mitgcm.reader", ".mitgcm._declare"),
                   "healpix": ".healpix", "fesom14": ".fesom14",
                   "cf_latlon": ".cf_latlon"}
 
