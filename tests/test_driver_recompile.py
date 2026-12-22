@@ -156,7 +156,7 @@ def test_value_changed_in_memory_recompiles(pkg_root, generated_folder, tmp_path
     _write(path, SCALE_MODULE.format(scale="5.0"))
     script = _write(tmp_path / "child.py", CHILD_SCRIPT.format(module="rc_scale_mod"))
     env = _child_env(KELP_GENERATED_DIR=generated_folder,
-                     NUMBA_CACHE_DIR=numba.config.CACHE_DIR or (tmp_path / "numba"))
+                     NUMBA_CACHE_DIR=os.path.abspath(numba.config.CACHE_DIR or tmp_path / "numba"))
     env["PYTHONPATH"] = os.pathsep.join([str(pkg_root)] + sys.path)
     child = _last_json(subprocess.run([sys.executable, str(script)], capture_output=True,
                                       text=True, cwd=str(tmp_path), env=env, timeout=600))
@@ -194,7 +194,7 @@ def test_loop_body_value_changed_in_memory_recompiles(pkg_root, generated_folder
     _write(path, LOOP_MODULE.format(scale="5.0"))
     script = _write(tmp_path / "child.py", CHILD_SCRIPT.format(module="rc_loop_mod"))
     env = _child_env(KELP_GENERATED_DIR=generated_folder,
-                     NUMBA_CACHE_DIR=numba.config.CACHE_DIR or (tmp_path / "numba"))
+                     NUMBA_CACHE_DIR=os.path.abspath(numba.config.CACHE_DIR or tmp_path / "numba"))
     env["PYTHONPATH"] = os.pathsep.join([str(pkg_root)] + sys.path)
     child = _last_json(subprocess.run([sys.executable, str(script)], capture_output=True,
                                       text=True, cwd=str(tmp_path), env=env, timeout=600))

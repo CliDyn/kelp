@@ -42,6 +42,7 @@ import xarray as xr
 from kelp.core.config import AuxStreamConfig, AuxVariable, MeshConfig, ModeConfig
 from kelp.core.rotation import (FESOM2_ANGLES, euler_matrix, rotate_lonlat,
                                 rotate_vectors, unrotate_lonlat)
+from tests._bitwise import numpy_uses_libm
 
 #: the four start points (geographic lon, lat)
 STARTS = [(0.0, 45.0), (-30.0, 65.0), (150.0, -60.0), (100.0, 10.0)]
@@ -93,6 +94,21 @@ def _chord_m(lon1, lat1, lon2, lat2):
         la = np.deg2rad(np.asarray(la, dtype=np.float64))
         return np.stack([np.cos(la) * np.cos(lo), np.cos(la) * np.sin(lo), np.sin(la)], -1)
     return R_CHORD * np.linalg.norm(xyz(lon1, lat1) - xyz(lon2, lat2), axis=-1)
+
+
+def _same(a, b, atol):
+    """Bit for bit where NumPy takes ``sin`` and ``cos`` from the C library, as the
+    compiled loops do; elsewhere (AVX-512) within ``atol``."""
+    if numpy_uses_libm():
+        return np.array_equal(_bits(a), _bits(b))
+    return np.allclose(a, b, rtol=0.0, atol=atol, equal_nan=True)
+
+
+def _same_positions(a, b):
+    """:func:`_same` for ``(lon, lat)`` pairs: 0.2 m elsewhere (the arcsine at a pole)."""
+    if numpy_uses_libm():
+        return all(np.array_equal(_bits(x), _bits(y)) for x, y in zip(a, b))
+    return bool((_chord_m(*a, *b) < 0.2).all())
 
 
 def _geographic_reference():
@@ -561,23 +577,22 @@ def test_compiled_rotation_equals_numpy(angles):
     R = euler_matrix(*angles)
     g_lon, g_lat = unrotate_lonlat(lon, lat, R)
     c_lon, c_lat = unrotate_points(lon, lat, R)
-    assert np.array_equal(_bits(c_lon), _bits(g_lon))
-    assert np.array_equal(_bits(c_lat), _bits(g_lat))
+    assert _same_positions((c_lon, c_lat), (g_lon, g_lat))
     ok = np.ones(n, dtype=np.uint8)
     ok[12] = 0
     eu, ev = rotate_vectors(u, v, g_lon, g_lat, R)
     cu, cv = rotate_vectors_points(u, v, g_lon, g_lat, R, ok)
     keep = ok == 1
-    assert np.array_equal(_bits(cu[keep]), _bits(eu[keep]))
-    assert np.array_equal(_bits(cv[keep]), _bits(ev[keep]))
-    assert _bits(cu[~keep]).tolist() == [0] and _bits(cv[~keep]).tolist() == [0]
+    if not numpy_uses_libm():                  # at a pole the direction east is the last bit's
+        keep[:10] = False
+    assert _same(cu[keep], eu[keep], 1e-9) and _same(cv[keep], ev[keep], 1e-9)
+    assert _bits(cu[ok == 0]).tolist() == [0] and _bits(cv[ok == 0]).tolist() == [0]
     for m in (2, 3, 777):
         for s in range(0, 6000, m):
             sl = slice(s, s + m)
             a = unrotate_lonlat(lon[sl], lat[sl], R)
             b = unrotate_points(lon[sl].copy(), lat[sl].copy(), R)
-            assert np.array_equal(_bits(a[0]), _bits(b[0]))
-            assert np.array_equal(_bits(a[1]), _bits(b[1]))
+            assert _same_positions(a, b)
 
 
 # ---------------------------------------------------------------------------
@@ -640,6 +655,8 @@ def test_compiled_stage_samplers_equal_numpy(angles, periodic):
     R = None if angles is None else np.ascontiguousarray(euler_matrix(*angles))
     lon, lat = _stage_points(grid, R)
     n = lon.size
+    # the first points lie on the edges of the grid: in or out by the last bit
+    inner = slice(0 if numpy_uses_libm() else 4, None)
     sel = np.random.default_rng(10).random(n) < 0.8
     idx = np.nonzero(sel)[0]
     g_lon, g_lat = (lon[idx], lat[idx]) if R is None else unrotate_lonlat(lon[idx], lat[idx], R)
@@ -653,7 +670,7 @@ def test_compiled_stage_samplers_equal_numpy(angles, periodic):
                                       periodic, lon, lat, sel, R_arg, R is not None)
         full, okf = np.zeros(n), np.zeros(n)
         full[idx], okf[idx] = ref, ok_ref.astype(np.float64)
-        assert np.array_equal(_bits(val), _bits(full)) and np.array_equal(_bits(ok), _bits(okf))
+        assert _same(val[inner], full[inner], 1e-9) and np.array_equal(ok[inner], okf[inner])
         assert 0 < okf.sum() < idx.size
         # vector
         (ue, vn), ok_ref = sample_latlon([ra["u"], ra["v"]],
@@ -668,8 +685,8 @@ def test_compiled_stage_samplers_equal_numpy(angles, periodic):
                                               R_arg, R is not None)
         fu, fv, okf = np.zeros(n), np.zeros(n), np.zeros(n)
         fu[idx], fv[idx], okf[idx] = ue, vn, ok_ref.astype(np.float64)
-        assert np.array_equal(_bits(u), _bits(fu)) and np.array_equal(_bits(v), _bits(fv))
-        assert np.array_equal(_bits(ok), _bits(okf))
+        assert _same(u[inner], fu[inner], 1e-9) and _same(v[inner], fv[inner], 1e-9)
+        assert np.array_equal(ok[inner], okf[inner])
         assert 0 < okf.sum() < idx.size
 
 

@@ -591,11 +591,10 @@ def test_release_check_mixes_constants_and_columns(tmp_path):
 @pytest.mark.parametrize("d", [1e-3, 3e-3, 1e-4, 7.3e-5])
 def test_single_grain_aggregate_accepted(d, tmp_path):
     """An aggregate that is one solid grain, ``l_p = a = b = c`` with ``delta_f`` 3: accepted,
-    although ``cbrt(d*d*d)`` is one unit in the last place below ``d`` for 1 mm.
+    although ``cbrt(d*d*d)`` may be one unit in the last place below ``d`` (1 mm, glibc).
 
     Mutant: the checks without the allowance for round-off -> red at 1 mm and 3 mm."""
     grain = {"a": d, "b": d, "c": d, "l_p": d, "delta_f": 3.0, "gamma_f": -0.2}
-    assert np.cbrt(1e-3 * 1e-3 * 1e-3) < 1e-3
     for n in (0, 3):
         _preflight(tmp_path, _section("maggi2013", particle=_particle("maggi2013", **grain)), n=n)
 

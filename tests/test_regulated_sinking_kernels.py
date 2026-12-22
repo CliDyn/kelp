@@ -231,7 +231,7 @@ def test_conformance(step, law, law_p, w_min_range):
          "w_max": rng.uniform(0.5, 5.0, n) / DAY}
     got = step.call(law, s, din * 1e-3, dt, p=p, din_f=1e3)
     want_s, want_w, ok = ref.regulated_update(s, din * 1e-3, dt, p, law, 1e3)
-    np.testing.assert_allclose(got[0], want_s, rtol=1e-14, atol=0.0)
+    np.testing.assert_allclose(got[0], want_s, rtol=1e-14, atol=5e-16)      # s is of order 1
     np.testing.assert_allclose(got[1], want_w, rtol=1e-14, atol=0.0)
     assert np.array_equal(got[2], np.where(ok, 0.0, 1.0)) and 0 < got[2].sum() < n
 

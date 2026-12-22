@@ -603,7 +603,7 @@ def test_kh_on_elements_beside_a_coast():
 
 @pytest.mark.parametrize("scheme", ["em", "m1"])
 @pytest.mark.parametrize("integrator", ["euler", "rk4"])
-def test_kh_on_elements_ends_no_particle(scheme, integrator):
+def test_kh_on_elements_ends_no_particle(scheme, integrator, monkeypatch):
     """``em`` and ``m1`` with ``Kh`` on elements, no current, random particles of an
     irregular mesh: one step ends a particle only by a kick over the edge, never for want
     of a diffusivity.  Mutant: the fallback in ``_kh_value_at_xy`` removed -> red."""
@@ -613,6 +613,7 @@ def test_kh_on_elements_ends_no_particle(scheme, integrator):
     assert _near_singular(mesh, lon, lat).sum() > 30
     arg = DiffusionStepArgs(scheme, 0.0, 0.0, 7, 0, 0, dres_m=3000.0,
                             composition="combined" if integrator == "euler" else "split_rk")
+    monkeypatch.setattr(ig, "_SPLIT_RK_WARNED", set())      # warned once per process and seed
     with pytest.warns(RuntimeWarning) if integrator == "rk4" else _nothing():
         out = STEP[integrator](_start(mesh, lon, lat), vel, mesh, 900.0, 1.0, diffusion=arg)
     assert not (out.failure_reason == FAILED).any()

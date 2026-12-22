@@ -17,6 +17,7 @@ a test whether it runs in that environment.
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import sys
@@ -85,6 +86,14 @@ def _numpy_avx512f() -> Optional[bool]:
         except Exception:
             continue
     return None
+
+
+def numpy_uses_libm() -> bool:
+    """Whether NumPy's ``sin`` and ``cos`` give the bits of the C library here: on a CPU
+    with AVX-512 NumPy takes its own vector versions, which differ in the last bit."""
+    x = np.random.default_rng(0).uniform(-10.0, 10.0, 20_000)
+    return all(np.array_equal(getattr(np, f)(x), [getattr(math, f)(t) for t in x.tolist()])
+               for f in ("sin", "cos"))
 
 
 def _numba_disable_jit() -> bool:
