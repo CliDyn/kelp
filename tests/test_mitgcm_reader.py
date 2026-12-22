@@ -16,7 +16,7 @@ import xarray as xr
 import yaml
 
 from kelp.cli.main import main as kelp
-from kelp.core.config import load_config
+from kelp.core.config import ModeConfig, load_config
 from kelp.core.particles import ParticleStatus
 from kelp.readers.mitgcm._grid import build_mesh, load_grid
 from kelp.readers.mitgcm.reader import MitgcmReader
@@ -196,6 +196,18 @@ def test_a_regional_box_leaves_out_its_last_column_and_row(tmp_path, regional):
     lon, lat = regional.corners
     assert mesh.nodes_lon.max() == pytest.approx(lon[0, -2]) and mesh.nodes_lat.max() == pytest.approx(
         lat[-2, 0])
+
+
+def test_a_wide_last_cell_does_not_close_a_box(tmp_path, regional):
+    """A last cell as wide as the others together: the first corner is one width away, but back."""
+    grid, data = make("gluemncbig", uniform(0.1, 0.0), regional)
+    x = np.r_[4.0, 4.0 + 0.01 * np.arange(1, regional.nx)]
+    x = np.r_[x, 2 * x[-1] - x[0]]
+    rows = np.cos(np.deg2rad(grid.YG.values[:, :1]))
+    grid["XG"] = grid.XG.dims, np.broadcast_to(x, grid.XG.shape)
+    grid["dxG"] = grid.dxG.dims, 6.37e6 * np.deg2rad(np.r_[np.diff(x), 0.0][:grid.dxG.shape[1]]) * rows
+    save(tmp_path, grid, data)
+    assert not load_grid(tmp_path / "grid.nc").wrap
 
 
 def test_the_ring_is_one_cell_wide(tmp_path):
@@ -622,7 +634,48 @@ def test_another_level_is_refused(tmp_path, uneven, capsys, form, text):
         data = data.drop_vars("Z")
         data["diag_levels"] = "Z", [3.0]
     save(tmp_path, grid, data)
-    _refused(_yaml(tmp_path, SEEDS), capsys, text, "not the top one")
+    _refused(_yaml(tmp_path, SEEDS), capsys, "level 1 of the velocities " + text, "from 0 to 10 m")
+
+
+def _numbered(data, **levels):
+    """The variables as diagnostics streams, whose files name only the numbers of the levels."""
+    out = {}
+    for name, own in levels.items():
+        ds = data[[name]].isel({d: 0 for d in ("Zl",) if d in data[name].dims}).drop_vars(
+            [d for d in ("Z", "Zl") if d in data[name].coords])
+        ds = ds.isel(Z=np.asarray(own) - 1)
+        ds["diag_levels"] = "Z", np.asarray(own, float)
+        out[name] = ds
+    return out
+
+
+@pytest.mark.parametrize("case", ["V deeper than U", "levels in another order", "one deep level of THETA"])
+def test_levels_that_do_not_belong_together_are_refused(tmp_path, uneven, capsys, case):
+    """U, V and THETA in streams of their own, as many levels each, but not the same ones."""
+    _, grid, data, _ = uneven
+    every = [1, 2, 3, 4]
+    u, v, t, three_d, text = {
+        "V deeper than U": ([1], [3], every, False, "VVEL and UVEL are at different levels"),
+        "levels in another order": ([1, 3, 2, 4],) * 2 + (every, True, "level 2 of the velocities is level 3"),
+        "one deep level of THETA": (every, every, [3], True, "THETA holds level 3 alone")}[case]
+    save(tmp_path, grid, data)
+    for name, ds in _numbered(data, UVEL=u, VVEL=v, THETA=t).items():
+        (ds.rename(Z="Zmd000001") if name == "THETA" and len(t) == 1 else ds).to_netcdf(tmp_path / f"{name}.nc")
+    more = {"mode": {"sample_vars": ["THETA"]}} if t == [3] else {}
+    path = _yaml(tmp_path, SEEDS, three_d=three_d, **more,
+                 data={"ncinput": ["UVEL.nc", "VVEL.nc", "THETA.nc"]})
+    _refused(path, capsys, text)
+
+
+@pytest.mark.parametrize("three_d", [False, True], ids=["2d", "3d"])
+def test_split_files_are_read_by_records(tmp_path, uneven, three_d):
+    """One record of a file, in a 2-D run one level of it, not the whole file."""
+    _, _, data, _ = uneven
+    _own_files(tmp_path / "out", data)
+    ds = MitgcmReader.open_dataset(str(tmp_path / "out" / "[UV]*.nc"), mode_cfg=ModeConfig(
+        Fdrift2D=not three_d, Fdrift3D=three_d))
+    n, k = ds.u.shape[:2]
+    assert ds.u.chunks[:2] == ds.v.chunks[:2] == ((1,) * n, (k,) if three_d else (1,) * k)
 
 
 def test_mnc_surface_height_has_a_level(tmp_path, turning, uneven):
@@ -657,7 +710,7 @@ def _growing(folder, regional, **more):
 
 @pytest.mark.parametrize("units,calendar,time", [
     ("s", None, {}), ("seconds", None, {}), ("seconds since 2020-01-01", "standard", DATED), (
-        "seconds since 2021-02-28", "noleap", {**DATED, "start_date": "2021-03-01T00:00"})])
+        "seconds since 2020-02-28", "noleap", {**DATED, "start_date": "2020-03-01T00:00"})])
 def test_time_axes(tmp_path, regional, units, calendar, time):
     """Numbers without a date, dates and a calendar without 29 February (a day after the first
     record): the path under a speed that grows by 1 m/s a day."""
@@ -762,7 +815,7 @@ def test_over_the_pole(tmp_path, turning, capsys):
           corners=_to_pole(*turning.corners))
     _, lon, lat = _track(_yaml(tmp_path / "equator", seeds, n_steps=60))
     turned = np.column_stack([*_to_pole(seeds[:, 0], seeds[:, 1]), seeds[:, 2]])
-    _refused(_yaml(tmp_path / "pole", turned), capsys, "wet cells hold or touch a pole",
+    _refused(_yaml(tmp_path / "pole", turned), capsys, "wet cells lie at a pole",
              "set mesh.rotation: fesom2")
     out, x, y = _track(_yaml(tmp_path / "pole", turned, n_steps=60, mesh={"rotation": "fesom2"}))
     assert (out["status"] == ALIVE).all() and y.max() > 89.97

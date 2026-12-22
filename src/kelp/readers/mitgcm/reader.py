@@ -38,14 +38,9 @@ def _files(spec) -> list:
     return out
 
 
-def _open(path, chunks=None) -> xr.Dataset:
+def _open(path) -> xr.Dataset:
     """One file as it is: only the variables of the run are decoded."""
-    return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False, chunks=chunks)
-
-
-def _open_all(spec) -> list:
-    files = _files(spec)
-    return [_open(f, {} if len(files) > 1 else None) for f in files]
+    return xr.open_dataset(path, engine=_detect_engine(path), decode_cf=False)
 
 
 def _decode(raw: xr.Dataset, name: str) -> xr.Dataset:
@@ -59,13 +54,15 @@ def _decode(raw: xr.Dataset, name: str) -> xr.Dataset:
     return ds if dim == "time" else ds.rename({dim: "time"})
 
 
-def _join(raws: list, name: str) -> xr.DataArray:
-    """The variable of all files that hold it, in the order of their times."""
+def _join(raws: list, name: str, three_d: bool = True) -> xr.DataArray:
+    """The variable of all files that hold it, in the order of their times; read by
+    records, in a 2-D run by levels too."""
     parts = sorted((_decode(r, name) for r in raws if name in r.variables),
                    key=lambda d: d["time"].values[0])
     if len(parts) == 1:
         return parts[0][name]
-    out = xr.concat([p[name] for p in parts], "time", coords="minimal", compat="override",
+    one = parts[0][name].dims[:1 if three_d else -2]
+    out = xr.concat([p[name].chunk({d: 1 for d in one}) for p in parts], "time", coords="minimal", compat="override",
                     join="override", combine_attrs="override")
     out["time"].encoding = parts[0]["time"].encoding
     t = out["time"].values
@@ -105,11 +102,14 @@ def _with_dims(da: xr.DataArray, dims: tuple) -> xr.Variable:
     return out
 
 
-def _scalar(da: xr.DataArray, u: xr.DataArray, v: xr.DataArray) -> xr.Variable:
+def _scalar(da: xr.DataArray, u: xr.DataArray, v: xr.DataArray, levels: dict) -> xr.Variable:
     """A sampled variable with the dimensions ``(time[, z], y, x)``; refused unless
     it lies at the cell centres, in U's layers or without levels."""
     layers = u.dims[1] if u.ndim == 4 else None
     if da.ndim == 4 and da.dims[1] != layers and da.shape[1] == 1:
+        if "level" in levels and levels["level"][1][0] != 1:
+            raise ValueError(f"MITgcm reader: {da.name} holds level {levels['level'][1][0]:g} alone; a "
+                             "sampled variable has all layers, or is one of the surface")
         da = da[:, 0]                               # a surface field of mnc
     if da.dims[-1] == u.dims[-1] or da.dims[-2] == v.dims[-2]:
         raise ValueError(f"MITgcm reader: {da.name} {da.dims} lies on the sides or corners of the "
@@ -132,13 +132,22 @@ def _refuse_other_times(da: xr.DataArray, u: xr.DataArray) -> None:
                      "have the same times")
 
 
-def _top_level(raw: xr.Dataset, u: xr.DataArray) -> dict:
-    """What the file of U says about its levels: the depths ``z`` and the level
-    numbers ``level`` (from 1) of a diagnostics stream."""
-    dims = u.dims[1:2] if u.ndim == 4 else ()
+def _levels(raws: list, da: xr.DataArray) -> dict:
+    """What the file of a variable says about its levels: the depths ``z`` and the
+    level numbers ``level`` (from 1) of a diagnostics stream."""
+    raw = next(r for r in raws if da.name in r.variables)
+    dims = da.dims[1:2] if da.ndim == 4 else ()
     names = {"z": find(raw, "Z", "RC"), "level": find(raw, "diag_levels")}
     return {k: (("z",)[:len(dims)], raw[n].values) for k, n in names.items()
             if n is not None and raw[n].dims == dims}
+
+
+def _refuse_other_levels(da: xr.DataArray, levels: dict, u: xr.DataArray, want: dict) -> None:
+    for key in levels.keys() & want.keys():
+        a, b = levels[key][1], want[key][1]
+        if a.shape != b.shape or not np.allclose(a, b):
+            raise ValueError(f"MITgcm reader: {da.name} and {u.name} are at different levels: {a} "
+                             f"against {b}")
 
 
 @register("mitgcm")
@@ -202,15 +211,18 @@ class MitgcmReader:
         if w_path:
             raise ValueError("data.ncinput_w is not used by mesh.type mitgcm: W comes from the fluxes "
                              "of U and V; remove it")
-        raws = _open_all(path)
-        v_raws = _open_all(v_path) if v_path else raws
+        raws = [_open(f) for f in _files(path)]
+        v_raws = [_open(f) for f in _files(v_path)] if v_path else raws
+        three_d = bool(getattr(mode_cfg, "Fdrift3D", False))
         u_name = _velocity_name(raws, _U, "var_u", getattr(mode_cfg, "var_u", None))
         v_name = _velocity_name(v_raws, _V, "var_v", getattr(mode_cfg, "var_v", None))
-        u, v = _join(raws, u_name), _join(v_raws, v_name)
+        u, v = _join(raws, u_name, three_d), _join(v_raws, v_name, three_d)
         if u.ndim not in (3, 4) or u.dims[1:-2] != v.dims[1:-2]:
             raise ValueError(f"MITgcm reader: {u_name} {u.dims} and {v_name} {v.dims} must both be "
                              "(time, level, y, x) or (time, y, x) with the same levels")
         _refuse_other_times(v, u)
+        levels = _levels(raws, u)
+        _refuse_other_levels(v, _levels(v_raws, v), u, levels)
         z = ("z",)[:u.ndim - 3]
         data = {"u": _with_dims(u, ("time", *z, "y", "xg")),
                 "v": _with_dims(v, ("time", *z, "yg", "x"))}
@@ -219,12 +231,15 @@ class MitgcmReader:
                 raise ValueError(f"MITgcm reader: the sampled variable {name!r} (mode.sample_vars, "
                                  "statistics.variables or a module) is not in the files of "
                                  f"data.ncinput, which hold {_held(raws)}")
-            da = _join(raws, name)
+            da = _join(raws, name, three_d)
             _refuse_other_times(da, u)
-            data[name] = _scalar(da, u, v)
+            own = _levels(raws, da)
+            data[name] = _scalar(da, u, v, own)
+            if "z" in data[name].dims:
+                _refuse_other_levels(da, own, u, levels)
 
         holders = [r for r in raws if u_name in r.variables]
-        coords = {"time": u["time"].variable, **_top_level(holders[0], u)}
+        coords = {"time": u["time"].variable, **levels}
         coords.update({new: (new, da[old].values) for new, da, old in (
             ("xg", u, u.dims[-1]), ("yg", v, v.dims[-2])) if old in da.coords})
         t, step = u["time"].values, find(holders[0], "iter")
@@ -283,12 +298,19 @@ class MitgcmReader:
             if three_d and n != K:
                 raise ValueError(f"MITgcm reader: the velocities have {n or 'no'} levels, the grid has "
                                  f"{K}; a 3-D run needs all of them")
-            depth, level = (abs(float(ds[c].values.flat[0])) if c in ds.coords else None
-                            for c in ("z", "level"))
-            if (depth or 0.0) >= zw[1] or (level or 1.0) != 1.0:
-                at = f"at {depth:g} m" if depth is not None else f"level {level:g}"
-                raise ValueError(f"MITgcm reader: the first level of the velocities is {at}, not the "
-                                 f"top one (0 .. {zw[1]:g} m)")
+            k = np.arange(K if three_d else 1)          # the levels the run uses
+            depth, level = (np.abs(np.atleast_1d(ds[c].values)[k].astype(float)) if c in ds.coords
+                            else None for c in ("z", "level"))
+            bad = np.zeros(k.size, bool)
+            if depth is not None:
+                bad |= (depth < zw[k] - 1e-3) | (depth > zw[k + 1] + 1e-3)
+            if level is not None:
+                bad |= level != k + 1
+            if bad.any():
+                b = int(np.argmax(bad))
+                at = f"at {depth[b]:g} m" if depth is not None else f"level {level[b]:g}"
+                raise ValueError(f"MITgcm reader: level {b + 1} of the velocities is {at}, that of the "
+                                 f"grid goes from {zw[b]:g} to {zw[b + 1]:g} m")
         MitgcmReader.read_velocities(ds, 0, mesh, mode_cfg)
 
     @staticmethod

@@ -171,9 +171,12 @@ def load_grid(path) -> Grid:
         if np.abs(lat).max() > 90.0:
             _refuse_geometry(f"YG reaches {np.abs(lat).max():g}, no latitude")
         there = dxg[:, -1] > 0
-        # the way on from the last corner to the first one is the last cell's own width
-        wrap = bool(there.any()) and _error(dxg[there, -1], _distance(
-            lon[there, -1], lat[there, -1], lon[there, 0], lat[there, 0])) < SAME_LENGTH
+        last, before = (_distance(lon[there, i], lat[there, i], lon[there, 0], lat[there, 0])
+                        for i in (-1, -2))
+        # the way on from the last corner to the first one is the last cell's own width, and
+        # leads on, not back over the grid
+        wrap = (bool(there.any()) and _error(dxg[there, -1], last) < SAME_LENGTH
+                and bool(np.median(before - last) > 0))
         mask = find(ds, "maskInC")
         return Grid(
             lon=lon, lat=lat, **{f"h{n[-1].lower()}": a.reshape((-1,) + a.shape[-2:])[:, :ny, :nx]
@@ -196,8 +199,8 @@ def _columns(h: np.ndarray, drf: np.ndarray, ids: np.ndarray, name: str):
 
 
 def _at_pole(quads, lon, lat) -> np.ndarray:
-    """Cells with a corner at a pole, or a pole inside or at a side: one of the four
-    sides then spans a quarter of a turn or more."""
+    """Cells with a pole at a corner, inside or at a side (one of the four sides then
+    spans a quarter of a turn or more), and some of their neighbours."""
     span = np.diff(lon[quads], axis=1, append=lon[quads[:, :1]])
     span = np.abs((span + 180.0) % 360.0 - 180.0)
     return ((np.abs(lat[quads]) > 90.0 - 1e-6) | (span > 89.0)).any(axis=1)
@@ -261,7 +264,7 @@ def build_mesh(grid: Grid, name: str, r_earth: Optional[float] = None) -> Mesh:
     pole = _at_pole(corners[:n_wet], lon, lat)
     if pole.any():
         j, i = divmod(int(cells[np.argmax(pole)]), nx)
-        raise ValueError(f"MITgcm grid: {int(pole.sum())} wet cells hold or touch a pole of the run's "
+        raise ValueError(f"MITgcm grid: {int(pole.sum())} wet cells lie at a pole of the run's "
                          f"frame, the first one is (j, i) = ({j}, {i}); set mesh.rotation: fesom2")
 
     nodes, elem = np.unique(corners, return_inverse=True)
