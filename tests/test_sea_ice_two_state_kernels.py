@@ -84,7 +84,7 @@ class Steps:
         self.bed = np.broadcast_to(np.asarray(depth, dtype=np.float64), (n,)).copy()
         self.resolved = _resolved(settings, vertical=vertical, time_dir=time_dir, dt=dt,
                                   depth=self.bed, levels=levels)
-        mesh = SimpleNamespace(depth=self.bed, z_levels=np.asarray(levels, dtype=np.float64),
+        mesh = SimpleNamespace(sides=None, depth=self.bed, z_levels=np.asarray(levels, dtype=np.float64),
                                vertical_coord="zlevel", rotation=None)
         numerics = SimpleNamespace(dt=dt, integrator="rk4", w_interp="nearest", Dmin=1.0,
                                    z0b_min=1e-3, diffusion=SimpleNamespace(seed=1))
@@ -211,7 +211,7 @@ def test_init_state_kernel(folder, vertical, z):
     assert sea_ice.sea_ice_init_state(0) == FROZEN
     run = Steps(folder, _two(initial_state="ice"), n=2, start=[WATER, UNBORN], vertical=vertical,
                 z=z)
-    mesh = SimpleNamespace(z_levels=np.array([0.0, 10.0, 25.0, 5000.0]), rotation=None)
+    mesh = SimpleNamespace(sides=None, z_levels=np.array([0.0, 10.0, 25.0, 5000.0]), rotation=None)
     numerics = SimpleNamespace(diffusion=SimpleNamespace(seed=1))
     init, _column = make_steps(run.resolved, mesh, numerics, folder, file_times=None,
                                seed_columns={}, epoch=CLOCK)

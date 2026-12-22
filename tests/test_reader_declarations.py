@@ -210,9 +210,9 @@ def test_the_engine_reads_the_layout_from_the_declaration():
     mesh = MeshConfig(type="nemo", options={"nemo_grid": "cgrid"})
     facts = run_facts(AppConfig(mesh=mesh, mode=ModeConfig(Fdrift3D=True)))
     assert (facts.mesh, facts.vertical) == ("side", "z_level")
-    for name in ("buoyancy", "a_module_of_the_user"):
-        with pytest.raises(ValueError, match="row 'side_3d': the 3-D step of velocities on the "
-                                             "cell sides is its own kernel"):
+    check_capabilities(facts, ["buoyancy"])
+    for name in ("oil", "a_module_of_the_user"):
+        with pytest.raises(ValueError, match="row 'side_3d': with velocities on the cell sides"):
             check_capabilities(facts, [name])
     assert run_facts(AppConfig(mesh=mesh)).mesh == "side"
     for name in ("nemo", "fesom2", "healpix"):
