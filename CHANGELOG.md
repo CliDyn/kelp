@@ -58,9 +58,9 @@ the tracker was developed privately from 2026-06.
   (`docs/running.md`), for every reader. New `Run:` line in the run log and in
   `kelp info`; `Ended early:` when the records are used up, with a warning when
   the output then holds no record; a warning when `data.time_averaging`
-  contradicts the `cell_methods` of U. `kelp info` takes `--temporal-interp` like the run and refuses, as it
-  does, a missing seed file, a `start_date` outside the records and a `dt` that
-  does not fit them. An empty `mesh.meshpath` is refused by name. Trajectories
+  contradicts the `cell_methods` of U. `kelp info` takes `--temporal-interp`
+  like the run and refuses, as the run does, a missing seed file, a
+  `start_date` outside the records and a `dt` that does not fit them. An empty `mesh.meshpath` is refused by name. Trajectories
   and output files are unchanged.
 - **Side-velocity interpolator and output attribute names.** On exact C-grid
   meshes, `numerics.uv_interp` is now `side` (the older YAML value

@@ -345,7 +345,8 @@ def test_kelp_info_accepts_means_and_refuses_snapshots(tmp_path, capsys):
     for stamp, rc_want in (("start", 0), ("instant", 1)):
         cfg = {"mode": {"Fdrift2D": False, "Fdrift3D": True, "var_u": "u",
                         "var_v": "v", "var_w": "w", "var_eta": "ssh"},
-               "numerics": {"uv_interp": "barycentric"},
+               "numerics": {"uv_interp": "barycentric", "temporal_interp": True,
+                            "integrator": "euler", "dt": DAY},
                "time": {"n_steps": 1, "on_exhausted": "cycle"},
                "mesh": {"type": "fesom2", "meshpath": str(mesh_path)},
                "data": {"ncinput": str(data), "time_stamp": stamp,
