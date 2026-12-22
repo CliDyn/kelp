@@ -262,7 +262,7 @@ def test_a_seed_on_land_ends_at_once(tmp_path, capsys):
     np.testing.assert_array_equal(out["status"][:, -1], [OUTSIDE, OUTSIDE, ALIVE] * 2)
     for p in (0, 1, 3, 4):
         np.testing.assert_array_equal(x[p, late[p] + 1:], x[p, 0])
-    assert "outside: 4 started on land\n" in log and "left the water" not in log
+    assert "outside: 4 started in a land cell of the mesh\n" in log and "left the water" not in log
 
 
 @pytest.mark.parametrize("scheme", ["euler", "rk4"])
@@ -277,7 +277,7 @@ def test_a_seed_on_land_at_the_rim_of_the_mesh(tmp_path, capsys, scheme):
     *_, out, log = _run(_config(tmp_path, "rim", seeds, more, n_steps=4, integrator=scheme), capsys)
     assert (out["status"][:, -1] == OUTSIDE).all()
     assert (out["failure_reason"][[0, 2], -1] == FailureReason.OUT_OF_BOUNDS).all()
-    assert "outside: 2 started on land\n" in log
+    assert "outside: 2 started in a land cell of the mesh\n" in log
 
 
 def test_a_trial_point_on_land_is_no_end(tmp_path):
@@ -314,8 +314,8 @@ def test_what_an_ended_particle_gets_back(tmp_path, reason):
     nn1 = find_nearest_nodes(mesh, lon1, lat)
     elem1, _ = find_containing_elements(mesh, lon1, lat, nn1)
     after = before.replace(lon=lon1, nearest_node=nn1, elem=elem1.astype(np.int32))
-    got, pushed, started = tracking._end_on_land(before, after, mesh)
-    assert (pushed, started) == (1, 0)
+    got, n = tracking._end_on_land(before, after, mesh)
+    assert n == 1
     np.testing.assert_array_equal(got.lon, [lon[0], lon1[1], lon1[2]])
     np.testing.assert_array_equal(got.nearest_node, [nn[0], nn1[1], nn1[2]])
     np.testing.assert_array_equal(got.elem, [elem[0], elem1[1], elem1[2]])
@@ -325,8 +325,8 @@ def test_what_an_ended_particle_gets_back(tmp_path, reason):
     else:
         assert got.failure_reason is None
     np.testing.assert_array_equal(after.lon, lon1)              # the input is not written to
-    same, *none = tracking._end_on_land(before, before, mesh)
-    assert same is before and none == [0, 0]
+    same, none = tracking._end_on_land(before, before, mesh)
+    assert same is before and none == 0
 
 
 def test_without_modules_the_dry_ring_is_as_before(tmp_path, capsys, monkeypatch):

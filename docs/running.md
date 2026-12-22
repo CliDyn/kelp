@@ -196,7 +196,7 @@ pulse is refused, shard 0 included (`configuration.md` §5).
   true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
   may stand higher; on the NEMO C-grid path it says "on land or below the floor", where
-  the velocity is zero and a particle never moves; in a run with modules that move particles,
+  the velocity is zero and a particle never moves; in a run with physics modules,
   one on land ends as `outside` and one below the floor is brought back to it or above it
   (`nemo.md` §5b).
 - **A line that is no numbers** (a header line, commas between the columns) is refused with
@@ -229,12 +229,12 @@ leaves the mesh like one that drifts out through an open boundary, and both are
 true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` strand a
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
 counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On the NEMO
-C-grid path no flow crosses a coast, so without modules that move particles `outside` is the
-open edge and the note is absent. In a 2-D C-grid run with `windage` or `stokes`,
+C-grid path no flow crosses a coast, so without physics modules `outside` is the open edge
+and the note is absent. In a run with physics modules,
 wind, waves, or a horizontal diffusion kick can carry a particle onto land, where it ends
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
-particles were pushed onto land and how many started there. In 3-D runs with a module that
-moves particles in the vertical, those released on land end `outside` too (`nemo.md` §5b).
+particles were pushed onto land and how many started in a land cell. How to tell the coast from the
+open edge in the output: `nemo.md` §5b.
 
 ## Optional subsystems
 

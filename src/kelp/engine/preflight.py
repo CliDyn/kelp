@@ -276,6 +276,13 @@ def dz_min(mesh_kind: str, z_levels, depth, z_lo: float, z_hi: float, *, sigma=N
     return float((bottom - top)[keep].min())
 
 
+#: the log line of a module that keeps particles moving at the bed, with velocities on the
+#: cell sides
+_BED_STEPS_TEXT = ("the floor is a staircase of cells: a particle held at the bed moves with the "
+                   "bottom current as far as the next higher step and stays in front of it while "
+                   "the current points there; the run gives no transport up a slope along the bed")
+
+
 def _dz_min_sides(mesh, z_lo: float, z_hi: float) -> float:
     """:func:`dz_min` with velocities on the cell sides: the smallest thickness of the layers
     of the wet cells that overlap ``[z_lo, z_hi]``, the lowest layer of each cell with its own
@@ -1002,6 +1009,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         label = f"{label:<19}" if len(label) < 19 else f"{label} "
         for note in pf.notes:
             lines.append(f"  {label}{note}")
+        if m.capability.mesh == "side" and m.config.get("bed_outcome") == "clamp_alive":
+            lines.append(f"  {label}{_BED_STEPS_TEXT}")
     # the per-particle bounds served the lines only: the stored results keep none
     results = {name: _without_particle_bounds(pf) for name, pf in results.items()}
 

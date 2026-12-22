@@ -551,14 +551,51 @@ def test_a_grain_seeded_on_land_is_no_settled_grain(tmp_path, monkeypatch, capsy
     with pytest.warns(UserWarning, match="lie on land or below the floor") as seen:
         assert kelp(["run", str(path)]) == 0
     text = " ".join(str(w.message) for w in seen)
-    assert "2 of 3 seeds" in text and "without a module" in text
+    assert "2 of 3 seeds" in text and "without a physics module" in text
     out = load_trajectories(str(tmp_path / "land.zarr"))
     end = SETTLED if bed == "to_settled" else contract.ALIVE
     np.testing.assert_array_equal(out["status"][:, -1], 2 * [int(ParticleStatus.OUTSIDE),
                                                              contract.ALIVE, end])
     np.testing.assert_allclose(out["z"][[2, 5], -1], 84.0 - 1e-3, rtol=1e-12)
     np.testing.assert_allclose(out["z"][[1, 4], -1], 5.0 + 7.2 * np.array([3, 2]), rtol=1e-12)
-    assert "outside: 2 started on land\n" in capsys.readouterr().out
+    assert "outside: 2 started in a land cell of the mesh\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("extra", ["alone", "sinking"])
+def test_what_is_released_on_land_keeps_its_release_weight(tmp_path, monkeypatch, capsys, extra):
+    """It ends before the modules run: no mortality, no missing sample, also in a later pulse."""
+    warm = {"temp": (np.where(np.arange(48)[:, None] < 2, np.nan, 10.0) * np.ones((4, 48, 48)),
+                     "degree_C")}
+    _case(tmp_path, monkeypatch, contract.Flow.uniform(0.0, 0.0), bottom=24.0, fields=warm,
+          levels=np.where(np.arange(2 * N)[:, None] == 0, 0, 4))
+    modules = {"bgc_traits": {"m0": 1e-4, "q10": 2.0, "t_ref": 10.0}}
+    if extra == "sinking":
+        modules.update(_sinking(0.001))
+    path = contract._yaml(tmp_path, "sidea", "land", np.array([[-23.5, 0.5, 5.0], [0.5, 0.5, 5.0]]),
+                          n_steps=3, three_d=True, modules=modules)
+    raw = yaml.safe_load(path.read_text())
+    raw["time"].update(n_pulses=2, pulse_interval=HOUR)
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.warns(UserWarning, match="lie on land or below the floor"):
+        assert kelp(["run", str(path)]) == 0
+    out = load_trajectories(str(tmp_path / "land.zarr"))
+    np.testing.assert_array_equal(out["status"][:, -1], 2 * [int(ParticleStatus.OUTSIDE),
+                                                             contract.ALIVE])
+    np.testing.assert_allclose(out["bgc_n"][:, -1], [1.0, np.exp(-1.08), 1.0, np.exp(-0.72)],
+                               rtol=1e-12)
+    log = capsys.readouterr().out
+    assert "outside: 2 started in a land cell of the mesh\n" in log
+    assert " 0 particle-steps with an invalid temperature" in log
+
+
+@pytest.mark.parametrize("bed,n", [("clamp_alive", 1), ("to_settled", 0)])
+def test_the_run_says_that_the_floor_is_a_staircase(tmp_path, monkeypatch, capsys, bed, n):
+    _case(tmp_path, monkeypatch, contract.Flow.uniform(0.0, 0.0), bottom=24.0)
+    path = contract._yaml(tmp_path, "sidea", "say", np.array([[0.5, 0.5, 5.0]]), n_steps=1,
+                          three_d=True, modules=_sinking(0.001, bed))
+    for command in ("info", "run"):
+        assert kelp([command, str(path)]) == 0
+        assert capsys.readouterr().out.count("the floor is a staircase of cells") == n
 
 
 def test_a_grain_reenters_above_the_floor_of_its_cell(tmp_path, monkeypatch):

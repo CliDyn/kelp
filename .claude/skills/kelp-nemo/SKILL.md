@@ -83,14 +83,15 @@ column's floor, where the velocity is zero).
 
 In 3-D (`mesh.nemo_grid: cgrid`, `mode.Fdrift3D: true`), `buoyancy` (constant speeds and settling laws), `dvm`,
 `biofouling`, `regulated_sinking`, and `bgc_traits` run on the containing cell's floor (held 1 mm above the
-floor so a particle clamped `ALIVE` keeps moving with the bottom current), cell layer thickness, and cell
+floor; a particle clamped `ALIVE` moves with the bottom current on a flat floor but stops at the next step up, so
+read no transport of bed particles up a slope or over a shelf break from such a run), cell layer thickness, and cell
 scalars (linear in time; lowest wet layer holds at the bed; land is never valid; one thin partial bottom cell
 sets `dz_min` for `dvm` sub-steps and layer guards). In 2-D (`mode.Fdrift2D: true`), `windage`, `stokes`
-(with `cf_latlon` auxiliary streams and optional `uniform` horizontal diffusion), and `bgc_traits` run. In a
-2-D run with `windage` or `stokes`, a particle whose step (drift plus any diffusion kick) ends in a land cell
+(with `cf_latlon` auxiliary streams and optional `uniform` horizontal diffusion), and `bgc_traits` run. With any
+physics module, a particle whose step (drift plus any diffusion kick) ends in a land cell
 becomes `OUTSIDE` / `OUT_OF_BOUNDS` at its step-start position and a particle released on land ends at once,
-with both counts printed at the end of the run (in 3-D runs with `buoyancy`, `dvm`, `biofouling` or
-`regulated_sinking` a particle on land ends the same way and is never counted as settled); choose `numerics.dt` so one step moves a particle by less than
+with both counts printed at the end of the run (coast or open edge
+of a crop: the last position tells, `docs/nemo.md` §5b); choose `numerics.dt` so one step moves a particle by less than
 one cell width, because a step that jumps over a narrow strip of land and ends in water is not detected. Still
 refused on NEMO C-grid: `windage` and `stokes` in 3-D, `oil`, `sea_ice`, and using the NEMO C-grid itself as a
 `data.aux_streams` reader (stream readers are `cf_latlon`, `fesom2`, `healpix`).
@@ -117,7 +118,7 @@ refused on NEMO C-grid: `windage` and `stokes` in 3-D, `oil`, `sea_ice`, and usi
   interface count in 3-D, `Fdrift3D` with `tpoint`, `windage` and `stokes` in
   3-D, `oil`, `sea_ice`, and a `data.aux_streams` entry whose reader is the
   NEMO C-grid. Euler / RK2 / RK4 only.
-- **Particles on land without modules that move them**: a
+- **Particles on land without physics modules**: a
   seed on land or a diffusion kick onto the first dry cell stays `ALIVE`
   without a current (only the kicks move it); filter post hoc. With them
   a particle in a dry cell ends as `OUTSIDE`.

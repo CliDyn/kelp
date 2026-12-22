@@ -21,17 +21,17 @@ onto T-points and no vector rotation is needed:
 - **Land.** Land has zero velocity. The mesh carries **one ring of dry cells**
   around the wet region; a particle that enters the ring or a column below its
   floor stays there, ALIVE, with zero velocity. Beyond the ring a stage
-  fails. Without a module that moves particles (§5b), **particles on land are not
+  fails. Without a physics module (§5b), **particles on land are not
   handled in the code**: filter them post
   hoc (e.g. by the mesh's wet mask at the final position, or by a zero
   displacement over a record). Horizontal diffusion (`diffusion.scheme:
-  uniform`, 2-D) does not see the closed faces: without `windage` or `stokes`,
+  uniform`, 2-D) does not see the closed faces: without a physics module,
   a kick into the dry ring leaves
   the particle there, ALIVE, and later kicks move it on; a kick past the ring
   is undone and the particle ends OUTSIDE (`OUT_OF_BOUNDS`). On FESOM meshes
   the coast is the mesh edge, so a kick across it ends the particle at once;
-  here the first land cell is open to the kick. With `windage` or `stokes`,
-  any step (including a diffusion kick) that ends on land ends the particle
+  here the first land cell is open to the kick. With a physics module, any
+  step (including a diffusion kick) that ends on land ends the particle
   OUTSIDE at its step-start position (§5b).
 - **Frames.** The Jacobian is taken in whatever frame the mesh nodes are in, so
   `mesh.rotation` (e.g. `fesom2`) works for the Arctic without any vector
@@ -183,8 +183,14 @@ gradient gives slightly different speeds on a C-grid than on a node mesh.
 containing T-cell (with its own partial bottom-cell thickness) minus a 1 mm gap
 (`BED_GAP`, clamped not above the sea surface). Holding a particle 1 mm above
 the floor keeps a `bed_outcome: clamp_alive` particle inside the lowest wet
-layer so it continues moving with the bottom current, rather than sitting at
-`s >= cell_levels` where the side-velocity kernel returns zero. Bed contact,
+layer, where it moves with the bottom current; at the floor itself
+(`s >= cell_levels`) the side-velocity kernel returns zero. The floor is a
+staircase: at a step up, the side of the lowest layer is closed, so a particle
+held at the bed stops in front of it, at any sinking speed, and stays there while
+the current points at the step; below a step down it starts in the slow water
+beside the closed side, and its way depends on `numerics.dt`. The path along the
+bed is good on a flat floor; the run gives no transport of bed particles up a
+slope, or across a shelf break (the log says so). Bed contact,
 `to_settled`, and `to_retired` use this same depth. The layer thickness
 (`layer_dz`) passed to modules is the containing cell's own thickness in that
 layer, including partial bottom cells. Preflight `dz_min` (which sets `dvm`
@@ -194,17 +200,20 @@ run.
 
 **The coast and particles on land.** No ocean current crosses a
 closed cell side, but wind, waves, and the horizontal diffusion kick know of
-none. In a 2-D run with `windage` or `stokes`, a particle whose step ends in a
+none. In a run with any physics module, a particle whose step ends in a
 dry cell (including after a horizontal diffusion kick) is marked `OUTSIDE` with
 reason `OUT_OF_BOUNDS` at the position where that step began, as on a FESOM2
-mesh; a particle released on land ends at once. The same rule holds in 3-D runs
-with a module that moves particles in the vertical (`buoyancy`, `dvm`,
-`biofouling`, `regulated_sinking`), so a grain released on land is `OUTSIDE` and
-never counts as settled. At the end of the run, the log
-prints how many particles were pushed onto land and how many started there. A
+mesh; a particle released on land ends before the modules act on it, so it keeps
+its release weight and never counts as settled. At the end of the run, the log
+prints how many particles were pushed onto land and how many started in a land
+cell. Seeds further inland than the ring of dry cells lie outside the mesh: the
+`Seeds:` line at the start counts them, and they are `OUTSIDE` too. To tell a
+particle that reached the coast from one that left through the open edge of a
+regional mesh, look at its last position: within a cell of the edge of the domain
+it left, elsewhere it is ashore (a global grid has no open edge). A
 step that jumps over a strip of land and ends in water is not caught: choose
-`numerics.dt` so a particle moves by less than one cell per step. Without one
-of these modules this rule is off and a horizontal diffusion kick may
+`numerics.dt` so a particle moves by less than one cell per step. Without a
+physics module this rule is off and a horizontal diffusion kick may
 place a particle in the first land cell, where it stays `ALIVE` (§1).
 
 **Limits.** `oil`, `sea_ice` (both `pure` and `two_state`), `windage` and

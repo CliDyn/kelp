@@ -19,12 +19,13 @@ the tracker was developed privately from 2026-06.
   from the containing wet cell and layer (blended linearly in time, with the
   lowest wet layer holding at the bed and dry cells returning no valid value),
   and use each cell's floor minus a 1 mm clearance (`BED_GAP`), its own
-  partial-cell layer thickness, and `dz_min` across all wet cells. In 2-D runs
-  with `windage` or `stokes`, a particle starting or ending a step (including
+  partial-cell layer thickness, and `dz_min` across all wet cells. In runs with physics
+  modules, a particle starting or ending a step (including
   any horizontal diffusion kick) in a dry cell ends `OUTSIDE` (`OUT_OF_BOUNDS`)
-  at its step-start position, and the run log prints how many were pushed onto
-  land and how many started there; in 3-D runs with `buoyancy`, `dvm`,
-  `biofouling` or `regulated_sinking` particles on land end the same way.
+  at its step-start position, one released there before the modules act on it, and
+  the run log prints how many were pushed onto land and how many started in a land
+  cell. A particle held at the bed stops in front of the next higher step of the
+  floor (the log says so).
   `windage` and `stokes` in 3-D, `oil`,
   `sea_ice`, beaching, 3-D diffusion and vertical mixing `A_z`, `rk45`,
   `pchip`, and auxiliary streams on a C-grid mesh itself stay refused. Runs

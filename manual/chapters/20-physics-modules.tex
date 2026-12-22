@@ -1756,8 +1756,11 @@ In the vertical column step and in \code{post\_step}, the bed is the floor of th
 own partial thickness, lifted by $\text{\fn{BED\_GAP}} = \SI{1e-3}{\metre}$ (\fn{module\_bed} in
 \srcfile{numerics/side\_velocity.py}, capped below at $z_{\text{top}}$). At the exact floor
 ($s = \text{cell\_levels}$) the side-velocity kernel returns zero velocity, so holding a particle
-\SI{1}{\milli\metre} above the floor keeps a particle clamped \code{ALIVE} moving with the bottom current;
-bed contact, \code{to\_settled}, and \code{to\_retired} all use this same depth. In \code{update\_state},
+\SI{1}{\milli\metre} above the floor lets a particle clamped \code{ALIVE} move with the bottom current. The floor is a staircase:
+at a step up the side of the lowest layer is closed, so such a particle stops in front of it at any sinking
+speed, and below a step down it starts in the slow water beside the closed side. The path along the bed is good
+on a flat floor; the run gives no transport of bed particles up a slope or across a shelf break (the log says
+so). Bed contact, \code{to\_settled}, and \code{to\_retired} all use this same depth. In \code{update\_state},
 \fn{module\_layer} reads the layer index and layer thickness from the containing cell (\fn{cell\_thickness}).
 Preflight computes the mesh-wide $\Delta z_{\min}$ used for \conf{dvm} sub-steps and layer-crossing guards
 as the smallest thickness over all wet cells (\fn{\_dz\_min\_sides} in \srcfile{engine/preflight.py}), so
@@ -1765,17 +1768,16 @@ one thin partial bottom cell sets $\Delta z_{\min}$ for the whole run.
 
 \paragraph{The coast rule.}
 No ocean current crosses a closed coastal side, but wind, waves, and a horizontal diffusion kick do not see
-cell walls. In a 2-D side-velocity run with \conf{windage} or \conf{stokes}, \fn{\_end\_on\_land}
+cell walls. In a run with any physics module, \fn{\_end\_on\_land}
 (\srcfile{tracking.py}) checks the end point after the step (including any \code{uniform} diffusion kick): a
 particle whose step ends in a dry cell (\code{cell\_levels == 0}) becomes \code{OUTSIDE} /
 \code{OUT\_OF\_BOUNDS} at its step-start position, matching a lateral exit on FESOM2, and a particle
-released on land ends at once. The same check runs in 3-D with a module that moves particles in the
-vertical (\conf{buoyancy}, \conf{dvm}, \conf{biofouling}, \conf{regulated\_sinking}), so a grain released on
-land is \code{OUTSIDE} and never counts as settled. An intermediate Runge--Kutta trial point on land is not an exit (it sees zero
+released on land ends before the modules act on it, so it keeps its release weight and never counts as settled. An intermediate Runge--Kutta trial point on land is not an exit (it sees zero
 current plus the added terms). The end of the run prints separately how many particles were pushed onto land
-and how many started there. A step that jumps completely over a narrow strip of land and ends in water is not
-detected, so the time step must keep a single step's displacement smaller than one cell width. Without one
-of these modules the rule does not run, and a diffusion kick may place a particle in the
+and how many started in a land cell; seeds further inland lie outside the mesh and are counted at the start.
+The last position tells a particle ashore from one that left through the open edge of a regional mesh. A step that jumps completely over a narrow strip of land and ends in water is not
+detected, so the time step must keep a single step's displacement smaller than one cell width. Without a
+physics module the rule does not run, and a diffusion kick may place a particle in the
 first dry cell, where it stays \code{ALIVE} and only the kicks move it.
 
 \codeanchor{\fn{BED\_GAP}, \fn{module\_bed}, \fn{module\_layer}, \fn{sample\_side\_cells}

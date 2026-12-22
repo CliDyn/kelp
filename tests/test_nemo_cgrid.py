@@ -359,8 +359,8 @@ def _fail_case(name, tmp_path):
 
 
 @pytest.mark.parametrize("name,match", [
-    ("no_f", "glamf"), ("rk45", "'side'.*rk45"), ("beaching", "beaching"),
-    ("sample", "sampl"), ("pchip", "'side'.*temporal"),
+    ("no_f", "glamf"), ("rk45", "cell sides.*rk45"), ("beaching", "beaching"),
+    ("sample", "sampl"), ("pchip", "cell sides.*temporal"),
     ("bary_on_cgrid", "uv_interp: side"), ("side_on_tpoint", "'side' and velocities on the cell")])
 def test_refusals(tmp_path, name, match):
     from kelp.tracking import run_tracking

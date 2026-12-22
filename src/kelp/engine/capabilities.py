@@ -217,7 +217,7 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "bgc_traits", True, _SIDE_3D),
     CapabilityRow("side_3d", "numba", "side", "z_level", "*", "*", "*", False,
                   "with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, "
-                  "regulated_sinking and bgc_traits"),
+                  "regulated_sinking and bgc_traits; windage and stokes run in 2-D"),
     CapabilityRow("buoyancy_2d", "*", "*", "2d", "*", "*", "buoyancy", False,
                   "buoyancy needs a 3-D run (mode.Fdrift3D: true)"),
     CapabilityRow("buoyancy_sigma", "numba", "fesomc", "sigma", "*", "*", "buoyancy", True,

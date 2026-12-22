@@ -2276,22 +2276,31 @@ def _apply_periodic_wrap(state, mesh, periodic_lon, periodic_lat,
     return state.replace(**kw)
 
 
+def _on_land(mesh, lon, lat, nearest_node):
+    """Which of the points lie in a dry cell of ``mesh.sides`` (``cell_levels == 0``)."""
+    elem, inside = find_containing_elements(mesh, lon, lat, nearest_node)
+    return inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
+
+
 def _end_on_land(before, after, mesh):
-    """End the particles on land in a run with modules that move particles, on a
-    mesh with velocities on the cell sides (``mesh.sides``).
+    """End the particles on land in a run with physics modules, on a mesh with
+    velocities on the cell sides (``mesh.sides``).
 
     No current crosses a closed side, but wind, waves and the diffusion kick
-    know of none, and a sinking particle on land would settle at the surface.  A particle that drifted into the step and whose start point,
-    or whose end point if it is drifting still, lies in a dry cell
-    (``cell_levels == 0``, found from the coordinates) is ``OUTSIDE`` /
+    know of none; a sinking particle on land would settle at the surface, and
+    there is no water to sample.  An ended particle is ``OUTSIDE`` /
     ``OUT_OF_BOUNDS`` at its step-start position, with the anchor of that
-    position and its step-start element, as where the end point leaves the mesh.  A trial point of the integrator on land is no
-    end: it has zero current and the terms.
+    position and its step-start element, as where a step leaves the mesh.  A
+    trial point of the integrator on land is no end: it has zero current and
+    the terms.
 
     Parameters
     ----------
     before, after : ParticleState
-        The states handed to and returned by the step function.
+        The states handed to and returned by the step function: a particle
+        ends when its end point lies on land.  With the same state twice, at
+        the start of a step before the modules run: when it is on land
+        already (a seed).
     mesh : Mesh
         A mesh with ``sides``.
 
@@ -2299,31 +2308,24 @@ def _end_on_land(before, after, mesh):
     -------
     state : ParticleState
         ``after`` itself when no particle is on land.
-    pushed, started : int
-        How many of the ended particles started the step in the water, and how
-        many on land.
+    n : int
+        How many particles ended.
     """
-    idx = np.flatnonzero(in_set(before.status, MOBILE_STATUSES))
+    idx = np.flatnonzero(in_set(after.status, MOBILE_STATUSES))
     if not idx.size:
-        return after, 0, 0
-
-    def dry(lon, lat, nn):
-        elem, inside = find_containing_elements(mesh, lon, lat, nn)
-        return inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
-
-    lon, lat = before.lon[idx], before.lat[idx]
-    nn0 = find_nearest_nodes(mesh, lon, lat)      # fresh: -1 for a particle released this step
-    start = dry(lon, lat, nn0)
-    lost = start | (in_set(after.status[idx], MOBILE_STATUSES)
-                    & dry(after.lon[idx], after.lat[idx], after.nearest_node[idx]))
+        return after, 0
+    lon, lat, nn = after.lon[idx], after.lat[idx], after.nearest_node[idx]
+    if after is before:
+        nn = find_nearest_nodes(mesh, lon, lat)      # a particle released this step has none
+    lost = _on_land(mesh, lon, lat, nn)
     if not lost.any():
-        return after, 0, 0
+        return after, 0
     gone = idx[lost]
     out = {name: getattr(after, name).copy()
            for name in ("lon", "lat", "z", "status", "nearest_node")}
     for name in ("lon", "lat", "z"):
         out[name][gone] = getattr(before, name)[gone]
-    out["nearest_node"][gone] = nn0[lost]
+    out["nearest_node"][gone] = find_nearest_nodes(mesh, before.lon[gone], before.lat[gone])
     out["status"][gone] = ParticleStatus.OUTSIDE
     if after.elem is not None:
         out["elem"] = after.elem.copy()
@@ -2331,8 +2333,7 @@ def _end_on_land(before, after, mesh):
     if after.failure_reason is not None:
         out["failure_reason"] = after.failure_reason.copy()
         out["failure_reason"][gone] = FailureReason.OUT_OF_BOUNDS
-    n_start = int(np.count_nonzero(start))
-    return after.replace(**out), gone.size - n_start, n_start
+    return after.replace(**out), gone.size
 
 
 def _step_direct(step_fn, state, *args, **kwargs):
@@ -3686,10 +3687,10 @@ def _run_single_realization(
     if add_drivers or lock_step is not None or field_lock is not None:
         terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator,
                                             init_state.n_particles)
-    # velocities on cell sides with modules that move particles: one that is carried onto
-    # land or starts there ends (_end_on_land), before the column step, which knows no bed
-    # there; how many were pushed and how many started on land in this call
-    coast_rule = mesh.sides is not None and (terms_setup is not None or column_step is not None)
+    # velocities on cell sides with physics modules: a particle that starts on land ends
+    # before the modules run, one carried there before the column step, which knows no bed
+    # there (_end_on_land); how many were pushed and how many started on land in this call
+    coast_rule = mesh.sides is not None and bool(getattr(modules, "modules", ()))
     on_land = [0, 0]
 
     # Copy initial state
@@ -4299,6 +4300,9 @@ def _run_single_realization(
         if max_age_steps is not None:
             state = expire_aged(state, global_step_i, max_age_steps,
                                 include_beached=expire_beached)
+        if coast_rule:
+            state, _n = _end_on_land(state, state, mesh)
+            on_land[1] += _n
         # Each particle's status at the start of the step, after release
         # and expiry: the base the status resolver compares with (a
         # reference: the integrators and the beaching hook return new
@@ -4458,8 +4462,8 @@ def _run_single_realization(
         if rk45_diag:
             vel_base = (rk45_diag["lon_end"], rk45_diag["lat_end"])
         if coast_rule:      # the drift and the diffusion kick are both in the end point
-            state, *_ended = _end_on_land(state_pre, state, mesh)
-            on_land = [a + b for a, b in zip(on_land, _ended)]
+            state, _n = _end_on_land(state_pre, state, mesh)
+            on_land[0] += _n
 
         # The vertical column step of the physics modules: after the step
         # function, before the periodic fold; its outcomes are the
@@ -5133,7 +5137,8 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
                      "coastal_element and on_failure strand at every edge of the mesh, depth in "
                      "shallow water")
     said = [f"{n} {what}" for n, what in zip(on_land, (
-        "left the water at the coast in this call (pushed onto land)", "started on land")) if n]
+        "left the water at the coast in this call (pushed onto land)",
+        "started in a land cell of the mesh")) if n]
     if said:
         lines.append("    outside: " + ", ".join(said))
     return lines

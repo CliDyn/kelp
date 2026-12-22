@@ -216,7 +216,7 @@ Imports only the standard library and `kelp.core.config.resolve_composition`.
   5. `side_3d_biofouling` — `numba`, `side`, `z_level`, `module="biofouling"` → allowed (`_SIDE_3D`);
   6. `side_3d_regulated_sinking` — `numba`, `side`, `z_level`, `module="regulated_sinking"` → allowed (`_SIDE_3D`);
   7. `side_3d_bgc_traits` — `numba`, `side`, `z_level`, `module="bgc_traits"` → allowed (`_SIDE_3D`);
-  8. `side_3d` — `numba`, `side`, `z_level`, `module="*"` → disallowed (`"with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking and bgc_traits"`);
+  8. `side_3d` — `numba`, `side`, `z_level`, `module="*"` → disallowed (`"with velocities on the cell sides a 3-D run takes buoyancy, dvm, biofouling, regulated_sinking and bgc_traits; windage and stokes run in 2-D"`);
   9. `buoyancy_2d` — `*`, `2d`, `module="buoyancy"` → disallowed (`"buoyancy needs a 3-D run (mode.Fdrift3D: true)"`);
   10. `buoyancy_sigma` — `numba`, `fesomc`, `sigma`, `module="buoyancy"` → allowed (`"the vertical column step on the end-of-step sigma column"`);
   11. `dvm_2d` — `*`, `2d`, `module="dvm"` → disallowed (`"diel migration needs a 3-D run (mode.Fdrift3D: true)"`);

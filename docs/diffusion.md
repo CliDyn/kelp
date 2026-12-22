@@ -161,7 +161,7 @@ What to do:
 - Otherwise leave a margin of a few `sqrt(4·K·t)` between the coast and the region of
   interest, and report the share that ended at the coast.
 
-On side-velocity meshes with a dry ring (such as the NEMO C-grid path, `nemo.md`), the first land cell is open to the kick instead. In 2-D runs with `windage` or `stokes`, a step ending in a dry cell (including after the horizontal diffusion kick) marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`nemo.md` §5b).
+On side-velocity meshes with a dry ring (such as the NEMO C-grid path, `nemo.md`), the first land cell is open to the kick instead. In runs with physics modules, a step ending in a dry cell (including after the horizontal diffusion kick) marks the particle `OUTSIDE` (`OUT_OF_BOUNDS`) at its step-start position (`nemo.md` §5b).
 
 ### `uniform` — constant diffusivity, plain Brownian kick
 

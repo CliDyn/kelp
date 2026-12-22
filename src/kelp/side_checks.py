@@ -57,7 +57,7 @@ def _refuse_side_options(config, mesh) -> None:
         f"integrator {n.integrator}": n.integrator in ("euler", "rk2", "rk4"),
         "numerics.temporal_reconstruction": n.temporal_reconstruction == "linear",
         f"diffusion scheme {diff.scheme!r}": not diff.enabled or diff.scheme == "uniform",
-        "diffusion in 3-D": not (diff.enabled and three_d),
+        "diffusion in 3-D (A_z included)": not (diff.enabled and three_d),
         "beaching": not getattr(n.beaching, "enabled", False),
         f"elem_search {n.elem_search!r} in 3-D": n.elem_search == "local" or not three_d,
         f"mode.uv_vertical {mode.uv_vertical!r}": mode.uv_vertical == "layer",
@@ -68,7 +68,7 @@ def _refuse_side_options(config, mesh) -> None:
     bad = [name for name, ok in allowed.items() if not ok]
     if bad:
         raise NotImplementedError(
-            "numerics.uv_interp 'side' (exact C-grid) does not support: " + ", ".join(bad))
+            "velocities on the cell sides (a C-grid) do not support: " + ", ".join(bad))
 
 
 def check_layout(config, mesh, probed: Optional[str]) -> None:

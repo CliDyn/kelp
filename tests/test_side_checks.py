@@ -25,7 +25,7 @@ from tests.test_nemo_cgrid3d import D, DZ, K, NX, NY, _write_case
 SRC = Path(kelp.__file__).resolve().parents[1]
 UNIFORM = {"enabled": True, "scheme": "uniform", "kh_zonal": 1.0, "kh_meridional": 1.0}
 EM = {"enabled": True, "scheme": "em", "var_kh_zonal": "kh", "var_kh_meridional": "kh"}
-HEAD = "numerics.uv_interp 'side' (exact C-grid) does not support: "
+HEAD = "velocities on the cell sides (a C-grid) do not support: "
 
 
 def _yaml(tmp_path, *, three_d=True, mode=None, data=None, case=None, **numerics):
@@ -67,8 +67,8 @@ def _refusals(path, capsys):
     (False, {"beaching": {"enabled": True}}, HEAD + "beaching"),
     (False, {"integrator": "euler", "diffusion": EM}, HEAD + "diffusion scheme 'em'"),
     (False, {"diffusion": EM}, HEAD + "diffusion scheme 'em'"),
-    (True, {"diffusion": EM}, HEAD + "diffusion scheme 'em', diffusion in 3-D"),
-    (True, {"diffusion": UNIFORM}, HEAD + "diffusion in 3-D"),
+    (True, {"diffusion": EM}, HEAD + "diffusion scheme 'em', diffusion in 3-D (A_z included)"),
+    (True, {"diffusion": UNIFORM}, HEAD + "diffusion in 3-D (A_z included)"),
     (True, {"elem_search": "walk"}, HEAD + "elem_search 'walk' in 3-D"),
     (True, {"mode": {"uv_vertical": "linear"}}, HEAD + "mode.uv_vertical 'linear'"),
     (True, {"mode": {"max_levels": K}}, HEAD + f"mode.max_levels {K} in 3-D (the step uses all "
