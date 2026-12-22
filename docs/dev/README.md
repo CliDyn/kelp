@@ -24,8 +24,9 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
+| [engine.md](engine.md) | `engine/status.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
 | [tracking.md](tracking.md) | `tracking.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
@@ -61,11 +62,13 @@ Paths are below `src/kelp/`.
   [numerics.md](numerics.md).
 - **`core/particles.py`** — `ParticleState` (immutable: `.replace()` and
   `.with_extras()` return a new state), `ParticleStatus` (ALIVE, BEACHED,
-  OUTSIDE, NOT_RELEASED, and EXPIRED, which only `time.max_age_days` produces),
-  `FailureReason`. A new optional per-particle array goes into `_OPTIONAL_ARRAYS`;
-  per-particle properties live in `extras` (`Extras` mapping, carried by
-  `replace`/`subset`/`snapshot`); split a state with `.subset()`, never field by
-  field. Notes: [core.md](core.md).
+  OUTSIDE, NOT_RELEASED, EXPIRED from `time.max_age_days`, plus reserved codes
+  6–8: SURFACED, SETTLED, RETIRED), `StatusReason` (0–4 plus reserved codes
+  5–10; `FailureReason` kept as an alias for the same class). A new optional
+  per-particle array goes into `_OPTIONAL_ARRAYS`; per-particle properties live
+  in `extras` (`Extras` mapping, carried by `replace`/`subset`/`snapshot`);
+  split a state with `.subset()`, never field by field. Notes: [core.md](core.md);
+  declared codes and the status resolver in [engine.md](engine.md).
 - **`core/properties.py`** — per-particle properties: `PropertySpec`, `Extras`
   (read-only sorted mapping of property name to `(P,)` array), `WET_STREAK`,
   `check_property_specs`, `build_extras`, `restart_variable`. Imports only the
@@ -105,6 +108,19 @@ Paths are below `src/kelp/`.
   publishes each snapshot, sibling shard processes map the same bytes read-only;
   any error falls back to local reads. Notes: only in [config.md](config.md),
   bullet `NumericsConfig.shared_fields_dir`.
+
+### engine/
+
+- **`engine/status.py`** — the declared status and reason codes of a run
+  (`DeclaredCodes`, `declared_codes`: statuses 1–4 plus 5 with
+  `time.max_age_days`, reasons 0–4; no extras declared in this version) and the
+  per-step status resolver (`NO_CHANGE`, `RANK`, `IGNORE_PROPOSALS`,
+  `StatusProposal`, `resolve`, `resolve_state`), called once per step after the
+  beaching hook with the hook's outcome as its base and no proposals. Imports
+  only the standard library, NumPy, and `core/particles.py`; `engine/__init__.py`
+  imports nothing. Notes: [engine.md](engine.md); loop call in
+  [tracking.md](tracking.md); `failures` reason coordinate in
+  [statistics.md](statistics.md).
 
 ### numerics/
 
@@ -148,6 +164,11 @@ Paths are below `src/kelp/`.
 - **`numerics/temporal_reconstruct.py`** — 4-snapshot PCHIP (Fritsch–Carlson) blend
   in time, opt-in via `numerics.temporal_reconstruction: pchip`. Notes: inside the
   integrators section, [integrators.md](integrators.md).
+- **`numerics/rng.py`** — 64-bit component codes of the counter-based random
+  draws (`comp_code`, `comp_code_py`, `CORE_COMPONENTS`, `MODULE_ID_MIN = 32`):
+  module id in bits 0–15, stream id in bits 16–31, sub-step in bits 32–63;
+  built-in draws keep ids 0, 1, 10, 11 (stream 0, sub-step 0), and nothing in a
+  run calls it yet. Notes: [numerics.md](numerics.md).
 - **`numerics/diffusion.py`** — stochastic diffusion: the counter-based RNG (every
   draw fixed by seed, realization, particle, step and component — independent of
   thread order and restarts), the uniform, Euler–Maruyama and Milstein kernels, Kh
@@ -158,8 +179,14 @@ Paths are below `src/kelp/`.
   [core.md](core.md) (`VelocityField`); the `--seed` override in
   [tracking.md](tracking.md) (`cli/main.py`).
 - **`numerics/beaching.py`** — beaching decisions (four combinable criteria,
-  resuspension) in plain numpy; the status changes are applied by the hook in
-  `tracking.py`. Notes: [numerics.md](numerics.md); the hook in
+  resuspension): criteria masks are NumPy, and the two stochastic draws
+  (stranding and resuspension) run in one compiled Numba kernel
+  (`_bernoulli_draws`, thread-count independent), ORed into the criteria
+  decisions; a `BEACHED` particle with reason `LANDFAST` never resuspends and
+  keeps a zero `wet_streak`. The status changes are applied by the hook in
+  `tracking.py`. Trap: `_bernoulli_draws` compiles `diffusion._philox_uint64`
+  into its Numba cache entry, so a change to `_philox_uint64` needs a cache-bust
+  line in `beaching.py` as well. Notes: [numerics.md](numerics.md); the hook in
   [tracking.md](tracking.md); the options in [config.md](config.md); the dry mask in
   multi-year FESOM2 input in [readers.md](readers.md).
 - **`numerics/sampling.py`** — scalar fields (temperature, salinity, …) sampled at
@@ -389,6 +416,7 @@ core/particles.py         ← properties (lazy: particles_gen)
 core/mesh.py              ← geometry
 core/particles_gen.py     ← geometry, mesh, particles
 core/release.py           ← particles
+engine/status.py          ← particles
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
@@ -397,6 +425,7 @@ numerics/vertical_uv.py   ← io, mesh
 numerics/interpolate.py   ← geometry, io, mesh, particles, nemo_cgrid, temporal_reconstruct, vertical_uv
 numerics/vertical.py      ← mesh, temporal_reconstruct
 numerics/vertical_sigma.py ← mesh
+numerics/rng.py           ← standalone (numba optional)
 numerics/diffusion.py     ← geometry, mesh, interpolate
 numerics/beaching.py      ← particles, diffusion
 numerics/sampling.py      ← mesh, vertical, vertical_sigma
@@ -412,9 +441,11 @@ readers/healpix.py        ← geometry, mesh, readers helpers (lazy: io, rotatio
 readers/structured.py     ← mesh
 readers/nemo/             ← reader.py: io, mesh, readers helpers, structured, _layout, _mesh, _vertical
                             (lazy: fesom2 rotation helpers, rotation); _mesh: mesh, _layout, _vertical (scipy)
-tracking.py               ← config, geometry, io, mesh, particles, properties, release, diffusion,
-                            integrators, vertical_uv, readers (lazy: writers, shared_fields, beaching,
-                            sampling, nemo_cgrid, temporal_reconstruct, rotation, readers.fesom2, __version__)
+tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
+                            diffusion, integrators, vertical_uv, readers (lazy: writers, shared_fields,
+                            beaching, sampling, nemo_cgrid, temporal_reconstruct, rotation, readers.fesom2,
+                            __version__)
+statistics/items.py       ← particles, engine.status, statistics.*
 visualization/*           ← core.geometry, core.mesh, core.particles (lazy: rotation)
 cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers)
 ```

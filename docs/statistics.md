@@ -612,7 +612,7 @@ Attributes: `status`, `every_steps`, `sample_phase` (with `every_steps > 1`),
 "transitions"`), with the extra dim `transition` (`alive_to_beached`,
 `alive_to_outside`, `beached_to_alive`, and in a run with `time.max_age_days`
 also `alive_to_expired` and `beached_to_expired`, §4) and, when the run tracks failure reasons
-(`mode.track_failure_reason`), the dim `reason` (the `FailureReason` code 0 … 4).
+(`mode.track_failure_reason`), the dim `reason` (the declared `StatusReason` / `FailureReason` codes 0 … 4; the reserved codes 5–10 are not declared and do not appear in the coordinate).
 Binned at the post-step position and the step end (§4).
 
 **`crossings`** — one count per crossing of a line (§5.4), binned by `line`,

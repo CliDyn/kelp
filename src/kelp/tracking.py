@@ -39,6 +39,7 @@ from .core.properties import (WET_STREAK, PropertySpec, build_extras,
                               check_property_specs)
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
+from .engine.status import resolve_state
 from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
@@ -3498,6 +3499,11 @@ def _run_single_realization(
         if max_age_steps is not None:
             state = expire_aged(state, global_step_i, max_age_steps,
                                 include_beached=expire_beached)
+        # Each particle's status at the start of the step, after release
+        # and expiry: the base the status resolver compares with (a
+        # reference: the integrators and the beaching hook return new
+        # arrays, as ``prev_status`` above relies on).
+        status_after_activation = state.status
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -3568,6 +3574,10 @@ def _run_single_realization(
                 state.extras["wet_streak"], realization_id, global_step_i, dt,
             )
             state = state.with_extras(wet_streak=wet_streak)
+        # Every status change after the start of the step is settled here;
+        # the beaching outcome is the base, and no other source proposes a
+        # status in this version (the same state comes back).
+        state = resolve_state(state, status_after_activation, ())
         _t_beach_end = _time.perf_counter() if verbose else 0.0
 
         # Advance simulation time (temporal interp path)

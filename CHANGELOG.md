@@ -28,6 +28,29 @@ the tracker was developed privately from 2026-06.
   `utils/concat_trajectories.py` like every other `restart_*` array. Runs
   without properties remain byte-identical to 1.3.0, and 1.3.0 restarts still
   load.
+- Reserved status codes `SURFACED = 6`, `SETTLED = 7` and `RETIRED = 8` on
+  `ParticleStatus`, and `StatusReason` (codes 0–10, with 5–10 reserved:
+  `ICE_ABSENT`, `MELTED`, `MORTALITY`, `TRAPPED`, `LANDFAST`, `GROUNDED`)
+  keeping `FailureReason` as an alias for the same class; string and count
+  helpers recognise the new codes and include them only when their count is
+  above zero, while output flag tables and statistics see only 1–5 and 0–4.
+- `kelp.engine.status`: `declared_codes` (the status and reason codes a run
+  declares, feeding the `reason` coordinate of `failures` statistics items) and
+  the per-step status resolver (`NO_CHANGE`, `RANK`, `IGNORE_PROPOSALS`,
+  `StatusProposal`, `resolve`, `resolve_state`), called once per step after the
+  beaching hook with no proposals in this version.
+- `kelp.numerics.rng.comp_code` (with checked Python entry `comp_code_py`,
+  `CORE_COMPONENTS` and `MODULE_ID_MIN = 32`): 64-bit component codes for the
+  counter-based random draws.
+
+### Changed
+
+- The stochastic stranding and resuspension draws in `kelp.numerics.beaching`
+  are now evaluated by one compiled Numba kernel (`_bernoulli_draws`) with the
+  same keys, 53-bit uniform construction and results as before, independent of
+  the number of threads. A `BEACHED` particle whose failure reason is
+  `StatusReason.LANDFAST` (when failure reasons are tracked) never resuspends
+  and keeps a zero `wet_streak`. Runs remain byte-identical to 1.3.0.
 
 ## [1.3.1] - 2026-12-14
 

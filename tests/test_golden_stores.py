@@ -54,7 +54,16 @@ def test_golden_store(name, tmp_path):
     draws keyed by the shard-local index (``beach_stochastic_shard``); the
     ``on_failure`` remap after the criteria (``beach_on_failure_flicker``);
     the statistics compatibility record left unnormalised
-    (``resume_stats_auto``)."""
+    (``resume_stats_auto``); the stranding draws never firing
+    (``beach_aos_zarr_bwd``, ``beach_stochastic_shard``); the resuspension
+    draws never firing (``beach_aos_zarr_bwd``, ``beach_stochastic_shard``);
+    the stranding draws assigned over the depth decisions instead of ORed
+    into them (``beach_aos_zarr_bwd``, ``beach_stochastic_shard``); the
+    resuspension draws assigned over the automatic releases
+    (``beach_aos_zarr_bwd``); the stranding and resuspension component ids
+    swapped (``beach_aos_zarr_bwd``, ``beach_stochastic_shard``); the
+    same-step release of a particle the ``on_failure`` remap stranded
+    suppressed (``beach_on_failure_flicker``)."""
     compare(run_case(name, tmp_path / name), load_golden(GOLDEN_DIR / f"{name}.npz"),
             golden_env_matches(GOLDEN_DIR))
 

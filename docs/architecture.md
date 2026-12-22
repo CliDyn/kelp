@@ -250,7 +250,12 @@ byte-identical. See `configuration.md`.
 advances. It may turn particles that contacted the coast or shallow water into
 BEACHED, and may release previously beached particles back to ALIVE. When
 beaching is disabled the hook is skipped entirely and the path is unchanged.
-See `beaching.md`.
+See `beaching.md`. Immediately after the beaching hook (and before the clock
+advances and `stats.update`), every step passes the state through the status
+resolver (`resolve_state` in `src/kelp/engine/status.py`) with the beaching
+outcome as its base; in this version no other source proposes a status, so the
+resolver returns the state unchanged (the resolution rules and declared codes
+are documented in `docs/dev/engine.md`).
 
 **In-run statistics.** With a `statistics:` section the loop keeps the state
 of each step before the integrator (after the delayed releases of that step,
@@ -298,6 +303,7 @@ sequenceDiagram
         S-->>L: new ParticleState (interp → integrate → diffusion kick)
         L->>B: beaching hook (if enabled)
         B-->>L: state, wet_streak (stored in state.extras via with_extras)
+        L->>L: resolve_state (status changes after the hook)
         opt statistics section
             L->>L: stats.update(state before, state after, global step[, fields])
         end
@@ -400,10 +406,10 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 |---|---|---|
 | `lon`, `lat` | `(P,)` | particle positions, degrees |
 | `z` | `(P,)` | depth, metres positive-down (zero in 2D) |
-| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE / BEACHED / OUTSIDE / NOT_RELEASED (delayed release — frozen until its step, written as a gap) / EXPIRED (code 5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) |
+| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap); SURFACED (6), SETTLED (7) and RETIRED (8) are reserved and never set in this version (output flag tables and statistics see only 1–5) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle was not alive through the step; no `w` in 2-D) |
-| `failure_reason` | `(P,)` int8 or `None` | per-particle reason a particle died (populated by all integrator paths — fused kernels included since 2026-08) |
+| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle died (0–4 declared; 5–10 reserved and never set in this version; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and 0–4 flag table) |
 | `elem` | `(P,)` int32 or `None` | carried containing element (`elem_search: walk`); `None` otherwise |
 | `release_step` | `(P,)` int32 or `None` | delayed-release activation step; `None` without a delayed release |
 | `release_lon`, `release_lat`, `release_z` | `(P,)` float64 or `None` | release position in the mesh frame, set when the run starts at global step 0, checkpointed; written (geographic) as the output's `release_*` variables. `None` only for a state resumed from a restart older than output format 2 |

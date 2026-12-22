@@ -127,7 +127,8 @@ kelp/                     ← repo root
 │   ├── core/                 ← primitives, no domain logic
 │   │   ├── geometry.py       ← spherical math, physical constants
 │   │   ├── mesh.py           ← Mesh dataclass, grid-hash/KD-tree search, containment, edge walk
-│   │   ├── particles.py      ← ParticleState, ParticleStatus, FailureReason
+│   │   ├── particles.py      ← ParticleState, ParticleStatus, StatusReason (FailureReason alias)
+│   │   ├── properties.py     ← per-particle properties (PropertySpec, Extras, WET_STREAK)
 │   │   ├── particles_gen.py  ← grid + around-point seeding
 │   │   ├── release.py        ← delayed/staggered release (TODO 2.5), release dates, maximum age
 │   │   │                        (expire_aged, expired_hidden), shard offset, seed-file readers
@@ -135,6 +136,8 @@ kelp/                     ← repo root
 │   │   ├── rotation.py       ← Euler rotated-frame primitives (pole-safe tracking)
 │   │   ├── shared_fields.py  ← node-shared snapshot cache (TODO 6.9)
 │   │   └── config.py         ← YAML → AppConfig
+│   ├── engine/               ← the status resolver and the declared status and reason codes
+│   │   └── status.py         ← declared_codes, resolve, resolve_state
 │   ├── numerics/             ← math kernels (Numba hot paths)
 │   │   ├── interpolate.py    ← u/v interpolation: leastsq, barycentric, edge_leastsq
 │   │   ├── nemo_cgrid.py     ← NEMO exact C-grid: flux interpolator, 3-D Euler/RK step
@@ -142,6 +145,7 @@ kelp/                     ← repo root
 │   │   ├── integrators.py    ← Euler / RK2 / RK4 / RK45 (2D + 3D), fused kernels,
 │   │   │                        diffusion + time-aware dispatch
 │   │   ├── temporal_reconstruct.py ← 4-snapshot PCHIP in time
+│   │   ├── rng.py            ← component codes of the counter-based random draws
 │   │   ├── diffusion.py      ← counter-RNG, uniform/EM/M1 SDE kernels, Kh interp, Az kick
 │   │   ├── beaching.py       ← beaching criteria + resuspension (TODO 2.2)
 │   │   ├── sampling.py       ← scalar field sampling at particle positions (TODO 2.4)
@@ -239,9 +243,10 @@ this file:
 |---|---|
 | [`docs/dev/config.md`](docs/dev/config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [`docs/dev/mesh.md`](docs/dev/mesh.md) | `core/geometry.py`, `core/mesh.py` |
-| [`docs/dev/core.md`](docs/dev/core.md) | `core/particles.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
+| [`docs/dev/core.md`](docs/dev/core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
+| [`docs/dev/engine.md`](docs/dev/engine.md) | `engine/status.py` |
 | [`docs/dev/writers.md`](docs/dev/writers.md) | `writers.py` |
-| [`docs/dev/numerics.md`](docs/dev/numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [`docs/dev/numerics.md`](docs/dev/numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [`docs/dev/integrators.md`](docs/dev/integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
 | [`docs/dev/tracking.md`](docs/dev/tracking.md) | `tracking.py`, `resume.py`, `cli/main.py` |
 | [`docs/dev/readers.md`](docs/dev/readers.md) | `readers/` |

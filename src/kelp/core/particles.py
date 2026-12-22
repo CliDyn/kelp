@@ -20,23 +20,32 @@ from .properties import Extras
 class ParticleStatus(IntEnum):
     """Coarse particle status codes.
 
-    These five codes are the public API for particle health (BEACHED is
-    the only reversible one; NOT_RELEASED flips to ALIVE at release;
-    EXPIRED is irreversible and only occurs when ``time.max_age_days``
-    is set).  When a particle dies, its ``status`` is set to ``OUTSIDE``;
-    for finer-grained reasons (interpolation failure vs. domain exit vs.
-    surface/bottom hit) see ``FailureReason`` and the optional
+    Eight codes; 6-8 are reserved.  The first five are the public API for
+    particle health (BEACHED is the only reversible one; NOT_RELEASED
+    flips to ALIVE at release; EXPIRED is irreversible and only occurs
+    when ``time.max_age_days`` is set).  When a particle dies, its
+    ``status`` is set to ``OUTSIDE``; for finer-grained reasons
+    (interpolation failure vs. domain exit vs. surface/bottom hit) see
+    ``StatusReason`` (also named ``FailureReason``) and the optional
     ``ParticleState.failure_reason`` array.
+
+    ``SURFACED`` (6), ``SETTLED`` (7) and ``RETIRED`` (8) are reserved for
+    physics modules: no part of this version sets them, so no run writes
+    them, and the string and count helpers mention them only when they
+    occur.
     """
     ALIVE = 1         # actively being tracked
     BEACHED = 2       # stuck on coast / shallow water
     OUTSIDE = 3       # left the domain
     NOT_RELEASED = 4  # delayed release: frozen until its release step (TODO 2.5)
     EXPIRED = 5       # reached maximum age (time.max_age_days); irreversible
+    SURFACED = 6      # reserved: no part of this version sets it
+    SETTLED = 7       # reserved: no part of this version sets it
+    RETIRED = 8       # reserved: no part of this version sets it
 
 
-class FailureReason(IntEnum):
-    """Per-particle failure reason (TODO 2.6).
+class StatusReason(IntEnum):
+    """Per-particle reason of a status (TODO 2.6), also named ``FailureReason``.
 
     Set by the integrator alongside ``ParticleStatus.OUTSIDE`` to
     explain *why* a particle died.  All values fit in ``int8``.
@@ -57,6 +66,14 @@ class FailureReason(IntEnum):
       diagnostic-events field.  Currently unused (3D vertical clamps
       do not kill particles, so they don't fit the death-reason model
       this enum currently tracks).
+    * ``ICE_ABSENT`` (5), ``MELTED`` (6), ``MORTALITY`` (7),
+      ``TRAPPED`` (8), ``LANDFAST`` (9), ``GROUNDED`` (10) — *reserved*
+      for physics modules: no part of this version sets them, so no run
+      writes them, and the string and count helpers mention them only
+      when they occur.
+
+    ``FailureReason`` is the same class under its earlier name, so
+    ``FailureReason.OUT_OF_BOUNDS is StatusReason.OUT_OF_BOUNDS``.
 
     Backward-compatibility: ``ParticleState.failure_reason`` is
     optional (``None`` = not tracked).  Existing code that ignores it
@@ -75,6 +92,16 @@ class FailureReason(IntEnum):
     OUT_OF_BOUNDS = 2
     SURFACE_HIT = 3   # reserved
     BOTTOM_HIT = 4    # reserved
+    ICE_ABSENT = 5    # reserved: no part of this version sets it
+    MELTED = 6        # reserved
+    MORTALITY = 7     # reserved
+    TRAPPED = 8       # reserved
+    LANDFAST = 9      # reserved
+    GROUNDED = 10     # reserved
+
+
+#: The earlier name of :class:`StatusReason`: the same class.
+FailureReason = StatusReason
 
 
 def status_to_string(code: int) -> str:
@@ -85,18 +112,27 @@ def status_to_string(code: int) -> str:
         ParticleStatus.OUTSIDE: "outside",
         ParticleStatus.NOT_RELEASED: "not_released",
         ParticleStatus.EXPIRED: "expired",
+        ParticleStatus.SURFACED: "surfaced",
+        ParticleStatus.SETTLED: "settled",
+        ParticleStatus.RETIRED: "retired",
     }
     return _map.get(code, f"unknown({code})")
 
 
 def failure_reason_to_string(code: int) -> str:
-    """Convert a ``FailureReason`` code to a human-readable string."""
+    """Convert a ``StatusReason`` (``FailureReason``) code to a human-readable string."""
     _map = {
-        FailureReason.NONE: "none",
-        FailureReason.INTERPOLATION_FAILED: "interpolation_failed",
-        FailureReason.OUT_OF_BOUNDS: "out_of_bounds",
-        FailureReason.SURFACE_HIT: "surface_hit",
-        FailureReason.BOTTOM_HIT: "bottom_hit",
+        StatusReason.NONE: "none",
+        StatusReason.INTERPOLATION_FAILED: "interpolation_failed",
+        StatusReason.OUT_OF_BOUNDS: "out_of_bounds",
+        StatusReason.SURFACE_HIT: "surface_hit",
+        StatusReason.BOTTOM_HIT: "bottom_hit",
+        StatusReason.ICE_ABSENT: "ice_absent",
+        StatusReason.MELTED: "melted",
+        StatusReason.MORTALITY: "mortality",
+        StatusReason.TRAPPED: "trapped",
+        StatusReason.LANDFAST: "landfast",
+        StatusReason.GROUNDED: "grounded",
     }
     return _map.get(code, f"unknown({code})")
 
@@ -128,6 +164,11 @@ def count_by_status(status: np.ndarray) -> dict:
     n_expired = int(np.sum(status == ParticleStatus.EXPIRED))
     if n_expired:
         counts["expired"] = n_expired
+    # The reserved codes, likewise only when present.
+    for code in (ParticleStatus.SURFACED, ParticleStatus.SETTLED, ParticleStatus.RETIRED):
+        n = int(np.sum(status == code))
+        if n:
+            counts[status_to_string(code)] = n
     return counts
 
 
@@ -135,11 +176,13 @@ def count_failure_reasons(failure_reason: Optional[np.ndarray]) -> dict:
     """Count particles by failure-reason category.
 
     Returns an empty dict when ``failure_reason`` is ``None`` (i.e. the
-    integrator was not asked to track per-failure diagnostics).
+    integrator was not asked to track per-failure diagnostics).  The
+    reserved codes 5-10 add their keys after ``"total"``, each only when
+    its count is above zero.
     """
     if failure_reason is None:
         return {}
-    return {
+    counts = {
         "none": int(np.sum(failure_reason == FailureReason.NONE)),
         "interpolation_failed": int(
             np.sum(failure_reason == FailureReason.INTERPOLATION_FAILED)
@@ -151,6 +194,12 @@ def count_failure_reasons(failure_reason: Optional[np.ndarray]) -> dict:
         "bottom_hit": int(np.sum(failure_reason == FailureReason.BOTTOM_HIT)),
         "total": int(failure_reason.size),
     }
+    for code in (StatusReason.ICE_ABSENT, StatusReason.MELTED, StatusReason.MORTALITY,
+                 StatusReason.TRAPPED, StatusReason.LANDFAST, StatusReason.GROUNDED):
+        n = int(np.sum(failure_reason == code))
+        if n:
+            counts[failure_reason_to_string(code)] = n
+    return counts
 
 
 # ---------------------------------------------------------------------------
@@ -496,6 +545,7 @@ def load_particles(path: str) -> ParticleState:
 
 __all__ = [
     "ParticleStatus",
+    "StatusReason",
     "FailureReason",
     "status_to_string",
     "failure_reason_to_string",

@@ -2,7 +2,7 @@
 
 > **Covers:** the beaching model — how a particle near the shore can strand (become BEACHED) and later re-float, the four stranding criteria, the stochastic stranding and release timescales, and how the post-step hook turns those decisions into status changes.
 > **Does not cover:** the YAML keys that switch beaching on and tune it (see `configuration.md` §3.2); the deterministic advection step that moves particles before the hook runs (see `time_integration.md`); how a particle's containing element and the coastal-element flags are computed (see `localization.md` and the mesh notes, [dev/mesh.md](dev/mesh.md)).
-> **Code:** `src/kelp/numerics/beaching.py:evaluate_beaching`, `src/kelp/tracking.py:_apply_beaching_hook` (authoritative implementation).
+> **Code:** `src/kelp/numerics/beaching.py:evaluate_beaching`, `src/kelp/numerics/beaching.py:_bernoulli_draws`, `src/kelp/tracking.py:_apply_beaching_hook` (authoritative implementation).
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 A real floating tracer — a piece of plastic, an oil droplet, a larva — does not
@@ -193,9 +193,16 @@ kind of memoryless probability as stochastic stranding:
 $$P_\text{release} = 1 - \exp\!\left(-\frac{|\Delta t|}{t_\text{resuspend}}\right)$$
 
 with $t_\text{resuspend}$ the mean time to re-float once back in the water. Because
-the stochastic branch iterates over `beached & rewet` only, the water gate applies
-here too: a stranded particle still sitting on a dry flat draws no release chance at
-all.
+the stochastic branch evaluates draws only on the mask of re-wetted eligible beached
+particles, the water gate applies here too: a stranded particle still sitting on a
+dry flat draws no release chance at all.
+
+**Landfast exclusion:** when the run tracks failure reasons
+(`mode.track_failure_reason`), any `BEACHED` particle whose reason is
+`StatusReason.LANDFAST` (code 9) is left out of the entire resuspension block: it
+never resuspends under any policy and its `wet_streak` counter stays 0. No part of
+this version sets `LANDFAST`, so every run behaves identically until a physics
+module uses it.
 
 
 **failure_reason interplay** (2026-08-16): the `on_failure` remap turns a
@@ -236,7 +243,22 @@ Two points are essential for correctness:
   construction**, `(h >> 11) / 2**53`, rather than the naive `h / 2**64`. The naive
   form can round *up* to exactly `1.0` for the largest hash values, which would break
   the half-open `[0, 1)` contract and, for example, never let a probability-1 event
-  fail. The 53-bit form (the function `_u01`) stays strictly below one.
+  fail. The 53-bit form stays strictly below one.
+
+Both stochastic decisions — stranding and resuspension — are evaluated by one
+compiled Numba kernel (`_bernoulli_draws`) over all particles, passing all five
+keys as `uint64` (forming `pid_offset + i` in `uint64`), computing the same 53-bit
+`(h >> 11) / 2**53` uniform value, and making the same strict `u < p` comparison
+against `p = 1 - exp(-|dt| / t)` computed in NumPy before the kernel call (the
+kernel call is skipped when no particle matches the candidate mask). The resulting
+boolean mask is ORed into the decisions of the other criteria. Because each
+particle's draw depends only on its own key, the result does not depend on the
+number of threads or the evaluation order. The scalar function `_u01` stays as the
+reference function.
+A probability of a NumPy float type other than float64 (a timescale given as
+`numpy.float32` in a configuration built in Python; a YAML configuration always gives
+float64) is compared per particle as before, `_u01(...) < p` under NumPy's promotion
+rules, so such a run also keeps the decisions of KELP 1.3.0.
 
 The beaching seed is taken from the beaching configuration, falling back to the
 diffusion seed when not set. Because the step index in the key is the *global* step
@@ -284,7 +306,11 @@ hook *applies*** the decisions, writing BEACHED into the `to_beach` rows and ALI
 into the `to_release` rows. The tracking loop stores the updated `wet_streak` array
 back into `state.extras["wet_streak"]` via `state.with_extras(wet_streak=...)`
 (leaving earlier states unmutated), and every checkpoint writes it from there as
-`restart_wet_streak`.
+`restart_wet_streak`. Immediately after the beaching hook, the step loop passes the
+state through the status resolver (`resolve_state` in `src/kelp/engine/status.py`)
+with the beaching outcome as its base; no other source proposes a status in this
+version, so the resolver returns the state unchanged (the resolution rules live in
+[dev/engine.md](dev/engine.md)).
 
 Two practical notes:
 

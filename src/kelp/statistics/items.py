@@ -48,7 +48,8 @@ from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence,
 
 import numpy as np
 
-from ..core.particles import FailureReason, ParticleStatus
+from ..core.particles import ParticleStatus
+from ..engine.status import declared_codes
 from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
                    StepView, StreamSpec, njit, prange, register_item, scatter_add)
@@ -81,10 +82,10 @@ TRANSITIONS_EXPIRY: Tuple[Tuple[str, int, int], ...] = TRANSITIONS + (
     ("beached_to_expired", _BEACHED, _EXPIRED),
 )
 
-#: The ``FailureReason`` codes, the coordinate of the ``reason`` dim (0 ... 4).
-REASON_CODES: np.ndarray = np.array(sorted(int(r) for r in FailureReason), dtype=np.int32)
-if REASON_CODES.tolist() != list(range(REASON_CODES.size)):  # pragma: no cover - enum contract
-    raise RuntimeError("statistics: the FailureReason codes must be 0 ... n-1, got "
+#: The declared reason codes, the coordinate of the ``reason`` dim (0 ... 4).
+REASON_CODES: np.ndarray = np.array(declared_codes(max_age=False).reasons, dtype=np.int32)
+if REASON_CODES.tolist() != list(range(REASON_CODES.size)):  # pragma: no cover - code contract
+    raise RuntimeError("statistics: the declared reason codes must be 0 ... n-1, got "
                        f"{REASON_CODES.tolist()}")
 
 #: The dim each coordinate of a binned item belongs to (cohort table columns: ``cohort``).
@@ -631,7 +632,7 @@ class Failures(_Binned):
     (with ``time.max_age_days`` also ALIVE→EXPIRED and BEACHED→EXPIRED,
     :data:`TRANSITIONS_EXPIRY`) between the pre-step and the post-hook status, binned at the post-hook
     position at the step end; the ``reason`` index is the post-step
-    ``FailureReason`` code when the run tracks it.  A failure that the
+    reason code when the run tracks it.  A failure that the
     beaching hook remaps and resuspends within one call is not observable and
     not counted.
     """
