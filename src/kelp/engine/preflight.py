@@ -456,7 +456,10 @@ def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional
         class its requirement names.
     """
     out: Dict[str, Optional[str]] = {}
-    for f in getattr(resolved, "primary_fields", ()):
+    fields = (*getattr(resolved, "primary_fields", ()), *getattr(resolved, "column_fields", ()))
+    for f in fields:
+        if f.source_var is None:        # the run's own velocity
+            continue
         if f.source_var not in ds.variables:
             raise ValueError(f"modules.{f.module}: the variable '{f.source_var}' is not in the "
                              f"run's dataset (needed once per step for {f.role}); valid: a "
@@ -478,12 +481,12 @@ def _bind_field_units(m, context: PreflightContext):
     """``context.field_units`` of the resolved module ``m``: the units of a field ``m``
     requests, by stream and role.  A primary role goes through the module's own
     requirement to its ``source_var``, so two modules may give one role to two variables."""
-    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields
+    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields, _primary_source
     source: Dict[str, str] = {}
     streams = set()
     for req in m.module.required_fields():
-        if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
-            source[req.var] = req.source_var
+        if _primary_source(req) is not None:
+            source[req.var] = _primary_source(req)
         elif req.stream != _PASSIVE_PRIMARY[0]:
             for f in _expand_stream_fields(m.name, m.module_id, req):
                 streams.update((f.stream, r) for r in (f.role, f.north) if r is not None)
@@ -529,12 +532,12 @@ def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str) -> D
 def _bind_field_has_depth(m, context: PreflightContext):
     """``context.field_has_depth`` of the resolved module ``m``, bound as
     :func:`_bind_field_units`."""
-    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields
+    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields, _primary_source
     source: Dict[str, str] = {}
     levels: Dict[tuple, Optional[str]] = {}
     for req in m.module.required_fields():
-        if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
-            source[req.var] = req.source_var
+        if _primary_source(req) is not None:
+            source[req.var] = _primary_source(req)
         elif req.stream != _PASSIVE_PRIMARY[0]:
             for f in _expand_stream_fields(m.name, m.module_id, req):
                 levels.update({(f.stream, r): f.level for r in (f.role, f.north)
@@ -785,7 +788,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         (``modules.<name>: ...``), a guard bound that is not a finite number
         > 0, a constant that is not a finite real number, a ``const.<name>``
         or ``const_int.<name>`` a kernel reads that its module's
-        ``Preflight.constants`` does not give, a ``const_int.<name>`` whose
+        ``Preflight.constants`` does not give, an ``offset_const`` of a
+        field requirement it does not give, a ``const_int.<name>`` whose
         value is not integral with a magnitude <= 2**53, a seed
         column an init kernel reads that the seed file lacks,
         a module attribute with a name outside ``<module>_*``, a name the
@@ -843,6 +847,13 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
             raise _module_error(m.name, exc) from exc
         constants[m.name] = _check_result(m.name, pf)
         results[m.name] = pf
+        for f in getattr(resolved, "column_fields", ()):
+            if (f.module == m.name and f.offset_const is not None
+                    and f.offset_const not in constants[m.name]):
+                raise ValueError(f"modules.{m.name}: {f.evaluator} of '{f.source_var}' ({f.role}): "
+                                 f"offset_const {f.offset_const!r} is not a run constant of the "
+                                 "module; valid: the names of its Preflight.constants "
+                                 f"({', '.join(sorted(constants[m.name])) or 'none'})")
         for spec in m.kernels:
             for x in spec.inputs:
                 if not x.startswith((_CONST, _CONST_INT)):

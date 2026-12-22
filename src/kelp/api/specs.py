@@ -174,11 +174,33 @@ class FieldRequirement:
         (``field.<var>``), so a kernel does not depend on the dataset's
         spelling.  None on every other stream (the stream's ``variables`` map
         gives the name).
+    depth_from : str or None
+        On ``stream="primary"``: the name of a ``float64`` record property of
+        the module, a depth in metres.  The evaluators ``column_mean`` and
+        ``column_anomaly`` average from the surface down to it; without an
+        evaluator the scalar is sampled at that depth in place of ``z``.
+    offset_const : str or None
+        On ``stream="primary"``, a ``column_mean`` of a scalar: the name of a
+        constant of the module's ``Preflight.constants`` that is subtracted
+        from the scalar before anything else (e.g. 273.15 for kelvin).
+    cadence_key : str or None
+        The key of the module's configuration that the refusal of a too long
+        record interval names.  None: the module's one key for its forcing
+        interval, where it has one.
+
+    On ``stream="primary"`` three evaluators read the run's own output over a
+    depth; ``north`` marks the run's own velocity (no ``source_var``):
+    ``column_anomaly`` (``active_stage``, velocity: the mean over ``[0,
+    depth_from]`` minus the top layer), ``column_mean`` (``passive_step``,
+    velocity or scalar: the mean; for a scalar with ``params`` ``{c1, c2}`` the
+    mean of ``max(c1 x + c2 x**2, 0)``) and ``column_top`` (``passive_step``,
+    velocity: the top layer).
 
     Refused at construction: ``level`` other than None or ``"top"``, a limit
     that is not a positive finite number, ``warn_interval_s >
     max_interval_s``, ``north == var``, a ``north`` or ``units`` that is not a
-    str or None, a ``source_var`` that is not a non-empty str or that stands on
+    str or None, a ``source_var``, ``depth_from``, ``offset_const`` or
+    ``cadence_key`` that is not a non-empty str, one of the first three on
     another stream than ``"primary"``.  The module registry checks the rest against the run (the
     stream must be configured, the roles must exist, a kernel must read the
     field).
@@ -194,6 +216,9 @@ class FieldRequirement:
     max_interval_s: Optional[float] = None
     warn_interval_s: Optional[float] = None
     source_var: Optional[str] = None
+    depth_from: Optional[str] = None
+    offset_const: Optional[str] = None
+    cadence_key: Optional[str] = None
 
     def __post_init__(self) -> None:
         self._check_new_fields()
@@ -258,6 +283,19 @@ class FieldRequirement:
                 raise ValueError("FieldRequirement.source_var: valid only with stream='primary' "
                                  "(an auxiliary stream names its variables in "
                                  "data.aux_streams.<stream>.variables)")
+        for name, what in (("depth_from", "the name of a property of the module"),
+                           ("offset_const", "the name of a constant of the module's preflight"),
+                           ("cadence_key", "a key of the module's configuration")):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            text = f"FieldRequirement.{name}: {value!r}; valid: {what}"
+            if not isinstance(value, str):
+                raise TypeError(text)
+            if not value:
+                raise ValueError(text)
+            if name != "cadence_key" and self.stream != "primary":
+                raise ValueError(f"FieldRequirement.{name}: valid only with stream='primary'")
 
 
 @dataclass(frozen=True)

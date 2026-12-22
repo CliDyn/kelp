@@ -328,7 +328,7 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
     ``numerics.diffusion.az_dt_sub_max`` or ``az_guard_f`` set (checked, or
     without effect), or a module with its own ``preflight`` or
     ``attributes``; or a masked primary field (pure ice: the data checks of
-    its preflight); or a scalar of the run's own output read once per step."""
+    its preflight); or a field of the run's own output a module reads."""
     from ..core.config import az_kick_runs
     from ..engine.registry import column_active
 
@@ -339,7 +339,8 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
             or "update_state" in hooks or "post_resolve" in hooks
             or "velocity_lock" in hooks):
         return True
-    if getattr(resolved, "stream_fields", ()) or getattr(resolved, "primary_fields", ()):
+    if any(getattr(resolved, name, ())
+           for name in ("stream_fields", "primary_fields", "column_fields")):
         return True
     if column_active(resolved) and (
             "vertical_velocity" in hooks or az_kick_runs(diffusion)
@@ -446,7 +447,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None, seeds=None):
     limited = resolved is not None and bool(resolved.primary_cadence)
     if limited and (not dt or n_steps is None):
         from ..engine.primary_cadence import not_checked_lines
-        yield from not_checked_lines(resolved)
+        yield from not_checked_lines(resolved, config, ds)
     if not dt:
         yield "  preflight: needs numerics.dt"
         return

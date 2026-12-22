@@ -284,7 +284,8 @@ def test_required_fields_refused(sandbox):
     assert str(exc.value) == ("modules.f: field requirement FieldRequirement(stream='primary', "
                               "var='temp', role='passive_step', evaluator=None, params=None, "
                               "north=None, level=None, units=None, max_interval_s=None, "
-                              "warn_interval_s=None, source_var=None) reads the run's own output "
+                              "warn_interval_s=None, source_var=None, depth_from=None, "
+                              "offset_const=None, cadence_key=None) reads the run's own output "
                               "and needs source_var (the variable's name in the run's dataset)")
     registry.register_module(make_module(
         "g", 51, fields=(FieldRequirement("ocean", "temp", "passive_step"),)))
