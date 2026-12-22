@@ -216,7 +216,9 @@ records lie; `kelp info` prints the same one:
 ```
 
 With several realizations (`time.num_runs`) there is a line for the first and one for the
-last. A step that starts on the last record is still made, so the run can end one step
+last. A resumed leg (`--resume`) prints the line of the whole run, and `resume: continuing
+from ... at step` where it goes on. For a run with `--temporal-interp` give `kelp info` the
+same option. A step that starts on the last record is still made, so the run can end one step
 after it. A forcing without calendar dates gives the instants in seconds.
 
 At the end of every run, realization and leg one line says where the particles are, with
@@ -228,9 +230,9 @@ needs it):
 ```
 
 A run that used up its records adds a line, `Ended early: the forcing ends at ...; 169 of
-200 steps made`; it still ends with exit status 0. If that happens before the first record
-is due (`numerics.output_freq` steps), the output holds no record and a warning says so.
-The usual cause is a single record, or a start near the end of the files (near their
+200 steps made`; it still ends with exit status 0. A run that ends before the first record
+is due (`numerics.output_freq` steps) leaves an output without records, and a warning says
+so. Where the forcing is the reason, the usual cause is a single record, or a start near the end of the files (near their
 beginning in a backward run): start elsewhere, or set `time.on_exhausted: cycle`, which
 repeats the records and turns a single one into a steady flow.
 
@@ -255,7 +257,7 @@ particles were pushed onto land and how many started in a land cell. How to tell
 open edge in the output: `nemo.md` §5b.
 
 On such a mesh a run without physics modules also counts, in a line of its own, the alive
-particles that `stand still on land or below the floor of their cell`: seeds placed there,
+particles that `are on land or below the floor of their cell, where the velocity is zero`: seeds placed there,
 and the few whose step cut a corner of the coast (`mitgcm.md` §1).
 
 ## Optional subsystems

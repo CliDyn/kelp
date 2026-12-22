@@ -1008,10 +1008,10 @@ def test_the_end_counts_the_particles_at_rest(tmp_path, regional, capsys, three_
         _track(_yaml(tmp_path, seeds, three_d=three_d, n_steps=2))
     said = capsys.readouterr().out
     n = 2 if three_d else 1
-    assert (f"    alive: {n} stand still on land or below the floor of their cell, "
+    assert (f"    alive: {n} are on land or below the floor of their cell, "
             "where the velocity is zero\n") in said
     _track(_yaml(tmp_path, seeds[:1], tag="wet", three_d=three_d, n_steps=2))
-    assert "stand still" not in capsys.readouterr().out
+    assert "are on land" not in capsys.readouterr().out
 
 
 def test_what_info_and_the_output_say(tmp_path, regional, capsys):

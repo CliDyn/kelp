@@ -1345,7 +1345,7 @@ def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
                     "data.time_averaging: mean when each stamp is the END of its averaging "
                     "interval, else data.time_stamp (centre: the stamps are right as they are) and "
                     "data.time_window", RuntimeWarning))
-    elif averaging == "mean" and said == {"point"}:
+    elif averaging == "mean" and said == {"point"} and ds.sizes.get("time", 1) > 1:
         out.append((head + "snapshots, taken here as means, half an interval before their stamps. "
                     "Set data.time_averaging: instant", RuntimeWarning))
     return out
@@ -1780,7 +1780,7 @@ def _instant_text(t: float, epoch: Optional[Tuple[str, str]]) -> str:
     if epoch is None:
         return f"{t:.10g} s"
     import cftime
-    return _render_fields(cftime.num2date(round(t), epoch[0], calendar=epoch[1],
+    return _render_fields(cftime.num2date(round(t, 3), epoch[0], calendar=epoch[1],
                                           only_use_cftime_datetimes=True))
 
 
@@ -1844,7 +1844,9 @@ def run_lines(config, ds, *, file_times, n_time_total: int, start_idx: int,
                   _index_to_sim_time(idx, file_times, n_time_total, on_exhausted, dt=dt, cycle=cyc))
         fit = int(n_steps)
         if on_exhausted == "stop" and temporal_interp:
-            fit = bisect_left(range(fit), True, key=lambda k: off_the_records(
+            # no more steps than the records span
+            reach = min(fit, int((file_times[-1] - file_times[0]) / dt) + 3)
+            fit = bisect_left(range(reach), True, key=lambda k: off_the_records(
                 t0 + k * dt * direction, file_times, tol))
         elif on_exhausted == "stop":                    # a record a step
             fit = min(fit, n_time_total - idx if direction > 0 else idx + 1)

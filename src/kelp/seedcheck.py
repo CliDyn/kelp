@@ -87,7 +87,7 @@ def _at_rest(mesh: Mesh, elem, inside, z, three_d: bool) -> Tuple[np.ndarray, np
 
 
 def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool) -> int:
-    """How many ``ALIVE`` particles of ``state``, on a mesh with ``sides``, stand still on
+    """How many ``ALIVE`` particles of ``state``, on a mesh with ``sides``, are on
     land or below the floor of their cell: one containing-element search."""
     i = np.flatnonzero(state.status == ParticleStatus.ALIVE)
     if not i.size:

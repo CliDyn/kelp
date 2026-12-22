@@ -831,6 +831,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
         # line, exit 1, as the later refusals of info
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    if args.temporal_interp:
+        config.numerics.temporal_interp = True
     try:
         reader = get_reader(config.mesh.type)
     except KeyError as exc:
@@ -1154,6 +1156,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "info", help="show mesh stats and time range for a config",
     )
     p_info.add_argument("config", help="path to YAML config file")
+    p_info.add_argument(
+        "--temporal-interp", action="store_true",
+        help="describe the run that 'kelp run --temporal-interp' makes",
+    )
     p_info.add_argument(
         "--resume", action="store_true",
         help="print the resume state (checkpoint, steps done and left) even "

@@ -371,6 +371,31 @@ def test_one_record_is_one_step(tmp_path):
     assert not _about(ran.warned, "wrote no record")
 
 
+@pytest.mark.parametrize("steps", [2, 3])
+def test_fewer_steps_than_the_first_record_needs(flat, tmp_path, steps):
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=steps, numerics={"output_freq": 3})
+    ran = kelp("run", cfg)
+    assert ran.code == 0
+    assert _about(ran.warned, "wrote no record") == ([] if steps == 3 else [
+        "the run wrote no record: it has 2 steps, and the first record is due after step 3 "
+        "(numerics.output_freq)"])
+
+
+def test_the_steps_may_be_many_and_short(flat, tmp_path):
+    many = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=10**19)
+    assert "only 169 of 10000000000000000000 steps" in line(kelp("info", many).out, "Run:")
+    short = shelf.config(flat, tmp_path / "s", [[*IN, 0.0]], n_steps=1, numerics={"dt": 0.25})
+    assert "2010-01-01 12:00:00 -> 2010-01-01 12:00:00.25, 1 steps" in line(kelp("info", short).out, "Run:")
+
+
+def test_info_takes_the_interpolation_of_the_command_line(flat, tmp_path):
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=2,
+                       numerics={"temporal_interp": False, "integrator": "euler"})
+    assert kelp("info", cfg).code == 1
+    info, ran = (kelp(c, cfg, "--temporal-interp") for c in ("info", "run"))
+    assert info.code == ran.code == 0 and line(info.out, "Run:") == line(ran.out, "Run:")
+
+
 def test_realizations_have_their_own_instants(flat, tmp_path):
     cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=60,
                        time={"num_runs": 3, "run_interval": 3})
@@ -445,6 +470,15 @@ def test_an_averaging_against_the_attribute_of_the_file(tmp_path, key, method, s
     assert text.startswith(f"data.time_averaging is '{key}', but the cell_methods of U (unod) are "
                            f"'{method}': {says}")
     assert info.err.splitlines() == [f"warning: {text}"]
+
+
+def test_one_snapshot_is_not_moved_and_gives_no_warning(tmp_path):
+    case = shelf.build(tmp_path / "in", n_records=1)
+    with xr.open_dataset(case.data / "unod.fesom.2010.nc", decode_times=False) as ds:
+        ds = ds.load()
+    ds["unod"].attrs["cell_methods"] = "time: point"
+    ds.to_netcdf(case.data / "unod.fesom.2010.nc")
+    assert kelp("info", shelf.config(case, tmp_path, [[*IN, 0.0]], n_steps=1)).err == ""
 
 
 def test_info_repeats_the_warning_of_an_unset_averaging(flat, tmp_path):

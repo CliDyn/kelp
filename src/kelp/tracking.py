@@ -4874,12 +4874,17 @@ def _run_single_realization(
             at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D))
                      if mesh.sides is not None and modules is None else 0)):
         print(_line)
-    if forcing_used_up and not no_records and _done < _rec_every:
-        warnings.warn(
-            f"the run wrote no record: {_forcing_end}, after {_done} of {_planned} steps, and the "
-            f"first record is due after step {_rec_every} (numerics.output_freq); start where more "
-            "of the forcing lies ahead, or set time.on_exhausted: cycle, which repeats the records "
-            "(a single one is a steady flow)", RuntimeWarning, stacklevel=2)
+    if not no_records and _done < _rec_every:
+        _due = f"the first record is due after step {_rec_every} (numerics.output_freq)"
+        if forcing_used_up:
+            warnings.warn(
+                f"the run wrote no record: {_forcing_end}, after {_done} of {_planned} steps, and "
+                f"{_due}; start where more of the forcing lies ahead, or set time.on_exhausted: "
+                "cycle, which repeats the records (a single one is a steady flow)",
+                RuntimeWarning, stacklevel=2)
+        elif writer is not None and _done == _planned:
+            warnings.warn(f"the run wrote no record: it has {_planned} steps, and {_due}",
+                          RuntimeWarning, stacklevel=2)
 
     # Time-aware downgrade summary
     if _downgrade_count > 0 and verbose and _is_multistage:
@@ -5087,7 +5092,7 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
     if said:
         lines.append("    outside: " + ", ".join(said))
     if at_rest:
-        lines.append(f"    alive: {at_rest} stand still on land or below the floor of their cell, "
+        lines.append(f"    alive: {at_rest} are on land or below the floor of their cell, "
                      "where the velocity is zero")
     if forcing_end:
         lines.append(f"  {'Ended early:':<19}{forcing_end}; {done} of {planned} steps made "
