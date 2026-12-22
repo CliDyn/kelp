@@ -78,7 +78,7 @@ forcing.
 Models like FESOM2 write time-averaged output (e.g. monthly means) timestamped at
 the **end** of the averaging window. Set `time_averaging: mean` to shift each
 timestamp to the window midpoint; `instant` for snapshots. If unset, KELP
-warns and suggests a default by mesh type (FESOM2 and HEALPix → `mean`, FESOM-C and NEMO → `instant`).
+warns and suggests a default by mesh type (FESOM2, HEALPix, and MITgcm → `mean`, FESOM-C and NEMO → `instant`; for MITgcm state files and snapshots set `instant`).
 Output whose stamps are not the end of the window — a mean stamped at the START of its day or
 month, as stores written from GRIB with the reference time are (`healpix.md` §2) — needs
 `data.time_stamp` + `data.time_window` (e.g. `start` + `calendar_day`) in place of
@@ -155,8 +155,8 @@ time:
 ```
 
 The dates are checked against the run's own clock, which starts at the start
-record's time. Under `data.time_averaging: mean` (the default for FESOM2 and
-HEALPix) that is the window centre, 12:00 for daily means, so in the same run on
+record's time. Under `data.time_averaging: mean` (the default for FESOM2,
+HEALPix, and MITgcm) that is the window centre, 12:00 for daily means, so in the same run on
 daily means the dates must be written at 12:00 (`"2001-01-01T12:00"`); the
 message of a refused date names the two nearest instants that would do.
 
@@ -195,7 +195,7 @@ pulse is refused, shard 0 included (`configuration.md` §5).
   excess and the first row. The bed of a z-level mesh is a staircase, so a seed at the
   true depth of a slope can lie some metres under it. On a sigma mesh (FESOM-C) the line
   says "deeper than the still-water depth" and gives no warning, because the sea surface
-  may stand higher; on the NEMO C-grid path it says "on land or below the floor", where
+  may stand higher; on a C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) it says "on land or below the floor", where
   the velocity is zero and a particle never moves; in a run with physics modules,
   one on land ends as `outside` and one below the floor is brought back to it or above it
   (`nemo.md` §5b).
@@ -228,8 +228,8 @@ leaves the mesh like one that drifts out through an open boundary, and both are
 `outside`; the log then says so under the last line. `numerics.beaching` (`enabled:
 true`) tells them apart by its `criteria`: `coastal_element` and `on_failure` strand a
 particle at every edge of the mesh, at any depth, so the open boundary of a regional mesh
-counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On the NEMO
-C-grid path no flow crosses a coast, so without physics modules `outside` is the open edge
+counts as coast too, `depth` in water shallower than `depth_min` (`beaching.md`). On a
+C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) no flow crosses a coast, so without physics modules `outside` is the open edge
 and the note is absent. In a run with physics modules,
 wind, waves, or a horizontal diffusion kick can carry a particle onto land, where it ends
 `outside` (`OUT_OF_BOUNDS`) at its step-start position; the end of the run prints how many
@@ -245,8 +245,9 @@ README reference and [`configuration.md`](configuration.md); the mechanics are i
 - **Beaching / resuspension** (`numerics.beaching`) — [`beaching.md`](beaching.md).
 - **Scalar sampling** (`mode.sample_vars`, `numerics.sample_interp`) —
   [`field_sampling.md`](field_sampling.md).
-- **Pole-safe rotated frame** (`mesh.rotation`, FESOM2 + HEALPix) —
-  [`coordinate_frame.md`](coordinate_frame.md). Output is always geographic.
+- **Pole-safe rotated frame** (`mesh.rotation`, FESOM2, HEALPix, FESOM 1.4,
+  NEMO C-grid, MITgcm) — [`coordinate_frame.md`](coordinate_frame.md). Output
+  is always geographic.
 - **u/v interpolation method** (`numerics.uv_interp`: `leastsq` /
   `barycentric` / `edge_leastsq`, plus `edge_leastsq_bc` coastal ghosts) —
   [`interpolation.md`](interpolation.md) §1 (the edge-neighbor method is

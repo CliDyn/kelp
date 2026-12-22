@@ -1,7 +1,7 @@
 # Writing a reader for an Arakawa C-grid model
 
 > **Covers:** how a reader turns a structured C-grid ocean model (normal velocities on cell sides) into an unstructured quadrilateral `Mesh` with `Mesh.sides`, supplies velocity and scalar records, declares its options and hooks, and verifies its topology and sign conventions.
-> **Does not cover:** the interpolation equations (see `velocity_interpolation.md` §8), the NEMO user guide (see `nemo.md`), or the general configuration schema (see `configuration.md`).
+> **Does not cover:** the interpolation equations (see `velocity_interpolation.md` §8), the NEMO and MITgcm user guides (see `nemo.md` and `mitgcm.md`), or the general configuration schema (see `configuration.md`).
 > **Code:** `src/kelp/core/side_grid.py:SideGrid`, `src/kelp/core/side_grid.py:ZLevelSides`, `src/kelp/core/side_grid.py:check_side_grid`, `src/kelp/readers/_sides.py:compact_sides`, `src/kelp/readers/_sides.py:gather`, `src/kelp/readers/_sides.py:w_from_side_fluxes`, `src/kelp/readers/_declare.py:ReaderDeclaration`, `src/kelp/side_checks.py:refuse_run`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`, `tests/_side_reader.py:SideReader`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -206,7 +206,7 @@ A side that belongs to only one wet cell is either a **closed shore** (adjacent 
 - Many models store as many U and V points as cells, so the last row or column of sides is in no array. Add these sides yourself: as closed sides with speed 0 where the model has a wall, or leave the outermost cells out so that every cell has its four sides.
 - Leave open-boundary sides with their model velocity. A particle that crosses an open edge leaves the mesh and becomes `OUTSIDE` (`OUT_OF_BOUNDS` or `INTERPOLATION_FAILED` if an RK stage leaves first).
 
-**Dry cells (optional ring).** Dry cells (`cell_levels[e] == 0`, placed at `n_wet .. E - 1`, `cell_sides = -1`, `cell_side_sign = 0`) are optional. The kernel returns `(0, 0, 0, True)` inside any dry cell, so a particle or RK stage that enters one reads zero velocity instead of failing immediately. A reader may append one ring of dry cells around the wet ocean (as `NemoReader` does), include all land cells of its grid as dry cells (as `tests/_side_reader.py` does), or omit dry cells altogether (`n_wet == E`). Never place dry cells outside an open boundary edge, or particles that should exit as `OUTSIDE` will stall there with zero velocity.
+**Dry cells (optional ring).** Dry cells (`cell_levels[e] == 0`, placed at `n_wet .. E - 1`, `cell_sides = -1`, `cell_side_sign = 0`) are optional. The kernel returns `(0, 0, 0, True)` inside any dry cell, so a particle or RK stage that enters one reads zero velocity instead of failing immediately. A reader may append one ring of dry cells around the wet ocean (as `NemoReader` and `MitgcmReader` do), include all land cells of its grid as dry cells (as `tests/_side_reader.py` does), or omit dry cells altogether (`n_wet == E`). Never place dry cells outside an open boundary edge, or particles that should exit as `OUTSIDE` will stall there with zero velocity.
 
 ---
 
@@ -359,6 +359,8 @@ The core validates generic configuration syntax and passes several keys through 
 ---
 
 ## 15. Contract test and template
+
+For a concrete package reader that needs no model-specific `mesh:` options and lives entirely in one folder plus one row of `kelp.readers._KNOWN_READERS`, see `src/kelp/readers/mitgcm/` (`_declare.py`, `_grid.py`, `reader.py`) alongside `src/kelp/readers/nemo/`.
 
 Copy `tests/_side_reader.py` as a starting template (it numbers the sides again for every record; keep them in `mesh.reader_data` instead, section 9) and mirror `tests/test_side_reader_contract.py` for a C-grid reader.
 

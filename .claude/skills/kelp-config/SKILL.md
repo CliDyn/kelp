@@ -46,7 +46,10 @@ campaign order-of-operations and the setup pitfalls.
    resolves what time each record represents from the files (time bounds, the raw writer's schedule,
    or `data.time_stamp` + `data.time_window`), so leave it unset there. FESOM2
    output is time-averaged at EVERY cadence, daily included: write
-   `time_averaging: mean` (its timestamps are the window END). `instant` is for
+   `time_averaging: mean` (its timestamps are the window END). MITgcm
+   diagnostics averages are end-stamped too (`time_averaging: mean` is the
+   default with a warning; use `instant` for state files and snapshots; skill
+   `kelp-mitgcm`). `instant` is for
    true snapshot archives only (FESOM-C); if you cannot prove the file holds
    snapshots, write `mean`. Omitting it only produces a guess and a warning. Prefer
    explicit `numerics.dt` and `mode.var_u/var_v/var_w` when the
@@ -75,7 +78,8 @@ campaign order-of-operations and the setup pitfalls.
 
 1. **Interview / inspect.** Establish: model family (FESOM2 → z-levels,
    FESOM 1.4 → `mesh.type: fesom14`, z-levels, u/v/w on the levels — start from
-   `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma), 2D or 3D, forward or backward, mesh path, velocity
+   `examples/config_fesom14_levelwise.yaml`; FESOM-C → sigma; NEMO → skill
+   `kelp-nemo`; MITgcm → `mesh.type: mitgcm`, skill `kelp-mitgcm`), 2D or 3D, forward or backward, mesh path, velocity
    file(s), particle seed file, run length, output destination. If the data
    is on disk, look at it (`ncdump -h`, `ds.data_vars`) instead of guessing
    variable names and time cadence.
@@ -103,8 +107,8 @@ campaign order-of-operations and the setup pitfalls.
 4. **Check cross-key constraints** (full list in `docs/configuration.md`):
    - `var_u: unod`/`vnod` (node-layout velocities), HEALPix and the NEMO T-point
      path require `numerics.uv_interp: barycentric` — `leastsq`/`edge_leastsq` fail at
-     startup (element-centre math); NEMO `nemo_grid: cgrid` sets `uv_interp: side` itself
-     (skill `kelp-nemo`). FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
+     startup (element-centre math); NEMO `nemo_grid: cgrid` (skill `kelp-nemo`) and
+     `mesh.type: mitgcm` (skill `kelp-mitgcm`) set `uv_interp: side` themselves. FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
      ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
      dimension (`elem` vs `nod2`), never from the name.
    - 3-D horizontal diffusion: only `scheme: uniform` works; `em`/`m1` raise (vertical
@@ -242,7 +246,7 @@ numerics:
   #             kh_meridional: 100.0, seed: 42}
 
 mesh:
-  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo
+  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm
   meshpath: path/to/fesom.mesh.diag.nc
   # wet_mask_vars: [uo, vo] # healpix only: build the wet mask from record 0 of meshpath (required for pure sea-ice HEALPix runs)
   # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (FESOM2/HEALPix): the lon/lat metric degenerates near the pole; output stays geographic
@@ -260,7 +264,7 @@ data:
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix) for physics modules; docs/aux_streams.md
-  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10 (CT + SA: NEMO ln_teos10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
+  # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80, MITgcm) or teos10 (CT + SA: NEMO ln_teos10, MITgcm TEOS-10); read by statistics.derived and by modules declaring reads_ts_convention() (e.g. modules.buoyancy with law, modules.biofouling); set from the model run's namelist
 
 time:
   start_date: "2005-01-01"   # temporal_interp: the run starts at this instant; discrete: must equal a RAW file timestamp (list them: `ncdump -t -v time FILE`; `kelp info` shows only the first and last) — with time_stamp/time_window (and fesom14) a RESOLVED one (window centre, e.g. 12:00)
@@ -668,8 +672,8 @@ modules:
   step), `euler`/`rk2`/`rk4`, linear time reconstruction, diffusion off or
   `uniform` with `split` (2-D RK2/RK4 on `fesom2`/`healpix`: also `em`/`m1`
   with `split_rk`), any `mesh.rotation`, forward or backward
-  (`time.on_exhausted: stop`; refused on `fesomc`, `fesom14`, `nemo` `tpoint`
-  or 3-D `cgrid`, HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
+  (`time.on_exhausted: stop`; refused on `fesomc`, `fesom14`, `nemo` `tpoint`,
+  3-D side-velocity meshes (`nemo` `cgrid`, `mitgcm`), HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
   `modules.sea_ice` in `mode: pure` — allowed with `mode: two_state`, where
   locked particles discard the terms — with horizontal-velocity statistics
   items, and in 2-D with `mode.sigma_layer` not null/0 or `mode.sigma_mean:
@@ -715,7 +719,7 @@ modules:
 - **Key rules (`oil`):** 2-D or 3-D z-level (`mode.uv_vertical: layer`) on
   `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
   reconstruction, diffusion off or `split`/`split_rk` (`combined` refused),
-  `time.on_exhausted: stop` when the run reads an auxiliary stream. Refused on `fesomc`, `fesom14`, `nemo`, HEALPix
+  `time.on_exhausted: stop` when the run reads an auxiliary stream. Refused on `fesomc`, `fesom14`, `nemo`, `mitgcm`, HEALPix
   `pixel`, `rk45`, and `pchip`, and in 2-D with `vertical: true`, `sigma_layer`
   not null/0, or `sigma_mean: true`. Every seed row must have depth `0`;
   `vertical: true` needs `z_levels[0] == 0`; beaching with `enabled: true`
@@ -842,8 +846,8 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
   `positive` attribute, and that fallback is not a decision; `down` for
   `utils/reconstruct_w.py` output written before 2026-09-23), `max_levels` ≥ 2?
 - With `statistics.derived`, `modules.buoyancy` (`law` set), or `modules.biofouling`: `data.ts_convention` set from the model run's
-  namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`;
-  `teos10` for NEMO with `ln_teos10`)?
+  namelist (`eos80` for FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`, MITgcm default;
+  `teos10` for NEMO with `ln_teos10` or MITgcm TEOS-10)?
 - Cross-key constraints from step 4 above?
 - Paths correct *relative to the config file location*? (absolute in generated configs)
 - Generated by a script and re-validated with `load_config` (resolved fields =

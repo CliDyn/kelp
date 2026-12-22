@@ -164,7 +164,7 @@ Total per-particle state is `24` bytes (all carried in restarts; no random draws
 
 ## 8. Supported setups, module combinations, and backward runs
 
-- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid`, capability row `side_3d_regulated_sinking`, `docs/nemo.md` §5b) with `euler`, `rk2`, or `rk4`.
+- **3-D z-level only:** requires `mode.Fdrift3D: true` on `fesom2`, `fesom14`, `healpix` (`mesh.healpix_geometry: dual`), or a side-velocity C-grid mesh (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, capability row `side_3d_regulated_sinking`, `docs/nemo.md` §5b) with `euler`, `rk2`, or `rk4`.
   - Refused in 2-D, on FESOM-C sigma meshes (capability rows `regulated_sinking_2d` and `fesomc_sigma`; the `update_state` kernel reads `layer_dz`, requiring a 3-D z-level run), and on HEALPix `pixel` geometry: it is 2-D only, so a 2-D run is refused for that reason, and a 3-D configuration asking for it is refused because a once-per-step sample of the run's own output, or a `healpix` stream, needs the dual geometry.
   - Refused with `numerics.integrator: rk45` (row `rk45`).
   - When reading `din_var` from the primary dataset, `numerics.temporal_reconstruction: pchip` is refused and `time.on_exhausted: cycle` is allowed (checking the cycle seam); when reading `din` from `bgc_stream`, auxiliary streams never cycle (`time.on_exhausted: cycle` is refused).

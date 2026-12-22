@@ -1212,7 +1212,7 @@ summarizes every allowed and refused axis.
 \toprule
 Axis & Allowed & Refused before output \\
 \midrule
-Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (e.g.\ \code{nemo} with \conf{mesh.nemo\_grid: cgrid}) in 2-D only; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}, and \code{cgrid} in 3-D), HEALPix \code{pixel} geometry. \\
+Mesh & \code{fesom2}, \code{healpix} (\code{healpix\_geometry: dual}), and side-velocity meshes (e.g.\ \code{nemo} with \conf{mesh.nemo\_grid: cgrid}, \code{mitgcm}) in 2-D only; any \conf{mesh.rotation} & \code{fesomc}, \code{fesom14}, \code{nemo} (\code{tpoint}, and \code{cgrid} in 3-D), \code{mitgcm} (in 3-D), HEALPix \code{pixel} geometry. \\
 Dimension / vertical & 2-D surface (\conf{sigma\_layer} null or 0, \conf{sigma\_mean: false}); 3-D z-level on \code{fesom2}/\code{healpix} with \conf{uv\_vertical: layer} & 2-D with \conf{sigma\_layer} $> 0$ or \conf{sigma\_mean: true}; 3-D on side-velocity meshes; 3-D with \conf{uv\_vertical: linear}; \code{stokes} \code{wind\_fraction} in 3-D. \\
 Integrator / time & \code{euler}, \code{rk2}, \code{rk4}; \conf{temporal\_reconstruction: linear}; \conf{on\_exhausted: stop}; forward or backward & \code{rk45}; \code{pchip}; \conf{time.on\_exhausted: cycle}. \\
 Diffusion & Off, \code{split} (\code{uniform}), \code{split\_rk} (2-D RK2/RK4 \code{em}/\code{m1} on \code{fesom2}/\code{healpix}), vertical $A_z$ kick (3-D \code{fesom2}/\code{healpix}) & \code{composition: combined}; non-\code{uniform} diffusion on side-velocity meshes. \\

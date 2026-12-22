@@ -1,7 +1,7 @@
 # KELP velocity interpolation
 
 > **Covers:** how the horizontal `u`/`v` velocity at a particle is computed once its nearest node and containing element are known — the default least-squares plane fit (and why it is particle-centered), the barycentric/Wachspress vertex blend, and node- vs element-based velocity layouts.
-> **Does not cover:** the NEMO C-grid path's user-level behaviour (see `nemo.md`) or writing a C-grid reader (see `writing_a_cgrid_reader.md`); finding the nearest node / containing element (see `localization.md`); the full weight formulas and normal-equation derivations (see `interpolation.md` §1, §1.1, §7); the vertical `W` velocity (see `vertical.md`); where the velocity layout is detected on input (see `io_and_time.md`, `configuration.md`).
+> **Does not cover:** the NEMO and MITgcm C-grid user guides (see `nemo.md` and `mitgcm.md`) or writing a C-grid reader (see `writing_a_cgrid_reader.md`); finding the nearest node / containing element (see `localization.md`); the full weight formulas and normal-equation derivations (see `interpolation.md` §1, §1.1, §7); the vertical `W` velocity (see `vertical.md`); where the velocity layout is detected on input (see `io_and_time.md`, `configuration.md`).
 > **Code:** `src/kelp/numerics/interpolate.py:_interp_leastsq_core`, `src/kelp/numerics/interpolate.py:_interp_barycentric_core`, `src/kelp/numerics/interpolate.py:_interp_barycentric_core_dl`, `src/kelp/numerics/interpolate.py:_interp_leastsq_core_dl`, `src/kelp/numerics/interpolate.py:get_interpolator`, `src/kelp/numerics/side_velocity.py:_interp_side_core`, `src/kelp/numerics/side_velocity.py:interp_side_velocity_3d`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -447,7 +447,8 @@ the two answers differ by design.
 ## 8. Exact C-grid interpolation (`side`)
 
 `uv_interp: side` (used for meshes with `Mesh.sides`, such as NEMO with
-`mesh.nemo_grid: cgrid`, see `nemo.md` and `writing_a_cgrid_reader.md`) does not
+`mesh.nemo_grid: cgrid` and MITgcm with `mesh.type: mitgcm`, see `nemo.md`,
+`mitgcm.md`, and `writing_a_cgrid_reader.md`) does not
 interpolate a point velocity from nodes: it moves the particle with the model's
 side fluxes (Delandmeter and van Sebille 2019). The mesh elements are the
 quadrilateral cells (corners in order SW, SE, NE, NW); `SideGrid` maps each

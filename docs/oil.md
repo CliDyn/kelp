@@ -811,7 +811,7 @@ The per-leg summary line printed to the run log has the form:
 are refused
 before any output and in `kelp info`:
 
-- `fesomc`, `fesom14`, `nemo` (`tpoint` or `cgrid`), and HEALPix `pixel`
+- `fesomc`, `fesom14`, `nemo` (`tpoint` or `cgrid`), `mitgcm`, and HEALPix `pixel`
   geometry;
 - `numerics.integrator: rk45`, `numerics.temporal_reconstruction: pchip`,
   `mode.uv_vertical: linear`, and `combined` diffusion composition;

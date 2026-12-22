@@ -571,7 +571,7 @@ of the run counts the particles stopped (`surface_drift.md` §4.1).
   auxiliary stream is configured.
 - **Scope with `velocity_add` kernels:** supported on `fesom2` and `healpix`
   (`dual`) meshes in 2-D or 3-D z-level with `mode.uv_vertical: layer`, and on
-  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid`, `nemo.md` §5b) in 2-D
+  side-velocity C-grid meshes (`mesh.nemo_grid: cgrid` or `mesh.type: mitgcm`, `nemo.md` §5b) in 2-D
   only (with diffusion off or `uniform` horizontal diffusion), with integrators
   `euler`/`rk2`/`rk4`, `temporal_reconstruction: linear`, and diffusion off or
   `split`/`split_rk` (not `combined`, not `rk45`, not `pchip`, not

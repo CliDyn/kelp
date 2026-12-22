@@ -1140,7 +1140,8 @@ instant alone (returning `NaN` outside the mask):
   forward and backward runs). `w` uses `numerics.w_interp` in m s⁻¹ **positive
   down** (matching the trajectory output) and is refused at start on sigma meshes
   (where vertical velocity is a dia-sigma flux) and in 2-D runs. On side-velocity
-  meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid`), 2-D runs
+  meshes (`uv_interp: side`, such as NEMO with `mesh.nemo_grid: cgrid` or MITgcm
+  with `mesh.type: mitgcm`), 2-D runs
   evaluate surface side fluxes, 3-D runs evaluate the fractional level coordinate,
   the 3-D side fluxes and `w = (ds/dt)·Δz` (m s⁻¹ positive down, only on the
   masked particles; points outside wet cells return NaN), and scalars use
@@ -3252,11 +3253,11 @@ with FlowSampler("run.yaml") as fs:
 **What it serves.** The sample is the velocity the run's step evaluates first at the
 point: the run's field at the instant (the two records blended in time, then
 interpolated in space with the run's `numerics.uv_interp`, its layer or depth rule
-and, on the NEMO C-grid path, its face fluxes). The time axis is the run's own: the
+and, on a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm), its face fluxes). The time axis is the run's own: the
 record times from the reader or from `data.time_stamp` / `data.time_window`, or
 shifted to the window centres under `data.time_averaging: mean`; without
 `data.time_averaging` the mesh type's default applies as in a run (`mean` for
-FESOM2 and HEALPix, `instant` for the others). The run starts at `time.start_date`,
+FESOM2, HEALPix, and MITgcm, `instant` for the others). The run starts at `time.start_date`,
 forward or backward. A release offset stands for the release step `r =
 rint(release_sec / dt)` (the rule of the seed file's fourth column), and
 `release_instant(release_sec)` returns `r` and its instant: with temporal
@@ -3303,7 +3304,7 @@ mesh (FESOM-C) the depth of the deepest interface the run keeps, `(1 − sigma[-
 with the column height `H = max(depth + eta, Dmin)` at the release instant,
 interpolated as the run's step interpolates it (`numerics.w_interp`): that is `H`
 itself unless `mode.max_levels` cuts the levels above the bed;
-on the NEMO C-grid path the floor of the T cell that holds the point (the partial
+on a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm) the floor of the cell that holds the point (the partial
 bottom cell's own thickness for shrunk partial cells), at and below which the run's
 velocity is zero (0 in a dry cell, NaN outside every cell).
 
@@ -3417,7 +3418,7 @@ endpoint sample of §6.18; with `pchip`, the linear blend of the bracketing
 records), not the model's flux-form face transports: their signed sum converges to
 the transport of that velocity field through the section as `max_transport`
 shrinks, and differs from the model's own transport by the interpolation error on
-every grid but the NEMO C-grid path. A cell whose centre velocity is small is not
+every grid but a side-velocity C-grid path (NEMO `nemo_grid: cgrid`, MITgcm). A cell whose centre velocity is small is not
 split even where the flow inside it is not, so near a zero of the normal velocity
 (where the flow changes sign along the section) the transport of one sign alone
 converges more slowly than the net transport. The number of rows grows as `N²` per

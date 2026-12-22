@@ -2,7 +2,7 @@
 
 This chapter describes the static geometry on which the engine operates: the
 unstructured mesh, the quantities a model stores on it, and the conventions under which each source ---
-FESOM2, FESOM~1.4, FESOM-C, HEALPix products and structured NEMO grids --- is read into the \fn{Mesh} structure of
+FESOM2, FESOM~1.4, FESOM-C, HEALPix products and structured NEMO and MITgcm grids --- is read into the \fn{Mesh} structure of
 \cref{sec:arch-data}. We use the triangular FESOM2 \emph{core2} mesh as the worked example and describe
 the other sources where they differ. The localization search of \cref{ch:localization} and every
 interpolation stencil of \crefrange{ch:hvel}{ch:sampling} are expressed in terms of
@@ -133,8 +133,8 @@ The alternative supported family, used by the FESOM-C model, is a
 terrain-following \emph{sigma} coordinate in which the interface depths are a
 fixed fraction of the local water-column thickness and therefore vary in space and
 with the sea-surface height. The two families differ only in how an interface depth
-is computed; we defer the sigma geometry to \cref{ch:vertical}. FESOM~1.4, HEALPix products and NEMO
-grids use z-levels.
+is computed; we defer the sigma geometry to \cref{ch:vertical}. FESOM~1.4, HEALPix products, NEMO and
+MITgcm grids use z-levels.
 
 \section{Reading a mesh file}\label{sec:mesh-conventions}
 
@@ -265,6 +265,7 @@ HEALPix, dual & wet pixel centres & corner cells: quadrilaterals, some triangles
 HEALPix, pixel & pixel corners & wet pixels (quadrilaterals) & element & two-dim. & \num{6371000} \\
 NEMO, T-point & wet T-points & quadrilaterals of four wet T-points & node & two-dim. & \num{6371000} \\
 NEMO, C-grid & F-points & wet T-cells (quadrilaterals) & side & z-level & \num{6371000} \\
+MITgcm & cell corners (\code{XG}, \code{YG}) & wet cells (quadrilaterals) & side & z-level & \num{6371000} \\
 \bottomrule
 \end{tabular}
 \caption{Mesh sources. The radius is the default of \conf{mesh.r\_earth}; it enters the fallback
@@ -317,6 +318,31 @@ bottom cells and a vertical velocity recomputed from the continuity of the side 
 a fractional level coordinate. The grid may be rotated (\cref{ch:frame}). The user page
 \code{docs/nemo.md} lists the inputs, the refused options and the validation.
 
+\paragraph{MITgcm output.} With \conf{mesh.type: mitgcm} a single-face structured longitude--latitude
+(including rotated or stretched) MITgcm grid becomes a side-velocity quadrilateral mesh
+(\fn{Mesh.sides}, \conf{uv\_interp: side} set automatically; \cref{sec:mesh-sides}) in two dimensions
+(top level) and three dimensions (fixed z-levels with shrunk partial bottom cells). Cell $(j,i)$ takes
+its south-west corner from \code{XG}, \code{YG}, its west face $u$ with width \code{dyG} and open
+thickness \code{hFacW}, its south face $v$ with width \code{dxG} and open thickness \code{hFacS}, its
+area from \code{rA} (\code{rAc}), and its reference layers from \code{drF}; one ring of dry land cells
+surrounds the wet ocean. The reader accepts joined \code{mnc} NetCDF files (\code{gluemncbig} and
+\code{gluemnc}, old and newer variable names) and \code{xmitgcm} NetCDF or Zarr stores without a
+format key; raw \code{.data}/\code{.meta} files are converted through \code{xmitgcm} first.
+\conf{mesh.meshpath} is one file or store holding the grid variables (which may be the velocity file
+itself). Longitudinal closure is detected by comparing the distance from the last corner column to the
+first against \code{dxG}; regional boxes leave out their last column and row, and an optional
+\code{maskInC} excludes cells beyond open boundaries. The reader validates corner distances against
+\code{dxG} and \code{dyG} (refusing Cartesian grids and index coordinates) and refuses multi-face or
+multi-tile grids (cubed sphere, \code{llc}), single tiles whose size is smaller than \code{Nx} or
+\code{Ny}, pressure coordinates, ice shelves (partial cells above the lowest open level),
+\conf{mesh.crop\_bbox}, and wet cells touching a pole without \conf{mesh.rotation: fesom2}. Vertical
+velocity is recomputed from the side fluxes with the layer thicknesses at rest (no free-surface motion,
+so $w$ near the surface carries a small error on moving-surface runs); \conf{data.ncinput\_w},
+\conf{mode.var\_w} and mass-weighted velocities (\code{UVELMASS}, \code{VVELMASS}) are refused.
+Validated on three public datasets (a global $4^\circ$ example, an idealised channel converted to
+degrees and read as open in $x$, and a $1/6^\circ$ tropical Pacific state estimate); \code{docs/mitgcm.md} lists the details
+and refusals.
+
 \begin{figure}[t]
 \centering
 \begin{tikzpicture}[scale=0.9]
@@ -362,7 +388,8 @@ quadrilaterals whose four T-points are wet; one land point removes the quadrilat
 (\srcfile{readers/structured.py}); the NEMO reader in the package \srcfile{readers/nemo/}
 (\srcfile{reader.py}, \srcfile{\_declare.py}; the raster layouts in \srcfile{\_layout.py},
 \fn{build\_nemo\_cgrid\_mesh} in \srcfile{\_mesh.py}, vertical checks and partial levels in
-\srcfile{\_vertical.py}); the side-grid data structure and numerics in \srcfile{core/side\_grid.py},
+\srcfile{\_vertical.py}); the MITgcm reader in \srcfile{readers/mitgcm/} (\srcfile{reader.py},
+\srcfile{\_declare.py}, \srcfile{\_grid.py}); the side-grid data structure and numerics in \srcfile{core/side\_grid.py},
 \srcfile{readers/\_sides.py} and \srcfile{numerics/side\_velocity.py}.}
 
 \section{The FESOM~1.4 mesh}\label{sec:mesh-fesom14}
@@ -521,7 +548,9 @@ supported in two dimensions); \conf{mode.uv\_vertical: linear}; \conf{mode.max\_
 mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
 \code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides}. Each reader may add its own
 refusals through \fn{check\_run} (for example, the NEMO reader refuses three-dimensional T-point runs
-and mesh files without the partial-cell thicknesses). \fn{check\_layout} further verifies that the
+and mesh files without the partial-cell thicknesses; the MITgcm reader refuses \conf{mode.var\_w},
+\conf{mode.var\_eta}, \conf{mode.sigma\_layer}, \conf{mode.sigma\_mean}, \conf{mode.w\_positive},
+\conf{data.ncinput\_w} and \conf{mesh.crop\_bbox}). \fn{check\_layout} further verifies that the
 reader declaration, \code{Mesh.sides} and the probed record layout agree, and in three dimensions that
 \code{mesh.sigma} equals \code{sides.vertical.zw}. Physics modules follow the capability matrix
 (\cref{sec:mod-capabilities}) and the rules of \cref{sec:mod-sides}: in three dimensions a side-velocity

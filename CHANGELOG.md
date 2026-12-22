@@ -9,6 +9,19 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- **MITgcm reader (`mesh.type: mitgcm`)** (`docs/mitgcm.md`,
+  `examples/config_mitgcm.yaml`). Reads single-face longitude-latitude or
+  curvilinear MITgcm output on its Arakawa C-grid (`numerics.uv_interp: side`
+  automatic), in both joined `pkg/mnc` NetCDF (older and checkpoint69j names)
+  and `xmitgcm` NetCDF/Zarr forms, for 2-D (top level) and 3-D (fixed z-levels
+  with partial bottom cells at rest, W computed from side-flux continuity).
+  Supports regional boxes (with optional `maskInC` open boundaries) and global
+  periodic grids recognised automatically from the grid file, rotated-frame
+  tracking for polar grids (`mesh.rotation`), cell-centre scalar sampling,
+  in-run statistics, and the physics modules supported on C-grid meshes
+  (`docs/nemo.md` §5b). Refuses multi-face/tile grids (cubed sphere, llc),
+  Cartesian grids, pressure coordinates, ice shelves, `UVELMASS`/`VVELMASS`,
+  `data.ncinput_w`, and `mesh.crop_bbox`.
 - **Physics modules on C-grid (side-velocity) meshes** (`docs/nemo.md` §5b,
   `docs/writing_a_cgrid_reader.md` §13). On meshes with normal velocities on
   cell sides (such as NEMO with `mesh.nemo_grid: cgrid`), 3-D runs support

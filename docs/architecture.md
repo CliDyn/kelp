@@ -37,12 +37,13 @@ strictly by `kelp.statistics.config.parse_statistics`, and the optional
 `run_tracking` builds the run in the following order.
 
 1. **Pick the reader.** `get_reader(config.mesh.type)` returns the reader for
-   the model family named in the config — currently `"fesom2"` (z-level
+   the model family named in the config — `"fesom2"` (z-level
    coordinates), `"fesom14"` (FESOM 1.4: z-levels, u/v/w on the levels, the mesh
    from ASCII files or from the data's cell polygons; the reader resolves each
    record's time), `"fesomc"` (sigma coordinates), `"healpix"` (HEALPix products,
-   the mesh built from the data store; 2-D and 3-D — `healpix.md`), or `"nemo"`
-   (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`). The reader is a small set of
+   the mesh built from the data store; 2-D and 3-D — `healpix.md`), `"nemo"`
+   (NEMO: exact C-grid, or a 2-D T-point path — `nemo.md`), or `"mitgcm"`
+   (MITgcm: single-face exact C-grid, 2-D and 3-D fixed z-levels — `mitgcm.md`). The reader is a small set of
    static functions that know how to turn that model's files into the generic
    structures the rest of the code consumes, so no domain-specific knowledge
    leaks past this boundary.
@@ -159,7 +160,7 @@ held in memory, so long runs on large meshes stay bounded in memory.
 ```mermaid
 flowchart TD
     cfg[config.yaml] -->|load_config| AC[AppConfig]
-    AC -->|get_reader(mesh.type)| R[Reader: fesom2 / fesom14 / fesomc / healpix / nemo]
+    AC -->|get_reader(mesh.type)| R[Reader: fesom2 / fesom14 / fesomc / healpix / nemo / mitgcm]
     R -->|load_mesh| M[Mesh + build_search]
     R -->|open_dataset| DS[xarray Dataset]
     AC -->|build_release_state| PS[ParticleState]

@@ -90,11 +90,11 @@ practical salinity from TEOS-10 Conservative Temperature and Absolute Salinity. 
 \conf{data.ts\_convention} (default \code{eos80}) therefore specifies how the model's temperature $T$
 ($^{\circ}$C after unit offset) and salinity $S$ are interpreted inside \fn{seawater.state}:
 \begin{itemize}[leftmargin=1.5em]
-  \item \code{eos80} (\code{teos = 0.0}, default; FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}):
+  \item \code{eos80} (\code{teos = 0.0}, default; FESOM2, FESOM~1.4, FESOM-C, NEMO with \code{ln\_eos80}, MITgcm default):
     $T$ is potential temperature $\theta$ and $S$ is practical salinity $S_P$. Reference Salinity
     $S_A = (35.16504 / 35)\,S_P$ stands in for Absolute Salinity, $\Theta = \fn{ct\_from\_pt}(S_{A,0}, \theta)$
     enters \cref{eq:col-rhow}, and $\theta$ enters \cref{eq:col-muw,eq:col-mua,eq:col-mub} directly.
-  \item \code{teos10} (\code{teos = 1.0}; NEMO with \code{ln\_teos10}): $T$ is Conservative Temperature
+  \item \code{teos10} (\code{teos = 1.0}; NEMO with \code{ln\_teos10}, MITgcm TEOS-10): $T$ is Conservative Temperature
     $\Theta$ and $S$ is Absolute Salinity $S_A$ (\si{g\,kg^{-1}}), both entering \cref{eq:col-rhow}
     directly. Potential temperature for Sharqawy's viscosity is recovered by two fixed-point iterations
     (\fn{THETA\_FROM\_CT\_ITERS} $= 2$) starting from $\theta^{(0)} = \Theta$:

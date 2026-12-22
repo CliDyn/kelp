@@ -688,7 +688,7 @@ Paths are below `src/kelp/`.
 ### readers/
 
 - **`readers/__init__.py`** — the registry (`get_reader("fesomc" | "fesom2" | "fesom14" |
-  "nemo" | "healpix")`) and shared helpers: engine detection, the time axis and its
+  "nemo" | "mitgcm" | "healpix")`) and shared helpers: engine detection, the time axis and its
   epoch, the sign rule for W in the file; the reader hook `prepare` (`_prepare_dataset`,
   which passes the run's mode to a hook that takes `mode_cfg`)
   and the stamp options with their rules (`_time_option_kwargs`; passed to a reader
@@ -789,6 +789,15 @@ Paths are below `src/kelp/`.
   incl. global ORCA, 2-D + 3-D z-levels / zps; W via `readers/_sides.py` and
   numerics in `numerics/side_velocity.py`. Notes: [readers.md](readers.md);
   user page [../nemo.md](../nemo.md).
+- **`readers/mitgcm/`** — MITgcm (a package: `_declare.py` with `DECLARATION`;
+  `_grid.py` with `Grid`, `ReaderData`, `load_grid`, `build_mesh`; `reader.py`
+  with `MitgcmReader`; lazy `__init__.py`): single-face longitude-latitude or
+  curvilinear grids with fixed z-levels and partial bottom cells at rest
+  (`SideGrid`, `ZLevelSides` `"shrunk"`, W via `readers/_sides.py`), joined
+  `pkg/mnc` NetCDF and `xmitgcm` NetCDF/Zarr, regional boxes and global
+  periodic grids detected from `XG`/`YG`/`dxG`, optional `maskInC`, and
+  `mesh.rotation`. Notes: [readers.md](readers.md); user page
+  [../mitgcm.md](../mitgcm.md).
 
 ### Top level
 
@@ -995,6 +1004,9 @@ readers/structured.py     ← mesh
 readers/nemo/             ← _declare.py: readers._declare; reader.py: io, mesh, readers helpers, _sides, structured,
                             _declare, _layout, _mesh, _vertical (lazy: fesom2 rotation helpers, rotation);
                             _mesh: mesh, side_grid, _sides, _layout, _vertical (scipy)
+readers/mitgcm/           ← _declare.py: readers._declare; _grid.py: mesh, side_grid, readers helpers, _sides (numpy,
+                            xarray, scipy); reader.py: io, mesh, readers helpers, _sides, _grid (numpy, xarray;
+                            lazy: fesom2 rotation helpers, rotation)
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers, side_checks (lazy: writers, shared_fields,
                             beaching, sampling, temporal_reconstruct, rotation, readers.{_declare,fesom2},

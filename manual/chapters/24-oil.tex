@@ -1271,8 +1271,8 @@ is opened by the capability matrix (\srcfile{engine/capabilities.py}), the pair-
   \item \emph{Meshes and dimensions:} allowed by rows \code{oil\_fesom2\_2d}, \code{oil\_fesom2\_z},
     \code{oil\_healpix\_2d}, and \code{oil\_healpix\_z} on \code{fesom2} and \code{healpix}
     (\conf{mesh.healpix\_geometry: dual}) in 2-D and 3-D z-level runs. Refused on
-    \code{fesomc} (2-D and sigma), \code{fesom14}, \code{nemo} (\code{tpoint} and 2-D \code{cgrid} by
-    \code{oil\_other}, 3-D side-velocity meshes by \code{side\_3d}), and by
+    \code{fesomc} (2-D and sigma), \code{fesom14}, \code{nemo} (\code{tpoint} and 2-D \code{cgrid}) and
+    2-D \code{mitgcm} by \code{oil\_other}, 3-D side-velocity meshes by \code{side\_3d}, and by
     registry checks on HEALPix \code{pixel} geometry.
   \item \emph{Vertical placement and 2-D layer selection:} \fn{Oil.for\_run} refuses
     \conf{mode.uv\_vertical: linear} (must be \code{layer}), \conf{oil.vertical: true} in 2-D,

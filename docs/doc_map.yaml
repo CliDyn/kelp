@@ -122,6 +122,7 @@ configuration:
   - src/kelp/readers/__init__.py:apply_time_options
   - src/kelp/readers/__init__.py:exact_cycle
   - src/kelp/readers/nemo/reader.py:NemoReader
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
   - src/kelp/statistics/config.py:parse_statistics
   - src/kelp/statistics/config.py:_count_status
   - src/kelp/statistics/config.py:check_statuses
@@ -376,6 +377,10 @@ dev_readers:
   - src/kelp/readers/nemo/_mesh.py:build_nemo_cgrid_mesh
   - src/kelp/readers/nemo/reader.py:NemoReader
   - src/kelp/readers/nemo/_declare.py:is_cgrid
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
+  - src/kelp/readers/mitgcm/_grid.py:load_grid
+  - src/kelp/readers/mitgcm/_grid.py:build_mesh
+  - src/kelp/readers/mitgcm/_declare.py
   - src/kelp/readers/_sides.py:compact_sides
   - src/kelp/readers/_sides.py:gather
   - src/kelp/readers/_sides.py:w_from_side_fluxes
@@ -596,7 +601,18 @@ localization:
   - src/kelp/core/mesh.py:describe_grid_hash
   - src/kelp/core/mesh.py:_gh_sample_stats
   doc: docs/localization.md
-  verified_at: ebbf3ce
+  verified_at: f1238c6
+mitgcm:
+  code:
+  - src/kelp/readers/mitgcm/reader.py:MitgcmReader
+  - src/kelp/readers/mitgcm/_grid.py:load_grid
+  - src/kelp/readers/mitgcm/_grid.py:build_mesh
+  - src/kelp/readers/mitgcm/_declare.py
+  - src/kelp/numerics/side_velocity.py:interp_side_velocity_3d
+  - src/kelp/numerics/side_velocity.py:side_step_3d
+  - src/kelp/side_checks.py:refuse_run
+  doc: docs/mitgcm.md
+  verified_at: f1238c6
 modules:
   code:
   - src/kelp/modules/buoyancy.py:Buoyancy

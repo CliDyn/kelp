@@ -712,9 +712,9 @@ of the section and the compatibility record only when it is set, and a store wit
 
 \paragraph{Inputs, units and \texttt{data.ts\_convention}.} What the two input variables represent is set by
 \conf{data.ts\_convention} (accepted for every reader, matched exactly): \code{eos80} (the default) means
-potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, and NEMO
-run with \code{ln\_eos80}); \code{teos10} means Conservative Temperature and Absolute Salinity (NEMO run with
-\code{ln\_teos10}). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
+potential temperature referenced to \SI{0}{dbar} and practical salinity (FESOM2, FESOM~1.4, FESOM-C, NEMO
+run with \code{ln\_eos80}, and MITgcm default); \code{teos10} means Conservative Temperature and Absolute
+Salinity (NEMO run with \code{ln\_teos10} or MITgcm TEOS-10). Set \conf{data.ts\_convention} from the model run's namelist or documentation rather than
 from file labels, since some stores call the salinity ``practical salinity'' with units \si{g\,kg^{-1}} either
 way; a wrong choice biases $\sigma_2$ by about \SIrange{0.02}{0.17}{kg\,m^{-3}} (\SI{0.13}{kg\,m^{-3}} at
 $\Theta=\SI{10}{\degreeCelsius}$ and $S_{\mathrm{A}}=\SI{35}{g\,kg^{-1}}$). The units of \conf{theta}

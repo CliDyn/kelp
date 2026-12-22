@@ -139,15 +139,17 @@ numerics:
 
 # --- Mesh source ----------------------------------------------------------
 mesh:
-  type: fesomc                # [REQUIRED] fesomc / fesom2 / fesom14 / healpix / nemo
+  type: fesomc                # [REQUIRED] fesomc / fesom2 / fesom14 / healpix / nemo / mitgcm
   meshpath: path/to/mesh.nc   # [REQUIRED] fesom2: mesh-diag .nc, .zarr store,
                               #   or ASCII dir (nod2d.out/elem2d.out);
                               # fesomc: single NetCDF with lon/lat/nv/sigma_lev;
                               # fesom14: FESOM 1.4 ASCII mesh dir (nod3d.out, ...)
-                              #   or level-wise data with lon_bnds/lat_bnds
+                              #   or level-wise data with lon_bnds/lat_bnds;
+                              # mitgcm: single NetCDF or Zarr grid file with XG, YG,
+                              #   hFacC/W/S, dxG, dyG, drF, rA/rAc (may be data file)
   # input_rotation: [50.0, 15.0, -90.0]  # fesom14 only: Euler angles of the rotated frame
                               #   an ASCII mesh is STORED in (rotated back on load)
-  # rotation: fesom2          # FESOM2 + HEALPix + FESOM 1.4 + NEMO cgrid (fesomc/nemo tpoint reject): pole-safe rotated frame for
+  # rotation: fesom2          # FESOM2 + HEALPix + FESOM 1.4 + NEMO cgrid + MITgcm (fesomc/nemo tpoint reject): pole-safe rotated frame for
                               #   Arctic/transpolar runs (null / fesom2 / [a,b,g])
   # r_earth: 6367500.0        # only to match a non-default model build
   # grid_hash_cell_size: 0.005  # nearest-node hash cell (deg), (0, 45); null = the
@@ -168,7 +170,7 @@ data:
   # discovery rules and their traps — prefix globs, first-match-only, ...).
   ncinput: path/to/u.nc       # [REQUIRED] velocity file (or u-file if split)
   # ncinput_v: path/to/v.nc   # separate v file
-  # ncinput_w: path/to/w.nc   # separate w file (3D)
+  # ncinput_w: path/to/w.nc   # separate w file (3D; refused for nemo and mitgcm)
   inicloud: particles.dat     # [REQUIRED] seeds: "lon lat [depth] [release_sec] [weight] [cluster]"
                               #   ('# comments'; release_sec = delayed-release
                               #   offset in seconds, optional — see time.n_pulses;
@@ -190,8 +192,8 @@ data:
   # time_offset: "+45 min"    # shift of the raw stamps first (e.g. means stamped
                               #   23:15 with end + calendar_day); fesom14 also alone
   # ts_convention: eos80      # eos80 (default: potential T + practical S: FESOM2,
-                              #   FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10
-                              #   (Conservative T + Absolute S: NEMO ln_teos10);
+                              #   FESOM 1.4, FESOM-C, MITgcm EOS-80, NEMO ln_eos80) or teos10
+                              #   (Conservative T + Absolute S: NEMO ln_teos10, MITgcm TEOS-10);
                               #   read by statistics.derived and seawater modules; set from the namelist
 
 # --- Time control ----------------------------------------------------------

@@ -686,7 +686,7 @@ pixel set as the ocean mesh), with:
 - `mesh.rotation` supported (stream vectors are rotated into the tracking frame
   at load, and booked switch positions are un-rotated back to geographic).
 
-Sigma coordinates (`fesomc`), NEMO C-grid, `fesom14`, HEALPix `pixel` geometry,
+Sigma coordinates (`fesomc`), NEMO C-grid, `mitgcm`, `fesom14`, HEALPix `pixel` geometry,
 `mode.uv_vertical: linear`, and `cf_latlon` ice streams are refused before any
 output and in `kelp info`.
 

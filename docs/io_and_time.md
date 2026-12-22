@@ -24,8 +24,8 @@ particle: its position written out once per output step.
 
 Different ocean models store their meshes and velocities differently, so the
 tracker keeps a small **registry** of model-specific readers. `get_reader(name)`
-looks a reader up by model name — currently `"fesom2"`, `"fesom14"`
-(FESOM 1.4), `"fesomc"`, `"nemo"`, and `"healpix"` — and
+looks a reader up by model name — `"fesom2"`, `"fesom14"`
+(FESOM 1.4), `"fesomc"`, `"nemo"`, `"mitgcm"`, and `"healpix"` — and
 auto-imports the matching module the first time it is asked for. An unknown name
 raises a clear error listing the readers that are available.
 
@@ -172,7 +172,11 @@ Two newer capabilities extend the directory case:
 
 NEMO (`mesh.type: nemo`) has its own file rules (the grid_T token swap,
 `ncinput_u`/`ncinput_v`, globs and lists per grid): `nemo.md` §3 and
-`configuration.md` §5. HEALPix (`mesh.type: healpix`) takes one store per key:
+`configuration.md` §5.1. MITgcm (`mesh.type: mitgcm`) takes a path, glob, or
+list in `data.ncinput` (and `data.ncinput_v` when V lives in separate files),
+decodes and concatenates only the requested variables along time per variable,
+and refuses `data.ncinput_w` (W is computed from side fluxes): `mitgcm.md` §2
+and `configuration.md` §5.1. HEALPix (`mesh.type: healpix`) takes one store per key:
 `ncinput` is u's store, and v, w and the sampled scalars may come from stores of
 their own (`ncinput_v`, `ncinput_w`, `ncinput_scalars`), each checked against
 `ncinput` (exact time axis, grid, cells) before its variable is joined:
