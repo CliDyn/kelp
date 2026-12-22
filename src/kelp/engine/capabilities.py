@@ -72,6 +72,9 @@ class RunFacts:
         order: the stream name, its reader and its role names (in the order
         of its ``variables``); ``()`` without streams.  The module registry
         checks the field requirements against them.
+    sigma_mean : bool
+        ``mode.sigma_mean``; False by default.  The module registry passes it,
+        with ``vertical`` and ``sigma_layer``, to a module's ``for_run``.
 
     The fields from ``uv_interp`` to ``wet_mask_vars_set`` are read only by
     the checks of a masked primary field (``ResolvedModules.primary_mask``);
@@ -98,6 +101,7 @@ class RunFacts:
     wet_mask_vars_set: bool = False
     uv_vertical: str = "layer"
     aux_streams: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()
+    sigma_mean: bool = False
 
     def describe(self) -> str:
         """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
@@ -161,7 +165,8 @@ def run_facts(config) -> RunFacts:
                                     or getattr(data_cfg, "time_stamp", None) is not None),
                     wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)),
                     uv_vertical=str(getattr(mode, "uv_vertical", "layer")),
-                    aux_streams=_stream_facts(getattr(data_cfg, "aux_streams", None)))
+                    aux_streams=_stream_facts(getattr(data_cfg, "aux_streams", None)),
+                    sigma_mean=bool(getattr(mode, "sigma_mean", False)))
 
 
 def _stream_facts(streams) -> Tuple[Tuple[str, str, Tuple[str, ...]], ...]:

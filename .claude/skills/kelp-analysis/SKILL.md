@@ -221,7 +221,7 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
     where the position is NaN (`NOT_RELEASED`, and `EXPIRED` on later records).
   - *Trajectory-scope summaries* (e.g. `ice_end_n`, `ice_end_conc`, `ice_end_kind`, and with features
     on `landfast_entries`, `landfast_first_n`, `landfast_first_lon`, `landfast_first_lat`, `year_class`
-    from `modules.sea_ice`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
+    from `modules.sea_ice`, or `stokes_missing_steps` from `modules.stokes` with `on_missing: zero`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
     `numerics.output_float32: true`, no `coordinates` attribute; integer summaries may carry CF
     `flag_values`/`flag_meanings` such as `ice_end_kind` `0 none 1 threshold 2 all_masked`). Written
     at checkpoints, restored on resume reopen, and written at loop finish; read once per store (no

@@ -19,8 +19,8 @@ EXPECTED_NAMES = sorted([
     "FIELD_ROLES", "FailureReason", "FieldRequirement", "HOOK_INPUTS", "IMMOBILE_STATUSES",
     "KNOWN_HOOKS", "KernelSpec", "MOBILE_STATUSES", "MODULE_ID_MIN", "Module", "Observer",
     "OuterGuard", "Outcome", "ParticleStatus", "Preflight", "PreflightContext", "PropertySpec",
-    "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources", "RunSubsteps", "StatusReason",
-    "SubstepGuard", "TERMINAL_STATUSES", "comp_code", "in_set",
+    "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources", "RunShape", "RunSubsteps",
+    "StatusReason", "SubstepGuard", "TERMINAL_STATUSES", "comp_code", "in_set",
 ])
 
 

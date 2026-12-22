@@ -5,7 +5,8 @@
 > **Does not cover:** the method internals (see `localization.md`,
 > `velocity_interpolation.md`, `time_integration.md`, `vertical.md`,
 > `diffusion.md`, `beaching.md`, `coordinate_frame.md`, `field_sampling.md`,
-> `io_and_time.md`, `statistics.md`, `sea_ice.md`, `aux_streams.md`); config keys (see `configuration.md`).
+> `io_and_time.md`, `statistics.md`, `sea_ice.md`, `aux_streams.md`,
+> `surface_drift.md`); config keys (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
 > `src/kelp/tracking.py:run_single_realization`,
 > `src/kelp/engine/capabilities.py:render_markdown`.
@@ -192,16 +193,22 @@ version drives: `init_particles`, `update_state` (Stage 2, step-start state
 updates), `velocity_add` (Stage 3, horizontal velocity terms added at every RK
 stage through the generic RK driver), `vertical_velocity` (the vertical column
 step; `configuration.md` §8, `dev/engine.md`), and `post_step` (in 2-D and
-3-D). Three built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`,
+3-D). Five built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`,
 id `32`: per-particle settling or rise velocity with sea-surface and bed
 outcomes and optional surface re-entrainment), `dvm` (`kelp.modules.dvm`, id
 `33`: diel vertical migration toward a depth band set by the sun or by an
 isolume of clear-sky or auxiliary-stream light with constant or chlorophyll
 attenuation, plus optional `dvm_phase` diagnostic via `update_state`; with
-`buoyancy` the two speeds add), and `sea_ice` (`kelp.modules.sea_ice`, id `34`,
+`buoyancy` the two speeds add), `sea_ice` (`kelp.modules.sea_ice`, id `34`,
 version `"2"`: 2-D pure sea-ice drift with a concentration-masked primary
 velocity stencil, ice-end retirement, optional `LANDFAST` anchoring, and
-optional year class; `sea_ice.md`). Properties are carried, checkpointed
+optional year class; `sea_ice.md`), `windage` (`kelp.modules.windage`, id `35`:
+horizontal air drag on floating objects from a 10-m wind auxiliary stream,
+tapered with depth and optionally relative to the ocean velocity;
+`surface_drift.md`), and `stokes` (`kelp.modules.stokes`, id `36`: horizontal
+wave-induced Stokes drift with Phillips, exponential, or monochromatic depth
+profiles from a wave stream, or an explicit 2-D wind fraction, with per-trajectory
+missing-sample counting; `surface_drift.md`). Properties are carried, checkpointed
 (except `restart=False` diagnostics), and resumed, and runs without modules
 remain byte-identical (except for the FESOM2 rotated-frame vector refusal,
 `io_and_time.md` §2).
@@ -651,6 +658,11 @@ names the boundaries; the depth lives there.
   readers, calendars, coverage, cadence, units, vector frames, memory and
   read-ahead, limits, and module-author interfaces (`update_state`,
   `velocity_add`).
+- **`surface_drift.md`** — surface drift (`modules.windage`, `modules.stokes`):
+  direct 10-m wind drag (linear depth taper, surface-only, relative wind,
+  seed-column factors) and wave-induced Stokes drift (Phillips, exponential,
+  and monochromatic depth profiles, 2-D height-free archives, explicit wind
+  fraction, missing-sample counter, masked coastal band, coupled-wave caveat).
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

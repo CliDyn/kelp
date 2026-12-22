@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, sea_ice for 2-D pure sea-ice drift), resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, sea_ice for 2-D pure sea-ice drift, windage for 10-m wind drag, stokes for wave-induced Stokes drift), auxiliary forcing streams, resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -256,7 +256,7 @@ data:
   # HEALPix: ncinput = u's store; ncinput_v / ncinput_w = the ONE store holding v / w (same time axis and cells; a list is refused)
   # ncinput_w: path/to/w.zarr              # HEALPix 3-D: e.g. utils/reconstruct_w_healpix.py output for a store without w
   # ncinput_scalars: path/to/ts.zarr       # HEALPix only: store(s) searched for sample_vars, beaching.dry_mask_var and statistics.variables
-  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: statistics.weights; cluster: statistics.pairs; extra: e.g. modules.buoyancy seed_column)
+  inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: statistics.weights; cluster: statistics.pairs; extra: e.g. modules.buoyancy / modules.windage seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
   # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix) for physics modules; docs/aux_streams.md
@@ -387,15 +387,19 @@ statistics:
 
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
-load. This version ships three built-in modules: two for 3-D runs
+load. This version ships five built-in modules: two for 3-D runs
 (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or FESOM-C
 sigma; refused in 2-D, with `rk45`, and with NEMO C-grid 3-D) — **`buoyancy`**
 (settling or rising particles) and **`dvm`** (diel vertical migration), which
 may run together in the same configuration (their vertical speeds sum inside
-each column sub-step) — and one for 2-D runs (`mode.Fdrift3D: false` on
+each column sub-step) — one for 2-D runs (`mode.Fdrift3D: false` on
 FESOM2 node mesh or HEALPix dual mesh with horizontal diffusion off; refused
 in 3-D, with `rk45`, with diffusion on, and on other meshes) — **`sea_ice`**
-(pure sea-ice drift).
+(pure sea-ice drift) — and two horizontal surface-drift modules for 2-D or 3-D
+z-level runs on FESOM2 or HEALPix dual meshes (`velocity_add` scope,
+`docs/aux_streams.md` §9) — **`windage`** (10-m wind drag) and **`stokes`**
+(wave-induced Stokes drift), which read `data.aux_streams` and may run
+together or alongside `buoyancy` and `dvm`.
 
 ```yaml
 modules:
@@ -435,6 +439,22 @@ modules:
   #   min_ice_free_steps: 1       # optional: consecutive ice-free step ends to retire
   #   landfast: false             # optional: true enables u_fast, A_fast, n_fast, release_steps, landfast_gate, depth_max
   #   year_class: false           # optional (forward only): count 15 Sep / 15 Mar minima survived
+  # windage:                      # 2-D or 3-D z-level (fesom2 or healpix dual; needs data.aux_streams)
+  #   stream: atmos               # required: data.aux_streams entry with roles u10, v10 (m s-1)
+  #   wind_factor: 0.03           # required: fraction in [0, 0.1] (0.03 = 3 %), or {source: seed_column, column: 7}
+  #   depth: 0.1                  # 3-D taper depth in (0, 10] m, or surface_only (2-D always w = 1)
+  #   relative_wind: false        # true subtracts stage physical ocean velocity
+  #   stokes_attribution: fitted_without_stokes   # required with stokes (source: waves); refused without stokes
+  #   max_forcing_interval_h: 6.0 # longest accepted wind record interval, hours
+  # stokes:                       # 2-D or 3-D z-level (fesom2 or healpix dual; needs data.aux_streams)
+  #   source: waves               # waves (default) | wind_fraction (2-D only, refused with windage)
+  #   stream: waves               # required: roles ust0, vst0 (+ hs, tm01/tm02/tp in 3-D) or u10, v10 (wind_fraction)
+  #   profile: phillips           # phillips | exponential | monochromatic (waves)
+  #   transport_factor: 0.86      # c_V in (0, 1] (waves)
+  #   period_kind: tm01           # tm01 | tm02 | tp (waves; names period role, not converted)
+  #   on_missing: zero            # zero (+0.0, counted in stokes_missing_steps) | fail (waves)
+  #   # wind_fraction: 0.015      # c_s in (0, 0.03] (required with source: wind_fraction)
+  #   max_forcing_interval_h: 6.0 # longest accepted wave/wind record interval, hours
 ```
 
 - **Key rules (`buoyancy`):** `w_sink` is in m/s, **positive down** (negative values rise),
@@ -521,6 +541,29 @@ modules:
   Templates: `examples/config_sea_ice_fesom2.yaml` and
   `examples/config_sea_ice_healpix.yaml`. Full guide: `docs/sea_ice.md`,
   `docs/configuration.md` §8.3.
+- **Key rules (`windage` and `stokes`):** 2-D or 3-D z-level (`mode.uv_vertical:
+  layer`) on `fesom2` or `healpix` (`dual`), `euler`/`rk2`/`rk4`, linear time
+  reconstruction, diffusion off or `split`/`split_rk`, any `mesh.rotation`,
+  forward or backward (`time.on_exhausted: stop`; refused on `fesomc`,
+  `fesom14`, `nemo`, HEALPix `pixel`, `rk45`, `pchip`, `combined`, with
+  `modules.sea_ice`, with horizontal-velocity statistics items, and in 2-D
+  with `mode.sigma_layer` not null/0 or `mode.sigma_mean: true`). Both read
+  `data.aux_streams` (`cf_latlon`, `fesom2`, or `healpix` on the run's own
+  `nside`; foreign-`nside` HEALPix wind is remapped to `cf_latlon` first) with
+  strict units (`m s-1`, `m`, `s`) and default `max_forcing_interval_h: 6`
+  (raise to `24` for daily forcing). `windage.wind_factor` is a **fraction**
+  in `[0, 0.1]` (not percent) or `{source: seed_column, column: k}` (`k >= 7`,
+  not written to trajectory output); pairing `windage` with `stokes` (`waves`)
+  requires `windage.stokes_attribution` (`fitted_with_stokes`,
+  `fitted_without_stokes`, or `unknown`), and pairing `windage` with
+  `stokes` (`source: wind_fraction`) is refused. In 2-D, `stokes` (`waves`)
+  requests only `ust0`/`vst0` (no `hs` or period needed); in 3-D, `hs` and
+  `<period_kind>` (`tm01` default; `tm02`/`tp` recorded without conversion)
+  are required. Default `on_missing: zero` sets missing `ust0`/`vst0` (coastal
+  band or ice mask) to `+0.0` and writes the 1-D `(trajectory,)` `int32`
+  summary `stokes_missing_steps` (unaffected by `output_float32`). Template:
+  `examples/config_surface_drift.yaml`. Full guide: `docs/surface_drift.md`,
+  `docs/configuration.md` §8.4–§8.5.
 
 ## Beaching on a coastal mesh
 

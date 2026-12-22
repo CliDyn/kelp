@@ -515,8 +515,8 @@ def test_api_surface_new_fields():
     assert names == ["name", "dtype", "shape_tail", "initial", "units", "standard_name",
                      "long_name", "to_write", "scope", "flags", "comment", "restart"]
     assert PropertySpec("p", "float64").restart is True
-    names = [f.name for f in dataclasses.fields(RunFacts)][-2:]
-    assert names == ["uv_vertical", "aux_streams"]
+    names = [f.name for f in dataclasses.fields(RunFacts)][-3:]
+    assert names == ["uv_vertical", "aux_streams", "sigma_mean"]
     assert RunFacts("numba", "fesom2", "2d", "rk4", "off", None, 1.0).describe() == (
         "backend numba, mesh fesom2, vertical 2d, integrator rk4, diffusion off")
 

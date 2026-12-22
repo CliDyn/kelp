@@ -332,11 +332,19 @@ one record earlier under `time_averaging: mean` when that record exists):
 - **Module cadence limits (`max_interval_s`, `warn_interval_s`):** any source
   interval exceeding `max_interval_s + 60 s` is refused and any interval
   exceeding `warn_interval_s + 60 s` draws a warning, naming the interval and
-  the two source stamps. If every planned sample lands on a single record, the
+  the two source stamps. When a module configures its cadence limit through
+  `max_forcing_interval_h` (such as `modules.windage` or `modules.stokes`),
+  the refusal names both the module and that key
+  (`longer than the limit of <limit> s of modules.<m>; give the stream records
+  at the module's cadence, or raise modules.<m>.max_forcing_interval_h`); a module
+  without that key (such as `modules.dvm`) gets `longer than the module's limit of <limit> s`. If
+  every planned sample lands on a single record, the
   check inspects the record's adjacent source intervals instead; a stream with
   only one record total is refused when a module sets a cadence limit. For
   example, `modules.dvm` requires light records at most 3 h apart (refused
-  above 3 h, warns above 1 h) and sets no cadence limit on chlorophyll.
+  above 3 h, warns above 1 h) and sets no cadence limit on chlorophyll, while
+  `modules.windage` and `modules.stokes` default to 6 h
+  (`max_forcing_interval_h: 6`).
 
 ---
 

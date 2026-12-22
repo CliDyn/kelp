@@ -24,7 +24,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py`, `modules/windage.py`, `modules/stokes.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
@@ -43,20 +43,20 @@ Paths are below `src/kelp/`.
 - **`api/__init__.py`** — public surface a physics module is written against:
   re-exports `Module`, `Observer`, `REQUIRED_ATTRIBUTES`, `REQUIRED_METHODS`,
   `BUILTIN_MODULE_IDS`, `KNOWN_HOOKS`, `HOOK_INPUTS`, `FIELD_ROLES`,
-  `FieldRequirement`, `KernelSpec`, `BackwardPolicy`, `Resources`, `Boundaries`,
-  `Outcome`, `RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
-  `PreflightContext`, `PropertySpec`, `ParticleStatus`, `StatusReason`,
-  `FailureReason`, the five public status sets (`MOBILE_STATUSES`,
-  `COLUMN_STATUSES`, `COASTAL_STATUSES`, `IMMOBILE_STATUSES`,
-  `TERMINAL_STATUSES`), `in_set`, `MODULE_ID_MIN`, and `comp_code` (`ops` is a
-  submodule, not re-exported). Imports only the standard library, NumPy, and
-  those core/rng sources (`numerics.rng` loads Numba when installed). Notes:
-  [engine.md](engine.md).
+  `FieldRequirement`, `KernelSpec`, `BackwardPolicy`, `Resources`, `RunShape`,
+  `Boundaries`, `Outcome`, `RunSubsteps`, `SubstepGuard`, `OuterGuard`,
+  `Preflight`, `PreflightContext`, `PropertySpec`, `ParticleStatus`,
+  `StatusReason`, `FailureReason`, the five public status sets
+  (`MOBILE_STATUSES`, `COLUMN_STATUSES`, `COASTAL_STATUSES`,
+  `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`), `in_set`, `MODULE_ID_MIN`, and
+  `comp_code` (`ops` is a submodule, not re-exported). Imports only the
+  standard library, NumPy, and those core/rng sources (`numerics.rng` loads
+  Numba when installed). Notes: [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
-  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34}`);
+  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34, "windage": 35, "stokes": 36}`);
   standard library only. Notes: [engine.md](engine.md).
 - **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
-  `KernelSpec` with `needs_geo_pos: bool = False` and `write_when: Tuple[Tuple[str, str], ...] = ()`, `Resources`),
+  `KernelSpec` with `needs_geo_pos: bool = False`, `write_when: Tuple[Tuple[str, str], ...] = ()`, and `statuses=("ALIVE",)`, `Resources`, `RunShape(vertical, sigma_layer=None, sigma_mean=False)`),
   `BackwardPolicy` enum (`allow`, `freeze_state`, `refuse`), and vocabularies
   `KNOWN_HOOKS`, `HOOK_INPUTS` (with `lon_geo`, `lat_geo`, and `n_j2000` on
   `vertical_velocity`, and `lon_geo`, `lat_geo`, `ice_*`, `coastal`, `depth_nn`,
@@ -67,9 +67,9 @@ Paths are below `src/kelp/`.
   preflight types (`RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
   `PreflightContext`); imports only the standard library and NumPy. Notes:
   [engine.md](engine.md).
-- **`api/module.py`** — `Module` (incl. optional `preflight` and `attributes`
-  methods) and `Observer` structural protocols, plus `REQUIRED_ATTRIBUTES` and
-  `REQUIRED_METHODS`. Notes: [engine.md](engine.md).
+- **`api/module.py`** — `Module` (incl. optional `for_run(shape)`, `preflight`,
+  and `attributes` methods) and `Observer` structural protocols, plus
+  `REQUIRED_ATTRIBUTES` and `REQUIRED_METHODS`. Notes: [engine.md](engine.md).
 - **`api/ops.py`** — scalar math and counter-based RNG operations a module
   kernel is written with (`MATH_NAMES`, `RNG_NAMES`, `KERNEL_NAMES`); Python
   reference bodies, standard library only; never imports `kelp.backends` and is
@@ -230,14 +230,17 @@ Paths are below `src/kelp/`.
   `PAIR_RULES`, `check_pair_rules`). Standard library only. Notes:
   [engine.md](engine.md).
 - **`engine/capabilities.py`** — capability matrix of physics modules:
-  `RunFacts` (incl. `max_age` and `sample_vars`), `run_facts` (maps unsupported diffusion
+  `RunFacts` (incl. `max_age`, `sample_vars`, `aux_streams`, and `sigma_mean`), `run_facts` (maps unsupported diffusion
   compositions to `None`), `CapabilityRow`, `ROWS` (first match decides),
   `verdict`, `check_capabilities`, and `render_markdown` (generates the table in
   [../architecture.md](../architecture.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
-  `buoyancy`, `dvm`, `sea_ice`, lazy import via `_load_builtin`), runtime registration
+  `buoyancy`, `dvm`, `sea_ice`, `windage`, `stokes`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
+  per-run shape application (`_apply_for_run`, `_canonical_text`: calls optional
+  `for_run(RunShape)` right after parsing and canonical config, requiring the
+  exact class and unchanged canonical JSON),
   driven hooks (`DRIVEN_HOOKS = {"init_particles", "update_state",
   "velocity_add", "vertical_velocity", "post_step"}`), `VELOCITY_WRITER_HOOKS`,
   `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
@@ -400,6 +403,39 @@ Paths are below `src/kelp/`.
   geographic latitude and counts forward only; every sea-ice run needs a time
   axis with a calendar epoch. Notes: [engine.md](engine.md); user reference
   [../configuration.md](../configuration.md) §8.3.
+- **`modules/windage.py`** — built-in physics module (`Windage`, id `35`,
+  version `"1"`): horizontal air drag `time_dir · alpha · w(d) · (U10 - u_rel)`
+  added at every RK stage (`velocity_add`) from a `data.aux_streams` 10-m wind
+  stream (`u10`/`v10`, `m s-1`, `active_stage`, default cadence limit `6 h`).
+  Constant `alpha` in `[0, 0.1]` or per-particle `seed_column` (`column >= 7`,
+  `init_wind_factor`, `to_write=False`); `depth` linear taper in `(0, 10]` m
+  or `surface_only` in 3-D (`d = max(z, 0)`, `d = 0` for `SURFACED`), `w = 1`
+  in 2-D; optional `relative_wind: true` subtracts the stage's physical ocean
+  velocity `u_base`. Uses `for_run(RunShape)` to pick one of six branch-free
+  kernels and refuse 2-D `sigma_layer != 0` or `sigma_mean: true`. Trap:
+  missing wind fails only where `alpha · w(d) > 0`; `stokes_attribution` is
+  required with `modules.stokes` (`source: waves`) and refused without it;
+  refused with `stokes` (`source: wind_fraction`) and with `modules.sea_ice`.
+  Notes: [engine.md](engine.md); user guide [../surface_drift.md](../surface_drift.md),
+  [../configuration.md](../configuration.md) §8.4.
+- **`modules/stokes.py`** — built-in physics module (`Stokes`, id `36`,
+  version `"1"`): horizontal wave-induced Stokes drift added at every RK stage
+  (`velocity_add`) from a `data.aux_streams` wave stream (`source: waves`:
+  `ust0`/`vst0`, plus `hs` and `<period_kind>` in 3-D with Phillips,
+  exponential, or monochromatic depth profiles of the same transport `V_s`;
+  2-D requests only `ust0`/`vst0`) or an explicit 2-D wind fraction
+  (`source: wind_fraction`, `c_s` in `(0, 0.03]`, `u10`/`v10`, refused in 3-D).
+  Uses `for_run(RunShape)` to choose among nine `velocity_add` kernels and
+  refuse 2-D `sigma_layer != 0` or `sigma_mean: true`. With `source: waves`
+  and `on_missing: zero`, missing `ust0`/`vst0` yields `+0.0` drift and counts
+  step-start misses for `ALIVE`/`SURFACED` particles via `update_state`
+  (`count_missing`) into the 1-D trajectory summary `stokes_missing_steps`
+  (`int32`). Trap: calm sea (`|u_s0| = 0`) never fails even with missing
+  `hs`/`T`, whereas finite `|u_s0| > 0` with invalid `hs`/`T` or `V_s = 0`
+  fails under both `on_missing` forms; `period_kind: tm02 | tp` names the
+  period role and is recorded without conversion. Notes: [engine.md](engine.md);
+  user guide [../surface_drift.md](../surface_drift.md),
+  [../configuration.md](../configuration.md) §8.5.
 
 ### numerics/
 

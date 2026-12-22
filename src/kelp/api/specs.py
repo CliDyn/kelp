@@ -17,7 +17,7 @@ from types import MappingProxyType
 from typing import Any, Callable, FrozenSet, Mapping, Optional, Tuple
 
 __all__ = ["FIELD_ROLES", "HOOK_INPUTS", "KNOWN_HOOKS", "BackwardPolicy", "FieldRequirement",
-           "KernelSpec", "Resources"]
+           "KernelSpec", "Resources", "RunShape"]
 
 #: every hook a module kernel may name; this version of KELP drives the hooks of HOOK_INPUTS
 KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock",
@@ -246,6 +246,19 @@ class BackwardPolicy(enum.Enum):
     ALLOW = "allow"
     FREEZE_STATE = "freeze_state"
     REFUSE = "refuse"
+
+
+@dataclass(frozen=True)
+class RunShape:
+    """The shape of a run that a module's optional ``for_run`` receives.
+
+    ``vertical`` is ``"2d"``, ``"z_level"`` or ``"sigma"`` (FESOM-C in 3-D);
+    ``sigma_layer`` is ``mode.sigma_layer`` (None when not set) and
+    ``sigma_mean`` is ``mode.sigma_mean``.
+    """
+    vertical: str
+    sigma_layer: Optional[int] = None
+    sigma_mean: bool = False
 
 
 def _frozen_names(field: str, value) -> FrozenSet[str]:

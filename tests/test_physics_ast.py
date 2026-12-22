@@ -24,7 +24,7 @@ evaluate alike:
    edge values (``RULE3_INPUTS``), with ``ops.select`` replaced by a version
    that asserts it.  A domain error in an unselected branch raises in the
    Python reference before ``select`` is reached, which fails as well.
-   A ``post_step`` kernel that writes an integer property returns, for that
+   A ``post_step`` or ``update_state`` kernel that writes an integer property returns, for that
    output, an integral value inside the dtype's range on every row
    (``check_integer_outputs``; the driver casts it to the property's dtype as
    it casts the status and reason codes); its mask outputs are finite (the
@@ -80,7 +80,8 @@ SRC_DIR = REPO_ROOT / "src"
 
 PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
                    "tests._physics_post", "kelp.modules.buoyancy", "kelp.modules.dvm",
-                   "kelp.modules.sea_ice")
+                   "kelp.modules.sea_ice", "kelp.modules.windage",
+                   "kelp.modules.stokes")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -639,13 +640,14 @@ def check_select_branches(function, rows: Sequence[Tuple[Any, ...]], monkeypatch
                     raise AssertionError(f"rule 3: {label}{row} returned a value that is not finite: {result!r}")
 
 
-#: the integer dtypes a post_step kernel may write
+#: the integer dtypes a post_step or update_state kernel may write
 _INTEGER_WRITE_DTYPES = ("int32", "int8", "uint8")
 
 
 def integer_output_positions(spec, properties) -> Dict[int, str]:
-    """``{index in the returned tuple: dtype}`` of each output of the ``post_step`` kernel
-    ``spec`` that is an integer property of ``properties`` (the module's ``PropertySpec``s)."""
+    """``{index in the returned tuple: dtype}`` of each output of the ``post_step`` or
+    ``update_state`` kernel ``spec`` that is an integer property of ``properties`` (the module's
+    ``PropertySpec``s)."""
     if spec.hook not in ("post_step", "update_state"):
         return {}
     dtypes = {p.name: p.dtype for p in properties}
@@ -886,6 +888,62 @@ def _sea_ice_rows() -> List[Tuple[Any, ...]]:
     return rows
 
 
+def _windage_rows(form: str, relative: bool) -> List[Tuple[Any, ...]]:
+    """The inputs of a windage ``velocity_add`` kernel (``form``: ``surface`` (2-D), ``taper`` or
+    ``surface_only``): both time directions; depths at and above the surface, inside the taper,
+    at its depth and below it, ALIVE and SURFACED (3-D only); the ocean at rest and moving
+    (relative wind only); a valid wind, a missing one and each component missing alone; the wind
+    factor 0 and 0.03; the taper depths 0.1 m and 10 m (taper only)."""
+    import itertools
+    depths = ((0.0, 1.0),) if form == "surface" else tuple(
+        itertools.product((-0.4, 0.0, 0.05, 0.1, 0.2, 3.0), (1.0, 6.0)))
+    bases = ((0.0, 0.0), (0.5, -0.3)) if relative else ((0.0, 0.0),)
+    winds = ((10.0, 0.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0), (6.0, 0.0, 1.0, 0.0),
+             (0.0, -10.0, 0.0, 1.0))
+    tapers = (0.1, 10.0) if form == "taper" else (None,)
+    rows = []
+    for time_dir, (z, status), base, wind, alpha, depth_m in itertools.product(
+            (1.0, -1.0), depths, bases, winds, (0.0, 0.03), tapers):
+        row = (time_dir,)
+        if form != "surface":
+            row += (z, status)
+        if relative:
+            row += base
+        row += wind + (alpha,)
+        if depth_m is not None:
+            row += (depth_m,)
+        rows.append(row)
+    return rows
+
+
+def _stokes_profile_rows() -> List[Tuple[Any, ...]]:
+    """``(time_dir, z, status, ust0, vst0, ust0_ok, vst0_ok, hs, hs_ok, T, T_ok, c_v)``: both
+    directions; the surface, 0.1 m, the depth of ``2kd = 100`` and 1e6 m (the cap of the Phillips
+    ``x``); ``ALIVE`` and ``SURFACED``; a present, a calm, a missing and a half-missing surface
+    sample; a valid transport, a zero height with a valid period, a zero height and period, a
+    height of 101 m, periods of 0 and 0.05 s, and each of the height and period flags 0."""
+    vectors = ((0.08, 0.06, 1.0, 1.0), (0.1, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0),
+               (0.0, 0.0, 0.0, 0.0), (0.08, 0.06, 1.0, 0.0), (-0.08, -0.06, 1.0, 1.0))
+    waves = ((2.0, 1.0, 6.0, 1.0), (0.0, 1.0, 6.0, 1.0), (0.0, 1.0, 0.0, 1.0),
+             (101.0, 1.0, 6.0, 1.0), (2.0, 1.0, 0.0, 1.0), (2.0, 1.0, 0.05, 1.0),
+             (0.0, 0.0, 6.0, 1.0), (2.0, 1.0, 0.0, 0.0), (100.0, 1.0, 0.1, 1.0))
+    rows = []
+    for td in (1.0, -1.0):
+        for z in (0.0, 0.1, 675.4424205218054, 1e6):
+            for status in (1.0, 6.0):
+                for vec in vectors:
+                    for wave in waves:
+                        rows.append((td, z, status) + vec + wave + (0.86,))
+    return rows
+
+
+def _stokes_surface_rows() -> List[Tuple[Any, ...]]:
+    """``(time_dir, ust0, vst0, ust0_ok, vst0_ok)``: present, calm, missing and half-missing."""
+    return [(td,) + vec for td in (1.0, -1.0)
+            for vec in ((0.08, 0.06, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0),
+                        (0.08, 0.06, 0.0, 1.0), (0.08, 0.06, 1.0, 0.0), (-3.0, 2.0, 1.0, 1.0))]
+
+
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_settling.settling_velocity": _sediment_rows(),
     "tests._physics_drag.drag_velocity": _drag_rows(),
@@ -948,6 +1006,28 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.dvm.w_isolume_field_chl": _dvm_field_rows(chl=True),
     "kelp.modules.dvm.w_isolume_solar_chl": _dvm_solar_chl_rows(),
     "kelp.modules.dvm.dvm_phase_of": _dvm_phase_rows(),
+    "kelp.modules.windage.windage_2d_absolute": _windage_rows("surface", False),
+    "kelp.modules.windage.windage_2d_relative": _windage_rows("surface", True),
+    "kelp.modules.windage.windage_taper_absolute": _windage_rows("taper", False),
+    "kelp.modules.windage.windage_taper_relative": _windage_rows("taper", True),
+    "kelp.modules.windage.windage_surface_only_absolute": _windage_rows("surface_only", False),
+    "kelp.modules.windage.windage_surface_only_relative": _windage_rows("surface_only", True),
+    "kelp.modules.windage.init_wind_factor": [(0.0,), (0.03,), (0.1,)],
+    "kelp.modules.stokes.stokes_phillips_zero": _stokes_profile_rows(),
+    "kelp.modules.stokes.stokes_phillips_fail": _stokes_profile_rows(),
+    "kelp.modules.stokes.stokes_exponential_zero": _stokes_profile_rows(),
+    "kelp.modules.stokes.stokes_exponential_fail": _stokes_profile_rows(),
+    "kelp.modules.stokes.stokes_monochromatic_zero": _stokes_profile_rows(),
+    "kelp.modules.stokes.stokes_monochromatic_fail": _stokes_profile_rows(),
+    "kelp.modules.stokes.stokes_surface_zero": _stokes_surface_rows(),
+    "kelp.modules.stokes.stokes_surface_fail": _stokes_surface_rows(),
+    "kelp.modules.stokes.stokes_wind_fraction": [
+        (td, u, v, uok, vok, c) for td in (1.0, -1.0)
+        for u, v, uok, vok in ((8.0, 6.0, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0), (8.0, 6.0, 1.0, 0.0),
+                               (0.0, 0.0, 1.0, 1.0))
+        for c in (0.015, 0.03)],
+    "kelp.modules.stokes.count_missing": [(n, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
+                                          for ok in (0.0, 1.0)],
 }
 
 #: the kernels whose rows carry the edge cases of a particle's size and density
@@ -1351,7 +1431,9 @@ def _configured_modules():
     physics module holds: the buoyancy module in each source and outcome pair and with
     re-entrainment, the test modules
     in each kernel choice, the sea-ice module with LANDFAST off and on (each gate) and with the
-    year class."""
+    year class, the windage module in every depth form, wind form and source of a 2-D and a
+    3-D run, the Stokes module in each profile and ``on_missing`` form of a 3-D run, in both
+    forms of a 2-D run and with the wind fraction (each after its ``for_run``)."""
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -1391,6 +1473,27 @@ def _configured_modules():
             out.append((dvm, dvm.DielMigration.parse_config(
                 {"rule": "isolume", "w_down": 0.01, "i_pref": 1e-3, "light": light,
                  "attenuation": attenuation})))
+    from kelp.api import RunShape
+    from kelp.modules import windage
+    for vertical in ("2d", "z_level"):
+        for depth in (0.1, "surface_only"):
+            for relative in (False, True):
+                for factor in (0.03, {"source": "seed_column", "column": 7}):
+                    raw = {"stream": "atmos", "wind_factor": factor, "depth": depth,
+                           "relative_wind": relative}
+                    out.append((windage, windage.Windage.parse_config(raw).for_run(
+                        RunShape(vertical))))
+    from kelp.modules import stokes
+    deep, flat = RunShape("z_level"), RunShape("2d")
+    for profile in ("phillips", "exponential", "monochromatic"):
+        for on_missing in ("zero", "fail"):
+            out.append((stokes, stokes.Stokes.parse_config(
+                {"stream": "waves", "profile": profile, "on_missing": on_missing}).for_run(deep)))
+    for on_missing in ("zero", "fail"):
+        out.append((stokes, stokes.Stokes.parse_config(
+            {"stream": "waves", "on_missing": on_missing}).for_run(flat)))
+    out.append((stokes, stokes.Stokes.parse_config(
+        {"stream": "atmos", "source": "wind_fraction", "wind_fraction": 0.015}).for_run(flat)))
     return out
 
 
@@ -1413,6 +1516,10 @@ def test_kernels_name_only_kernel_functions():
     assert reached["kelp.modules.dvm"] == ({fn.__name__ for fn in dvm.KERNEL_FUNCTIONS}
                                            - {"chl_attenuation"})
     assert reached["kelp.modules.sea_ice"] == {fn.__name__ for fn in sea_ice.KERNEL_FUNCTIONS}
+    from kelp.modules import windage
+    assert reached["kelp.modules.windage"] == {fn.__name__ for fn in windage.KERNEL_FUNCTIONS}
+    from kelp.modules import stokes
+    assert reached["kelp.modules.stokes"] == {fn.__name__ for fn in stokes.KERNEL_FUNCTIONS}
 
 
 @pytest.mark.parametrize("spelling, n_findings", [
@@ -1450,9 +1557,9 @@ def test_kernel_functions_entries_checked(tmp_path):
 
 
 def test_integer_property_outputs_integral_and_in_range():
-    """Every ``post_step`` kernel of a configured module (``_configured_modules``) that writes an
-    integer property returns, on every row of its ``RULE3_INPUTS`` table, an integral value inside
-    the property's dtype for that output.
+    """Every ``post_step`` and ``update_state`` kernel of a configured module
+    (``_configured_modules``) that writes an integer property returns, on every row of its
+    ``RULE3_INPUTS`` table, an integral value inside the property's dtype for that output.
 
     Mutant: a kernel returning a half-integer for such an output -> red (pinned on a fixture by
     ``test_ast_rules_integer_outputs``)."""

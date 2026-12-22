@@ -348,7 +348,7 @@ annotated template: [`config.yaml`](config.yaml).
 | `time_averaging` | `null` (warns) | `mean` (time-averaged output stamped at the window end; timestamps shifted to window midpoints) / `instant`; leave unset when `time_stamp`/`time_window` are set, and for FESOM 1.4 (the reader resolves each record's time; refused) |
 | `time_stamp`, `time_window`, `time_offset` | `null` | where each stamp sits in its averaging window, for every mesh type: `start`/`centre`/`end`/`instant` + `calendar_month`/`calendar_year`/`calendar_day`/`"<n> <s\|min\|h\|d>"`, and a fixed `"<±n> <unit>"` shift of the raw stamps; each record then sits at its window centre (e.g. means stamped at the window start: `start` + `calendar_day`). FESOM 1.4 needs them only for files that do not say what their stamps mean |
 | `ts_convention` | `eos80` | what the model's temperature and salinity are, for `statistics.derived`: `eos80` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, NEMO with `ln_eos80`) or `teos10` (Conservative Temperature and Absolute Salinity: NEMO with `ln_teos10`); exact case-sensitive match, set from the model run's namelist |
-| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, or `healpix` on the run's mesh) read on their own clocks for physics modules (e.g. shortwave radiation or chlorophyll for `modules.dvm`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
+| `aux_streams` | `null` | auxiliary forcing streams (`cf_latlon`, `fesom2`, or `healpix` on the run's mesh) read on their own clocks for physics modules (e.g. shortwave radiation or chlorophyll for `modules.dvm`, 10-m wind for `modules.windage`, wave parameters for `modules.stokes`); strict parser, unused streams refused ([`docs/aux_streams.md`](docs/aux_streams.md)) |
 
 ### `time`
 
@@ -491,13 +491,19 @@ the validation campaign and the `-m slow` cross-checks against Parcels.
   vertical migration** (`dvm`: `solar_switch` with optional `dvm_phase`
   diagnostic, `isolume` from clear-sky solar geometry or auxiliary-stream
   shortwave/PAR light and constant or chlorophyll attenuation, and
-  `fixed_band`; `examples/config_dvm_field_light.yaml`), and 2-D **pure
-  sea-ice drift** (`sea_ice`: concentration-masked velocity, ice-end
-  retirement, `LANDFAST` anchoring, year class; [`docs/sea_ice.md`](docs/sea_ice.md));
-  auxiliary streams (`cf_latlon`, `fesom2`, `healpix`) with explicit stream
-  clocks, CF calendar classes, strict unit checks, vector-frame rotation,
-  Stage-2 `update_state`, and Stage-3 `velocity_add` terms through the generic
-  RK driver ([`docs/aux_streams.md`](docs/aux_streams.md)).
+  `fixed_band`; `examples/config_dvm_field_light.yaml`), 2-D **pure sea-ice
+  drift** (`sea_ice`: concentration-masked velocity, ice-end retirement,
+  `LANDFAST` anchoring, year class; [`docs/sea_ice.md`](docs/sea_ice.md)), and
+  2-D/3-D **surface drift** (`windage` for direct 10-m wind drag with depth
+  taper, relative wind, and seed-column wind factors; `stokes` for
+  wave-induced Stokes drift with Phillips, exponential, and monochromatic
+  profiles, 2-D height-free wave archives, explicit 2-D wind fraction, and
+  per-trajectory `stokes_missing_steps`; [`docs/surface_drift.md`](docs/surface_drift.md),
+  `examples/config_surface_drift.yaml`); auxiliary streams (`cf_latlon`,
+  `fesom2`, `healpix`) with explicit stream clocks, CF calendar classes,
+  strict unit checks, vector-frame rotation, Stage-2 `update_state`, and
+  Stage-3 `velocity_add` terms through the generic RK driver
+  ([`docs/aux_streams.md`](docs/aux_streams.md)).
 - **In-run statistics** — presence maps, strandings, section or depth-horizon
   crossings (with net counts and optional interpolated event properties),
   positions at given ages (endpoint maps, connectivity at a fixed age),

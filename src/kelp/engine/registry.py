@@ -48,7 +48,7 @@ import numpy as np
 from ..api import (FIELD_ROLES, HOOK_INPUTS, KNOWN_HOOKS, MODULE_ID_MIN, REQUIRED_ATTRIBUTES,
                    REQUIRED_METHODS,
                    BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, Outcome, Preflight,
-                   Resources)
+                   Resources, RunShape)
 from ..api import ids as _api_ids
 from ..core.particles import (MODULE_STATUSES, ParticleStatus, StatusReason,
                               failure_reason_to_string, status_to_string)
@@ -71,6 +71,8 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "buoyancy": "kelp.modules.buoyancy:Buoyancy",
     "dvm": "kelp.modules.dvm:DielMigration",
     "sea_ice": "kelp.modules.sea_ice:SeaIce",
+    "windage": "kelp.modules.windage:Windage",
+    "stokes": "kelp.modules.stokes:Stokes",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step",
@@ -377,6 +379,34 @@ def _canonical(name: str, inst) -> Dict[str, Any]:
                              f"{_type_name(key)}, not a str")
         _check_json(value, f"modules.{name}.{key}")
     return json.loads(json.dumps(dict(cfg), sort_keys=True, allow_nan=False))
+
+
+def _canonical_text(obj) -> str:
+    """Canonical JSON text: mapping keys sorted, lists in their order (the expression of the
+    run record's canonical JSON, ``kelp.resume``, which the engine does not import)."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _apply_for_run(name: str, cls: type, inst, config: Mapping[str, Any], facts: RunFacts):
+    """The instance every later step of the resolution reads: ``inst`` itself when the class
+    has no ``for_run``, else ``inst.for_run(RunShape(...))`` from the run facts.  A
+    ``ValueError`` of ``for_run`` is refused with the section's prefix; a result that is not an
+    instance of exactly ``type(inst)`` or whose canonical configuration differs from
+    ``config`` (as canonical JSON, so ``1`` and ``1.0`` differ) is refused (``TypeError``)."""
+    if getattr(cls, "for_run", None) is None:
+        return inst
+    shape = RunShape(vertical=facts.vertical, sigma_layer=facts.sigma_layer,
+                     sigma_mean=facts.sigma_mean)
+    try:
+        result = inst.for_run(shape)
+    except ValueError as exc:
+        raise ValueError(f"modules.{name}: {exc}") from exc
+    if type(result) is not type(inst):
+        raise TypeError(f"modules.{name}: for_run must return an instance of "
+                        f"{type(inst).__name__}, got {_type_name(result)}")
+    if _canonical_text(_canonical(name, result)) != _canonical_text(config):
+        raise TypeError(f"modules.{name}: for_run must not change the configuration")
+    return result
 
 
 def _rng_streams(name: str, inst) -> Dict[str, int]:
@@ -1234,7 +1264,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     1. every name a ``str``, every value a mapping or None;
     2. every name known (a built-in class is imported and checked);
     3. per module, in name order: its config, the canonical config (exactly
-       JSON values), its properties (a property written to the trajectory
+       JSON values), its ``for_run`` (:func:`_apply_for_run`: the instance
+       every later step reads), its properties (a property written to the trajectory
        output at every record, ``to_write`` with scope ``"record"``, has a
        float dtype; a written property of either scope has a name not in
        ``mode.sample_vars``, ``facts.sample_vars``; a trajectory-scope property
@@ -1323,6 +1354,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             raise TypeError(f"modules.{name}: parse_config must return an instance of the module "
                             f"class, got {_type_name(inst)}")
         config = _canonical(name, inst)
+        # the run shape: the instance every later step reads (config stays the parsed one)
+        inst = _apply_for_run(name, cls, inst, config, facts)
         try:
             specs = check_property_specs(tuple(inst.properties()))
         except ValueError as exc:

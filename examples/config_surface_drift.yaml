@@ -1,0 +1,79 @@
+# =========================================================================
+# Example: 3-D surface drift combining direct windage (10-m wind) and
+# wave-induced Stokes drift (Phillips depth profile) from hourly CF
+# latitude-longitude auxiliary forcing streams on a FESOM2 mesh.
+#
+# Paths below are placeholders -- edit them for your machine.
+# Full reference: docs/surface_drift.md, docs/aux_streams.md,
+# and docs/configuration.md (§5.2, §8.4, §8.5).
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0                 # both modules also support backward runs (-1.0)
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+  track_failure_reason: true
+
+numerics:
+  dt: 600.0                     # 10 min step; streams interpolate linearly between hourly records
+  integrator: rk4
+  uv_interp: barycentric        # required for node-layout unod/vnod
+  w_interp: barycentric
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 6                # hourly trajectory output
+  checkpoint_freq: 144
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output          # directory of <var>.fesom.<YYYY>.nc files
+  inicloud: path/to/seeds_3d.dat          # geographic "lon lat depth" per row
+  output_path: tracks_surface_drift.zarr
+  time_averaging: mean                    # end-stamped daily means
+  aux_streams:
+    atmos:                                # hourly 10-m wind on a regular lat-lon grid
+      reader: cf_latlon
+      path: path/to/forcing/wind_10m_2005_*.nc
+      variables:
+        u10: u10                          # eastward 10-m wind, m s-1
+        v10: v10                          # northward 10-m wind, m s-1
+      time_averaging: instant             # hourly analyses are instants
+    waves:                                # hourly wave parameters on a regular lat-lon grid
+      reader: cf_latlon
+      path: path/to/forcing/waves_2005_*.nc
+      variables:
+        ust0: ust                         # eastward surface Stokes drift, m s-1
+        vst0: vst                         # northward surface Stokes drift, m s-1
+        hs: swh                           # significant wave height, m
+        tm01: mp1                         # first-moment mean wave period, s
+      time_averaging: instant
+
+time:
+  start_time_idx: 0
+  n_steps: 1440                           # 10 days at 600 s
+  on_exhausted: stop                      # cycle is refused in runs with auxiliary streams
+  num_runs: 1
+
+modules:
+  windage:
+    stream: atmos
+    wind_factor: 0.03                     # fraction: 0.03 is 3 % of the 10-m wind
+    depth: 0.1                            # linear taper from surface to 0.1 m (or surface_only)
+    relative_wind: false                  # true subtracts the stage's physical ocean velocity
+    stokes_attribution: fitted_without_stokes   # required with stokes (waves): fitted_with_stokes | fitted_without_stokes | unknown
+    max_forcing_interval_h: 6.0           # longest accepted interval between wind records, hours
+  stokes:
+    source: waves                         # waves | wind_fraction (2-D only)
+    stream: waves
+    profile: phillips                     # phillips | exponential | monochromatic
+    transport_factor: 0.86                # Breivik et al. (2014) reduction factor in (0, 1]
+    period_kind: tm01                     # tm01 | tm02 | tp (names the period role; not converted)
+    on_missing: zero                      # zero (+0.0, counted in stokes_missing_steps) | fail
+    max_forcing_interval_h: 6.0

@@ -32,6 +32,13 @@ class Module(Protocol):
 
     Optional methods (looked up on the instance; a module without them gets the default):
 
+    - ``for_run(shape) -> Module``: the configured instance for the run's ``RunShape`` (its
+      vertical coordinate, ``mode.sigma_layer`` and ``mode.sigma_mean``), called once after
+      ``parse_config`` and before any other method (looked up on the class); every later step
+      reads the instance it returns.  It returns an instance of exactly the module's class with
+      the same canonical configuration (anything else is refused, ``TypeError``) and may refuse
+      the run with a ``ValueError``; default: the parsed instance itself.
+
     - ``boundaries() -> Boundaries``: the outcomes at the sea surface and the bed, checked
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default
       ``Boundaries()`` (both ``CLAMP_ALIVE``).

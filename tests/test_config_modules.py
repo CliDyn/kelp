@@ -75,14 +75,17 @@ def test_appconfig_fields():
 def test_examples_are_there():
     assert len(EXAMPLES) == 9
     assert [p.name for p in MODULE_EXAMPLES] == [
-        "config_dvm_field_light.yaml", "config_sea_ice_fesom2.yaml", "config_sea_ice_healpix.yaml"]
+        "config_dvm_field_light.yaml", "config_sea_ice_fesom2.yaml", "config_sea_ice_healpix.yaml",
+        "config_surface_drift.yaml"]
 
 
 @pytest.mark.parametrize("path", MODULE_EXAMPLES, ids=[p.name for p in MODULE_EXAMPLES])
 def test_module_examples_load(path):
     """An example with a ``modules:`` section loads and keeps it."""
     cfg = load_config(str(path))
-    expected = {"dvm"} if path.name == "config_dvm_field_light.yaml" else {"sea_ice"}
+    expected = {"config_dvm_field_light.yaml": {"dvm"},
+                "config_surface_drift.yaml": {"windage", "stokes"},
+                }.get(path.name, {"sea_ice"})
     assert set(cfg.modules) == expected
 
 

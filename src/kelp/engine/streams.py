@@ -615,9 +615,14 @@ def check_mean_stamps(seconds: np.ndarray, months: np.ndarray, labels: Sequence[
     return None
 
 
+#: the module configuration key that sets the cadence limit of its stream requirements
+CADENCE_KEY = "max_forcing_interval_h"
+
+
 def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarray, *,
                   max_interval_s: Optional[float], warn_interval_s: Optional[float], name: str,
-                  role: str, n_records: int) -> Optional[str]:
+                  role: str, n_records: int, module: Optional[str] = None,
+                  key: Optional[str] = None) -> Optional[str]:
     """Check the record interval a module allows, on the SOURCE stamps.
 
     ``seconds`` are the source stamps (before any midpoint shift or
@@ -625,7 +630,8 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
     on its adjacent intervals.  A stream with one record has no interval: a
     limit then refuses it.  An interval longer than ``max_interval_s + 60``
     is refused; the first longer than ``warn_interval_s + 60`` gives the
-    returned warning.
+    returned warning.  When the module has a key that sets the limit
+    (``key``), the refusal names ``modules.<module>`` and that key.
 
     Raises
     ------
@@ -649,6 +655,11 @@ def check_cadence(seconds: np.ndarray, labels: Sequence[str], indices: np.ndarra
         where = (f"the interval between records {i} and {i + 1} ({labels[i]} .. "
                  f"{labels[i + 1]}) is {_interval_text(d)}")
         if max_interval_s is not None and d > float(max_interval_s) + tol:
+            if module and key:
+                raise ValueError(f"{_prefix(name)}: role {role}: {where}, longer than the limit "
+                                 f"of {float(max_interval_s):g} s of modules.{module}; give the "
+                                 "stream records at the module's cadence, or raise "
+                                 f"modules.{module}.{key}")
             raise ValueError(f"{_prefix(name)}: role {role}: {where}, longer than the module's "
                              f"limit of {float(max_interval_s):g} s; give the stream records at "
                              "the module's cadence")
@@ -876,6 +887,9 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
     """
     streams = getattr(config.data, "aux_streams", None) or {}
     all_fields = tuple(getattr(resolved, "stream_fields", ()) or ())
+    # the module key that sets a cadence limit, where the module's configuration has one
+    cadence_keys = {rm.name: CADENCE_KEY for rm in getattr(resolved, "modules", ()) or ()
+                    if CADENCE_KEY in (rm.config or {})}
     if not streams or not all_fields:
         return {}
     from ..readers import get_reader, time_axis_epoch
@@ -974,7 +988,8 @@ def resolve_streams(config, mesh, resolved, ds_primary, *, starts,
                     text = check_cadence(axis.source_seconds, axis.source_labels, rng,
                                          max_interval_s=f.max_interval_s,
                                          warn_interval_s=f.warn_interval_s, name=name,
-                                         role=f.role, n_records=n_rec)
+                                         role=f.role, n_records=n_rec, module=f.module,
+                                         key=cadence_keys.get(f.module))
                     if text is not None and text not in notes:
                         notes.append(text)
             if spans:

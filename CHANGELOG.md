@@ -9,6 +9,43 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- Built-in surface-drift physics modules **`windage`** (`kelp.modules.windage`,
+  module id `35`) and **`stokes`** (`kelp.modules.stokes`, module id `36`)
+  adding horizontal drift velocity terms at every RK stage through the
+  `velocity_add` hook (`docs/surface_drift.md`,
+  `examples/config_surface_drift.yaml`), plus per-run module specialisation
+  (`kelp.api.RunShape` and optional `Module.for_run(shape)`):
+  - `kelp.api.RunShape(vertical, sigma_layer=None, sigma_mean=False)` (frozen,
+    exported from `kelp.api`) and `RunFacts.sigma_mean`, applied in
+    `kelp.engine.registry.resolve_modules` (`_apply_for_run`) right after
+    parsing and canonical config (requiring the exact module class and
+    unchanged canonical JSON; identity for modules without `for_run`).
+  - `modules.windage`: direct 10-m wind drag
+    `time_dir · α · w(d) · (U10 - u_rel)` from a `data.aux_streams` wind stream
+    (`u10`/`v10`, `m s-1`, default `max_forcing_interval_h: 6`), with constant
+    `wind_factor` in `[0, 0.1]` or per-particle `{source: seed_column, column:
+    k}` (`k >= 7`, `to_write=False`), 3-D linear depth taper `depth` in
+    `(0, 10]` m (default `0.1`) or `surface_only` (2-D `w = 1`, `SURFACED`
+    `d = 0`), optional `relative_wind: true` subtracting the stage's physical
+    ocean velocity, required `stokes_attribution` when paired with
+    `modules.stokes` (`source: waves`), and `windage_*` global attributes.
+  - `modules.stokes`: wave-induced Stokes drift from a `data.aux_streams` wave
+    stream (`source: waves`: `ust0`/`vst0`, plus in 3-D `hs` and `tm01`/`tm02`/
+    `tp` with `phillips`, `exponential`, or `monochromatic` depth profiles of
+    the same transport `V_s = c_V · (2π/T) · H_s²/16`, `c_V = 0.86`; 2-D runs
+    require only `ust0`/`vst0`) or an explicit 2-D wind fraction
+    (`source: wind_fraction`, `c_s` in `(0, 0.03]`, refused in 3-D and beside
+    `windage`), with `on_missing: zero` (default: `+0.0` drift and per-trajectory
+    `int32` summary `stokes_missing_steps` via `update_state`, checkpointed in
+    restarts and joined by `utils/concat_trajectories.py`) or `fail`, and
+    `stokes_*` global attributes including `stokes_velocity_caveat`.
+  - `kelp.engine.streams.check_cadence` now names `modules.<m>` and, when the
+    module configures `max_forcing_interval_h`, appends
+    `, or raise modules.<m>.max_forcing_interval_h` to cadence refusals. Both
+    modules support forward and backward runs (`BackwardPolicy.ALLOW`), refuse
+    2-D runs with `mode.sigma_layer` not null/0 or `mode.sigma_mean: true`,
+    and leave runs without them byte-identical.
+
 - Auxiliary forcing streams (`data.aux_streams`, `docs/aux_streams.md`),
   Stage-2 `update_state`, `velocity_add` terms with the generic RK driver, and
   field-driven diel vertical migration:
