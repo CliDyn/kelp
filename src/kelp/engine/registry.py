@@ -47,7 +47,7 @@ from ..api import (HOOK_INPUTS, KNOWN_HOOKS, MODULE_ID_MIN, REQUIRED_ATTRIBUTES,
 from ..api import ids as _api_ids
 from ..core.particles import (MODULE_STATUSES, ParticleStatus, failure_reason_to_string,
                               status_to_string)
-from ..core.properties import PropertySpec, check_property_specs
+from ..core.properties import PropertySpec, check_property_specs, written_properties
 from . import capabilities
 from . import resources
 from .capabilities import CapabilityRow, RunFacts
@@ -533,7 +533,10 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     1. every name a ``str``, every value a mapping or None;
     2. every name known (a built-in class is imported and checked);
     3. per module, in name order: its config, the canonical config (exactly
-       JSON values), its properties, no required field, its kernels (KernelSpec
+       JSON values), its properties (a property written to the trajectory
+       output, ``to_write``, has a float dtype and a name not in
+       ``mode.sample_vars``, ``facts.sample_vars``; an unwritten property
+       passes both), no required field, its kernels (KernelSpec
        items of a known hook the version drives; stored), its random streams,
        its backward policy, its resources, the optional methods: the boundaries
        (a Boundaries of Outcome members, each accepted at its side, a
@@ -603,6 +606,17 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             if spec.name in _HOOK_INPUT_NAMES or spec.name.startswith(_SEED_COLUMN_PREFIX):
                 raise ValueError(f"modules.{name}: property {spec.name!r}: the name is reserved "
                                  "(an input of a hook, or seed_column_<k>)")
+        for spec in written_properties(specs):
+            if np.dtype(spec.dtype).kind in "iu":
+                raise ValueError(f"modules.{name}: property {spec.name!r} ({spec.dtype}) is "
+                                 "written to the trajectory output, which this version of KELP "
+                                 "does for float properties only; valid: PropertySpec(..., "
+                                 "to_write=False), or the dtype float64 or float32")
+            if spec.name in facts.sample_vars:
+                raise ValueError(f"modules.{name}: property {spec.name!r} is written to the "
+                                 "trajectory output, and mode.sample_vars writes a sampled field "
+                                 "of the same name; valid: a property name not in "
+                                 "mode.sample_vars, or PropertySpec(..., to_write=False)")
         fields = tuple(inst.required_fields())
         if fields:
             raise ValueError(f"modules.{name}: module fields are not read by this version of KELP "
@@ -724,15 +738,19 @@ def _listed(items) -> str:
 
 def info_lines(resolved: ResolvedModules) -> List[str]:
     """The ``Modules:`` block of ``kelp info``: the run order, then one block per
-    module in run order (properties, writes, reads, backward policy, capability;
-    then its outcomes when one is not ``clamp_alive`` and its proposals when it
-    has any); at the end the declared statuses when a module status (6-8) is
+    module in run order (properties, then ``output:`` with the properties written
+    to the trajectory output when it has any, writes, reads, backward policy,
+    capability; then its outcomes when one is not ``clamp_alive`` and its
+    proposals when it has any); at the end the declared statuses when a module status (6-8) is
     declared, and a line on the failure reasons when the modules need them."""
     lines = [f"  {'Modules:':<19}" + ", ".join(m.name for m in resolved.modules)]
     for m in resolved.modules:
         props = [f"{p.name} {p.dtype} initial {p.initial!r}" for p in m.properties]
         lines.append(f"    {m.name} {m.version} (id {m.module_id})")
         lines.append(f"      {'properties:':<15}" + (", ".join(props) if props else "none"))
+        written = written_properties(m.properties)
+        if written:
+            lines.append(f"      {'output:':<15}" + ", ".join(p.name for p in written))
         lines.append(f"      {'writes:':<15}" + _listed(m.writes))
         lines.append(f"      {'reads:':<15}" + _listed(m.reads))
         lines.append(f"      {'backward:':<15}" + m.backward.value)

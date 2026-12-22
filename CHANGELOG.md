@@ -253,6 +253,37 @@ the tracker was developed privately from 2026-06.
     `preflight_lines`, `check_preflighted`, `kelp info`, and `random_draws`.
     Runs without a `post_step` kernel build no `post_step` driver and stay
     byte-identical.
+- Trajectory output for physics-module properties (`PropertySpec.to_write: bool
+  = True`, `kelp.core.properties.written_properties`,
+  `TrajectoryWriter.declare_properties`):
+  - Every float property (`float64` or `float32`) declared by a configured
+    module with `to_write=True` is created up front before the first record as a
+    NaN-filled `(trajectory, time)` variable in the record dtype (`float64`, or
+    `float32` under `numerics.output_float32: true`) with the spec's `units`,
+    `standard_name`, and `long_name` (when set), `comment = "per-particle module
+    property"`, and `coordinates = "lat lon z"`. The core beaching property
+    `WET_STREAK` sets `to_write=False` and is never written.
+  - Built-in `modules.buoyancy` now writes `w_sink` (m/s, positive down) to
+    every trajectory store (NetCDF and Zarr) and in-memory `TrajectoryRecord`,
+    and `kelp info` prints an `output:` line listing each module's written
+    properties whenever it has any (omitted otherwise).
+  - At each record, a written property holds the particle's current value
+    wherever the recorded position is finite (`ALIVE`, `SURFACED`, `SETTLED`,
+    `RETIRED`, `BEACHED`, `OUTSIDE`, and `EXPIRED` at its first record at or
+    after retirement) and NaN where the position is NaN (`NOT_RELEASED`, and
+    `EXPIRED` on later records), unchanged in backward runs and carried through
+    sharding (`utils/concat_trajectories.py`), trajectory thinning,
+    multi-realization runs, and resumable legs (a cut and resumed run equals the
+    uncut one bit for bit).
+  - Refused at module resolution (and in `kelp info`): any written integer
+    property (`int8`/`int32`/`int64`/`uint8` with `to_write=True`) and any
+    written property sharing a name with `mode.sample_vars` (`RunFacts.sample_vars`).
+    Direct `run_single_realization(properties=...)` calls without `modules=`
+    write no property variables; direct `modules=` calls also refuse a name
+    clash with sampled output variables before any output. Resuming into a
+    trajectory store that already holds records but lacks a declared written
+    property is refused before any record is appended. Runs without written
+    module properties remain byte-identical.
 
 ### Changed
 

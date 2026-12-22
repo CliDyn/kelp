@@ -37,7 +37,7 @@ from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import (COASTAL_STATUSES, MOBILE_STATUSES, MODULE_STATUSES, ParticleState,
                              ParticleStatus, count_by_status, in_set, make_state)
 from .core.properties import (WET_STREAK, PropertySpec, build_extras,
-                              check_property_specs)
+                              check_property_specs, written_properties)
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
 from .engine.status import declared_codes, resolve_state
@@ -2594,7 +2594,8 @@ def _run_single_realization(
         ``wet_streak``), and, in a resumed call (``start_step_i > 0``), a
         declared property missing from ``init_state.extras`` (pass the
         state of ``load_restart`` and the same ``properties``).  No
-        trajectory variable is written for a property.
+        trajectory variable is written for a property given here, whatever
+        its ``to_write``.
     modules : kelp.engine.registry.ResolvedModules or None
         The run's physics modules (``resolve_config(config)``; ``None``, the
         default: none).  With ``modules`` the properties are
@@ -2622,7 +2623,15 @@ def _run_single_realization(
         moves the depth of every ``ALIVE`` particle after the step function
         (which no longer applies the ``A_z`` kick) and before the periodic
         fold; the init kernels give each particle its property values when
-        it starts to move.
+        it starts to move.  Every property of ``modules.properties`` with
+        ``to_write`` (``written_properties``) is a record variable of the
+        call's ``writer`` (declared before the first record, also in a
+        reopened store, which must hold it) and of the returned record:
+        at each record the particle's current value where the record's
+        position is finite, NaN where it is not (not yet released, or
+        expired before an earlier record).  Refused before any output: a
+        written property named like a sampled field the call writes
+        (``output_sample_vars``, else ``sample_vars``).
     generated_folder : path, optional
         The folder of the generated drivers (``run_tracking`` passes the one
         ``kelp.engine.column.build_drivers`` wrote into); None:
@@ -2686,8 +2695,23 @@ def _run_single_realization(
         properties = modules.properties
         module_statuses = tuple(s for s in modules.declared.statuses
                                 if s in MODULE_STATUSES)
+        # the module properties this call writes to the trajectory output
+        written = written_properties(modules.properties)
     else:
         module_statuses = ()
+        written = ()
+    if written:
+        # a configured run never gets here: resolve_modules refuses a written
+        # property named like an entry of mode.sample_vars
+        _sampled_out = set(output_sample_vars if output_sample_vars is not None
+                           else (sample_vars or ()))
+        _clash = [spec.name for spec in written if spec.name in _sampled_out]
+        if _clash:
+            raise ValueError(
+                f"run_single_realization: the module properties {', '.join(_clash)} are "
+                "written to the trajectory output, and the sampled fields of this call "
+                "write variables of the same names; valid: sampled fields of other "
+                "names, or properties with to_write=False")
     _held = sorted(int(s) for s in np.unique(np.asarray(init_state.status))
                    if int(s) in MODULE_STATUSES and int(s) not in module_statuses)
     if _held:
@@ -3255,6 +3279,11 @@ def _run_single_realization(
         # every segment and shard gets the same variables, even one whose
         # particles are all dead and so never record a velocity
         writer.declare_velocity(w=bool(getattr(mode, "Fdrift3D", False)))
+        if written:
+            # the written module properties: declared up front, so every
+            # segment and shard holds them even without a record; found again
+            # in a reopened store, refused when such a store lacks one
+            writer.declare_properties(written)
         if max_age_steps is not None:
             # only with the key: the status flags gain 5 / expired, and the
             # trajectory checkpoints carry the step count for a resume
@@ -3867,6 +3896,15 @@ def _run_single_realization(
                 sampled = {k: v for k, v in sampled.items() if k in _keep}
                 if not sampled:
                     sampled = None
+            # The written module properties join the record values here, on a
+            # new dict (the sampled one is left as it is): the dormant mask
+            # below gives them the NaN rule of the positions, and thinning
+            # subsets them with the sampled fields.
+            if written:
+                sampled = dict(sampled) if sampled else {}
+                for spec in written:
+                    sampled[spec.name] = np.asarray(state.extras[spec.name],
+                                                    dtype=np.float64)
 
             # Rotated-frame OUTPUT: positions and vel_u/vel_v diagnostics
             # un-rotated to geographic on a COPY (the internal state stays
@@ -6027,7 +6065,12 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                     last_time = (resume_from["t_g0"]
                                  + (n_rec * max(int(config.numerics.output_freq), 1))
                                  * dt * (1 if config.mode.time_dir >= 0 else -1))
-                writer.reopen(n_rec, run_record=run_rec, last_time=last_time)
+                # a store with records that lacks a written module property
+                # is refused here, before reopen truncates or changes it
+                writer.reopen(n_rec, run_record=run_rec, last_time=last_time,
+                              properties=[spec.name for spec in written_properties(
+                                  module_plans[ire].properties
+                                  if module_plans is not None else ())])
             else:
                 writer.open()
         if resume_from is not None:

@@ -121,10 +121,11 @@ def test_initial_rule_accepted(dtype, value):
 
 
 def test_spec_fields():
-    """The dataclass holds exactly the seven fields with a consumer: a field
+    """The dataclass holds exactly the eight fields with a consumer: a field
     whose behaviour no code performs is not added by accident."""
     assert [f.name for f in dataclasses.fields(PropertySpec)] == [
-        "name", "dtype", "shape_tail", "initial", "units", "standard_name", "long_name"]
+        "name", "dtype", "shape_tail", "initial", "units", "standard_name", "long_name",
+        "to_write"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         WET_STREAK.initial = 1
 

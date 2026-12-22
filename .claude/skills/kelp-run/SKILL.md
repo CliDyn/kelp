@@ -227,10 +227,12 @@ gate (ask, then wait for an explicit yes) holds for every run.
      readable mid-run) or `numerics.output_flush_every: N` (buffered NetCDF,
      readable between flushes; e.g. 10). Both are byte-identical to the default
      and roughly the same speed (Zarr block-buffers; NetCDF buffered ≈ +3%).
-     Velocities (`vel_u/vel_v`, `vel_w` in 3-D only; NaN unless the particle was ALIVE through
-     the step), the release (`release_lon/lat/z/time`) and any `sample_vars` ride along
-     automatically; `time` carries the forcing's epoch and calendar (output format 2 — reading it:
-     `kelp-analysis`). Turn on `mode.track_failure_reason` for any run with
+     Velocities (`vel_u/vel_v`, `vel_w` in 3-D only; NaN unless the particle was ALIVE — or
+     SURFACED for `vel_u/vel_v` — through the step), the release (`release_lon/lat/z/time`),
+     any `sample_vars`, and any written float module properties (such as `w_sink` from
+     `modules.buoyancy`, written wherever the record's position is finite, in float32 under
+     `numerics.output_float32: true`) ride along automatically; `time` carries the forcing's
+     epoch and calendar (output format 2 — reading it: `kelp-analysis`). Turn on `mode.track_failure_reason` for any run with
      losses (crop edge vs interpolation failure). **Without a physics module,
      bottom and surface contact is a clamp, not a death**: a particle on the
      sea floor stays `ALIVE` at the clamped depth — detect it from `z` vs local

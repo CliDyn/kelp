@@ -78,7 +78,7 @@ class Sinker:
                 "surface": self.surface, "w": self.w}
 
     def properties(self):
-        return (PropertySpec("w_col", "float64", initial=0.0, units="m s-1"),)
+        return (PropertySpec("w_col", "float64", initial=0.0, units="m s-1", to_write=False),)
 
     def required_fields(self):
         return ()
@@ -171,7 +171,8 @@ class ColumnEcho:
         return names + (("seed_column",) if self.seed_column is not None else ()) + ("const",)
 
     def properties(self):
-        return tuple(PropertySpec(f"echo_{n}", "float64", initial=0.0) for n in self._echoed())
+        return tuple(PropertySpec(f"echo_{n}", "float64", initial=0.0, to_write=False)
+                     for n in self._echoed())
 
     def required_fields(self):
         return ()

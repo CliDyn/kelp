@@ -43,6 +43,9 @@ class RunFacts:
     max_age : bool
         ``time.max_age_days`` is set (the run declares ``EXPIRED``); False by
         default.  Not part of :meth:`describe`.
+    sample_vars : tuple of str
+        ``mode.sample_vars``, the sampled fields the trajectory output
+        writes; ``()`` by default.  Not part of :meth:`describe`.
     """
     backend: str
     mesh: str
@@ -52,6 +55,7 @@ class RunFacts:
     composition: Optional[str]
     time_dir: float
     max_age: bool = False
+    sample_vars: Tuple[str, ...] = ()
 
     def describe(self) -> str:
         """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
@@ -62,7 +66,7 @@ class RunFacts:
 def run_facts(config) -> RunFacts:
     """The facts of the run of ``config`` (an ``AppConfig`` or any object with
     its ``mode``, ``mesh`` and ``numerics`` attributes; without a ``time``
-    attribute ``max_age`` is False).
+    attribute ``max_age`` is False; ``sample_vars`` from ``mode.sample_vars``).
 
     A combination of diffusion scheme and integrator that the run refuses
     (``NotImplementedError`` of :func:`kelp.core.config.resolve_composition`)
@@ -93,7 +97,9 @@ def run_facts(config) -> RunFacts:
     return RunFacts(backend="numba", mesh=mesh_type, vertical=vertical, integrator=integrator,
                     diffusion=diffusion, composition=composition,
                     time_dir=float(config.mode.time_dir),
-                    max_age=getattr(getattr(config, "time", None), "max_age_days", None) is not None)
+                    max_age=getattr(getattr(config, "time", None), "max_age_days", None) is not None,
+                    sample_vars=tuple(str(v) for v in
+                                      (getattr(config.mode, "sample_vars", None) or ())))
 
 
 @dataclass(frozen=True)

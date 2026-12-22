@@ -114,7 +114,7 @@ Rules enforced by `load_config` (verified against the code):
 | `temporal_interp` | `false` | `true` = linearly interpolate velocity between the two bracketing file snapshots at every step; allows `dt < file_dt`. `false` = discrete mode, one file snapshot per step. CLI flag `--temporal-interp` overrides. |
 | `temporal_reconstruction` | `linear` | How velocity is blended in time between file snapshots. `linear` = the 2-snapshot lerp (default, byte-identical to prior behaviour). `pchip` = a 4-snapshot monotone-cubic (Fritsch–Carlson) reconstruction so RK4 separates from RK2 at coarse `file_dt` (otherwise both collapse to the O(file_dt²) linear floor). Active **only** with `temporal_interp: true` (else a one-time warning that it is inert). 2D least-squares uses fused Numba kernels (the 4-snapshot cubic is blended inline per element), and so does 3-D RK2 on node-layout `barycentric` z-level meshes (`w_interp` nearest/barycentric); the other 3D, node-layout and `barycentric` cases use the unfused RK path. Falls back to linear (one-time warning) at the first/last interval where fewer than 4 snapshots exist. No overshoot; works in 3D. |
 | `velocity_float32` | `false` | Keep velocity `u`/`v`/`w` in **float32** (their native FESOM2 on-disk dtype) instead of upcasting to float64 — **halves velocity-snapshot memory and read/decode cost** on big meshes. Bit-identical to the default float64 when the store holds float32 (all per-particle arithmetic runs in float64 accumulators; a float32 value is its exact float64 upcast); a float64 store is rounded to float32 on read. TODO 5.3. (Caveats: rotated FESOM2 rounds the rotated u/v at ~float32 eps; FESOM-C 2D `sigma_mean`/`Vpuls` reduce in float64 then downcast — both negligible, default path unaffected.) |
-| `output_float32` | `false` | Write the trajectory record variables in **float32**: `lon`, `lat`, `z`, `vel_u`, `vel_v`, `vel_w` and every sampled field, each value the float32 rounding of the float64 value the run computed. `time`, the `release_*` variables, the restart block of the trajectory file, the standalone restart file and the statistics store stay float64, integer variables are unchanged; the run itself computes in float64, so particles move exactly as without the key. The file gets the global attribute `output_float32 = 1`; Zarr chunks keep the float64 chunk shapes (half the bytes per chunk); the fill value stays NaN. Rounding bounds of a stored value: longitude at most 0.85 m beyond ±128°, latitude at most 0.42 m beyond ±64°, depth at most 0.24 mm at 4–8 km, velocities and sampled fields about 6e-8 relative — not for differences of positions below a metre. Not the same as `velocity_float32` (the velocities read from the forcing). A store is continued only with the precision it was written with: the key is recorded in the run record as `trajectory_dtype: float32`, so `kelp run --resume` (and `kelp info --resume`) refuses a job that flips it, and `--stop-every` legs and wall-clock resumes continue a float32 store exactly. `utils/concat_trajectories.py` refuses shards of different precisions and names the variable; `load_trajectories` returns float32 arrays. Accepts only `true` or `false`. `kelp info` prints `Trajectory output: float32 (...)` when a trajectory store is written. The key is outside the statistics compatibility record (`io_and_time.md` §5). |
+| `output_float32` | `false` | Write the trajectory record variables in **float32**: `lon`, `lat`, `z`, `vel_u`, `vel_v`, `vel_w`, every sampled field and every written module property, each value the float32 rounding of the float64 value the run computed. `time`, the `release_*` variables, the restart block of the trajectory file, the standalone restart file and the statistics store stay float64, integer variables are unchanged; the run itself computes in float64, so particles move exactly as without the key. The file gets the global attribute `output_float32 = 1`; Zarr chunks keep the float64 chunk shapes (half the bytes per chunk); the fill value stays NaN. Rounding bounds of a stored value: longitude at most 0.85 m beyond ±128°, latitude at most 0.42 m beyond ±64°, depth at most 0.24 mm at 4–8 km, velocities, sampled fields and module properties about 6e-8 relative — not for differences of positions below a metre. Not the same as `velocity_float32` (the velocities read from the forcing). A store is continued only with the precision it was written with: the key is recorded in the run record as `trajectory_dtype: float32`, so `kelp run --resume` (and `kelp info --resume`) refuses a job that flips it, and `--stop-every` legs and wall-clock resumes continue a float32 store exactly. `utils/concat_trajectories.py` refuses shards of different precisions and names the variable; `load_trajectories` returns float32 arrays. Accepts only `true` or `false`. `kelp info` prints `Trajectory output: float32 (...)` when a trajectory store is written. The key is outside the statistics compatibility record (`io_and_time.md` §5). |
 | `prefetch_size` | `1` | **Batch read-ahead**: read this many consecutive velocity snapshots per disk read (one `isel(time=slice).load()`) instead of one-per-step. The main I/O lever on big meshes where reading a snapshot (~seconds) dwarfs a tracking step (~ms). `1` = per-timestep, byte-identical. The window load reads EVERY variable of the opened dataset at full depth and in the on-disk dtype for `prefetch_size` records (the level pick, `max_levels` and the float32 cast happen afterwards, per record), so peak RAM ≈ `prefetch_size` × that raw window plus the processed snapshots — size so that fits. With `temporal_reconstruction: pchip`, `>= 4` is recommended (one window covers the 4-snapshot stencil); smaller values are correct, just more reads. Disabled (per-timestep reads) under `time.on_exhausted: cycle` and under `shared_fields_dir`. TODO 5.2. |
 | `prefetch_background` | `false` (`0`) | **Background read-ahead** (`false`/`0` off, `true`/`1` one record or prefetch window ahead, `2` two ahead; validated at load). Queued helper reads are **serialized** (each queued read waits for the previous one to finish so reader calls never overlap) and read velocities plus every sampled scalar, including resident `statistics.variables`, while tracking steps run; outputs are bit-identical. Each additional **record** read ahead holds one extra resident snapshot in memory, and each prefetch window contributes up to `prefetch_size` records (accounted for in the statistics preflight memory check as `+ depth × window`). At startup the run prints `prefetch_background: <depth> record(s)|window(s) read ahead` (appending `; NetCDF writes wait for input reads` unless the input dataset is recognized as HDF5-free) or `prefetch_background: off (Numba threading layer)`. Because NetCDF/HDF5 is not thread-safe, periodic NetCDF trajectory appends and checkpoints fence (`settle`) reads in flight unless the dataset is recognized as HDF5-free (`_hdf5_free`, which treats unrecognized backends and dask wrappers conservatively); final cleanup (`vel_cache.close`) joins the active helper for every backend. Stays active under `--max-wall`: the longest background read measured in the job is added to `WallBudget.margin()`, no new read is queued after a stop is requested, and any active read is joined on stop. Under Numba's `workqueue` threading layer, falls back to synchronous reads with a warning (set `NUMBA_THREADING_LAYER=omp` or `tbb`). If an active `shared_fields_dir` snapshot cache fails and disables at runtime while depth is `2`, depth drops to `1` with a warning noting that resident records are now private copies. Operational key excluded from the run record and statistics compatibility record (`performance.md`). |
 | `shared_fields_dir` | `null` | **Node-shared snapshot cache** (the memory lever for SHARDED runs): when the cache opens with a valid generation (`shared_fields_generation`), one co-resident process wins an `flock` writer election, builds each processed velocity snapshot (and every resident `statistics.variables` scalar), and publishes it atomically (`<key>.tmp.<pid>` → `os.rename`); sibling processes attach the SAME bytes as read-only memory maps (`mmap_mode="r"`) — one physical copy per node instead of one per process, one store read instead of S, and no aligned read spikes at model-day boundaries. When active, it also shares the decoded static statistics inputs (labels, fields and references, via `_SharedInputs`; kept across record `gc`) and the start-up statistics variable-size probe (`probe<index>`). Point it at a directory on a node-local tmpfs (one publisher per node) or a run directory on the shared filesystem (one publisher across nodes; each node still shares mapped pages via its page cache). **tmpfs memory accounting:** files in a node-local tmpfs count against the job's cgroup memory limit, mapped pages can also appear in each process's RSS, and the cache imposes no size cap — shards of one run that drift apart (for example, each stopping on its own wall budget) map separate record windows and lose the sharing. Matching root, namespace tag and generation permit reuse across processes or jobs; set a fresh generation for a separate run or after an in-place input rewrite. The namespace tag hashes `mesh`, `mode`, the `ncinput*` paths, `velocity_float32`, diffusion field names, beaching dry-mask variable, the added `statistics.variables` read set (when non-empty), file/entry size and mtime fingerprints, and engine version. Off by default (byte-identical); startup fallback (e.g. missing generation) and static-input fallback (`_SharedInputs.get`) fall back independently to local reads/decoding with a warning, whereas an active snapshot-cache failure during tracking falls back to local reads and drops `prefetch_background: 2` to `1`; forces `prefetch_size: 1`. Outputs are bitwise identical with the cache on or off. A snapshot carries its `uv_vertical` placement (checked in each attaching process); `mode.uv_vertical` is part of `mode`. |
@@ -1078,7 +1078,25 @@ modules:
   - declared per-particle properties (valid dtypes, unique names, no reserved
     names such as `wet_streak`, no name of a fixed hook input from
     `kelp.api.HOOK_INPUTS` such as `dt` or `z_top`, and no name starting with
-    `seed_column_`);
+    `seed_column_`; each `PropertySpec` carries `to_write: bool = True`,
+    checked to be a Python `bool` or `numpy.bool_` — core `wet_streak` sets
+    `to_write=False` and is never written). Every float property (`float64` or
+    `float32`) of a configured module with `to_write=True` becomes a
+    `(trajectory, time)` record variable (`io_and_time.md` §5.1, §5.5); two
+    rules apply at module resolution (and in `kelp info`) to written properties
+    only (`to_write=False` passes both):
+    - an integer property (`int64`, `int32`, `int8`, `uint8`) with
+      `to_write=True` is refused:
+      `"modules.<m>: property '<p>' (<dtype>) is written to the trajectory output, which this version of KELP does for float properties only; valid: PropertySpec(..., to_write=False), or the dtype float64 or float32"`;
+    - a written property sharing a name with an entry of `mode.sample_vars` is
+      refused:
+      `"modules.<m>: property '<p>' is written to the trajectory output, and mode.sample_vars writes a sampled field of the same name; valid: a property name not in mode.sample_vars, or PropertySpec(..., to_write=False)"`;
+    - core output names (`lon`, `lat`, `z`, `status`, `vel_u`, `vel_v`,
+      `vel_w`, `failure_reason`, `release_*`, `restart_*`, …) are already
+      refused for every property;
+    - in `kelp info`, each module with written properties prints an `output:`
+      line right after its `properties:` line listing their names (omitted when
+      the module has none);
   - declared resources (no unknown names, at most one writer per single-writer
     resource or property, every read `extras.<property>` declared by an active
     module or a core property, deterministic topological run order with ties
@@ -1156,8 +1174,12 @@ modules:
   leg resumes and by `utils/concat_statistics.py`, and `kelp info --resume`
   reports the run as not resumable, naming the first difference; resume also
   checks that the checkpoint's carried module properties match the run's
-  declared properties before reopening stores, and `utils/concat_trajectories.py`
-  refuses shards whose `modules`, `column_*`, or `<module>_*` attributes
+  declared properties before reopening stores, and resuming into a trajectory
+  store that already holds records but lacks a written property is refused
+  before any byte of the store changes, also before the records past the
+  checkpoint are truncated (`"cannot continue <path>: the store holds <n> records and no variable '<p>'; it was written by a run that did not write this property (another version of KELP, or the property not written); valid: start the run again in a new output folder"`).
+  `utils/concat_trajectories.py` refuses shards whose `modules`, `column_*`, or
+  `<module>_*` attributes
   differ. KELP compares a module's version, not its code: a module changes its
   version whenever its declared properties, their initial values or its behaviour
   change.
@@ -1207,13 +1229,23 @@ particles back into the water column (`reentrain`).
 
 - **Per-particle property and persistence.** `w_sink` is declared as a
   `float64` per-particle property (`units: "m s-1"`,
-  `long_name: "settling velocity, positive down"`), evaluated once at release
-  (at fresh start for initially released particles and on the activation step
-  for delayed releases) and kept fixed for the remainder of the run. It is
-  carried in `state.extras`, written to restarts as `restart_extra_w_sink`
-  (in standalone restart files and in the trajectory store's restart block when
-  checkpoints are written), and restored on resume; it is not written as a
-  per-record trajectory variable in this version.
+  `long_name: "settling velocity, positive down"`, `to_write=True` by default),
+  evaluated once at release (at fresh start for initially released particles
+  and on the activation step for delayed releases) and kept fixed for the
+  remainder of the run. It is carried in `state.extras`, written to restarts as
+  `restart_extra_w_sink` (in standalone restart files and in the trajectory
+  store's restart block when checkpoints are written), and restored on resume.
+  It is also written as the `(trajectory, time)` trajectory output variable
+  `w_sink` (`float64`, or `float32` under `numerics.output_float32: true`;
+  `units = "m s-1"`, `long_name = "settling velocity, positive down"`,
+  `comment = "per-particle module property"`, `coordinates = "lat lon z"`, fill
+  NaN; listed under `output:        w_sink` in `kelp info`). At each record
+  `w_sink` holds the particle's value wherever the recorded position is finite
+  (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`, `BEACHED`, `OUTSIDE`, and
+  `EXPIRED` at its final position record) and NaN where the position is NaN
+  (`NOT_RELEASED`, and `EXPIRED` on later records; `io_and_time.md` §5.5). It
+  is carried unchanged across shards merged by `utils/concat_trajectories.py`,
+  trajectory thinning, multi-realization files, and resumed legs.
 - **Keys, defaults, and valid values:**
 
 | Key | Default | Valid values and meaning |

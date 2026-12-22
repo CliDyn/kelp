@@ -204,21 +204,27 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   one after the last record); the positions are NaN only after a resume from a pre-format-2 restart.
 - `vel_u, vel_v, vel_w` = the FLOW velocity (same sign forward and backward) the integrator evaluated
   at the step's START position and time (`rk45`: at the end of its last accepted substep); NaN unless the particle was ALIVE through the whole step
-  (dying record, dead, beached, not released); no `vel_w` in 2-D. Sampled fields (`sample_vars`)
-  are at the record's instant (discrete mode: the forcing record at the end of the step).
+  (or SURFACED for `vel_u`/`vel_v`; NaN on dying records and for dead, beached, settled, retired or not-released particles); no `vel_w` in 2-D. Sampled fields (`sample_vars`)
+  are at the record's instant (discrete mode: the forcing record at the end of the step) and are NaN outside the mobile set (`ALIVE` or `SURFACED`).
+- **Module properties** (e.g. `w_sink` from `modules.buoyancy`, in m/s positive down; `comment = "per-particle module property"`):
+  each written float property of a configured module is a `(trajectory, time)` variable holding the
+  particle's own value — not a flow value sampled at its position (unchanged in backward runs). It
+  is finite wherever the record's position is finite (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`,
+  `BEACHED`, `OUTSIDE`, and `EXPIRED` on its first record at or after retirement) and NaN only
+  where the position is NaN (`NOT_RELEASED`, and `EXPIRED` on later records).
 - **Precision:** a store with the global attribute `output_float32 = 1` (run with
-  `numerics.output_float32: true`) holds `lon`, `lat`, `z`, `vel_*` and the sampled fields as
-  float32, each the rounded float64 value of the run (`time`, `release_*` and `restart_*` stay
-  float64). The rounding is at most 0.85 m in longitude beyond ±128°, 0.42 m in latitude beyond
-  ±64° and 0.24 mm in depth at 4–8 km; velocities and fields keep about 7 significant digits.
-  Cast to float64 before long sums or differences, and do not read separations or
-  displacements below about a metre from such a store; the run itself and its statistics
-  store computed in float64.
+  `numerics.output_float32: true`) holds `lon`, `lat`, `z`, `vel_*`, the sampled fields and any
+  written module properties as float32, each the rounded float64 value of the run (`time`,
+  `release_*` and `restart_*` stay float64). The rounding is at most 0.85 m in longitude beyond
+  ±128°, 0.42 m in latitude beyond ±64° and 0.24 mm in depth at 4–8 km; velocities, sampled fields
+  and module properties keep about 7 significant digits. Cast to float64 before long sums or
+  differences, and do not read separations or displacements below about a metre from such a store;
+  the run itself and its statistics store computed in float64.
 - `restart_*` variables exist only after a first checkpoint (`load_restart` raises `ValueError`
   without a valid one) — a generic reader skips them.
-- xarray loads `lat`, `lon`, `z` as COORDINATES of `status` and the sampled fields (their
-  `coordinates` attribute): `.load()` on `status` reads the positions too — on a big store take
-  `.values` of the one variable, or open with `decode_coords=False`.
+- xarray loads `lat`, `lon`, `z` as COORDINATES of `status`, the sampled fields and written module
+  properties (their `coordinates` attribute): `.load()` on one of them reads the positions too —
+  on a big store take `.values` of the one variable, or open with `decode_coords=False`.
 - **Format 1** (no `kelp_output_format`, dim `obs`): `time` has no epoch (`"seconds or file
   index"`) — interpolated mode: seconds since the forcing's first raw record (dates = that
   timestamp + seconds); DISCRETE mode: the forcing RECORD INDEX of the step's start, not seconds

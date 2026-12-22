@@ -157,7 +157,7 @@ def test_kernel_reads_a_property_of_a_later_module(sandbox, tmp_path):
     registry.register_module(_vertical_module(("b_scale", "z_refl"), props=(), name="a",
                                               module_id=50))
     registry.register_module(make_module("b", 51, props=(
-        "b_scale", PropertySpec("b_count", "int32", initial=0))))
+        "b_scale", PropertySpec("b_count", "int32", initial=0, to_write=False))))
     got = _accepted(tmp_path, {"a": {}, "b": {}})
     assert {m.name for m in got.modules} == {"a", "b"}
     registry.register_module(_vertical_module(("b_count",), props=(), name="c", module_id=52))
@@ -183,7 +183,7 @@ def test_hook_outputs_refused(sandbox, tmp_path):
     cases.append(({"j": {}, "m": {}}, "modules.m: kernel kern: output 'j_a' is not a float64 "
                                       "property of the module m; valid: m_a"))
     registry.register_module(_init_module(("t",), outputs=("n_i",), name="n", module_id=53,
-                                          props=(PropertySpec("n_i", "int32", initial=0),)))
+                                          props=(PropertySpec("n_i", "int32", initial=0, to_write=False),)))
     cases.append(({"n": {}}, "modules.n: kernel kern: output 'n_i' is not a float64 property of "
                              "the module n; valid: none"))
 

@@ -144,13 +144,16 @@ Paths are below `src/kelp/`.
   mapping, carried by `replace`/`subset`/`snapshot`); split a state with
   `.subset()`, never field by field. Notes: [core.md](core.md); declared codes
   and the status resolver in [engine.md](engine.md).
-- **`core/properties.py`** — per-particle properties: `PropertySpec`, `Extras`
-  (read-only sorted mapping of property name to `(P,)` array), `WET_STREAK`,
-  `check_property_specs`, `build_extras`, `restart_variable`. Imports only the
+- **`core/properties.py`** — per-particle properties: `PropertySpec` (with
+  `to_write: bool = True`), `Extras`
+  (read-only sorted mapping of property name to `(P,)` array), `WET_STREAK`
+  (`to_write=False`), `check_property_specs`, `written_properties`,
+  `build_extras`, `restart_variable`. Imports only the
   standard library and NumPy; vector properties (`shape_tail != ()`) are not
-  supported yet. Notes: [core.md](core.md); restart persistence in
-  [writers.md](writers.md); `run_single_realization(..., properties=...,
-  modules=...)` and `wet_streak` carry in [tracking.md](tracking.md).
+  supported yet. Notes: [core.md](core.md); trajectory output and restart
+  persistence in [writers.md](writers.md); `run_single_realization(...,
+  properties=..., modules=...)` and `wet_streak` carry in
+  [tracking.md](tracking.md).
 - **`core/particles_gen.py`** — seeding: a regular grid over the mesh, or a
   metric-scaled circle around a point; raises when no candidate lies inside the
   mesh. Notes: [core.md](core.md); the grid-hash cell pin that survives search
@@ -206,7 +209,7 @@ Paths are below `src/kelp/`.
   `PAIR_RULES`, `check_pair_rules`). Standard library only. Notes:
   [engine.md](engine.md).
 - **`engine/capabilities.py`** — capability matrix of physics modules:
-  `RunFacts` (incl. `max_age`), `run_facts` (maps unsupported diffusion
+  `RunFacts` (incl. `max_age` and `sample_vars`), `run_facts` (maps unsupported diffusion
   compositions to `None`), `CapabilityRow`, `ROWS` (first match decides),
   `verdict`, `check_capabilities`, and `render_markdown` (generates the table in
   [../architecture.md](../architecture.md)). Imports only the standard library
@@ -218,11 +221,12 @@ Paths are below `src/kelp/`.
   "post_step"}`), `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
   full section resolution (`resolve_modules`, `resolve_config` →
   `ResolvedModules` with run order, kernels, properties, canonical JSON record,
-  trajectory attribute, `declared` codes, and `needs_reasons`), kernel
+  trajectory attribute, `declared` codes, and `needs_reasons`), written-property
+  rules (float dtypes only, no clash with `mode.sample_vars`), kernel
   input/output checks, backward absorbing-outcome and status-proposal refusals,
   2-D `post_step` refusal, optional method defaults (`OPTIONAL_METHODS`:
   `boundaries`, `proposals`) with validation and resource coupling, and
-  `info_lines` for `kelp info`. Imports only the standard library, NumPy,
+  `info_lines` for `kelp info` (including `output:` for written properties). Imports only the standard library, NumPy,
   `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
   `engine/capabilities.py`, and `engine/status.py`. Notes: [engine.md](engine.md);
   run setup in [tracking.md](tracking.md).
@@ -255,7 +259,7 @@ Paths are below `src/kelp/`.
   imports nothing. Notes: [engine.md](engine.md).
 - **`modules/buoyancy.py`** — first built-in physics module (`Buoyancy`,
   id `32`, version `"1"`): assigns a per-particle settling or rise speed
-  `w_sink` (m/s, positive down) once at release from `constant`,
+  `w_sink` (m/s, positive down, written to trajectory output) once at release from `constant`,
   `seed_column` (column `>= 7`), `uniform`, `normal`, or `lognormal`, applies
   `w_sink * time_dir` plus surface (`clamp_alive` / `to_surfaced`) and bed
   (`clamp_alive` / `to_settled` / `to_retired`) outcomes inside the vertical

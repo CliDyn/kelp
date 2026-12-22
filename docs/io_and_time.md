@@ -505,6 +505,7 @@ axis.
 | `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `comment` on their meaning (§5.4), no `coordinates`; fill NaN |
 | `vel_w` | `(trajectory, time)` | float64 | 3-D runs only | as `vel_u`; positive down |
 | sampled fields (`temp`, …) | `(trajectory, time)` | float64 | `mode.sample_vars` | the source variable's `units` and `long_name`, `coordinates = "lat lon z"`, a `comment` on the sampling instant (§5.5); fill NaN |
+| module properties (`w_sink`, …) | `(trajectory, time)` | float64 | when a configured module declares a float property with `to_write=True` (the default; e.g. `w_sink` from `modules.buoyancy`) | the spec's `units`, `standard_name` and `long_name` when set, `comment = "per-particle module property"`, `coordinates = "lat lon z"`; fill NaN; declared up front (`TrajectoryWriter.declare_properties`) and written wherever the record's position is finite (§5.5) |
 | `release_lon` | `(trajectory)` | float64 | written by `run_single_realization` | `units = "degrees_east"`; fill NaN |
 | `release_lat` | `(trajectory)` | float64 | as above | `units = "degrees_north"`; fill NaN |
 | `release_z` | `(trajectory)` | float64 | as above | `units = "m"`, depth positive down; fill NaN |
@@ -520,7 +521,7 @@ attributes of §5.8. Both back ends write the same attributes.
 
 **float32 records (`numerics.output_float32: true`).** The types in the table are
 those of the default. With the key the writer stores `lon`, `lat`, `z`, `vel_u`,
-`vel_v`, `vel_w` and every sampled field as float32: each value is the float32
+`vel_v`, `vel_w`, every sampled field and every written module property as float32: each value is the float32
 rounding of the float64 value the run computed, and the run itself computes in
 float64, so the particles move exactly as in the run without the key. `time`, the
 `release_*` variables, the restart block, the standalone restart file (§6) and the
@@ -531,7 +532,7 @@ the float64 file (half the bytes per chunk). The record variables take half the
 space on disk, uncompressed, and half the memory when they are read back. The rounding bounds of
 a stored value (half the float32 spacing) are: longitude at most 0.85 m beyond
 ±128°, latitude at most 0.42 m beyond ±64°, depth at most 0.24 mm at 4–8 km, and a
-relative 6e-8 for velocities and sampled fields; so a float32 file does not serve
+relative 6e-8 for velocities, sampled fields and module properties; so a float32 file does not serve
 differences of positions below a metre (separations of close pairs, dt
 convergence tests), for which the default stays float64. `load_trajectories`
 returns float32 arrays from such a file. A store is continued only with the
@@ -546,24 +547,33 @@ and names the variable. The key is not the same as `numerics.velocity_float32`,
 which concerns the velocities read from the forcing.
 
 **Fill values.** A **fill value** is the number a variable holds where nothing
-was written. It is NaN for `lon/lat/z`, the velocities, the sampled fields and
-the release variables, and 0 (none) for `failure_reason`. The positions of a
-particle that is not yet released are written as NaN (its `status` stays 4,
-not_released). In a run with `time.max_age_days`, a particle that has reached
-its maximum age has status 5 (expired) from the first record after its
-retirement step on: that record still holds its final position (velocities and
+was written. It is NaN for `lon/lat/z`, the velocities, the sampled fields, the
+written module properties and the release variables, and 0 (none) for
+`failure_reason`. The positions of a particle that is not yet released are
+written as NaN (its `status` stays 4, not_released). In a run with
+`time.max_age_days`, a particle that has reached its maximum age has status 5
+(expired) from the first record after its retirement step on: that record still
+holds its final position and any written module properties (velocities and
 sampled fields NaN, as for any particle that was not drifting through the step),
-and every later record holds NaN positions, velocities and sampled fields with
-status 5 (the status code exists only in such runs; `configuration.md` §6).
-With `numerics.output_freq > 1` the record that keeps the final position is the
-first one written at or after the retirement step. The writer creates `failure_reason` and the sampled fields
-**lazily**, the first time a record carries them, so a run without the feature
-has no empty variable. The velocities are created when the run starts
-(`vel_u`, `vel_v`; `vel_w` in a 3-D run), so every file of a run — each chain
-segment, each shard — has the same variables, even a segment resumed when
-every particle is already dead, which records no velocity at all (a direct
-`TrajectoryWriter` user without `declare_velocity` still gets them at the first
-record that carries a velocity). A lazily created variable reads its
+and every later record holds NaN positions, velocities, sampled fields and
+module properties with status 5 (the status code exists only in such runs;
+`configuration.md` §6). With `numerics.output_freq > 1` the record that keeps
+the final position is the first one written at or after the retirement step. The
+writer creates `failure_reason` and the sampled fields **lazily**, the first
+time a record carries them, so a run without the feature has no empty variable.
+The velocities (`vel_u`, `vel_v`; `vel_w` in a 3-D run) and any written module
+properties (`TrajectoryWriter.declare_properties`) are created when the run
+starts, before the first record, so every file of a run — each realization, each
+chain segment, each shard, and even a leg that writes no record — has the same
+variables, even when every particle is dead or not yet released (a direct
+`TrajectoryWriter` user without `declare_velocity` still gets the velocities at
+the first record that carries a velocity). On resume into a store that already
+holds records, a written module property missing from that store is refused by
+`TrajectoryWriter.reopen` (it is given the names of the written properties)
+before any byte of the store changes, also before the records past the
+checkpoint are truncated, so no store ever mixes records with and without the
+property; `declare_properties` refuses the same store when a direct caller
+reopened it without the names. A lazily created variable reads its
 fill value in the records before it existed, and a later record that does not
 carry it writes the fill value too. (In format 1 a NetCDF velocity variable
 that missed a record read 9.97e36 there — the NetCDF default fill.)
@@ -765,11 +775,32 @@ the record's time (`field_sampling.md` §4):
 The variable's `comment` states these rules. A particle outside the mobile set
 (`ALIVE` or `SURFACED`) at the record gets NaN.
 
+**Module properties (`w_sink`, …).** Unlike `vel_*` (§5.4, written only where
+the particle moved through the whole step) and sampled forcing fields (written
+only for mobile `ALIVE` or `SURFACED` particles), a written module property is a
+value carried by the particle itself rather than a flow quantity sampled at its
+position. Every float property declared by a configured module with
+`to_write=True` (the default; e.g. `w_sink` from `modules.buoyancy`, in m/s
+positive down, unchanged in backward runs) becomes a `(trajectory, time)`
+variable in the record dtype (`float64`, or `float32` with
+`numerics.output_float32: true`), declared up front before the first record
+with `comment = "per-particle module property"`, `coordinates = "lat lon z"`,
+fill value NaN, and the property's `units`, `standard_name` and `long_name`
+attributes when set. At every record it holds the particle's current property
+value **wherever the record's position is finite** — so for `ALIVE`, `SURFACED`,
+`SETTLED`, `RETIRED`, `BEACHED`, `OUTSIDE`, and `EXPIRED` at the first record
+written at or after retirement — and NaN where the position is NaN
+(`NOT_RELEASED`, and `EXPIRED` on every later record). It is carried unchanged
+through trajectory thinning, multi-realization files, resumable legs and
+`utils/concat_trajectories.py`, and in-memory `TrajectoryRecord.to_arrays()`
+returns it under its own name too. Direct `run_single_realization(properties=...)`
+calls without `modules=` write no property variables.
+
 ### 5.6 CF conventions and the one deviation
 
 The file states `Conventions = "CF-1.8"` and `featureType = "trajectory"`. The
-`coordinates = "lat lon z"` attribute on `status`, `failure_reason` and the
-sampled fields tells CF tools that those values sit at the recorded position
+`coordinates = "lat lon z"` attribute on `status`, `failure_reason`, the
+sampled fields and written module properties tells CF tools that those values sit at the recorded position
 (the time is the coordinate variable `time`). The velocities carry no such
 attribute (§5.4). `trajectory` has `cf_role = "trajectory_id"`.
 
@@ -805,7 +836,7 @@ raw["time"].values                            # seconds, for time arithmetic
 - For arithmetic in seconds, open with `decode_times=False`;
   `load_trajectories`, `netCDF4` and `zarr` read the raw seconds anyway.
 - Because of the `coordinates` attribute, xarray loads `lat`, `lon` and `z` as
-  coordinates of `status` and the sampled fields, and `.load()` on one of them
+  coordinates of `status`, the sampled fields and written module properties, and `.load()` on one of them
   reads the positions too. On a big store take `.values` of the variable you
   need, or open with `decode_coords=False`.
 - Segments of a resumed chain join along `time`. All segments must have the
@@ -821,7 +852,7 @@ raw["time"].values                            # seconds, for time arithmetic
 
 `load_trajectories(path)` returns plain arrays: `lon`, `lat`, `z`, `status` as
 `(P, T)`, `time` `(T,)` in seconds, `trajectory` `(P,)`, plus `failure_reason`,
-`vel_*`, the sampled fields and the four `release_*` arrays `(P,)` when they
+`vel_*`, the sampled fields, any written module properties and the four `release_*` arrays `(P,)` when they
 are in the file. It reads format-1 and format-2 files and returns NaN where a
 value was never written. `visualization.TrajectoryDataset` reads through it.
 

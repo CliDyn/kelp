@@ -407,7 +407,11 @@ modules:
 
 - **Key rules:** `w_sink` is in m/s, **positive down** (negative values rise),
   assigned once at release and fixed thereafter (persisted in restarts as
-  `restart_extra_w_sink`, not written as a trajectory variable yet). Backward
+  `restart_extra_w_sink` and written as the `(trajectory, time)` variable
+  `w_sink` wherever the record's position is finite — float64, or float32 with
+  `numerics.output_float32: true`; listed under `output:        w_sink` in
+  `kelp info`; a written module property may not share a name with
+  `mode.sample_vars`). Backward
   runs (`mode.time_dir < 0`) require `clamp_alive` at both boundaries and no
   `reentrain`; any absorbing outcome or status proposal is refused. Optional
   `reentrain: {tau, depth: [d1, d2]}` (`reentrain: null` = off) requires
@@ -447,9 +451,11 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
    `gb = c.time.n_steps / c.numerics.output_freq * n_seeds * c.time.n_pulses * 66 / 1e9;
    assert gb < QUOTA_GB, f"{gb:.0f} GB of trajectory output vs quota {QUOTA_GB} GB — raise output_freq only if the brief leaves the cadence free, else ask the owner"`
    (`c.time.n_pulses` is the number of dates under `time.release_dates`, and expired
-   particles keep their output rows, so the formula holds with both keys; with
+   particles keep their output rows, so the formula holds with both keys; add 8 B per
+   record and particle for each written module property such as `w_sink` from
+   `modules.buoyancy`, or 4 B with `numerics.output_float32: true`; with
    `numerics.output_float32: true` subtract 4 B per float record variable — `lon`, `lat`,
-   `z`, `vel_u`, `vel_v`, `vel_w` and every sampled field — from the 66 B, and say so).
+   `z`, `vel_u`, `vel_v`, `vel_w`, every sampled field and every written module property — from the float64 total, and say so).
    With `time.max_age_days`, assert the whole-step rule in `validate.py`
    (`from kelp.core.release import resolve_max_age_steps;
    N = resolve_max_age_steps(c.time.max_age_days, c.numerics.dt)`, which raises off

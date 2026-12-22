@@ -60,6 +60,9 @@ class PropertySpec:
         for the rule by dtype).
     units, standard_name, long_name : str or None
         Descriptive attributes.
+    to_write : bool
+        ``True``: written to the trajectory output at every record (float
+        dtypes only in this version).
     """
     name: str
     dtype: str
@@ -68,11 +71,13 @@ class PropertySpec:
     units: Optional[str] = None
     standard_name: Optional[str] = None
     long_name: Optional[str] = None
+    to_write: bool = True
 
 
 #: the core property of the beaching model, carried exactly when beaching is on
 WET_STREAK = PropertySpec("wet_streak", "int32", initial=0,
-                          long_name="consecutive wet steps of a stranded particle")
+                          long_name="consecutive wet steps of a stranded particle",
+                          to_write=False)
 
 
 class Extras(Mapping):
@@ -159,7 +164,8 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
     an ``initial`` that does not fit the dtype: a boolean for any dtype; for
     an integer dtype anything but a finite whole number inside the dtype's
     range; for a float dtype anything not finite before and after the cast
-    (``0.1`` for ``float32`` is accepted although it rounds).
+    (``0.1`` for ``float32`` is accepted although it rounds); a ``to_write``
+    that is not a bool (``int`` 0 and 1 included; ``numpy.bool_`` passes).
     """
     out = []
     seen = set()
@@ -188,8 +194,15 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
         if why is not None:
             raise ValueError(f"{where}: initial {spec.initial!r} does not fit the dtype "
                              f"{spec.dtype}: {why}")
+        if not isinstance(spec.to_write, (bool, np.bool_)):
+            raise ValueError(f"{where}: to_write {spec.to_write!r}; valid: True or False")
         out.append(spec)
     return tuple(sorted(out, key=lambda s: s.name))
+
+
+def written_properties(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, ...]:
+    """The specs of ``specs`` with ``to_write``, in the given order."""
+    return tuple(spec for spec in specs if spec.to_write)
 
 
 def restart_variable(name: str) -> str:
@@ -236,4 +249,4 @@ def build_extras(specs: Sequence[PropertySpec], n: int, *,
 
 __all__ = ["PROPERTY_DTYPES", "RESTART_EXTRA_PREFIX", "RESERVED_NAMES",
            "CORE_RESTART_NAMES", "PropertySpec", "WET_STREAK", "Extras",
-           "check_property_specs", "restart_variable", "build_extras"]
+           "check_property_specs", "written_properties", "restart_variable", "build_extras"]

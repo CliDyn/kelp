@@ -43,6 +43,12 @@ Format 2 schema::
         failure_reason int8    FailureReason flags, 0 (none) when absent,
                                coordinates "lat lon z"
         <sampled>     float64  fill NaN, coordinates "lat lon z", comment
+      created up front by ``declare_properties`` (before the first record),
+      then written at EVERY record like a sampled field:
+        <property>    float64  a module property: units, standard_name,
+                               long_name of its spec, comment "per-particle
+                               module property", coordinates "lat lon z",
+                               fill NaN
 
     Per particle, dims (trajectory,), written by ``write_release``:
         release_lon, release_lat  float64  geographic release position
@@ -67,9 +73,9 @@ Format 2 schema::
 
 Record precision: ``TrajectoryWriter(..., float32=True)`` (config
 ``numerics.output_float32``) writes the per-record float variables (``lon``,
-``lat``, ``z``, ``vel_u``, ``vel_v``, ``vel_w`` and every sampled field) as
-float32 — each value is ``numpy.float32`` of the float64 value the run
-computed — and adds the global attribute ``output_float32 = 1``.  ``time``,
+``lat``, ``z``, ``vel_u``, ``vel_v``, ``vel_w``, every sampled field and every
+module property) as float32 — each value is ``numpy.float32`` of the float64
+value the run computed — and adds the global attribute ``output_float32 = 1``.  ``time``,
 the ``release_*`` variables and the restart block stay float64, chunk shapes
 are the float64 ones.  Without the flag every store is float64 as listed
 above.
@@ -90,7 +96,7 @@ the inner dimension so each track is contiguous per particle.  Files without
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional, Sequence, Tuple
 
 import numbers
 import os
@@ -99,7 +105,8 @@ import numpy as np
 
 from .core.particles import ParticleState, ParticleStatus, status_to_string
 from .core.properties import (CORE_RESTART_NAMES, PROPERTY_DTYPES,
-                              RESTART_EXTRA_PREFIX, Extras, restart_variable)
+                              RESTART_EXTRA_PREFIX, Extras, PropertySpec,
+                              restart_variable)
 
 
 #: Trajectory output format written by this module (global attribute
@@ -118,7 +125,8 @@ _RESERVED_VAR_NAMES = frozenset({
 })
 
 #: the per-record float variables written as float32 under
-#: ``TrajectoryWriter(..., float32=True)`` (plus every sampled field)
+#: ``TrajectoryWriter(..., float32=True)`` (plus every sampled field and
+#: every module property)
 _FLOAT32_RECORD_VARS = ("lon", "lat", "z", "vel_u", "vel_v", "vel_w")
 
 #: per-particle release variables (format 2), dims ``(trajectory,)``
@@ -248,6 +256,55 @@ def _release_time_attrs(units, calendar=None, origin_note=None):
     return a
 
 
+_PROPERTY_COMMENT = "per-particle module property"
+
+
+def _property_attrs(spec) -> dict:
+    """Attributes of a module-property variable: ``units``,
+    ``standard_name`` and ``long_name`` of the spec when set (in that
+    order), then ``comment`` and ``coordinates``."""
+    a = {}
+    for k in ("units", "standard_name", "long_name"):
+        v = getattr(spec, k)
+        if v is not None:
+            a[k] = v
+    a["comment"] = _PROPERTY_COMMENT
+    a["coordinates"] = _COORDS
+    return a
+
+
+def _checked_property_specs(specs) -> tuple:
+    """The specs of :meth:`TrajectoryWriter.declare_properties`, checked:
+    each a :class:`PropertySpec` (``TypeError``) of dtype float64 or float32,
+    named outside the schema and the ``restart_`` prefix (``ValueError``)."""
+    out = tuple(specs)
+    for spec in out:
+        if not isinstance(spec, PropertySpec):
+            raise TypeError(
+                f"declare_properties: {spec!r} is not a PropertySpec")
+        if np.dtype(spec.dtype) not in (np.dtype(np.float64),
+                                        np.dtype(np.float32)):
+            raise ValueError(
+                f"declare_properties: property '{spec.name}' has the dtype "
+                f"{spec.dtype}; only float64 and float32 properties are "
+                "written to the trajectory output")
+        name = spec.name
+        if name in _RESERVED_VAR_NAMES or name.startswith("restart_"):
+            raise ValueError(
+                f"sampled variable name '{name}' is reserved in "
+                "trajectory output — rename the dataset variable")
+    return out
+
+
+def _missing_property_refusal(path, n, name) -> ValueError:
+    """A store that holds records and lacks a declared property."""
+    return ValueError(
+        f"cannot continue {path}: the store holds {n} records and no "
+        f"variable '{name}'; it was written by a run that did not write "
+        "this property (another version of KELP, or the property not "
+        "written); valid: start the run again in a new output folder")
+
+
 def _sampled_attrs(user_attrs):
     """Attributes of a sampled-field variable: the caller's (``units``,
     ``long_name``, …; a caller's own ``comment`` wins) plus ``coordinates``."""
@@ -353,7 +410,8 @@ _RESTART_ROTATION = ("restart_rotation_alpha", "restart_rotation_beta",
 
 
 #: the ``(trajectory, time)`` variables of the schema; any other such
-#: variable (outside the ``restart_`` prefix) is a sampled field
+#: variable (outside the ``restart_`` prefix) is a sampled field or a module
+#: property
 _REC_SCHEMA = frozenset({"lon", "lat", "z", "status", "vel_u", "vel_v",
                          "vel_w", "failure_reason"})
 
@@ -394,7 +452,7 @@ def _as_f4(a):
 
 
 def _check_reopen(path, info, n, run_record, last_time, n_particles, *,
-                  rec_dtype="f8"):
+                  rec_dtype="f8", properties=()):
     """Refusals of :meth:`TrajectoryWriter.reopen`, checked before any byte
     of the store is written.
 
@@ -405,7 +463,10 @@ def _check_reopen(path, info, n, run_record, last_time, n_particles, *,
     stored ``time`` value), ``chunks`` (a chunk-shape mismatch message or
     ``None``) and ``lon_dtype`` (the dtype of the stored ``lon``).
     ``rec_dtype`` is the writer's record dtype (``"f8"`` / ``"f4"``): a store
-    whose ``lon`` has another dtype is refused.
+    whose ``lon`` has another dtype is refused.  ``properties`` are the names
+    of the module properties the run writes: a store continued with records
+    (``n > 0``) whose ``(trajectory, time)`` variables (``info["rec_names"]``)
+    lack one is refused here, before the truncation to ``n`` records.
     """
     where = f"cannot reopen {path}:"
     fmt = info["format"]
@@ -449,6 +510,10 @@ def _check_reopen(path, info, n, run_record, last_time, n_particles, *,
             raise ValueError(
                 f"{where} time[{n - 1}] = {float(t)!r}, the checkpoint's "
                 f"last record time {float(lt)!r} — the record clock differs")
+        missing = [p for p in properties if p not in info["rec_names"]]
+        if missing:
+            raise _missing_property_refusal(path, dict(info["lengths"])["time"],
+                                            missing[0])
 
 
 def _time_units_of(attrs) -> tuple:
@@ -599,7 +664,7 @@ class _NetCDF4Backend:
         else:
             self._ds = ds
 
-    def reopen(self, n, run_record, last_time):
+    def reopen(self, n, run_record, last_time, properties=()):
         """Reopen an existing file at ``n`` records (see
         :meth:`TrajectoryWriter.reopen`)."""
         import netCDF4 as nc4
@@ -621,10 +686,11 @@ class _NetCDF4Backend:
                 "chunks": None,
                 "lon_dtype": ds.variables["lon"].dtype,
             }
-            _check_reopen(self._path, info, n, run_record, last_time, self._np,
-                          rec_dtype=self._rec_dtype)
             rec = [k for k, v in ds.variables.items()
                    if v.dimensions == ("trajectory", "time")]
+            info["rec_names"] = rec
+            _check_reopen(self._path, info, n, run_record, last_time, self._np,
+                          rec_dtype=self._rec_dtype, properties=properties)
             tattrs = {k: tvar.getncattr(k) for k in tvar.ncattrs()}
         # every check passed: from here on the file may change
         base = os.path.basename(self._path) + ".trunc"
@@ -1101,6 +1167,33 @@ class _NetCDF4Backend:
         finally:
             self._end_write()
 
+    def declare_properties(self, specs):
+        """Create the module-property variables now (see
+        :meth:`TrajectoryWriter.declare_properties`); ``specs`` checked."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_properties().")
+        new = [s for s in specs if s.name not in self._sampled_names]
+        if not new:
+            return
+        if self.n_obs > 0:
+            raise _missing_property_refusal(self._path, self.n_obs,
+                                            new[0].name)
+        self._begin_write()
+        try:
+            for spec in new:
+                if spec.name in self._sampled_names:
+                    continue
+                v = self._ds.createVariable(
+                    spec.name, self._rec_dtype, ("trajectory", "time"),
+                    zlib=True, complevel=4, fill_value=np.nan)
+                for attr, val in _property_attrs(spec).items():
+                    v.setncattr(attr, val)
+                self._sampled_names.append(spec.name)
+        finally:
+            self._end_write()
+
     def declare_expired_status(self):
         """Extend the ``status`` flag attributes with the expired status code."""
         if not self._is_open:
@@ -1291,7 +1384,7 @@ class _ZarrBackend:
         self._sampled_names = []
         self._is_open = True
 
-    def reopen(self, n, run_record, last_time):
+    def reopen(self, n, run_record, last_time, properties=()):
         """Reopen an existing store at ``n`` records (see
         :meth:`TrajectoryWriter.reopen`).
 
@@ -1330,9 +1423,10 @@ class _ZarrBackend:
             "time_at": lambda i: tarr[i],
             "chunks": chunks,
             "lon_dtype": g["lon"].dtype,
+            "rec_names": rec,
         }
         _check_reopen(self._path, info, n, run_record, last_time, self._np,
-                      rec_dtype=self._rec_dtype)
+                      rec_dtype=self._rec_dtype, properties=properties)
         tattrs = dict(tarr.attrs)
         # every check passed: from here on the store may change.  Fresh
         # store[name] handles carry the attributes through the resize.
@@ -1678,6 +1772,26 @@ class _ZarrBackend:
         if w:
             self._ensure_w_var()
 
+    def declare_properties(self, specs):
+        """Create the module-property arrays now (see
+        :meth:`TrajectoryWriter.declare_properties`); ``specs`` checked."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_properties().")
+        new = [s for s in specs if s.name not in self._sampled_names]
+        if not new:
+            return
+        if self.n_obs > 0:
+            raise _missing_property_refusal(self._path, self.n_obs,
+                                            new[0].name)
+        for spec in new:
+            if spec.name in self._sampled_names:
+                continue
+            self._create_rec_array(spec.name, self._rec_dtype, np.nan,
+                                   _property_attrs(spec))
+            self._sampled_names.append(spec.name)
+
     def declare_expired_status(self):
         """Extend the ``status`` flag attributes with the expired status code."""
         if not self._is_open:
@@ -1785,10 +1899,11 @@ class TrajectoryWriter:
         (already lock-free).
     float32 : bool
         Keyword only.  ``True`` writes the per-record float variables
-        (``lon``, ``lat``, ``z``, ``vel_u``, ``vel_v``, ``vel_w`` and every
-        sampled field) as float32 — ``numpy.float32`` of each float64 value
-        — and the global attribute ``output_float32 = 1``; ``time``, the
-        ``release_*`` variables and the restart block stay float64.
+        (``lon``, ``lat``, ``z``, ``vel_u``, ``vel_v``, ``vel_w``, every
+        sampled field and every module property) as float32 —
+        ``numpy.float32`` of each float64 value — and the global attribute
+        ``output_float32 = 1``; ``time``, the ``release_*`` variables and
+        the restart block stay float64.
         ``False`` (default): every float variable float64, the store
         byte-identical to a writer built without the keyword.  The value is
         kept as the read-only attribute :attr:`float32`; :meth:`reopen`
@@ -1841,7 +1956,8 @@ class TrajectoryWriter:
         return self
 
     def reopen(self, n_records: int, *, run_record: str,
-               last_time: Optional[float]) -> TrajectoryWriter:
+               last_time: Optional[float],
+               properties: Sequence[str] = ()) -> TrajectoryWriter:
         """Open an existing format-2 store to continue it after a checkpoint
         that holds ``n_records`` records — instead of :meth:`open`.
 
@@ -1855,7 +1971,10 @@ class TrajectoryWriter:
         time)`` variable holds fewer than ``n_records`` records, a Zarr chunk
         shape differs from this writer's, or (``n_records > 0``)
         ``time[n_records - 1]`` differs from ``last_time`` bit for bit ("the
-        record clock differs").  Nothing is written before every check has passed.
+        record clock differs"), or (``n_records > 0``) the store lacks the
+        record variable of a name in ``properties`` (the module properties the
+        run writes, :meth:`declare_properties`; the message names the records
+        the store holds).  Nothing is written before every check has passed.
 
         Records past ``n_records`` (written after the checkpoint by a job
         that was killed) are dropped: Zarr arrays are truncated in place;
@@ -1870,7 +1989,8 @@ class TrajectoryWriter:
         n = int(n_records)
         if n < 0:
             raise ValueError(f"reopen: n_records must be >= 0, got {n}")
-        self._backend.reopen(n, str(run_record), last_time)
+        self._backend.reopen(n, str(run_record), last_time,
+                             tuple(str(p) for p in properties))
         return self
 
     def flush(self) -> None:
@@ -1957,6 +2077,35 @@ class TrajectoryWriter:
         Records without a velocity read NaN either way.
         """
         self._backend.declare_velocity(bool(w))
+
+    def declare_properties(self, specs: Sequence[PropertySpec]) -> None:
+        """Create one ``(trajectory, time)`` variable per module property
+        now, NaN-filled, before the first record.
+
+        Each spec gives a variable named after the property, in the record
+        dtype (float32 under ``float32``), with the attributes ``units``,
+        ``standard_name`` and ``long_name`` of the spec when set, the
+        ``comment`` "per-particle module property" and ``coordinates =
+        "lat lon z"``.  The record code then writes each property at every
+        record: the value given under its name in ``append(...,
+        sampled=...)``, NaN when a record lacks it.  ``run_single_realization``
+        calls it with the written properties of its modules, right after
+        :meth:`declare_velocity`, so every file of a run (each realization,
+        each shard, each resumed leg, a leg that writes no record) holds the
+        variables.
+
+        A property whose variable the store already holds (found by
+        :meth:`reopen`) is left as it is, so the call may be repeated.
+        Refused before anything is created: a spec that is not a
+        :class:`~kelp.core.properties.PropertySpec` (``TypeError``), a dtype
+        other than float64 or float32, a name of the trajectory schema or
+        starting with ``restart_`` (``ValueError``), a writer that is not
+        open (``RuntimeError``), and a property without a variable in a
+        store that already holds records (``ValueError``: "cannot continue
+        <path>: the store holds <n> records and no variable '<name>'"), so
+        no store mixes records with and without a property.
+        """
+        self._backend.declare_properties(_checked_property_specs(specs))
 
     def declare_expired_status(self) -> None:
         """Replace the ``status`` variable's ``flag_values`` and
@@ -2655,8 +2804,9 @@ def load_trajectories(path: str) -> dict:
         ``time`` (shape ``(T,)``, raw seconds — or, in a format-1 file,
         whatever that file stored), ``trajectory`` (shape ``(P,)``).
         Any extra ``vel_*`` / ``failure_reason`` diagnostics, any
-        sampled-field record variables and the format-2 ``release_lon``,
-        ``release_lat``, ``release_z``, ``release_time`` (shape ``(P,)``)
+        sampled-field and module-property record variables and the
+        format-2 ``release_lon``, ``release_lat``, ``release_z``,
+        ``release_time`` (shape ``(P,)``)
         present in the file are returned under their own names.  Reads both
         the format-2 layout ``(trajectory, time)`` and the format-1 layout
         ``(trajectory, obs)``; NetCDF fill values of float variables come

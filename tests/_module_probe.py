@@ -25,9 +25,9 @@ class Probe:
         return {"backward": self.backward, "flag": self.flag, "level": self.level}
 
     def properties(self):
-        return (PropertySpec("probe_count", "int32", initial=7),
-                PropertySpec("probe_flag", "uint8", initial=self.flag),
-                PropertySpec("probe_level", "float64", initial=self.level))
+        return (PropertySpec("probe_count", "int32", initial=7, to_write=False),
+                PropertySpec("probe_flag", "uint8", initial=self.flag, to_write=False),
+                PropertySpec("probe_level", "float64", initial=self.level, to_write=False))
 
     def required_fields(self):
         return ()
@@ -249,11 +249,11 @@ def make_module(name, module_id, *, props=(), writes=(), reads=(), kernels=(), f
     """A new module class for graph and refusal tests (each call a fresh class); `drop` removes protocol
     members to test the registration refusals.
 
-    ``props`` holds property names (each a float64 property with initial 0.0) or
-    ``PropertySpec`` objects; ``backward`` a policy value (``"allow"``, ...) or any
-    object, returned as it is when it is not a str."""
-    specs = tuple(PropertySpec(p, "float64", initial=0.0) if isinstance(p, str) else p
-                  for p in props)
+    ``props`` holds property names (each a float64 property with initial 0.0 that is not
+    written to the trajectory output) or ``PropertySpec`` objects; ``backward`` a policy
+    value (``"allow"``, ...) or any object, returned as it is when it is not a str."""
+    specs = tuple(PropertySpec(p, "float64", initial=0.0, to_write=False) if isinstance(p, str)
+                  else p for p in props)
     policy = BackwardPolicy(backward) if isinstance(backward, str) else backward
     members = {
         "name": name,

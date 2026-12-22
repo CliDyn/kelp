@@ -280,7 +280,7 @@ def test_properties_checked_before_the_store_is_reopened(tmp_path, probe):
     before = _all_mtimes(outs)
     own = Probe.properties
     probe.setattr(Probe, "properties",
-                  lambda self: own(self) + (PropertySpec("probe_extra", "int8"),))
+                  lambda self: own(self) + (PropertySpec("probe_extra", "int8", to_write=False),))
     with pytest.raises(ValueError, match=(
             r"resume: the checkpoint .*_restart\.nc carries the properties probe_count "
             r"int32, probe_flag uint8, probe_level float64, the run declares probe_count "
