@@ -105,7 +105,9 @@ module, under :func:`field_key` / :func:`field_ok_key`, in every hook but
 ``init_particles``) and
 a run constant ``const.<name>`` of its own
 module (the layout's key ``constant_key(module_id, name)``; the values are
-passed at call time, so a new value reuses the compiled driver).  A column
+passed at call time, so a new value reuses the compiled driver), or the same
+constant as an ``int64`` under the name ``const_int.<name>`` (one layout key; a
+loop bound of ``ops.fori_loop``).  A column
 term that reads ``n_j2000`` reads ``n_j[k]`` in sub-step ``k``: the driver
 then takes the array ``n_j`` (one value per sub-step) after ``consts``.  A
 post_step kernel that reads ``cal_md0``, ``cal_md`` or ``cal_dyear`` (scalars
@@ -190,6 +192,7 @@ _WRITTEN_DTYPES = (*_STORE_CAST, "int64")
 INT64_GUARD = 9007199254740992.0
 _SEED_COLUMN_RE = re.compile(r"seed_column_([0-9]+)\Z")
 _CONST_PREFIX = "const."
+_CONST_INT_PREFIX = "const_int."
 _FIELD_PREFIX = "field."
 _FIELD_OK_PREFIX = "field_ok."
 #: the outputs a velocity_add kernel may have
@@ -261,8 +264,9 @@ class HookLayout:
 
 
 def _const_name(kernel: BoundKernel, name: str) -> Optional[str]:
-    if name.startswith(_CONST_PREFIX):
-        return constant_key(kernel.module_id, name[len(_CONST_PREFIX):])
+    for prefix in (_CONST_PREFIX, _CONST_INT_PREFIX):
+        if name.startswith(prefix):
+            return constant_key(kernel.module_id, name[len(prefix):])
     return None
 
 
@@ -318,7 +322,7 @@ def layout_of(kernels: Sequence[BoundKernel], hook: str, *,
     ``particle``: each name a kernel reads that is neither a fixed scalar of
     the hook nor a constant (nor, for the init hook, the output of an init
     kernel), in the order first read; ``constants``: each ``const.<name>``
-    read, as :func:`constant_key`, in the order first read; ``written`` (the
+    or ``const_int.<name>`` read, as :func:`constant_key`, in the order first read; ``written`` (the
     post_step, update_state and post_resolve hooks): each property a kernel writes with its
     dtype, taken from ``properties`` (the run's ``PropertySpec`` objects), in
     output order; ``stored`` (update_state): the written properties whose
@@ -378,10 +382,10 @@ def _check_layout(layout: HookLayout, hook: str, outputs: Sequence[str]) -> Tupl
     for name in particle:
         if not isinstance(name, str):
             raise ValueError(f"kelp: the particle array name {name!r} is not a str")
-        if name in fixed or name.startswith(_CONST_PREFIX):
+        if name in fixed or name.startswith((_CONST_PREFIX, _CONST_INT_PREFIX)):
             raise ValueError(f"kelp: the particle array name {name!r} is a fixed input of the hook "
                              f"{hook} or a constant; reserved: {', '.join(sorted(fixed))}, "
-                             f"{_CONST_PREFIX}<name>")
+                             f"{_CONST_PREFIX}<name>, {_CONST_INT_PREFIX}<name>")
         if (hook != _INIT and _SEED_COLUMN_RE.match(name)) or (hook == _COLUMN and name == "z"):
             raise ValueError(f"kelp: the particle array {name!r} is not an input of the hook {hook}")
         if name in outputs:
@@ -642,6 +646,7 @@ def _vocabulary(kernel: BoundKernel, k: int, particle: Sequence[str], constants:
         mid, _, cname = key.partition(":")
         if int(mid) == kernel.module_id:
             args[_CONST_PREFIX + cname] = f"consts[{j}]"
+            args[_CONST_INT_PREFIX + cname] = f"np.int64(consts[{j}])"
     return args
 
 

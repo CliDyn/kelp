@@ -8,7 +8,7 @@ from kelp.api import BackwardPolicy, PropertySpec, Resources
 class Probe:
     name = "probe"
     version = "1.0"
-    module_id = 40
+    module_id = 43
 
     def __init__(self, level, flag, backward):
         self.level, self.flag, self.backward = level, flag, backward

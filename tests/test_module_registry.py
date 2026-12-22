@@ -83,9 +83,9 @@ def test_register_accepts_bounds(sandbox):
 
 
 def test_register_refuses_collisions(sandbox):
-    registry.register_module(make_module("probe", 40))
-    with pytest.raises(ValueError, match="module_id 40"):
-        registry.register_module(make_module("other", 40))
+    registry.register_module(make_module("probe", 43))
+    with pytest.raises(ValueError, match="module_id 43"):
+        registry.register_module(make_module("other", 43))
     with pytest.raises(ValueError, match="'probe'"):
         registry.register_module(make_module("probe", 42))
 
@@ -115,10 +115,10 @@ def test_builtin_loaded_lazily_and_checked(sandbox):
     ``register_module`` reused at load (the first case refused); the
     ``cls.name == name`` check dropped."""
     sandbox.setattr(registry, "BUILTIN_MODULES", {"probe": "tests._module_probe:Probe"})
-    sandbox.setattr(api_ids, "BUILTIN_MODULE_IDS", {"probe": 40})
+    sandbox.setattr(api_ids, "BUILTIN_MODULE_IDS", {"probe": 43})
     assert registry.known_modules() == ("probe",)
     got = registry.resolve_modules({"probe": {}}, _facts())
-    assert got.modules[0].module_id == 40
+    assert got.modules[0].module_id == 43
     sandbox.setattr(api_ids, "BUILTIN_MODULE_IDS", {"probe": 41})
     with pytest.raises(ValueError, match="41"):
         registry.resolve_modules({"probe": {}}, _facts())
@@ -126,15 +126,15 @@ def test_builtin_loaded_lazily_and_checked(sandbox):
     with pytest.raises(ValueError, match="id table"):
         registry.resolve_modules({"probe": {}}, _facts())
     sandbox.setattr(registry, "BUILTIN_MODULES", {"ice": "tests._module_probe:Probe"})
-    sandbox.setattr(api_ids, "BUILTIN_MODULE_IDS", {"ice": 40})
+    sandbox.setattr(api_ids, "BUILTIN_MODULE_IDS", {"ice": 43})
     with pytest.raises(ValueError, match="'probe'"):
         registry.resolve_modules({"ice": {}}, _facts())
 
 
 def test_builtin_collides_with_a_runtime_module(sandbox):
-    registry.register_module(make_module("other", 40))
+    registry.register_module(make_module("other", 43))
     sandbox.setattr(registry, "BUILTIN_MODULES", {"probe": "tests._module_probe:Probe"})
-    sandbox.setattr(api_ids, "BUILTIN_MODULE_IDS", {"probe": 40})
+    sandbox.setattr(api_ids, "BUILTIN_MODULE_IDS", {"probe": 43})
     with pytest.raises(ValueError, match="'other'"):
         registry.resolve_modules({"probe": {}}, _facts())
 
@@ -155,12 +155,12 @@ def test_bad_top_level_refused(sandbox, raw):
 def test_unknown_and_bad_raw(sandbox):
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, buoyancy, dvm, oil, sea_ice, stokes, windage"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, biofouling, buoyancy, dvm, oil, regulated_sinking, sea_ice, stokes, windage"
     _with_probe()
     registry.register_module(Echo)
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, buoyancy, dvm, echo, oil, probe, sea_ice, stokes, windage"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: bgc_traits, biofouling, buoyancy, dvm, echo, oil, probe, regulated_sinking, sea_ice, stokes, windage"
     sandbox.setattr(registry, "BUILTIN_MODULES", {})
     sandbox.setattr(registry, "_RUNTIME_MODULES", {})
     with pytest.raises(ValueError) as exc:
@@ -475,7 +475,7 @@ def test_record_and_attribute(sandbox):
     _with_probe()
     got = registry.resolve_modules({"probe": {"level": 0.5}}, _facts())
     assert got.record == {"probe": {"config": {"backward": "allow", "flag": 255, "level": 0.5},
-                                    "id": 40, "version": "1.0"}}
+                                    "id": 43, "version": "1.0"}}
     assert got.attribute == "probe:1.0"
     assert [p.name for p in got.properties] == ["probe_count", "probe_flag", "probe_level"]
     registry.register_module(make_module("aaa", 50, reads=("extras.probe_flag",), version="2.1"))
@@ -487,7 +487,7 @@ def test_record_and_attribute(sandbox):
 
 PROBE_BLOCK = [
     "  Modules:           probe",
-    "    probe 1.0 (id 40)",
+    "    probe 1.0 (id 43)",
     "      properties:    probe_count int32 initial 7, probe_flag uint8 initial 255, "
     "probe_level float64 initial 0.25",
     "      writes:        extras.probe_count, extras.probe_flag, extras.probe_level",

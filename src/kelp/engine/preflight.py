@@ -59,8 +59,8 @@ from .registry import ResolvedModules, column_active
 __all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "RESERVED_ATTRIBUTE_PREFIXES",
            "az_curvature_bound", "build_context",
            "check_preflighted", "dz_min", "preflight_clock", "preflight_lines",
-           "preflight_modules", "preflight_realizations", "primary_units", "realization_lines",
-           "resolve_generated_dir", "run_folder_of"]
+           "preflight_modules", "preflight_realizations", "primary_depths", "primary_units",
+           "realization_lines", "resolve_generated_dir", "run_folder_of"]
 
 #: the factor of the A_z curvature bound when numerics.diffusion.az_guard_f is not set
 DEFAULT_AZ_GUARD_F = 0.01
@@ -83,6 +83,7 @@ _UPDATE = "update_state"
 _RESOLVE = "post_resolve"
 _LOCK = "velocity_lock"
 _CONST = "const."
+_CONST_INT = "const_int."
 _SEED_COLUMN = "seed_column_"
 #: constants are exact in float64 up to this magnitude when they are integers
 _INT_LIMIT = 2 ** 53
@@ -387,7 +388,7 @@ def preflight_clock(*, temporal_interp: bool, sim_time_start: Optional[float], s
 def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calendar, t_first,
                   t_last, n_particles, particle_offset, release_step, seed_path,
                   first_record, stream_fields=None, primary_units=None,
-                  release_z=None) -> PreflightContext:
+                  release_z=None, primary_depths=None) -> PreflightContext:
     """The :class:`kelp.api.PreflightContext` of a run, from the values its caller has.
 
     Parameters
@@ -419,6 +420,9 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         :func:`kelp.core.release.build_release_state`).  None: read here from
         the seed file and repeated ``time.n_pulses`` times.  Ignored without a
         seed file.
+    primary_depths : mapping or None
+        ``{source_var: whether it has a vertical dimension}`` of the same
+        scalars (:func:`primary_depths`); None: empty.
 
     The context's ``modules`` is empty here; :func:`preflight_modules` fills
     it with the canonical configs of the resolved modules before a module
@@ -496,7 +500,8 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         _dz_min=layer, stream_fields=dict(stream_fields or {}),
         _seed_weights=seed_weights, _primary_units=dict(primary_units or {}),
         ts_convention=str(config.data.ts_convention),
-        release_z=np.asarray(release_z, dtype=np.float64), _statistics_weights=stat_weights)
+        release_z=np.asarray(release_z, dtype=np.float64), _statistics_weights=stat_weights,
+        _primary_depths=dict(primary_depths or {}))
 
 
 def primary_units(resolved: Optional[ResolvedModules], ds) -> Dict[str, Optional[str]]:
@@ -559,6 +564,62 @@ def _bind_field_units(m, context: PreflightContext):
                          "requests no such field; valid: a role of its field requirements")
 
     return field_units
+
+
+def primary_depths(resolved: Optional[ResolvedModules], ds, mesh_type: str) -> Dict[str, bool]:
+    """``{source_var: whether it has a vertical dimension}`` of the scalars of the run's own
+    output the modules read once per step, by the rule of the mesh type's reader (dimension
+    names only, no data read; the variables are in ``ds``: :func:`primary_units`)."""
+    out: Dict[str, bool] = {}
+    for name in getattr(resolved, "primary_scalars", ()):
+        dims = tuple(ds[name].dims)
+        if mesh_type == "fesom2":
+            from ..readers.fesom2 import _VERT_DIMS
+            out[name] = any(d in _VERT_DIMS for d in dims)
+        elif mesh_type == "healpix":
+            from ..readers.healpix import _vertical_dim
+            out[name] = _vertical_dim(ds[name]) is not None
+        elif mesh_type == "fesom14":
+            from ..readers.fesom14.reader import _classify, _is_levelwise
+            out[name] = _classify(dims, _is_levelwise(ds)) in ("levelwise", "nodes3d")
+        else:
+            from ..readers import _VERTICAL_DIM_HINTS
+            out[name] = any(d in _VERTICAL_DIM_HINTS and d != "time" for d in dims)
+    return out
+
+
+def _bind_field_has_depth(m, context: PreflightContext):
+    """``context.field_has_depth`` of the resolved module ``m``, bound as
+    :func:`_bind_field_units`."""
+    from .registry import _PASSIVE_PRIMARY, _expand_stream_fields
+    source: Dict[str, str] = {}
+    levels: Dict[tuple, Optional[str]] = {}
+    for req in m.module.required_fields():
+        if (req.stream, req.role, req.evaluator) == _PASSIVE_PRIMARY:
+            source[req.var] = req.source_var
+        elif req.stream != _PASSIVE_PRIMARY[0]:
+            for f in _expand_stream_fields(m.name, m.module_id, req):
+                levels.update({(f.stream, r): f.level for r in (f.role, f.north)
+                               if r is not None})
+
+    def field_has_depth(stream: str, role: str) -> bool:
+        call = f"modules.{m.name}: field_has_depth('{stream}', '{role}')"
+        if stream == _PASSIVE_PRIMARY[0] and role in source:
+            if source[role] not in context._primary_depths:
+                raise ValueError(f"{call}: the context holds no dimensions of the run's dataset; "
+                                 "valid: build_context(primary_depths=primary_depths(resolved, "
+                                 "ds, mesh_type))")
+            return context._primary_depths[source[role]]
+        if (stream, role) in levels:
+            info = context.stream_field(stream, role)
+            if info is None:
+                raise ValueError(f"{call}: the context holds no fields of the run's streams; "
+                                 "valid: build_context(stream_fields=stream_field_infos(plans))")
+            return bool(info.has_depth) and levels[(stream, role)] is None
+        raise ValueError(f"{call}: the module requests no such field; valid: a role of its field "
+                         "requirements")
+
+    return field_has_depth
 
 
 # ---------------------------------------------------------------------------
@@ -767,8 +828,10 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         kicks; a module's refusal
         (``modules.<name>: ...``), a guard bound that is not a finite number
         > 0, a constant that is not a finite real number, a ``const.<name>``
-        a kernel reads that its module's ``Preflight.constants`` does not
-        give, a seed column an init kernel reads that the seed file lacks,
+        or ``const_int.<name>`` a kernel reads that its module's
+        ``Preflight.constants`` does not give, a ``const_int.<name>`` whose
+        value is not integral with a magnitude <= 2**53, a seed
+        column an init kernel reads that the seed file lacks,
         a module attribute with a name outside ``<module>_*``, a name the
         core writes (:data:`CORE_ATTRIBUTES`, ``restart_*``) or another module
         writes, or a value of another type; after the modules' own
@@ -812,7 +875,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     for m in resolved.modules:
         method = getattr(m.module, "preflight", None)
         try:
-            pf = (method(dataclasses.replace(context, _field_units=_bind_field_units(m, context)))
+            pf = (method(dataclasses.replace(context, _field_units=_bind_field_units(m, context),
+                                             _field_has_depth=_bind_field_has_depth(m, context)))
                   if method is not None else Preflight())
         except ValueError as exc:
             raise _module_error(m.name, exc) from exc
@@ -820,12 +884,22 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         results[m.name] = pf
         for spec in m.kernels:
             for x in spec.inputs:
-                if x.startswith(_CONST) and x[len(_CONST):] not in constants[m.name]:
+                if not x.startswith((_CONST, _CONST_INT)):
+                    continue
+                const = x[x.index(".") + 1:]
+                if const not in constants[m.name]:
                     fn = getattr(spec.function, "__name__", repr(spec.function))
                     given = ", ".join(sorted(constants[m.name])) or "none"
                     raise ValueError(f"modules.{m.name}: kernel {fn}: {x} is not a run constant "
                                      f"of the module; valid: the names of its "
                                      f"Preflight.constants ({given})")
+                if x.startswith(_CONST_INT):
+                    value = constants[m.name][const]
+                    if not value.is_integer() or abs(value) > _INT_LIMIT:
+                        fn = getattr(spec.function, "__name__", repr(spec.function))
+                        raise ValueError(f"modules.{m.name}: kernel {fn}: {x} = {value!r} is not "
+                                         "an integer; valid: an integral value with |value| <= "
+                                         "2**53")
         seen = set()
         for spec in m.kernels:
             if spec.hook != _INIT:

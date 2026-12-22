@@ -290,7 +290,9 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
     of the preflight); without a known step the preflight lines are the one
     line ``preflight: needs numerics.dt``.  No folder is created, no driver
     written.  ``primary_units``: the units of the scalars of the run's own
-    output the modules read (``engine.preflight.primary_units``).
+    output the modules read (``engine.preflight.primary_units``); a limit on
+    their record interval is checked as the run checks it, or, without a step
+    count, named as not checked (``engine.primary_cadence``).
 
     Raises
     ------
@@ -302,7 +304,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
     import numpy as np
 
     from ..engine.preflight import (build_context, preflight_clock, preflight_realizations,
-                                    realization_lines, run_folder_of)
+                                    primary_depths, realization_lines, run_folder_of)
     from ..engine.registry import info_lines, resolve_config, velocity_terms_line
     from ..readers import (_realization_starts, exact_cycle, extract_time_info,
                            info_release_offsets, run_clock_start, time_axis_epoch)
@@ -323,6 +325,10 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
     if not _needs_preflight_lines(resolved, diffusion):
         return
     n_steps, dt = _info_steps(config, ds)
+    limited = resolved is not None and bool(resolved.primary_cadence)
+    if limited and (not dt or n_steps is None):
+        from ..engine.primary_cadence import not_checked_lines
+        yield from not_checked_lines(resolved)
     if not dt:
         yield "  preflight: needs numerics.dt"
         return
@@ -384,6 +390,8 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
                             print(f"warning: {text}", file=sys.stderr)
         return ice_decisions[start]
 
+    scalar_depths = primary_depths(resolved, ds, config.mesh.type)
+
     def context(idx0, t_first, t_last, start=None):
         def first_record():
             kw = {}
@@ -405,7 +413,7 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
             particle_offset=int(offset or 0),
             release_step=(None if release_step is None else np.asarray(release_step)),
             seed_path=path, first_record=first_record, stream_fields=stream_fields,
-            primary_units=primary_units, release_z=release_z)
+            primary_units=primary_units, release_z=release_z, primary_depths=scalar_depths)
 
     if n_steps is not None:
         times, start_idx, sim_time_start, n_clock = run_clock_start(config, ds, dt=dt)
@@ -416,6 +424,14 @@ def _module_lines(config, reader, mesh, ds, primary_units=None):
             run_interval=config.time.run_interval, file_times=times, n_time_total=n_time,
             on_exhausted=on_exhausted, dt=dt, cyc=cyc)
         ice_clock.update(times=times, n_steps=n_clock)
+        if limited:
+            from ..engine.primary_cadence import check_primary_cadence
+            for text in check_primary_cadence(
+                    config, config.mesh.type, ds, resolved, starts=starts, file_times=times,
+                    n_time_total=n_time, n_steps=n_clock, dt=dt, time_dir=direction,
+                    temporal_interp=bool(config.numerics.temporal_interp),
+                    on_exhausted=on_exhausted, cyc=cyc):
+                yield f"  warning: {text}"
 
         def context_of(start):
             return context(*preflight_clock(

@@ -350,7 +350,7 @@ def _record_of(name):
     """The ``modules`` record section of one of the module runs below."""
     if name == "probe":
         return {"probe": {"config": {"backward": "allow", "flag": 255, "level": 0.25},
-                          "id": 40, "version": "1.0"}}
+                          "id": 43, "version": "1.0"}}
     proposals = [["alive", "none"]] if name == "proposals" else []
     return {"outcomes": {"config": {"bottom": "clamp_alive", "proposals": proposals,
                                     "surface": "clamp_alive", "writes": None},

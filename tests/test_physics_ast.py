@@ -89,7 +89,9 @@ SRC_DIR = REPO_ROOT / "src"
 PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
                    "tests._physics_post", "kelp.api.seawater", "kelp.modules.buoyancy", "kelp.modules.dvm",
                    "kelp.modules.sea_ice", "kelp.modules.windage",
-                   "kelp.modules.stokes", "kelp.modules.bgc_traits", "kelp.modules.oil")
+                   "kelp.modules.stokes", "kelp.modules.bgc_traits", "kelp.modules.oil",
+                   "kelp.modules.biofouling",
+                   "kelp.modules.regulated_sinking")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -1294,6 +1296,66 @@ def _settle_rows(law: str, fixed: bool) -> List[Tuple[Any, ...]]:
                      (10.0, 1.0, -1.0, 1.0)), (0.0, 273.15), (0.0, 1.0)):
                 add(p, sample, 100.0, teos, offset, 1e-3, (top, top))
     return rows
+def _biofouling_rows(law: str, growth: str) -> List[Tuple[Any, ...]]:
+    """The inputs of ``bf_<law>_<growth>``, one deviation at a time from a rising 0.1 mm sphere
+    at the surface: the exponent ``x = lam h`` at the branch ends of ``phi1`` and above its clip
+    (the loss rate ``m_a = -x`` alone, a step of 1 s); no biofilm and a very thick one, held and
+    free; a density equal to the water's; no algae, negative algae and a zero denominator; each
+    sample not valid (0.0, as the driver gives it) and a negative salinity; both conventions,
+    kelvin, three sub-steps of a day, the smallest and the largest sphere, and the counters at
+    the top of int32."""
+    rho_w = kelp_seawater.state(20.0, 35.0, 0.0, 0.0)[0]
+    base = dict(n_ode=1, dt=3600.0, z=0.0, layer_dz=5.0, bf_a=1e9, bf_r_tot=1e-4,
+                bf_rho_tot=920.0, bf_invalid_ts_steps=0.0, bf_invalid_bgc_steps=0.0,
+                bf_layer_cross_steps=0.0, temp=20.0, temp_ok=1.0, salt=35.0, salt_ok=1.0,
+                algae=1.0, algae_ok=1.0)
+    if growth != "none":
+        base.update(npp=0.5, npp_ok=1.0, npp_f=1.0 / 86400.0)
+    if growth == "npp_denom":
+        base.update(npp_denom=1.0, npp_denom_ok=1.0, denom_f=1.0)
+    base.update(r_pl=1e-4, rho_pl=920.0, rho_bf=1388.0, v_a=2e-16, r_a=3.6278e-6,
+                theta=4.0 * math.pi * 1e-8, m_a=0.39 / 86400.0, r20=0.1 / 86400.0, q10=2.0,
+                gamma=2.0, mu_max=1.85 / 86400.0, eps=1.0, cells=12.011 / 2726e-9, z_top=0.0,
+                temp_offset=0.0, teos10=0.0, algae_f=1.0, layer_fraction=0.5)
+    if law == "dietrich1982":
+        base.update(csf=1.0, powers=6.0)
+    no_growth = {} if growth == "none" else {"npp": 0.0}
+    top = 2.0 ** 31 - 2.0
+    changes: List[Dict[str, float]] = [{}]
+    changes += [dict(no_growth, dt=1.0, m_a=-x, r20=0.0)
+                for y in (0.0, 1e-9, 1e-8, 0.3, 0.5, 0.7, 30.0, 31.0) for x in (y, -y)]
+    changes += [{"bf_a": a, "z": z} for a in (0.0, 1e12, 1e14) for z in (0.0, 10.0)]
+    changes += [{"z": 10.0}, {"rho_pl": rho_w, "bf_a": 0.0}, {"algae": 0.0}, {"algae": -0.1},
+                {"temp": 0.0, "temp_ok": 0.0}, {"salt": 0.0, "salt_ok": 0.0}, {"salt": -1e-9},
+                {"salt": 0.0}, {"algae": 0.0, "algae_ok": 0.0}, {"teos10": 1.0},
+                {"temp": 293.15, "temp_offset": 273.15}, {"temp": -2.0}, {"temp": 35.0},
+                {"n_ode": 3, "dt": 86400.0}, {"layer_dz": 1e-9},
+                {"r_pl": 1e-7, "theta": 4.0 * math.pi * 1e-14, "bf_a": 1e14},
+                {"r_pl": 1e-3, "theta": 4.0 * math.pi * 1e-6, "bf_a": 0.0},
+                {"layer_dz": 1e-9, "algae": 0.0, "algae_ok": 0.0, "bf_invalid_ts_steps": top,
+                 "bf_invalid_bgc_steps": top, "bf_layer_cross_steps": top},
+                {"temp": 0.0, "temp_ok": 0.0, "bf_invalid_ts_steps": top}]
+    if growth != "none":
+        changes += [{"npp": 0.0, "npp_ok": 0.0}, {"npp": -0.3}, {"npp": 50.0},
+                    {"npp": 1.0, "algae": 0.0}]
+    if growth == "npp_denom":
+        changes += [{"npp_denom": 0.0}, {"npp_denom": 0.0, "npp_denom_ok": 0.0},
+                    {"npp_denom": -0.1}, {"npp_denom": 4.0}]
+    return [tuple({**base, **change}.values()) for change in changes]
+def _regulated_sinking_rows(law: str) -> List[Tuple[Any, ...]]:
+    """``(dt, layer_dz, rs_s, two counters, din, din_ok, w_min, w_max, constants of the law, din_f,
+    layer_fraction)``: the index at 0, at the floor and at 1; DIN below, at and above the depletion
+    threshold 0.5, negative, and missing (the driver gives 0 with the flag 0); a cell that rises
+    when replete; a step far longer than the time scales."""
+    w_max, tau, s_floor = 1.1 / 86400.0, 90000.0, 1.0 / 101.0
+    consts = {"relax": (tau, 1.95), "logistic": (tau, 0.5, 86400.0, s_floor)}[law]
+    dins = ((0.0, 1.0), (-0.5, 1.0), (math.nextafter(0.5, 0.0), 1.0), (0.5, 1.0), (10.0, 1.0),
+            (0.0, 0.0))
+    return [(dt, dz, s, n, n, din, ok, w_min, w_max) + consts + (din_f, 0.5)
+            for dt, dz in ((3600.0, 5.0), (86400.0, 0.1), (3.2e8, 500.0))
+            for s in (0.0, s_floor, 0.3, 1.0)
+            for din, ok in dins for n in (0.0, 2.0 ** 31 - 2.0)
+            for w_min in (0.0, -2.0 / 86400.0) for din_f in (1.0, 1000.0)]
 
 
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
@@ -1420,7 +1482,17 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.oil.oil_stage2_v2_column": _oil_record_rows(True),
     "kelp.modules.stokes.count_missing": [(n, ok) for n in (0.0, 5.0, 2.0 ** 31 - 2.0)
                                           for ok in (0.0, 1.0)],
+    "kelp.modules.regulated_sinking.rs_relax": _regulated_sinking_rows("relax"),
+    "kelp.modules.regulated_sinking.rs_logistic": _regulated_sinking_rows("logistic"),
+    "kelp.modules.regulated_sinking.rs_w_term": [(w, d) for (w,) in _speed_rows()
+                                                 for d in (1.0, -1.0)],
 }
+
+RULE3_INPUTS.update((f"kelp.modules.biofouling.bf_{law}_{growth}", _biofouling_rows(law, growth))
+                    for law in ("dietrich1982", "stokes", "cheng2009")
+                    for growth in ("none", "npp", "npp_denom"))
+RULE3_INPUTS["kelp.modules.biofouling.bf_w_term"] = [
+    (w, time_dir) for w in (-0.02, 0.0, 0.1) for time_dir in (1.0, -1.0)]
 
 #: the kernels whose rows carry the edge cases of a particle's size and density
 _SEDIMENT_KEYS = ("tests._physics_settling.settling_velocity", "tests._physics_drag.drag_velocity")
@@ -1437,6 +1509,12 @@ CHECKED_FUNCTIONS = {
     "kelp.api.seawater": set(kelp_seawater.KERNEL_NAMES) | {
         "_signed", "_dstar", "_stokes_scale", "_francalanci_shape", "_wald_coeffs", "_wald_guess",
         "_wald_newton"},
+    "kelp.modules.biofouling": {
+        "bf_w_term", "biofilm_geometry", "encounter_kernel", "phi1", "biofilm_substep", "loss_rate",
+        "_rates_none", "_rates_npp", "_water", "_grow", "_finish"} | {
+        name.format(law) for law in ("dietrich1982", "stokes", "cheng2009")
+        for name in ("bf_{}_none", "bf_{}_npp", "bf_{}_npp_denom", "settle_{}", "_body_{}",
+                     "_step_{}")},
 }
 
 
@@ -1838,8 +1916,10 @@ def _configured_modules():
     3-D run, the Stokes module in each profile and ``on_missing`` form of a 3-D run, in both
     forms of a 2-D run and with the wind fraction (each after its ``for_run``), the
     super-individual module with a constant and a drawn rate, each with and without the
-    temperature scaling, and with a rate field and the retirement, and the oil module with fixed
-    properties and with a record (past its parser), in 3-D and in 2-D, with wind drag and ice."""
+    temperature scaling, and with a rate field and the retirement, the oil module with fixed
+    properties and with a record (past its parser), in 3-D and in 2-D, with wind drag and ice,
+    the biofouling module with each law and form of the growth, and the regulated-sinking module
+    with both laws."""
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -1936,6 +2016,17 @@ def _configured_modules():
             for shape in (deep, flat)]
     record = oil.Oil({**plain.settings, "record": "medium.json", "emulsification": True})
     out += [(oil, module.for_run(shape)) for module in (plain, record) for shape in (deep, flat)]
+    from kelp.modules import biofouling, regulated_sinking
+    ends = {"surface_outcome": "clamp_alive", "bed_outcome": "to_settled"}
+    sphere = {"r_pl": 1e-4, "rho_pl": 920.0, "algae_vars": ["DiaC"], **ends}
+    for law in biofouling.LAWS:
+        for growth in ({"growth": "none"}, {"npp_vars": ["NPPd3D"]},
+                       {"npp_vars": ["NPPd3D"], "npp_denom_vars": ["PhyC"]}):
+            out.append((biofouling, biofouling.Biofouling.parse_config(
+                {**sphere, "law": law, **growth})))
+    for law in regulated_sinking.LAWS:
+        out.append((regulated_sinking, regulated_sinking.RegulatedSinking.parse_config(
+            {"law": law, **ends})))
     return out
 
 
@@ -1967,6 +2058,9 @@ def test_kernels_name_only_kernel_functions():
                                                   for fn in bgc_traits.KERNEL_FUNCTIONS}
     from kelp.modules import oil
     assert reached["kelp.modules.oil"] == {fn.__name__ for fn in oil.KERNEL_FUNCTIONS}
+    from kelp.modules import biofouling, regulated_sinking
+    for physics in (biofouling, regulated_sinking):
+        assert reached[physics.__name__] == {fn.__name__ for fn in physics.KERNEL_FUNCTIONS}
 
 
 @pytest.mark.parametrize("spelling, n_findings", [

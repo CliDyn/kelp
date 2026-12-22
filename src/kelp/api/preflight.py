@@ -11,7 +11,8 @@ Its optional ``preflight(context)`` method reads a :class:`PreflightContext`
 seeds) and returns a :class:`Preflight`: the module's own number of
 sub-steps of the vertical column step, its :class:`SubstepGuard` and
 :class:`OuterGuard` bounds, and the run constants its kernels read as
-``const.<name>``.  Its optional ``attributes(preflight, run)`` method gets
+``const.<name>`` (``const_int.<name>``: as an integer).  Its optional
+``attributes(preflight, run)`` method gets
 its own :class:`Preflight` and the run's resolved :class:`RunSubsteps`.
 
 This module imports only the standard library and NumPy.
@@ -247,6 +248,10 @@ def _unbound_field_units(stream: str, role: str) -> Optional[str]:
     raise ValueError("field_units: no module bound")
 
 
+def _unbound_field_has_depth(stream: str, role: str) -> bool:
+    raise ValueError("field_has_depth: no module bound")
+
+
 def _no_seed_weights() -> Optional[np.ndarray]:
     """The weight column of a context built without one."""
     return None
@@ -303,12 +308,14 @@ class PreflightContext:
         the seeds; the same on a resumed leg.  Empty without a seed file.
 
     :meth:`statistics_weights` gives the settings of ``statistics.weights``.
-    Five methods call what the engine supplied: :meth:`seed_column`
+    Six methods call what the engine supplied: :meth:`seed_column`
     (column ``k`` of the seed file, tiled to the particles), :meth:`seed_weights`
     (its weight column, or None), :meth:`first_record`
     (the payload of the run's global step 0, read on the first call),
-    :meth:`dz_min` (the smallest full layer thickness in a depth range) and
-    :meth:`field_units` (the units of a field the module requests).
+    :meth:`dz_min` (the smallest full layer thickness in a depth range),
+    :meth:`field_units` (the units of a field the module requests) and
+    :meth:`field_has_depth` (whether that field is sampled at the particle's
+    depth).
     """
     mesh_type: str
     backend: str
@@ -346,6 +353,9 @@ class PreflightContext:
     ts_convention: str = "eos80"
     release_z: np.ndarray = field(default_factory=lambda: np.zeros(0))
     _statistics_weights: Optional[Mapping[str, Any]] = field(default=None, repr=False)
+    _field_has_depth: Callable[[str, str], bool] = field(default=_unbound_field_has_depth,
+                                                         repr=False)
+    _primary_depths: Mapping[str, bool] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step", "release_z"):
@@ -390,3 +400,11 @@ class PreflightContext:
         ``source_var`` in the run's dataset, for an auxiliary stream the units in effect
         (``StreamFieldInfo.units``).  ValueError for a field the module does not request."""
         return self._field_units(stream, role)
+
+    def field_has_depth(self, stream: str, role: str) -> bool:
+        """Whether the field ``role`` the module requests on ``stream`` has a vertical
+        dimension and is sampled at the particle's depth: for ``"primary"`` the dimensions of
+        the requirement's ``source_var`` in the run's dataset, for an auxiliary stream
+        ``StreamFieldInfo.has_depth`` of a role not read with ``level: top``.  ValueError for
+        a field the module does not request."""
+        return self._field_has_depth(stream, role)

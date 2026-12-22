@@ -199,7 +199,7 @@ at every RK stage with horizontal diffusion unchanged),
 `vertical_velocity` (the vertical column step; `configuration.md` §8,
 `dev/engine.md`), `post_step` (in 2-D and 3-D), and `post_resolve` (Stage 7b,
 booking outcomes after status resolution against the pre-activation baseline).
-Seven built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
+Nine built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
 `32`: per-particle settling or rise velocity — prescribed at release or
 computed each step from nine published drag laws and seawater density and
 viscosity via `kelp.api.seawater` — with sea-surface and bed outcomes and
@@ -220,10 +220,15 @@ an explicit 2-D wind fraction, with per-trajectory missing-sample counting;
 `surface_drift.md`), `oil` (`kelp.modules.oil`, id `37`: surface oil slicks
 with evaporation, integer-quanta mass budgets, wind drag, optional per-stage
 sea-ice drift ramp, 3-D breaking-wave entrainment and buoyant droplet rise, and
-optional oil-record weathering and emulsification; `oil.md`), and `bgc_traits`
+optional oil-record weathering and emulsification; `oil.md`), `bgc_traits`
 (`kelp.modules.bgc_traits`, id `38`: decaying super-individual weights `bgc_n`
 under constant, log-normal drawn, or field mortality with optional Q10
-temperature scaling and retirement below a threshold; `bgc_traits.md`).
+temperature scaling and retirement below a threshold; `bgc_traits.md`),
+`biofouling` (`kelp.modules.biofouling`, id `39`: algal biofouling of
+microplastic spheres that sink and rise with their film, 3-D z-level forward
+runs; `biofouling.md`), and `regulated_sinking`
+(`kelp.modules.regulated_sinking`, id `40`: nutrient-regulated phytoplankton
+sinking, 3-D z-level forward runs; `regulated_sinking.md`).
 Properties are carried, checkpointed (except
 `restart=False` diagnostics and transient flags), and resumed, and runs without
 modules remain byte-identical (except for the FESOM2 rotated-frame vector
@@ -251,6 +256,8 @@ rows are evaluated from top to bottom and the first matching row decides.
 | oil_healpix_2d | numba | healpix | 2d | any | any | oil | yes | oil on the HEALPix dual mesh |
 | oil_healpix_z | numba | healpix | z_level | any | any | oil | yes | oil on the HEALPix dual mesh |
 | oil_other | any | any | any | any | any | oil | no | oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version |
+| biofouling_2d | any | any | 2d | any | any | biofouling | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
+| regulated_sinking_2d | any | any | 2d | any | any | regulated_sinking | no | the module moves particles in the vertical and needs a 3-D run; valid: mode.Fdrift3D true |
 | fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
 | sea_ice_two_state_fesom2 | numba | fesom2 | any | any | any | sea_ice/two_state | yes | two-state ice on the FESOM2 node mesh |
 | sea_ice_two_state_healpix | numba | healpix | any | any | any | sea_ice/two_state | yes | two-state ice on the HEALPix dual mesh |

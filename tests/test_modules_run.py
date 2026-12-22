@@ -34,7 +34,7 @@ from tests._module_probe import Echo, Probe, make_module, register_probe_code, w
 REPO = Path(__file__).resolve().parents[1]
 GRID = {"g": {"lonlat": {"lon": [3, 7, 0.5], "lat": [3, 7, 0.5]}}}
 COUNTS = {"grids": GRID, "items": [{"name": "n", "type": "counts", "by": ["cell"], "grid": "g"}]}
-PROBE_RECORD = {"probe": {"config": {"backward": "allow", "flag": 255, "level": 0.5}, "id": 40,
+PROBE_RECORD = {"probe": {"config": {"backward": "allow", "flag": 255, "level": 0.5}, "id": 43,
                           "version": "1.0"}}
 
 
@@ -483,7 +483,7 @@ def test_refused_module_config_leaves_no_output(tmp_path, probe, kind):
 
 PROBE_BLOCK = [
     "  Modules:           probe",
-    "    probe 1.0 (id 40)",
+    "    probe 1.0 (id 43)",
     "      properties:    probe_count int32 initial 7, probe_flag uint8 initial 255, "
     "probe_level float64 initial 0.25",
     "      writes:        extras.probe_count, extras.probe_flag, extras.probe_level",

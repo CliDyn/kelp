@@ -5605,10 +5605,12 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
     (``engine.streams.resolve_streams``; the third value returned, ``{}``
     without streams), so every module's context carries their roles.
     ``primary_units`` (``engine.preflight.primary_units``) are the units of the
-    scalars of the run's own output the modules read.
+    scalars of the run's own output the modules read; the record interval of
+    those with a limit is checked before the modules' preflight
+    (``engine.primary_cadence``).
     """
     from .engine.preflight import (build_context, preflight_clock, preflight_realizations,
-                                   realization_lines)
+                                   primary_depths, realization_lines)
     direction = 1 if config.mode.time_dir >= 0 else -1
     epoch = time_axis_epoch(ds)
     time_units, calendar = (epoch if epoch is not None else ("seconds", None))
@@ -5640,6 +5642,7 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
     # per start, after the modules' preflight below (or earlier, when a guard
     # reads the first record: its read is the pure-ice read on HEALPix)
     ice_decisions = {}
+    scalar_depths = primary_depths(run_modules, ds, config.mesh.type)
 
     def decision_of(start, k):
         if start not in ice_decisions:
@@ -5674,8 +5677,17 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
             t_first=t_first, t_last=t_last, n_particles=init_state.n_particles,
             particle_offset=int(particle_offset), release_step=init_state.release_step,
             seed_path=config.data.inicloud, first_record=first_record,
-            stream_fields=stream_fields, primary_units=primary_units, release_z=release_z)
+            stream_fields=stream_fields, primary_units=primary_units, release_z=release_z,
+            primary_depths=scalar_depths)
 
+    if run_modules.primary_cadence:
+        from .engine.primary_cadence import check_primary_cadence
+        for text in check_primary_cadence(
+                config, config.mesh.type, ds, run_modules, starts=starts,
+                file_times=file_times, n_time_total=n_time_total, n_steps=n_steps, dt=dt,
+                time_dir=direction, temporal_interp=bool(temporal_interp),
+                on_exhausted=on_exhausted, cyc=cyc):
+            warnings.warn(text, RuntimeWarning, stacklevel=2)
     plans = preflight_realizations(run_modules, starts, context_of,
                                    diffusion=config.numerics.diffusion)
     if run_modules.primary_mask is not None:

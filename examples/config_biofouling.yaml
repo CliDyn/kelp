@@ -1,0 +1,80 @@
+# =========================================================================
+# Example: 3-D microplastic biofouling (Kooi et al. 2017; Lobelle et al.
+# 2021; Fischer et al. 2022) on a FESOM2 ocean mesh with 5-day REcoM
+# biogeochemical output supplied through an auxiliary stream.
+#
+# Paths below are placeholders -- edit them for your machine.
+# Full reference: docs/biofouling.md, docs/aux_streams.md, and
+# docs/configuration.md (§5.2, §8.8)
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0                 # biofouling is forward only
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+
+numerics:
+  dt: 120.0                     # outer-step limit for 1 mm spheres (docs/biofouling.md)
+  integrator: rk4
+  uv_interp: barycentric        # required for node-layout unod/vnod
+  w_interp: barycentric
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 30               # record every hour
+  checkpoint_freq: 720          # checkpoint daily
+  diffusion:
+    enabled: true
+    scheme: uniform
+    kh_zonal: 0.0
+    kh_meridional: 0.0
+    az_enabled: true            # optional vertical mixing
+    az_const: 1.0e-4
+    seed: 1
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/ocean_output           # unod, vnod, w, temp, salt (daily means)
+  inicloud: path/to/ldpe_surface.dat      # geographic "lon lat depth [release_sec]"
+  output_path: tracks_biofouling.zarr
+  time_averaging: mean                    # end-stamped daily means
+  ts_convention: eos80                    # FESOM2 potential T + practical S
+  aux_streams:
+    bgc:                                  # 5-day REcoM means in a separate folder
+      reader: fesom2
+      path: path/to/bgc_output
+      time_averaging: mean
+      variables:
+        algae: DiaC                       # mmol C m-3
+        npp: [NPPd3D, NPPn3D]             # summed at load; mmol C m-3 d-1
+        npp_denom: [DiaC, PhyC]           # total phytoplankton denominator (Fischer et al. 2022)
+
+time:
+  start_time_idx: 0
+  n_steps: 21600                          # 30 days at dt = 120 s
+  on_exhausted: stop                      # cycle is refused with auxiliary streams
+  num_runs: 1
+
+modules:
+  biofouling:
+    r_pl: 1.0e-3                          # m, clean sphere radius (one value per run)
+    rho_pl: 920.0                         # kg m-3 (LDPE)
+    law: dietrich1982                     # dietrich1982 (default) | stokes | cheng2009
+    basis: carbon                         # carbon (default) | nitrogen
+    growth: npp                           # npp (default) | none (collision only)
+    bgc_stream: bgc                       # read algae, npp, and npp_denom from this stream
+    npp_denom: true                       # use stream role npp_denom (default false: algae)
+    algae_units: mmol_m3
+    npp_units: mmol_m3_d
+    temp_var: temp                        # default; units attribute must be K or degC/C
+    salt_var: salt                        # default
+    surface_outcome: clamp_alive          # required; the only accepted value
+    bed_outcome: to_settled               # required: clamp_alive | to_settled | to_retired
+    guard:
+      w_max: 0.05                         # optional bound (m/s) for layer-crossing guards

@@ -575,8 +575,7 @@ def test_source_var_rules():
     assert refusal(bogus).startswith(
         f"modules.f: field requirement {bogus!r}: the units class 'bogus' is not known; valid: ")
     later = "arrives in a later version of KELP"
-    for kw in (dict(level="top"), dict(north="salt"), dict(max_interval_s=1.0),
-               dict(warn_interval_s=1.0), dict(params={"a": 1.0})):
+    for kw in (dict(level="top"), dict(north="salt"), dict(params={"a": 1.0})):
         assert refusal(req(source_var="T", **kw)).endswith(later), kw
     for form in (FieldRequirement("primary", "temp", "active_stage", source_var="T"),
                  FieldRequirement("primary", "a", "active_stage", evaluator="masked_uv",

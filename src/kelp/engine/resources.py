@@ -124,6 +124,18 @@ PAIR_RULES: Tuple[PairRule, ...] = (
     PairRule("oil_combined", ModuleSel("oil"), FactSel("composition", ("combined",)),
              "the combined composition adds the diffusion kick inside the Euler step, where the "
              "slick's wind and ice terms cannot act"),
+    PairRule("oil_biofouling", ModuleSel("biofouling"), ModuleSel("oil"),
+             "an oil particle starts at the surface as a slick and is not a plastic sphere; "
+             "biofouling acts only on particles in the water column"),
+    PairRule("oil_regulated", ModuleSel("regulated_sinking"), ModuleSel("oil"),
+             "an oil particle starts at the surface as a slick and is not a cell; "
+             "regulated_sinking acts only on particles in the water column"),
+    PairRule("vertical_biofouling", ModuleSel("biofouling"), WriterSel("velocity.vertical"),
+             "biofouling sets the whole vertical velocity of its particles from their biofilm; "
+             "a second vertical velocity would move them without changing the biofilm"),
+    PairRule("vertical_regulated", ModuleSel("regulated_sinking"), WriterSel("velocity.vertical"),
+             "regulated_sinking sets the whole vertical velocity of its particles from their "
+             "nitrate history; a second vertical velocity cannot be added to it"),
     PairRule("masked_primary_add", PrimaryMaskSel(), WriterSel("velocity.add"),
              MASKED_PRIMARY_ADD_REASON),
     PairRule("masked_primary_lock", PrimaryMaskSel(), WriterSel("velocity.lock"),

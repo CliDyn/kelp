@@ -87,6 +87,8 @@ BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "stokes": "kelp.modules.stokes:Stokes",
     "bgc_traits": "kelp.modules.bgc_traits:BgcTraits",
     "oil": "kelp.modules.oil:Oil",
+    "biofouling": "kelp.modules.biofouling:Biofouling",
+    "regulated_sinking": "kelp.modules.regulated_sinking:RegulatedSinking",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step",
@@ -467,6 +469,9 @@ class ResolvedModules:
     primary_scalars: Tuple[str, ...] = ()
     # the velocity_lock kernel is of kind "field" (evaluated at every integrator stage)
     field_lock: bool = False
+    # (module, role, source_var, max_interval_s, warn_interval_s) of every primary field with a
+    # limit on its record interval, in run order (checked by engine.primary_cadence)
+    primary_cadence: Tuple[Tuple[str, str, str, Optional[float], Optional[float]], ...] = ()
 
     @property
     def property_modules(self) -> Dict[str, str]:
@@ -756,15 +761,15 @@ def _function_name(kernel: KernelSpec) -> str:
 
 
 def _is_hook_input(x, hook: str) -> bool:
-    """A fixed input of ``hook``, ``const.<identifier>`` (not a keyword) or, for init_particles
-    only, ``seed_column_<k>`` with ``k >= 7`` (no leading zero).  A property of the run is
-    checked before (:func:`_property_input_refusal`)."""
+    """A fixed input of ``hook``, ``const.<identifier>`` or ``const_int.<identifier>`` (not a
+    keyword) or, for init_particles only, ``seed_column_<k>`` with ``k >= 7`` (no leading
+    zero).  A property of the run is checked before (:func:`_property_input_refusal`)."""
     if not isinstance(x, str):
         return False
     if x in HOOK_INPUTS[hook]:
         return True
-    if x.startswith("const."):
-        rest = x[len("const."):]
+    if x.startswith(("const.", "const_int.")):
+        rest = x[x.index(".") + 1:]
         return rest.isidentifier() and not keyword.iskeyword(rest)
     if hook == "init_particles":
         match = _SEED_COLUMN.match(x)
@@ -1354,11 +1359,12 @@ def _check_primary(name: str, req: FieldRequirement, found) -> Tuple[str, float]
 def _check_primary_passive(name: str, module_id: int, req: FieldRequirement) -> PrimaryField:
     """A ``passive_step`` requirement on the primary stream without an evaluator: a scalar of
     the run's own output, ``source_var`` its variable, ``units`` None or a units class
-    (``engine.units.UNIT_CLASSES``), no other field set.  Refuses (ValueError) another shape
-    ("arrives in a later version"), a missing ``source_var`` and an unknown units class."""
+    (``engine.units.UNIT_CLASSES``), ``max_interval_s`` and ``warn_interval_s`` the limits of
+    its record interval (``ResolvedModules.primary_cadence``), no other field set.
+    Refuses (ValueError) another shape ("arrives in a later version"), a missing
+    ``source_var`` and an unknown units class."""
     head = f"modules.{name}: field requirement {req!r}"
-    if (req.params, req.north, req.level, req.max_interval_s,
-            req.warn_interval_s) != (None,) * 5:
+    if (req.params, req.north, req.level) != (None,) * 3:
         raise ValueError(f"{head} arrives in a later version of KELP")
     if req.source_var is None:
         raise ValueError(f"{head} reads the run's own output and needs source_var (the variable's "
@@ -2008,7 +2014,12 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
                            primary_fields=primary_fields,
                            primary_scalars=tuple(dict.fromkeys(f.source_var
                                                                for f in primary_fields)),
-                           field_lock=field_lock)
+                           field_lock=field_lock,
+                           primary_cadence=tuple(
+                               (n, r.var, r.source_var, r.max_interval_s, r.warn_interval_s)
+                               for n in order for r in parts[n]["requirements"]
+                               if (r.stream, r.role, r.evaluator) == _PASSIVE_PRIMARY
+                               and (r.max_interval_s, r.warn_interval_s) != (None, None)))
 
 
 def resolve_config(config) -> Optional[ResolvedModules]:

@@ -237,7 +237,7 @@ def test_no_allocation_for_probe(tmp_path, sandbox):
     ga, va = rh.read_store(got)
     gb, vb = rh.read_store(ref)
     assert ga.pop("modules") == "probe:1.0" and "modules" not in gb
-    assert json.loads(ga.pop("modules_record"))["probe"]["id"] == 40
+    assert json.loads(ga.pop("modules_record"))["probe"]["id"] == 43
     assert ga == gb
     assert sorted(va) == sorted(vb)
     for name in va:

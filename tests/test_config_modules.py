@@ -75,7 +75,8 @@ def test_appconfig_fields():
 def test_examples_are_there():
     assert len(EXAMPLES) == 9
     assert [p.name for p in MODULE_EXAMPLES] == [
-        "config_bgc_traits.yaml", "config_dvm_field_light.yaml", "config_oil_3d.yaml",
+        "config_bgc_traits.yaml", "config_biofouling.yaml", "config_dvm_field_light.yaml",
+        "config_oil_3d.yaml",
         "config_sea_ice_fesom2.yaml", "config_sea_ice_healpix.yaml",
         "config_sea_ice_two_state.yaml", "config_surface_drift.yaml"]
 
@@ -85,6 +86,7 @@ def test_module_examples_load(path):
     """An example with a ``modules:`` section loads and keeps it."""
     cfg = load_config(str(path))
     expected = {"config_bgc_traits.yaml": {"bgc_traits"},
+                "config_biofouling.yaml": {"biofouling"},
                 "config_dvm_field_light.yaml": {"dvm"},
                 "config_oil_3d.yaml": {"oil", "stokes"},
                 "config_surface_drift.yaml": {"windage", "stokes"},

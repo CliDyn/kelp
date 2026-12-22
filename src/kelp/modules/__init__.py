@@ -17,4 +17,8 @@ own package, NumPy and the standard library.
   temperature, and optional retirement below a threshold.
 - :mod:`kelp.modules.oil` -- oil with a mass: a slick at the sea surface that
   drifts with wind and ice and evaporates, and droplets mixed into the water.
+- :mod:`kelp.modules.biofouling` -- plastic spheres that grow a biofilm, become
+  heavier and sink, and rise again when the film decays.
+- :mod:`kelp.modules.regulated_sinking` -- cells whose sinking velocity follows the
+  dissolved inorganic nitrogen around them.
 """

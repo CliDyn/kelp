@@ -223,6 +223,12 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "oil on the HEALPix dual mesh"),
     CapabilityRow("oil_other", "*", "*", "*", "*", "*", "oil", False,
                   "oil runs on fesom2 or healpix meshes (z-levels in 3-D) in this version"),
+    CapabilityRow("biofouling_2d", "*", "*", "2d", "*", "*", "biofouling", False,
+                  "the module moves particles in the vertical and needs a 3-D run; valid: "
+                  "mode.Fdrift3D true"),
+    CapabilityRow("regulated_sinking_2d", "*", "*", "2d", "*", "*", "regulated_sinking", False,
+                  "the module moves particles in the vertical and needs a 3-D run; valid: "
+                  "mode.Fdrift3D true"),
     CapabilityRow("fesomc_sigma", "numba", "fesomc", "sigma", "*", "*", "*", False,
                   "no other module supports sigma coordinates in this version"),
     CapabilityRow("sea_ice_two_state_fesom2", "numba", "fesom2", "*", "*", "*",

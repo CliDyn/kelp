@@ -116,7 +116,7 @@ def test_preflight_field_lists():
         "az_const", "var_az", "n_particles", "particle_offset", "release_step", "modules",
         "diffusion_seed", "_seed_column", "_first_record", "_dz_min", "stream_fields",
         "_seed_weights", "_field_units", "_primary_units", "ts_convention",
-        "release_z", "_statistics_weights"]
+        "release_z", "_statistics_weights", "_field_has_depth", "_primary_depths"]
     assert [f.name for f in dataclasses.fields(StreamFieldInfo)] == [
         "stream", "role", "source_names", "units", "has_depth", "ice_units"]
     assert dataclasses.fields(StreamFieldInfo)[-1].default is None
@@ -133,6 +133,7 @@ def test_preflight_field_lists():
     assert added["release_z"].default_factory().shape == (0,)
     assert added["_statistics_weights"].default is None
     assert added["ts_convention"].default == "eos80"
+    assert added["_primary_depths"].default_factory is dict
 
 
 def test_builtin_ids_in_range_and_unique():

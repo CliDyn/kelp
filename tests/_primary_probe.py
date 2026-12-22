@@ -7,7 +7,9 @@ the statuses ``ALIVE`` and ``BEACHED``, into the float64 record properties
 stream, default ``primary``), ``role`` (the name the kernel reads, default
 ``temp``), ``source_var`` (the variable of the run's dataset, default
 ``temp``; read with ``stream: primary`` only), ``ask`` (the role its
-``preflight`` asks the units of, default ``role``).
+``preflight`` asks the units of, default ``role``), and, only when given,
+``max_interval_s`` and ``warn_interval_s`` (the limits of the record interval
+of a primary field, s).
 
 Its ``preflight`` appends ``(module name, context.field_units(stream, ask))``
 to :data:`SEEN` (a units text may be None, which ``Preflight.metadata`` does
@@ -38,18 +40,20 @@ class PrimaryProbe:
     module_id = 110
     prefix = "pp"
     _DEFAULTS = {"stream": "primary", "role": "temp", "source_var": "temp", "ask": None}
+    _LIMITS = ("max_interval_s", "warn_interval_s")
 
     def __init__(self, settings):
         self.settings = settings
 
     @classmethod
     def parse_config(cls, raw):
-        unknown = sorted(set(raw) - set(cls._DEFAULTS))
+        unknown = sorted(set(raw) - set(cls._DEFAULTS) - set(cls._LIMITS))
         if unknown:
             raise ValueError(f"unknown keys {unknown}; valid: {', '.join(cls._DEFAULTS)}")
-        s = {**cls._DEFAULTS, **raw}
+        limits = {k: float(raw[k]) for k in cls._LIMITS if k in raw}
+        s = {**cls._DEFAULTS, **{k: v for k, v in raw.items() if k not in limits}}
         s["ask"] = s["ask"] or s["role"]
-        return cls({k: str(v) for k, v in s.items()})
+        return cls({**{k: str(v) for k, v in s.items()}, **limits})
 
     def canonical_config(self):
         return dict(self.settings)
@@ -62,7 +66,8 @@ class PrimaryProbe:
         s = self.settings
         return (FieldRequirement(
             s["stream"], s["role"], "passive_step",
-            source_var=s["source_var"] if s["stream"] == "primary" else None),)
+            source_var=s["source_var"] if s["stream"] == "primary" else None,
+            **{k: s[k] for k in self._LIMITS if k in s}),)
 
     def resources(self):
         return Resources()

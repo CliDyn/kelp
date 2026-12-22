@@ -26,7 +26,9 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: dtype float64, float32, int32, int8 or uint8 with a finite initial value, passed as float64; a
 #: restart=False property is an input only of its own module's post_resolve kernel, when it is not
 #: written to the trajectory output), "const.<identifier>" (a run constant from
-#: the module's Preflight.constants), for init_particles only "seed_column_<k>" (k >= 7, 1-based
+#: the module's Preflight.constants), "const_int.<identifier>" (the same constant as an int64, for
+#: the bound of ops.fori_loop; its value must be integral with a magnitude <= 2**53),
+#: for init_particles only "seed_column_<k>" (k >= 7, 1-based
 #: column of the seed file), and, for update_state, velocity_add, vertical_velocity and post_step,
 #: "field.<v>" and "field_ok.<v>": the sample of a field the module requests (<v> its role, or the
 #: north role of a vector) and its validity (0/1); the driver gives field.<v> = 0 where the sample

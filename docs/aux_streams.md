@@ -333,10 +333,11 @@ one record earlier under `time_averaging: mean` when that record exists):
   interval exceeding `max_interval_s + 60 s` is refused and any interval
   exceeding `warn_interval_s + 60 s` draws a warning, naming the interval and
   the two source stamps. When a module configures its cadence limit through
-  `max_forcing_interval_h` (such as `modules.windage` or `modules.stokes`),
+  `max_forcing_interval_h` (such as `modules.windage` or `modules.stokes`) or
+  `max_bgc_interval_s` (`modules.biofouling`, `modules.regulated_sinking`),
   the refusal names both the module and that key
   (`longer than the limit of <limit> s of modules.<m>; give the stream records
-  at the module's cadence, or raise modules.<m>.max_forcing_interval_h`); a module
+  at the module's cadence, or raise modules.<m>.<key>`); a module
   without that key (such as `modules.dvm`) gets `longer than the module's limit of <limit> s`. If
   every planned sample lands on a single record, the
   check inspects the record's adjacent source intervals instead; a stream with

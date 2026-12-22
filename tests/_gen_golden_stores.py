@@ -1004,11 +1004,15 @@ def _twin(build, workdir: Path) -> Dict[str, Path]:
 
 
 @contextlib.contextmanager
-def _registered(cls):
-    """``register_module(cls)`` for the duration of a case; the module is
+def _registered(cls, *, check: bool = True):
+    """``register_module(cls)`` for the duration of a case (``check=False``: without the
+    check of its id against the built-in modules); the module is
     removed from the registry's runtime table afterwards."""
     from kelp.engine import registry
-    registry.register_module(cls)
+    if check:
+        registry.register_module(cls)
+    else:
+        registry._RUNTIME_MODULES[cls.name] = cls
     try:
         yield cls
     finally:
@@ -1443,17 +1447,20 @@ def _probe_module_zlevel(workdir: Path) -> Dict[str, Path]:
     """``az_zlevel_beach_maxage`` with a module that declares properties
     only (``tests/_module_probe.Probe``, ``modules: {probe: {level: 0.5}}``):
     the trajectories equal those of the run without modules bit for bit,
-    and the run record holds the ``modules`` section."""
+    and the run record holds the ``modules`` section.  The committed stores
+    name the module id 40, which a built-in module has now: the case puts the
+    module with that id into the registry's table itself."""
     from tests._module_probe import Probe
     workdir = Path(workdir)
     base = _beach_maxage_run(workdir / "base", None)
-    with _registered(Probe):
+    stored = type("StoredProbe", (Probe,), {"module_id": 40})
+    with _registered(stored, check=False):
         paths = _beach_maxage_run(workdir / "probe", {"probe": {"level": 0.5}})
     a, b = _traj(paths["traj"]), _traj(base["traj"])
     for name in ("lon", "lat", "z", "status", "vel_u", "vel_v", "vel_w"):
         assert_bitwise(np.asarray(a[name]), np.asarray(b[name]), name)
     rec = json.loads(str(_global_attrs(paths["traj"])["kelp_run_record"]))
-    assert rec.get("modules", {}).get("probe", {}).get("id") == Probe.module_id, rec
+    assert rec.get("modules", {}).get("probe", {}).get("id") == stored.module_id, rec
     return paths
 
 
