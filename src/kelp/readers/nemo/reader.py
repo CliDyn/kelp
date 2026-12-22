@@ -761,6 +761,8 @@ class NemoReader:
                 a = _read_raster(ds[nm].isel(time=timestep), rd.layout, "T", nm,
                                  surface=not three)
                 a = a.reshape(a.shape[:-2] + (-1,))
+                if three and a.ndim == 1:      # no depth axis (sea surface height): one level
+                    a = a[None]
                 out[nm] = np.full(a.shape[:-1] + (mesh.n_elements,), np.nan)
                 out[nm][..., :n] = gather(a, rd.cells[:n])
                 if three:

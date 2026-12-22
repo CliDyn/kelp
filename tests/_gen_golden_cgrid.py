@@ -278,9 +278,10 @@ def _write_mesh(path: Path, r: Raster, *, three_d: bool, widths=True, partial=Tr
     xr.Dataset(ds, attrs=at).to_netcdf(path)
 
 
-def _write_output(d: Path, r: Raster, u, v, theta, *, dt_file, split=False) -> dict:
+def _write_output(d: Path, r: Raster, u, v, theta, *, dt_file, split=False, ssh=False) -> dict:
     """grid_T / grid_U / grid_V files; returns the ``data`` keys that name them.
-    ``split``: names without the grid token, two files per grid, found by a glob."""
+    ``split``: names without the grid token, two files per grid, found by a glob;
+    ``ssh``: grid_T also holds a field without a depth axis."""
     import pandas as pd
     import xarray as xr
     s, n_rec = r.strip, u.shape[0]
@@ -290,6 +291,8 @@ def _write_output(d: Path, r: Raster, u, v, theta, *, dt_file, split=False) -> d
     for g, dv in fields.items():
         ds = xr.Dataset({n: (("time_counter", z, "y", "x"), s(a)) for n, (z, a) in dv.items()},
                         coords={"time_counter": t})
+        if ssh and g == "T":
+            ds["zos"] = ("time_counter", "y", "x"), s(0.02 * theta[:, 0])
         if split:
             for part, sel in (("a", slice(0, 2)), ("b", slice(2, None))):
                 ds.isel(time_counter=sel).to_netcdf(d / f"exp_{part}_{g.lower()}file.nc")
@@ -438,7 +441,7 @@ class Setup:
 
 def _setup(d: Path, seed: int, grid: Callable, *, three_d=False, flow=(0.35, 0.8), noise=0.45,
            widths=True, partial=True, mesh_3d=None, domain_cfg=False, mesh_attrs=None,
-           split=False, n=42, below=0, dt_file=DT_FILE, extra: Optional[dict] = None) -> Setup:
+           split=False, ssh=False, n=42, below=0, dt_file=DT_FILE, extra: Optional[dict] = None) -> Setup:
     """Write the files of a case below ``d`` and its configuration as a dict."""
     d.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
@@ -452,7 +455,7 @@ def _setup(d: Path, seed: int, grid: Callable, *, three_d=False, flow=(0.35, 0.8
     theta = _fill(np.where(lev < r.nlev, theta, 0.0), "T", r.fold)
     _write_mesh(d / "mesh_mask.nc", r, three_d=mesh_3d, widths=widths, partial=partial,
                 domain_cfg=domain_cfg, attrs=mesh_attrs)
-    data = _write_output(d, r, u, v, theta, dt_file=dt_file, split=split)
+    data = _write_output(d, r, u, v, theta, dt_file=dt_file, split=split, ssh=ssh)
     porous = (extra or {}).get("mesh", {}).get("nemo_partial_cells") == "porous"
     seeds = _seeds(r, rng, n, three_d=three_d, porous=porous, full=not partial, below=below)
     (d / "seeds.dat").write_text(
@@ -574,6 +577,15 @@ def _run_resumed(d: Path, s: Setup) -> Dict[str, np.ndarray]:
 _case("3d_statistics", 40, _fold("F", True), three_d=True, flow=(0.1, 1.2), n=54, extra={"statistics": _STATISTICS})
 _case("3d_restart", 40, _fold("F", True), run=_run_resumed, three_d=True, flow=(0.1, 1.2), n=54,
       extra={"statistics": _STATISTICS})
+
+
+_case("3d_surface_field", 41, _fold("F", True), three_d=True, flow=(0.1, 1.2), n=54, below=3, ssh=True,
+      extra={"mode": {"sample_vars": ["thetao", "zos"]},
+             "statistics": {
+                 **_STATISTICS, "variables": ["thetao", "zos"],
+                 "quantities": {**_STATISTICS["quantities"], "zos": {"quantum": 1e-4, "max": 1.0}},
+                 "items": [*_STATISTICS["items"], {"name": "level", "type": "sums", "by": ["cell"],
+                                                   "grid": "map", "quantities": ["zos"]}]}})
 
 
 def _run_shared(d: Path, s: Setup) -> Dict[str, np.ndarray]:
