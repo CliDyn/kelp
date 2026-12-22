@@ -66,6 +66,12 @@ DEFAULT_AZ_GUARD_F = 0.01
 #: the refusal of a column term that reads n_j2000 on a time axis without a calendar epoch
 NO_EPOCH_TEXT = ("the solar time argument n_j2000 needs a time axis with a calendar epoch "
                  "(units 'seconds since …')")
+#: the refusal of a post_step kernel that reads cal_md0, cal_md or cal_dyear on a time axis
+#: without a calendar epoch
+NO_CALENDAR_EPOCH_TEXT = ("the calendar inputs cal_md0, cal_md and cal_dyear need a time axis "
+                          "with a calendar epoch (units 'seconds since …')")
+#: the calendar inputs of a post_step kernel
+_CALENDAR_INPUTS = ("cal_md0", "cal_md", "cal_dyear")
 #: the prefix of the core's attributes of the vertical column step
 _CORE_PREFIX = "column_"
 _INIT = "init_particles"
@@ -85,7 +91,9 @@ CORE_ATTRIBUTES = frozenset({
     "diffusion_kh_meridional", "diffusion_kh_zonal", "diffusion_realization_id",
     "diffusion_scheme", "diffusion_seed", "diffusion_var_az", "dt", "edge_leastsq_bc",
     "elem_search", "exact_nearest", "featureType", "grid_hash_cell", "grid_hash_cell_rule",
-    "history", "integrator", "kelp_output_format", "kelp_run_record", "kelp_version",
+    "history", "ice_clock", "ice_conc_floor", "ice_conc_interp", "ice_conc_min",
+    "ice_conc_units_attribute", "ice_conc_units_decision", "ice_conc_var", "ice_end_meaning",
+    "ice_vector_frame", "ice_wet_mask_source", "integrator", "kelp_output_format", "kelp_run_record", "kelp_version",
     "max_age_days", "max_age_steps", "mesh_type", "mode_3d", "modules", "modules_realization_id",
     "modules_record", "modules_seeds", "n_particles_run",
     "n_pulses", "n_steps", "nemo_cgrid_layout", "nemo_partial_cells", "output_float32",
@@ -541,11 +549,13 @@ def _bound(resolved: ResolvedModules, hook: str):
                  if spec.hook == hook)
 
 
-def _render(kernels, hook: str, kind: str):
-    """``(source, fingerprint, layout, kernels)`` of a driver: rendered and walked, no file."""
+def _render(kernels, hook: str, kind: str, properties=()):
+    """``(source, fingerprint, layout, kernels)`` of a driver: rendered and walked, no file.
+    ``properties`` (the run's ``PropertySpec`` objects) give the dtypes of the properties a
+    ``post_step`` kernel writes."""
     from kelp.backends.numba import hook_drivers
     from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
-    layout = hook_drivers.layout_of(kernels, hook)
+    layout = hook_drivers.layout_of(kernels, hook, properties=properties)
     render = {"init": hook_drivers.render_init_driver,
               "column": hook_drivers.render_column_driver,
               "post": hook_drivers.render_post_driver}[kind]
@@ -632,7 +642,11 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         ``n_j2000`` when ``context.calendar`` is None (no calendar epoch) or
         a calendar :func:`kelp.engine.solar_time.calendar_mapping` does not
         map (``modules.<name>: kernel <fn>: ...``).  Such a term adds the
-        line ``Solar time: calendar <c>, mapping <m>``.
+        line ``Solar time: calendar <c>, mapping <m>``.  A ``post_step``
+        kernel that reads ``cal_md0``, ``cal_md`` or ``cal_dyear`` when
+        ``context.calendar`` is None (:data:`NO_CALENDAR_EPOCH_TEXT`) or a
+        calendar :func:`kelp.engine.solar_time.calendar_md` does not handle
+        (``modules.<name>: kernel <fn>: ...``).
     """
     if resolved is None:
         return None
@@ -705,6 +719,21 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                     solar_mapping = calendar_mapping(context.calendar)
                 except ValueError as exc:
                     raise ValueError(f"modules.{m.name}: kernel {fn}: {exc}") from exc
+
+    # the calendar inputs: a post_step kernel that reads cal_md0, cal_md or cal_dyear needs the
+    # calendar epoch of the forcing axis and a calendar calendar_md handles
+    for m in resolved.modules:
+        for spec in m.kernels:
+            if spec.hook != _POST or not set(_CALENDAR_INPUTS) & set(spec.inputs):
+                continue
+            fn = getattr(spec.function, "__name__", repr(spec.function))
+            if context.calendar is None:
+                raise ValueError(f"modules.{m.name}: kernel {fn}: {NO_CALENDAR_EPOCH_TEXT}")
+            from .solar_time import calendar_md
+            try:
+                calendar_md(float(context.t_first), context.time_units, context.calendar)
+            except ValueError as exc:
+                raise ValueError(f"modules.{m.name}: kernel {fn}: {exc}") from exc
 
     # the number of sub-steps
     n_sub = 1
@@ -811,7 +840,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         column = _render(_bound(resolved, _COLUMN), _COLUMN, "column")
     post = None
     if any(spec.hook == _POST for m in resolved.modules for spec in m.kernels):
-        post = _render(_bound(resolved, _POST), _POST, "post")
+        post = _render(_bound(resolved, _POST), _POST, "post", resolved.properties)
 
     plan = ColumnPlan(
         active=active, runs=runs, kick=kick, n_sub=int(n_sub), dt_sub=float(dt_sub),
@@ -936,10 +965,16 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
     column step, ``plan.kick`` must be ``kick_runs`` (the run hands the kick
     to the column step, which runs it only when its plan has it).
 
+    A run with a masked primary field (``resolved.primary_mask``, pure ice)
+    needs the data decisions of its preflight (``resolved.primary_ice``,
+    :func:`kelp.engine.primary_ice.preflight_ice`); without them it is
+    refused, with or without a plan.
+
     Raises
     ------
     ValueError
-        "modules that need a preflight: call
+        "modules.<m>: the pure-ice decisions come from the run's preflight:
+        ..."; "modules that need a preflight: call
         kelp.engine.preflight.preflight_modules first; ..." or "modules
         preflighted with the A_z kick off for a run with the A_z kick on:
         call kelp.engine.preflight.preflight_modules with this run's
@@ -947,6 +982,12 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
     """
     if resolved is None:
         return
+    mask = getattr(resolved, "primary_mask", None)
+    if mask is not None and getattr(resolved, "primary_ice", None) is None:
+        raise ValueError(f"modules.{mask[0]}: the pure-ice decisions come from the run's "
+                         "preflight: call run_tracking, or preflight the modules first "
+                         "(kelp.engine.primary_ice.preflight_ice for each realization, "
+                         "attached as ResolvedModules.primary_ice)")
     plan = resolved.plan
     if plan is not None:
         if plan.active and bool(plan.kick) != bool(kick_runs):

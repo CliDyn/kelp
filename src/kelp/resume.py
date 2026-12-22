@@ -64,6 +64,7 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 #: keys the statistics compatibility record drops).
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
     "time": ("max_age_days", "release_dates"),
+    "mesh": ("wet_mask_vars",),
 }
 #: Keys of ``numerics.diffusion`` that :func:`run_sections` leaves out of the
 #: run section of both records when the vertical column step is not active

@@ -241,7 +241,8 @@ def test_int8_cast_and_refusals(tmp_path):
     """The outputs are int8 arrays; a wrong dtype or length of a code array, a layout naming a
     fixed input of the hook (``status0``) or a seed column, and ``seeds`` missing while a kernel
     reads its seed or of the wrong length are refused with their messages; an empty kernel list
-    and a kernel with outputs other than ``(status, reason, z)`` or ``(status, reason)`` too.
+    and a kernel whose outputs are not ``(status, reason[, z], <writes>...)`` (each write once)
+    too, and a write the layout's written properties do not list.
 
     Mutants: the reserved-name check skipped for the ``post_step`` hook -> red; the seed-column
     rule kept for the column hook only -> red."""
@@ -280,13 +281,20 @@ def test_int8_cast_and_refusals(tmp_path):
                               "hook post_step")
     with pytest.raises(ValueError, match="no post_step kernel"):
         PostDriver((), HookLayout(particle=(), constants=()), folder=tmp_path)
-    for outputs in (("z",), ("status", "reason", "z", "x"), ("reason", "status")):
+    for outputs in (("z",), ("status", "reason", "x", "z"), ("reason", "status"),
+                    ("status", "reason", "x", "x")):
         bad = _kernel(phys.post_two, ("status0",), outputs)
         with pytest.raises(ValueError) as exc:
             render_post_driver([bad], HookLayout(particle=(), constants=()))
         assert str(exc.value) == (
             "kelp: kernel tests._physics_post.post_two: a post_step kernel has the outputs "
-            f"(status, reason, z) or (status, reason), got {outputs!r}")
+            f"(status, reason[, z], <writes>...), each write once, got {outputs!r}")
+    # a property write the layout does not list
+    bad = _kernel(phys.post_two, ("status0",), ("status", "reason", "z", "x"))
+    with pytest.raises(ValueError) as exc:
+        render_post_driver([bad], HookLayout(particle=(), constants=()))
+    assert str(exc.value) == ("kelp: the layout's written properties () are not the properties "
+                              "the kernels write, in output order: ('x',)")
 
 
 def test_layout_and_constants(tmp_path):

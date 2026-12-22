@@ -72,14 +72,15 @@ class StatusReason(IntEnum):
       containing-element check.  Particle reverted and marked OUTSIDE.
     * ``SURFACE_HIT`` (3), ``BOTTOM_HIT`` (4) — emitted by absorbing
       sea-surface and bed boundary outcomes of the vertical column step
-      (e.g. ``to_surfaced``, ``to_settled``, ``to_retired``), and allowed
-      on ``post_step`` status proposals (codes 0-4).  Passive 3D vertical
-      clamps (``clamp_alive``) do not set them.
+      (e.g. ``to_surfaced``, ``to_settled``, ``to_retired``).  Passive 3D
+      vertical clamps (``clamp_alive``) do not set them.
     * ``ICE_ABSENT`` (5), ``MELTED`` (6), ``MORTALITY`` (7),
-      ``TRAPPED`` (8), ``LANDFAST`` (9), ``GROUNDED`` (10) — *reserved*
-      for future physics modules: no part of this version sets them, so no
-      run declares or writes them, and the count helpers mention them only
-      when they occur.
+      ``TRAPPED`` (8), ``LANDFAST`` (9), ``GROUNDED`` (10) — set only by
+      the ``post_step`` status proposals of physics modules: a run declares
+      one exactly when a module of the run proposes it, and the count
+      helpers mention them only when they occur.
+
+    A ``post_step`` status proposal may carry any of the codes 0-10.
 
     ``FailureReason`` is the same class under its earlier name, so
     ``FailureReason.OUT_OF_BOUNDS is StatusReason.OUT_OF_BOUNDS``.
@@ -101,12 +102,12 @@ class StatusReason(IntEnum):
     OUT_OF_BOUNDS = 2
     SURFACE_HIT = 3   # absorbing sea-surface outcome / post_step proposal
     BOTTOM_HIT = 4    # absorbing bed outcome / post_step proposal
-    ICE_ABSENT = 5    # reserved: no part of this version sets it
-    MELTED = 6        # reserved
-    MORTALITY = 7     # reserved
-    TRAPPED = 8       # reserved
-    LANDFAST = 9      # reserved
-    GROUNDED = 10     # reserved
+    ICE_ABSENT = 5    # set only by module proposals
+    MELTED = 6        # set only by module proposals
+    MORTALITY = 7     # set only by module proposals
+    TRAPPED = 8       # set only by module proposals
+    LANDFAST = 9      # set only by module proposals
+    GROUNDED = 10     # set only by module proposals
 
 
 #: The earlier name of :class:`StatusReason`: the same class.
@@ -230,8 +231,8 @@ def count_failure_reasons(failure_reason: Optional[np.ndarray]) -> dict:
 
     Returns an empty dict when ``failure_reason`` is ``None`` (i.e. the
     integrator was not asked to track per-failure diagnostics).  The
-    reserved codes 5-10 add their keys after ``"total"``, each only when
-    its count is above zero.
+    codes 5-10 (set only by module proposals) add their keys after
+    ``"total"``, each only when its count is above zero.
     """
     if failure_reason is None:
         return {}

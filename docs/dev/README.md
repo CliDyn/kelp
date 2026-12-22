@@ -24,11 +24,11 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
-| [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py`; the ice step of `numerics/ice_drift.py` |
 | [tracking.md](tracking.md) | `tracking.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
 | [visualization.md](visualization.md) | `visualization/` |
@@ -53,13 +53,14 @@ Paths are below `src/kelp/`.
   those core/rng sources (`numerics.rng` loads Numba when installed). Notes:
   [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
-  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33}`);
+  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33, "sea_ice": 34}`);
   standard library only. Notes: [engine.md](engine.md).
 - **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
-  `KernelSpec` with `needs_geo_pos: bool = False`, `Resources`),
+  `KernelSpec` with `needs_geo_pos: bool = False` and `write_when: Tuple[Tuple[str, str], ...] = ()`, `Resources`),
   `BackwardPolicy` enum (`allow`, `freeze_state`, `refuse`), and vocabularies
   `KNOWN_HOOKS`, `HOOK_INPUTS` (with `lon_geo`, `lat_geo`, and `n_j2000` on
-  `vertical_velocity`), and `FIELD_ROLES`; standard library only. Notes:
+  `vertical_velocity`, and `lon_geo`, `lat_geo`, `ice_*`, `coastal`, `depth_nn`,
+  and `cal_*` on `post_step`), and `FIELD_ROLES`; standard library only. Notes:
   [engine.md](engine.md).
 - **`api/preflight.py`** — `Outcome` (`CLAMP_ALIVE`, `TO_SURFACED`,
   `TO_SETTLED`, `TO_RETIRED`), frozen `Boundaries(surface, bottom)`, and
@@ -104,7 +105,10 @@ Paths are below `src/kelp/`.
   passes, the sub-stepped vertical column step (`A_z` kick +
   `vertical_velocity` terms + strict boundary outcomes, with conditional
   `n_j` solar time and `lon_geo`/`lat_geo` geographic arrays rendered only
-  when read), and `post_step` status proposals. Notes: [backends.md](backends.md).
+  when read), and `post_step` status proposals with property writes (cast to
+  the property dtype, under a `mask.<name>` output when `write_when` gives one;
+  calendar scalars and write arrays rendered only when used, so the older
+  drivers keep their text). Notes: [backends.md](backends.md).
 
 ### core/
 
@@ -141,17 +145,18 @@ Paths are below `src/kelp/`.
   absorbing outcomes fire), status sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`,
   `COASTAL_STATUSES`, `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`,
   `MODULE_STATUSES`) and `in_set`,
-  `StatusReason` (0–4 plus reserved codes 5–10; `FailureReason` kept as an
-  alias for the same class). A new optional per-particle array goes into
+  `StatusReason` (0–4 plus codes 5–10 declared when proposed by a run's modules,
+  such as `ICE_ABSENT` = 5 and `LANDFAST` = 9 for `modules.sea_ice`;
+  `FailureReason` kept as an alias for the same class). A new optional per-particle array goes into
   `_OPTIONAL_ARRAYS`; per-particle properties live in `extras` (`Extras`
   mapping, carried by `replace`/`subset`/`snapshot`); split a state with
   `.subset()`, never field by field. Notes: [core.md](core.md); declared codes
   and the status resolver in [engine.md](engine.md).
 - **`core/properties.py`** — per-particle properties: `PropertySpec` (with
-  `to_write: bool = True`), `Extras`
+  `to_write: bool = True`, `scope: str = "record"`, `flags`, and `comment`), `Extras`
   (read-only sorted mapping of property name to `(P,)` array), `WET_STREAK`
   (`to_write=False`), `check_property_specs`, `written_properties`,
-  `build_extras`, `restart_variable`. Imports only the
+  `trajectory_properties`, `build_extras`, `restart_variable`. Imports only the
   standard library and NumPy; vector properties (`shape_tail != ()`) are not
   supported yet. Notes: [core.md](core.md); trajectory output and restart
   persistence in [writers.md](writers.md); `run_single_realization(...,
@@ -218,24 +223,29 @@ Paths are below `src/kelp/`.
   [../architecture.md](../architecture.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
-  `buoyancy`, `dvm`, lazy import via `_load_builtin`), runtime registration
+  `buoyancy`, `dvm`, `sea_ice`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
   driven hooks (`DRIVEN_HOOKS = {"init_particles", "vertical_velocity",
   "post_step"}`), `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
   full section resolution (`resolve_modules`, `resolve_config` →
   `ResolvedModules` with run order, kernels, properties, canonical JSON record,
-  trajectory attribute, `declared` codes, and `needs_reasons`), written-property
-  rules (float dtypes only, no clash with `mode.sample_vars`), kernel
-  input/output and `needs_geo_pos` checks, backward absorbing-outcome and status-proposal refusals,
-  2-D `post_step` refusal, optional method defaults (`OPTIONAL_METHODS`:
-  `boundaries`, `proposals`) with validation and resource coupling, and
-  `info_lines` for `kelp info` (including `output:` for written properties). Imports only the standard library, NumPy,
+  trajectory attribute, `declared` codes, `needs_reasons`, and `primary_mask`),
+  written-property rules (record-scope float dtypes only, trajectory-scope
+  summaries in any property dtype, no clash with `mode.sample_vars`), kernel
+  input/output and `needs_geo_pos` checks (property inputs of the kernel dtypes, `post_step` writes
+  under `KernelSpec.write_when` masks, the pure-ice inputs), backward absorbing-outcome and
+  status-proposal refusals (`backward_proposals()` exempts pairs), the 2-D `post_step` rule (no
+  `z_top`, `z_bot`, `z`), reasons 0-10 on proposals, optional method defaults (`OPTIONAL_METHODS`:
+  `boundaries`, `proposals`, `backward_proposals`) with validation and resource coupling, and
+  `info_lines` for `kelp info` (including `output:` for written record properties
+  and `per trajectory:` for trajectory-scope summaries). Imports only the standard library, NumPy,
   `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
   `engine/capabilities.py`, and `engine/status.py`. Notes: [engine.md](engine.md);
   run setup in [tracking.md](tracking.md).
 - **`engine/solar_time.py`** — host solar time argument
   `n = JD(UT) - 2451545.0` (`CALENDAR_MAPPINGS`, `calendar_mapping`,
-  `days_since_j2000`): maps run-clock seconds since a `"seconds since ..."`
+  `days_since_j2000`; and `calendar_md`, the in-calendar date of the `post_step`
+  inputs `cal_md0`, `cal_md`, `cal_dyear`): maps run-clock seconds since a `"seconds since ..."`
   epoch on supported CF calendars (`standard`/`gregorian`/`proleptic_gregorian`,
   `noleap`/`365_day`, `360_day`/`all_leap`/`366_day`) to Gregorian UT instants
   with exact second-count division; refuses unsupported calendars and
@@ -249,7 +259,8 @@ Paths are below `src/kelp/`.
   `realization_lines`, `check_preflighted`):
   computes `N_sub`, evaluates guards and the first-record `A_z` curvature bound,
   enforces the core calendar/epoch check (and `Solar time:` line) for running
-  `vertical_velocity` terms reading `n_j2000`,
+  `vertical_velocity` terms reading `n_j2000` and for `post_step` kernels reading
+  the calendar inputs,
   validates module constants and global attributes, renders and walks drivers
   without writing files, and refuses unpreflighted direct-API modules. Imports
   `kelp.backends` lazily inside functions only. Notes: [engine.md](engine.md);
@@ -264,10 +275,32 @@ Paths are below `src/kelp/`.
   `ALIVE` depths (and `SETTLED` depths on sigma meshes) with boundary outcomes,
   monitors reached `A_z` records against
   the curvature bound, and runs `post_step` kernels after the periodic fold and
-  beaching hook (checking declared proposal pairs). Imports `kelp.backends` and
+  beaching hook, in 2-D and 3-D (checking declared proposal pairs; forming
+  `lon_geo`/`lat_geo`, `depth_nn`, the pure-ice arrays and the calendar inputs
+  when read; returning the written properties, which the loop puts into the
+  state before the resolver). Imports `kelp.backends` and
   `kelp.numerics.integrators` lazily inside functions/classes. Notes:
   [engine.md](engine.md), [integrators.md](integrators.md),
   [tracking.md](tracking.md).
+- **`engine/primary_ice.py`** — the clock of a pure-ice run, decided from the
+  data before any output (`clock_text`, `SourceAxis`, `source_axis`,
+  `records_read`, `cadence_decision`, `bounds_check`, `check_discrete_clock`):
+  the cadence is measured on the decoded source stamps (before the midpoint
+  shift or the stamp options) in the axis' own calendar, over the records the
+  run reads; the discrete clock is checked cumulatively over the records the
+  run reads only. The concentration units from the values (`units_scan`,
+  `units_recheck`, `conc_segments`, `decide_units`): every source file the run
+  reads is scanned at preflight from the run's first record there to the end
+  of the file; the `units` attribute only warns. `preflight_ice` makes every
+  decision of one realization (`IceDecision`, attached as
+  `ResolvedModules.primary_ice`; `check_preflighted` refuses a masked primary
+  field without it), `speed_warning` warns on the start record, `post_eval` /
+  `ice_inputs` form the eight pure-ice inputs of the `post_step` kernels at
+  the end of each step; `info_block` and `ice_attributes` give the `kelp info`
+  block and the `ice_*` global attributes of a decision. Main trap: the
+  midpoint-shifted axis hides a missing source record, so never measure the
+  cadence on the resolved axis. Imports
+  `kelp.readers` and `cftime` lazily. Notes: [engine.md](engine.md).
 
 ### modules/
 
@@ -305,6 +338,18 @@ Paths are below `src/kelp/`.
   `|Δσ|` times the median wet depth, so columns much shallower than the median
   can cross more than half a sigma layer per sub-step). Notes:
   [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.2.
+- **`modules/sea_ice.py`** — built-in physics module (`SeaIce`, id `34`,
+  version `"2"`): particles carried by pure sea ice in a 2-D run; one
+  `post_step` kernel `sea_ice_post` ends a particle `RETIRED` / `ICE_ABSENT`
+  after `min_ice_free_steps` ice-free step ends or at once on an all-masked
+  stage, anchors slow packed ice in a gate as `BEACHED` / `LANDFAST` and
+  releases it when the ice moves (`landfast: true`), and counts the year class
+  (`year_class: true`). Trap: an exit step (advection ended outside, e.g. the
+  `on_failure` remap) neither counts nor ends; the entry also fires in the step
+  a beaching criterion strands the particle; the year class reads the
+  geographic latitude and counts forward only; every sea-ice run needs a time
+  axis with a calendar epoch. Notes: [engine.md](engine.md); user reference
+  [../configuration.md](../configuration.md) §8.3.
 
 ### numerics/
 
@@ -387,6 +432,14 @@ Paths are below `src/kelp/`.
   [mesh.md](mesh.md); the stage helpers, the lazy payload and the failure-reason
   merge in [core.md](core.md) (`core/io.py`, `core/particles.py`); the edge walk in
   [tracking.md](tracking.md).
+- **`numerics/ice_drift.py`** — pure sea-ice drift: the concentration-masked
+  interpolation (`_masked_combine`, `_masked_bary_core`; a node counts where its
+  concentration is at or above the floor, weights clamped at zero and
+  renormalised), the 2-D Euler / RK2 / RK4 ice step (`ice_step_2d`, `IceStepArgs`)
+  and the end-of-step evaluation (`ice_post_eval`). Trap: every stage is
+  evaluated; an outside stage wins over an all-masked one, and an all-masked step
+  reverts the particle without a status change. Notes: [numerics.md](numerics.md)
+  (the mask), [integrators.md](integrators.md) (the step).
 - **`numerics/nemo_cgrid.py`** — the numerics of the NEMO C-grid path
   (`uv_interp: nemo_cgrid`): the flux interpolator (Numba kernel
   `_interp_nemo_cgrid_core`, the `nemo_cgrid` entry of the `interpolate.py`
@@ -406,7 +459,10 @@ Paths are below `src/kelp/`.
   that resolves its record times, applied to the opened dataset of every other one by
   `apply_time_options`, with `_time_metadata` for the output attributes) and the
   beaching dry mask of a reader that opens only the
-  consumed variables (`_dry_mask_kwargs`), the `max_levels` cut (`_apply_max_levels`) and the
+  consumed variables (`_dry_mask_kwargs`), the `max_levels` cut (`_apply_max_levels`),
+  the FESOM2 geographic-vector check (`check_fesom_frame`), the HEALPix open-water
+  scalar-read helper (`open_water_kwargs`), the temporal-interpolation step-grid check
+  (`_snapshot_band`, `_check_step_grid`, `refuse_step_grid_starts`), and the
   dataset open of a run (`_open_run_dataset`), which `tracking.py` and `kelp info` share — they live here
   so that `kelp info` does not import the integrators. Notes:
   [readers.md](readers.md); how a run uses the hook and the options in
@@ -455,8 +511,13 @@ Paths are below `src/kelp/`.
   of the extractor before version 1.1 are recognised by their `tool` attribute.
   v, w and the sampled scalars may come from separate stores (`data.ncinput_v`,
   `ncinput_w`, `ncinput_scalars`; joined as bare variables after explicit checks,
-  a joined variable without data at a record is refused at that read), and a
-  mesh store without v gives a wet mask from finite u alone.
+  a joined variable without data at a record is refused at that read unless
+  `allow_empty_vars` is set for pure-ice concentration), `mesh.wet_mask_vars`
+  builds the wet mask from record 0 of `meshpath` (e.g. an ocean-velocity store
+  for a pure sea-ice run), `IceReadArgs` keeps non-finite ice velocities
+  unzeroed and passes `conc_var`, velocity stores are checked with
+  `check_fesom_frame`, and a mesh store without v gives a wet mask from finite
+  u alone.
   Notes: [readers.md](readers.md); the pixel geometry, `crop_bbox`, `levels`,
   `healpix_zoom`, `ncinput_eta` and the rotation in [config.md](config.md)
   (`MeshConfig.rotation` and the healpix-only keys bullet); topic doc
@@ -614,10 +675,14 @@ backends/numba/hook_drivers.py ← api, backends.numba.{driver_gen,fingerprint},
 engine/status.py          ← particles
 engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition)
-engine/registry.py        ← api, core.properties, core.particles, engine.resources, engine.capabilities, engine.status
-engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, core.release, backends.numba.{driver_gen,fingerprint,hook_drivers})
-engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: numerics.integrators, backends.numba.{driver_gen,hook_drivers})
+engine/solar_time.py      ← standalone (numpy; lazy: cftime)
+engine/registry.py        ← api, core.properties, core.particles, engine.resources, engine.capabilities, engine.status, engine.primary_ice (CLOCK_REFUSAL)
+engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, engine.solar_time, core.release, backends.numba.{driver_gen,fingerprint,hook_drivers})
+engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: engine.solar_time, core.rotation, numerics.integrators, backends.numba.{driver_gen,hook_drivers})
+engine/primary_ice.py     ← standalone (numpy; lazy: cftime, core.geometry, core.mesh, engine.preflight, numerics.ice_drift, readers, readers.fesom2, readers.healpix)
 modules/buoyancy.py       ← api (numpy; imported lazily by engine.registry when modules.buoyancy is configured)
+modules/dvm.py            ← api (numpy; imported lazily by engine.registry when modules.dvm is configured)
+modules/sea_ice.py        ← api (numpy; imported lazily by engine.registry when modules.sea_ice is configured)
 resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section, effective_track_failure_reason, and column_active_config when modules is non-empty)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
@@ -634,6 +699,7 @@ numerics/sampling.py      ← mesh, vertical, vertical_sigma
 numerics/integrators.py   ← geometry, io, mesh, particles, diffusion, interpolate, vertical,
                             vertical_uv (lazy: temporal_reconstruct, vertical_sigma, nemo_cgrid)
 numerics/nemo_cgrid.py    ← geometry, mesh, particles (lazy: integrators)
+numerics/ice_drift.py     ← geometry, mesh, particles, integrators
 readers/__init__.py       ← standalone (registry + shared helpers)
 readers/fesom2.py, fesomc.py ← config, io, mesh, readers helpers (fesom2 lazy: rotation)
 readers/fesom14/          ← reader.py: io, mesh, rotation, readers helpers, fesom2 (mesh helpers), _ascii_mesh,
@@ -646,11 +712,12 @@ readers/nemo/             ← reader.py: io, mesh, readers helpers, structured, 
 tracking.py               ← config, geometry, io, mesh, particles, properties, release, engine.status,
                             diffusion, integrators, vertical_uv, readers (lazy: writers, shared_fields,
                             beaching, sampling, nemo_cgrid, temporal_reconstruct, rotation, readers.fesom2,
-                            engine.{registry,preflight,column}, resume, __version__)
+                            engine.{registry,preflight,column,primary_ice}, resume, __version__)
 statistics/collection.py  ← statistics.*, resume (run_sections, modules_section → lazy engine.registry when modules is non-empty)
 statistics/items.py       ← particles, engine.status, statistics.*
+statistics/velocity.py    ← tracking, readers, integrators, statistics.sampler (lazy: engine.registry when modules is non-empty)
 visualization/*           ← core.geometry, core.mesh, core.particles (lazy: rotation)
-cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, resume, engine.{registry,preflight})
+cli/main.py               ← __version__ (lazy per subcommand: run → config, tracking; info → config, mesh, readers, resume, engine.{registry,preflight,primary_ice})
 ```
 
 `interpolate.py` re-exports `VelocityField` from `core.io` (some tests import it

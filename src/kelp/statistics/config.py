@@ -3575,6 +3575,33 @@ def declared_of(config) -> Optional["DeclaredCodes"]:
     return resolve_config(config).declared
 
 
+def primary_mask_of(config) -> Optional[Tuple[str, str, float]]:
+    """``(module, variable, floor)`` of the masked primary velocity of the
+    config's modules (``ResolvedModules.primary_mask``, pure ice); None
+    without one or without a modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    return resolve_config(config).primary_mask
+
+
+#: The reason codes every run declares (``engine.status.declared_codes``).
+BASE_REASONS: Tuple[int, ...] = (0, 1, 2, 3, 4)
+
+
+def run_reasons(declared) -> Tuple[int, ...]:
+    """The run's declared reason codes, sorted: ``declared.reasons`` (the
+    ``DeclaredCodes`` of the run's modules), :data:`BASE_REASONS` for None.
+
+    The ``reason`` coordinate of a ``failures`` item and the ``flag_values``
+    of the trajectory store's ``failure_reason``; a run whose modules declare
+    no reason beyond 0-4 gets :data:`BASE_REASONS`.  Imports nothing from
+    ``kelp.engine``."""
+    if declared is None:
+        return BASE_REASONS
+    return tuple(sorted({int(r) for r in declared.reasons}))
+
+
 def status_names(option) -> Tuple[str, ...]:
     """The names of a stored ``status`` option of a ``counts`` or ``snapshots`` item.
 
@@ -3614,7 +3641,7 @@ def _quoted_names(names: Sequence[str]) -> str:
     return ", ".join(repr(n) for n in names) + (" is" if len(names) == 1 else " are")
 
 
-def check_statuses(stats, *, declared, expiry) -> None:
+def check_statuses(stats, *, declared, expiry, primary_mask=None) -> None:
     """Refuse what the statistics section cannot hold next to the run's statuses.
 
     One pass over ``stats.items`` in order; the first offending item is
@@ -3626,6 +3653,8 @@ def check_statuses(stats, *, declared, expiry) -> None:
     2. a ``counts`` or ``snapshots`` status set naming a status the run
        cannot hold: ``expired`` without ``time.max_age_days``, ``surfaced``,
        ``settled`` or ``retired`` when the modules do not declare it.
+
+    Then, with ``primary_mask`` (pure ice), :func:`check_pure_ice`.
 
     Every section of a run without modules and without these names passes.
     The check is pure: nothing is read and ``kelp.engine`` is not imported.
@@ -3639,6 +3668,9 @@ def check_statuses(stats, *, declared, expiry) -> None:
         None for a run without modules.
     expiry : bool
         Whether the run sets ``time.max_age_days`` (a maximum particle age).
+    primary_mask : tuple or None
+        ``ResolvedModules.primary_mask`` of the run (None: no masked primary
+        velocity).
 
     Raises
     ------
@@ -3669,6 +3701,64 @@ def check_statuses(stats, *, declared, expiry) -> None:
         raise ValueError(
             f"statistics.items[{i}].status: {_quoted_names(bad)} not a status of this run; "
             f"valid: {', '.join(allowed)} " + " ".join(why))
+    if primary_mask is not None:
+        check_pure_ice(stats, primary_mask)
+
+
+#: The quantities that interpolate the primary velocity without a concentration mask.
+PRIMARY_VELOCITY_NAMES: Tuple[str, ...] = ("u", "v", "u_eddy", "v_eddy")
+_PURE_ICE_TEXT = ("u and v are the unmasked primary velocity, not the pure-ice velocity the "
+                  "run moves with; not available with pure ice in this version")
+
+
+def _primary_velocity_name(name) -> bool:
+    """``u``, ``v``, ``u_eddy``, ``v_eddy`` and their ``delta_`` / ``change_`` forms."""
+    if not isinstance(name, str):
+        return False
+    for prefix in ("delta_", "change_"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+    return name in PRIMARY_VELOCITY_NAMES
+
+
+def check_pure_ice(stats, primary_mask) -> None:
+    """Refuse the statistics that read the primary velocity without the mask.
+
+    A run with a masked primary velocity (pure ice, ``primary_mask``) moves
+    with the masked ice velocity, while these statistics interpolate the
+    primary velocity on every node: ``sums`` quantities ``u``, ``v``,
+    ``u_eddy``, ``v_eddy`` (and their ``delta_`` / ``change_`` forms),
+    ``u`` and ``v`` in ``log_properties`` (``crossings``,
+    ``horizon_crossings``, ``regions``, ``field_events`` and its change
+    sums) and in ``along_path`` ``extrema``, ``age_moments`` with
+    ``velocity`` or ``davis``, and ``statistics.references``.  The first
+    offending entry is refused; the check is pure (nothing read, nothing of
+    ``kelp.engine`` imported).
+
+    Raises
+    ------
+    ValueError
+        ``<path>: <name>: u and v are the unmasked primary velocity, ...``,
+        naming the item (or reference) and the key.
+    """
+    if primary_mask is None:
+        return
+    valid = f"valid: the section without it (modules.{primary_mask[0]} masks the velocity)"
+    for i, it in enumerate(stats.items):
+        p = f"statistics.items[{i}]"
+        for key in ("quantities", "log_properties", "extrema"):
+            names = it.options.get(key) or ()
+            if key == "quantities" and it.type != "sums":
+                continue
+            bad = [n for n in names if _primary_velocity_name(n)]
+            if bad:
+                raise ValueError(f"{p}.{key}: {bad[0]}: {_PURE_ICE_TEXT}; {valid}")
+        if it.type == "age_moments":
+            for key in ("velocity", "davis"):
+                if it.options.get(key, False):
+                    raise ValueError(f"{p}.{key}: {_PURE_ICE_TEXT}; {valid}")
+    for name in sorted(stats.references):
+        raise ValueError(f"statistics.references.{name}: {_PURE_ICE_TEXT}; {valid}")
 
 
 def info_lines(config, ds) -> List[str]:
@@ -3759,8 +3849,11 @@ def info_lines(config, ds) -> List[str]:
     run_expiry = getattr(config.time, "max_age_days", None) is not None
     _config_refusals(stats, config.mode, config.numerics, ds,
                      mesh_type=getattr(config.mesh, "type", None),
-                     declared=run_declared, expiry=run_expiry)
+                     declared=run_declared, expiry=run_expiry,
+                     primary_mask=primary_mask_of(config))
     declared_codes = module_statuses(run_declared)
+    # the reasons the run declares: the reason dim of failures as in the run
+    reason_codes = run_reasons(run_declared)
     seed_grid_line: Optional[str] = None
     if stats.seed_grid is not None:
         shape_str = " x ".join(str(d) for d in stats.seed_grid)
@@ -3960,6 +4053,7 @@ def info_lines(config, ds) -> List[str]:
         item = ITEM_TYPES[it.type](it, stub)
         item.expiry = run_expiry
         item.declared = declared_codes
+        item.reasons = reason_codes
         if getattr(item, "needs_pairs", False) and pairs_obj is not None:
             item.bind_pairs(pairs_obj)
         built.append((it.name, item))

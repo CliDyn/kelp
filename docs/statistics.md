@@ -251,7 +251,11 @@ corresponding labels in code order (6, 7, 8) after the base entries (and after
   `surfaced_to_settled`; for `retired` (8), `alive_to_retired` and (when
   `surfaced` is declared too) `surfaced_to_retired`. Each listed transition is
   binned at the post-hook position with the post-hook reason (`reason` stays
-  0–4, which already includes `SURFACE_HIT = 3` and `BOTTOM_HIT = 4`).
+  0–4, which already includes `SURFACE_HIT = 3` and `BOTTOM_HIT = 4`, unless the
+  modules declare more reasons, below). A run whose modules declare `retired`
+  with the reason `ICE_ABSENT` (pure ice) also gets `beached_to_retired`, last,
+  after every other transition (the ice melting under a beached or landfast
+  particle); a run whose `retired` comes from a bed or surface outcome does not.
   Transitions out of `settled` or between immobile statuses are not listed
   because no module of this version produces them.
 - `counts` counts every particle whose post-hook status is in the item's
@@ -296,7 +300,18 @@ A `counts` or `snapshots` status list naming a status the run cannot hold
 is likewise refused before any input is read. Runs without declared module
 statuses write the same coordinates, attributes and bytes as before. The
 built-in `buoyancy` module emits `surfaced`, `settled` or `retired` when its
-`surface_outcome` or `bed_outcome` is `to_surfaced`, `to_settled` or `to_retired`.
+`surface_outcome` or `bed_outcome` is `to_surfaced`, `to_settled` or `to_retired`;
+the built-in `sea_ice` module (`modules.sea_ice`) emits `retired` (reason
+`ICE_ABSENT`, code 5) and, with `landfast: true`, `beached` with reason
+`LANDFAST` (code 9), appending `beached_to_retired` to `failures` when
+`RETIRED` and `ICE_ABSENT` are declared (§6.1). In a pure sea-ice run (any
+module masking the primary velocity), unmasked primary-velocity quantities
+(`u`, `v`, `u_eddy`, `v_eddy` and their `delta_`/`change_` forms in `sums`,
+`log_properties` or `along_path` `extrema`, `age_moments` with `velocity` or
+`davis`, and `statistics.references`, as well as `FlowSampler` /
+`sample_velocity`) are refused before any input is read or output created (and
+in `kelp info`), because the endpoint sampler interpolates unmasked velocities
+rather than the concentration-masked ice stencil (`sea_ice.md` §8).
 
 **Closing every open interval inside the run.** Whatever is still open at the
 store's last covered step — a pending pass of `field_events`, an open stay of
@@ -692,7 +707,7 @@ Attributes: `status` (`"alive"`, `"alive_and_beached"`, or a list of names),
 also `alive_to_expired` and `beached_to_expired`, and in a run whose modules
 declare `surfaced`, `settled` or `retired` also the module transitions of §4)
 and, when the run tracks failure reasons
-(`mode.track_failure_reason`), the dim `reason` (the declared `StatusReason` / `FailureReason` codes 0 … 4; the reserved codes 5–10 are not declared and do not appear in the coordinate).
+(`mode.track_failure_reason`), the dim `reason`: the run's declared `StatusReason` / `FailureReason` codes in code order, `0 … 4` in every run whose modules declare no other reason, `0 1 2 3 4 5 9` in a pure-ice run with `landfast: true` (`ICE_ABSENT` and `LANDFAST`). The coordinate holds codes, not indices: a reason is binned at the position of its code in the coordinate. Stores whose `reason` coordinates differ are not merged.
 Binned at the post-step position and the step end (§4).
 
 **`crossings`** — one count per crossing of a line (§5.4), binned by `line`,
@@ -3067,7 +3082,9 @@ returns the horizontal velocity that the run of a configuration reads at given
 points, for particles released `release_sec` seconds after the start: the eastward
 and northward components in m s⁻¹, geographic, in the sense of the flow (also for a
 backward run), NaN where the run has no velocity (outside the mesh; on the NEMO
-C-grid path outside every cell). `FlowSampler(config)` keeps the data open for many
+C-grid path outside every cell). A configuration whose modules mask the primary
+velocity with an ice concentration (pure ice) is refused: the sampler would return
+the unmasked velocity, not the one the run moves with. `FlowSampler(config)` keeps the data open for many
 calls (`velocity(lon, lat, z=None, *, release_sec=0.0)`, `release_instant`,
 `bed_depth`, `close`, and use as a context manager); `config` is an `AppConfig` or
 the path of its YAML file and is never changed.

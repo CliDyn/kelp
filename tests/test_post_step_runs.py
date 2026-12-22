@@ -277,8 +277,9 @@ def test_sigma_bounds(sandbox, tmp_path):
         nearest_node=nn)
     kw = dict(vel=vel, vel_next=vel_next, dt_to_next=DT, recon=None, step_len=DT,
               sigma_eta_start=None, sigma_eta_end=None)
-    (proposal,) = post.step(state, state.status, state.failure_reason, t_n=0.0, g=0,
-                            time_dir=1.0, real_id=0, particle_offset=0, **kw)
+    (proposal,), writes = post.step(state, state.status, state.failure_reason, t_n=0.0, g=0,
+                                    time_dir=1.0, real_id=0, particle_offset=0, **kw)
+    assert writes == {}
     bed = max(max(20.0 - 1.0, float(cfg.numerics.Dmin)) - float(cfg.numerics.z0b_min), 0.0)
     np.testing.assert_array_equal(proposal.status, [ALIVE, ALIVE])
     np.testing.assert_allclose(proposal.z_override, [bed, bed], rtol=0, atol=1e-12)
@@ -365,9 +366,11 @@ def test_resolver_ranking_direct(sandbox, tmp_path):
         status=np.array([SURFACED, int(S.OUTSIDE), BEACHED], dtype=np.int32),
         failure_reason=np.array([3, 2, 0], dtype=np.int8),
         nearest_node=find_nearest_nodes(mesh, lon, lat))
-    (proposal,) = post.step(state, status0, reason0, vel=None, vel_next=None, dt_to_next=None,
-                            recon=None, step_len=DT, sigma_eta_start=None, sigma_eta_end=None,
-                            t_n=0.0, g=1, time_dir=1.0, real_id=0, particle_offset=0)
+    (proposal,), writes = post.step(state, status0, reason0, vel=None, vel_next=None,
+                                    dt_to_next=None, recon=None, step_len=DT,
+                                    sigma_eta_start=None, sigma_eta_end=None, t_n=0.0, g=1,
+                                    time_dir=1.0, real_id=0, particle_offset=0)
+    assert writes == {}
     np.testing.assert_array_equal(proposal.status, [ALIVE, 0, ALIVE])
     assert proposal.z_override[0] == DEPTH and np.isnan(proposal.z_override[1])
     got = resolve_state(state, status0, (proposal,))

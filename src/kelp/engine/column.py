@@ -26,6 +26,16 @@ on the host) and the geographic position ``lon_geo``, ``lat_geo`` (the
 post-step position un-rotated from the frame of ``mesh.rotation``); the
 column step forms them only when a term reads them.
 
+A ``post_step`` kernel also runs in 2-D runs (where it reads no column bound),
+and may read the geographic position, ``depth_nn`` (the depth of each
+particle's nearest node), the pure-ice arrays of the step (the ``ice``
+mapping of :meth:`PostStep.step`) and the calendar inputs ``cal_md0``,
+``cal_md``, ``cal_dyear`` (:func:`kelp.engine.solar_time.calendar_md` of the
+step's start and end on the epoch and calendar of the forcing time axis);
+its property writes come back from :meth:`PostStep.step` as arrays the loop
+puts into the state.  Property inputs of every dtype reach a kernel as
+float64 copies.
+
 The column step keeps nothing between steps except the record monitor of the
 ``A_z`` field (which records it has checked), and the post-step hook keeps
 nothing, so a resumed, sharded or threaded run gives the bytes of the uncut
@@ -42,7 +52,8 @@ import numpy as np
 
 from ..api import Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
-from .preflight import DEFAULT_AZ_GUARD_F, NO_EPOCH_TEXT, ColumnPlan, az_curvature_bound
+from .preflight import (DEFAULT_AZ_GUARD_F, NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEXT, ColumnPlan,
+                        az_curvature_bound)
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
 __all__ = ["ColumnStep", "InitStep", "PostStep", "build_drivers", "hand_over_kick",
@@ -53,6 +64,11 @@ _COLUMN = "vertical_velocity"
 _SEED_COLUMN = "seed_column_"
 #: the column inputs of the geographic position (the post-step position, un-rotated)
 _GEO = ("lon_geo", "lat_geo")
+#: the post_step inputs of the pure-ice mode (from the ``ice`` mapping of PostStep.step)
+_ICE = ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",
+        "ice_outside", "coastal")
+#: the post_step calendar inputs
+_CALENDAR = ("cal_md0", "cal_md", "cal_dyear")
 #: the status of each non-default outcome (CLAMP_ALIVE keeps the particle ALIVE)
 _OUTCOME_STATUS = {
     Outcome.TO_SURFACED: int(ParticleStatus.SURFACED),
@@ -155,13 +171,19 @@ def _release_g(state: ParticleState) -> np.ndarray:
 
 def _particle_arrays(names: Sequence[str], state: ParticleState,
                      seed_columns: Mapping[int, np.ndarray],
-                     geo: Optional[Mapping[str, np.ndarray]] = None) -> Dict[str, np.ndarray]:
+                     geo: Optional[Mapping[str, np.ndarray]] = None,
+                     extra: Optional[Mapping[str, np.ndarray]] = None) -> Dict[str, np.ndarray]:
+    """The float64 arrays of the layout ``names``: positions, the geographic position
+    (``geo``), seed columns, the arrays of ``extra`` (``depth_nn`` and the pure-ice arrays of
+    the post step) and properties (a float64 copy of any dtype)."""
     out: Dict[str, np.ndarray] = {}
     for name in names:
         if name in ("z", "lon", "lat"):
             out[name] = np.ascontiguousarray(getattr(state, name), dtype=np.float64)
         elif name in _GEO:
             out[name] = geo[name]
+        elif extra is not None and name in extra:
+            out[name] = extra[name]
         elif name.startswith(_SEED_COLUMN):
             out[name] = seed_columns[int(name[len(_SEED_COLUMN):])]
         else:
@@ -312,11 +334,7 @@ class ColumnStep:
         #: the rotation matrix of the geographic position; None when no term reads it or the
         #: mesh is geographic
         self._geo = any(name in layout.particle for name in _GEO)
-        self._rotation = None
-        angles = getattr(mesh, "rotation_angles", None)
-        if self._geo and angles is not None:
-            from ..core.rotation import euler_matrix
-            self._rotation = euler_matrix(*angles)
+        self._rotation = _rotation_of(mesh, self._geo)
         self.plan = plan
         self._layout = layout
         self._constants = np.asarray(constants, dtype=np.float64)
@@ -438,14 +456,7 @@ class ColumnStep:
         them."""
         if not self._geo:
             return None
-        lon = np.ascontiguousarray(state.lon, dtype=np.float64)
-        lat = np.ascontiguousarray(state.lat, dtype=np.float64)
-        if self._rotation is not None:
-            from ..core.rotation import unrotate_lonlat
-            lon, lat = unrotate_lonlat(lon, lat, self._rotation)
-            lon = np.ascontiguousarray(lon, dtype=np.float64)
-            lat = np.ascontiguousarray(lat, dtype=np.float64)
-        return {"lon_geo": lon, "lat_geo": lat}
+        return _geo_position(state, self._rotation)
 
     # -- the A_z record monitor -------------------------------------------
 
@@ -495,6 +506,29 @@ class ColumnStep:
                 f"(dt_sub {self.plan.dt_sub:g} s)")
 
 
+def _rotation_of(mesh, reads_geo: bool):
+    """The rotation matrix of the geographic position: None when nothing reads it or the mesh
+    is geographic."""
+    angles = getattr(mesh, "rotation_angles", None)
+    if not reads_geo or angles is None:
+        return None
+    from ..core.rotation import euler_matrix
+    return euler_matrix(*angles)
+
+
+def _geo_position(state: ParticleState, rotation) -> Dict[str, np.ndarray]:
+    """``lon_geo``, ``lat_geo``: the position of ``state`` un-rotated by ``rotation`` (the
+    position itself when ``rotation`` is None)."""
+    lon = np.ascontiguousarray(state.lon, dtype=np.float64)
+    lat = np.ascontiguousarray(state.lat, dtype=np.float64)
+    if rotation is not None:
+        from ..core.rotation import unrotate_lonlat
+        lon, lat = unrotate_lonlat(lon, lat, rotation)
+        lon = np.ascontiguousarray(lon, dtype=np.float64)
+        lat = np.ascontiguousarray(lat, dtype=np.float64)
+    return {"lon_geo": lon, "lat_geo": lat}
+
+
 def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
                seed_columns, epoch: Optional[Tuple[str, str]] = None
                ) -> Tuple[Optional[InitStep], Optional[ColumnStep]]:
@@ -527,7 +561,8 @@ def _pairs_text(pairs) -> str:
 
 
 class PostStep:
-    """The ``post_step`` kernels of a run: one :class:`StatusProposal` per kernel.
+    """The ``post_step`` kernels of a run: one :class:`StatusProposal` per kernel and the
+    properties they write.
 
     Parameters
     ----------
@@ -545,11 +580,26 @@ class PostStep:
     proposals : tuple of (str, tuple of (int, int))
         Per kernel, its module's name and ``proposals()`` (the canonical
         pairs of the resolution).
+    two_d : bool
+        A 2-D run: the kernels get ``z_top = 0`` and a zero ``z_bot`` (no
+        kernel of a 2-D run reads them) and the mesh's levels are not read.
+    epoch : (str, str) or None
+        ``(units, calendar)`` of the forcing time axis
+        (:func:`kelp.readers.time_axis_epoch`); read only when a kernel reads
+        ``cal_md0``, ``cal_md`` or ``cal_dyear``.
+
+    Raises
+    ------
+    ValueError
+        A kernel reads a calendar input and ``epoch`` is None or its calendar
+        is not one :func:`kelp.engine.solar_time.calendar_md` handles
+        (``modules.<name>: kernel <fn>: ...``).
     """
 
     def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *, constants,
                  seeds: Tuple[int, ...],
-                 proposals: Tuple[Tuple[str, Tuple[Tuple[int, int], ...]], ...]) -> None:
+                 proposals: Tuple[Tuple[str, Tuple[Tuple[int, int], ...]], ...],
+                 two_d: bool = False, epoch: Optional[Tuple[str, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import PostDriver
         _source, _fp, layout, kernels = plan.post
         self.driver = PostDriver(kernels, layout, folder=folder)
@@ -564,18 +614,48 @@ class PostStep:
                              f"({len(self.driver.kernels)}) needed")
         self._names = tuple(getattr(k.spec.function, "__name__", repr(k.spec.function))
                             for k in self.driver.kernels)
+        #: ``(units, calendar)`` of the calendar inputs; None when no kernel reads them
+        self._epoch = None
+        if self.driver.reads_calendar:
+            from .solar_time import calendar_md
+            k = next(j for j, kernel in enumerate(self.driver.kernels)
+                     if set(_CALENDAR) & set(kernel.spec.inputs))
+            where = f"modules.{self._proposals[k][0]}: kernel {self._names[k]}"
+            if epoch is None:
+                raise ValueError(f"{where}: {NO_CALENDAR_EPOCH_TEXT}")
+            try:
+                calendar_md(0.0, str(epoch[0]), epoch[1])
+            except ValueError as exc:
+                raise ValueError(f"{where}: {exc}") from exc
+            self._epoch = (str(epoch[0]), str(epoch[1]))
+        self._geo = any(name in layout.particle for name in _GEO)
+        self._rotation = _rotation_of(mesh, self._geo)
+        self._ice = tuple(name for name in layout.particle if name in _ICE)
+        self._reads_depth = "depth_nn" in layout.particle
         self._mesh = mesh
         self._numerics = numerics
+        self._two_d = bool(two_d)
         self._sigma = getattr(mesh, "vertical_coord", "zlevel") == "sigma"
-        self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
-        self._z_top = 0.0 if self._sigma else float(mesh.z_levels[0])
+        if self._two_d:
+            self._z_top = 0.0
+            self._depth = (np.ascontiguousarray(mesh.depth, dtype=np.float64)
+                           if self._reads_depth else None)
+        else:
+            self._depth = np.ascontiguousarray(mesh.depth, dtype=np.float64)
+            self._z_top = 0.0 if self._sigma else float(mesh.z_levels[0])
+        self._zero_bot: Optional[np.ndarray] = None
         self._dt = abs(float(numerics.dt))
         self._multistage = numerics.integrator in ("rk2", "rk4")
         self._ignore = np.array(sorted(IGNORE_PROPOSALS))
 
     def _z_bot(self, state: ParticleState, mask: np.ndarray, *, vel, vel_next, dt_to_next,
                recon, step_len, sigma_eta_start, sigma_eta_end) -> np.ndarray:
-        """The bed of each particle's end-of-step column (the mask), raised to the top."""
+        """The bed of each particle's end-of-step column (the mask), raised to the top; zeros
+        in a 2-D run (allocated once)."""
+        if self._two_d:
+            if self._zero_bot is None or self._zero_bot.shape[0] != state.n_particles:
+                self._zero_bot = np.zeros(state.n_particles, dtype=np.float64)
+            return self._zero_bot
         if self._sigma:
             bed = _sigma_bed(self._mesh, self._numerics, self._multistage, state, state, mask,
                              vel=vel, vel_next=vel_next, dt_to_next=dt_to_next, recon=recon,
@@ -621,17 +701,63 @@ class PostStep:
                                  f"{at}, not at {where} = {float(bound[i])!r} m{whose}; valid: a "
                                  f"{label} proposal returns the input {given} as its depth")
 
+    def _extra(self, state: ParticleState, mask: np.ndarray,
+               ice: Optional[Mapping[str, np.ndarray]]) -> Optional[Dict[str, np.ndarray]]:
+        """``depth_nn`` and the pure-ice arrays the layout reads (None when it reads none)."""
+        if not self._ice and not self._reads_depth:
+            return None
+        n = state.n_particles
+        extra: Dict[str, np.ndarray] = {}
+        if self._ice:
+            if ice is None:
+                raise ValueError(f"ice: the post_step kernels read {', '.join(self._ice)}; "
+                                 "valid: the mapping of the pure-ice inputs of the step")
+            for name in self._ice:
+                if name not in ice:
+                    raise ValueError(f"ice: the array {name!r} is missing; the post_step "
+                                     f"kernels read {', '.join(self._ice)}")
+                extra[name] = np.ascontiguousarray(ice[name], dtype=np.float64)
+        if self._reads_depth:
+            # the depth of each nearest node, for the particles the kernels run on (0 elsewhere)
+            nn = np.asarray(state.nearest_node)
+            depth_nn = np.zeros(n, dtype=np.float64)
+            on = mask & (nn >= 0)
+            depth_nn[on] = self._depth[nn[on]]
+            extra["depth_nn"] = depth_nn
+        return extra
+
+    def _calendar(self, t_n: float, step_len: float, time_dir: float):
+        """``(cal_md0, cal_md, cal_dyear)`` of the step from ``t_n`` to
+        ``t_n + step_len·time_dir`` (None when no kernel reads them)."""
+        if self._epoch is None:
+            return None
+        from .solar_time import calendar_md
+        md0, year0 = calendar_md(float(t_n), *self._epoch)
+        md1, year1 = calendar_md(float(t_n) + float(step_len) * float(time_dir), *self._epoch)
+        return (md0, md1, float(year1 - year0))
+
     def step(self, state: ParticleState, status0: np.ndarray, reason0: Optional[np.ndarray], *,
              vel, vel_next, dt_to_next, recon, step_len: float, sigma_eta_start, sigma_eta_end,
-             t_n: float, g: int, time_dir: float, real_id: int,
-             particle_offset: int) -> Tuple[StatusProposal, ...]:
-        """The proposals of the kernels for the post-hook ``state`` (after the periodic fold).
+             t_n: float, g: int, time_dir: float, real_id: int, particle_offset: int,
+             ice: Optional[Mapping[str, np.ndarray]] = None
+             ) -> Tuple[Tuple[StatusProposal, ...], Dict[str, np.ndarray]]:
+        """The proposals of the kernels for the post-hook ``state`` (after the periodic fold)
+        and the properties they write.
 
         ``status0`` and ``reason0`` are each particle's status and reason at the
         step start, after release and expiry (``reason0`` None: zeros, as the
         post-hook reason when the state tracks none).  The kernels run for the
         particles whose post-hook status the resolver does not ignore; the
-        others get ``NO_CHANGE``.
+        others get ``NO_CHANGE``.  ``ice`` maps the pure-ice inputs the layout
+        reads (``ice_*``, ``coastal``) to arrays of length ``P``.
+
+        Returns
+        -------
+        (proposals, writes)
+            One :class:`StatusProposal` per kernel, and a dict of each written
+            property to a new array in its own dtype (the value of ``state``
+            where no kernel stored one); empty without written properties.
+            ``state`` itself is not changed.
 
         Raises
         ------
@@ -639,7 +765,8 @@ class PostStep:
             A kernel proposed a ``(status, reason)`` pair its module's
             ``proposals()`` does not list, ``SURFACED`` at a depth other
             than ``z_top`` or ``SETTLED`` at a depth other than the
-            particle's ``z_bot``.
+            particle's ``z_bot``; the layout reads a pure-ice input and
+            ``ice`` does not give it.
         """
         n = state.n_particles
         mask = np.ascontiguousarray(~np.isin(state.status, self._ignore))
@@ -651,6 +778,10 @@ class PostStep:
         def codes(a):
             return zeros if a is None else np.ascontiguousarray(a, dtype=np.int8)
 
+        extra = self._extra(state, mask, ice)
+        geo = _geo_position(state, self._rotation) if self._geo else None
+        writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
+                  for name, dtype in self.driver.written}
         outs = self.driver(
             mask, status0=codes(status0), reason0=codes(reason0), status=codes(state.status),
             reason=codes(state.failure_reason), z_top=self._z_top, z_bot=z_bot,
@@ -658,17 +789,21 @@ class PostStep:
             seeds=self._seeds or None, g=int(g), real_id=int(real_id), t=float(t_n),
             dt=self._dt, time_dir=float(time_dir),
             consts=self._constants if self._constants.size else None,
-            particle=_particle_arrays(self._layout.particle, state, {}))
+            particle=_particle_arrays(self._layout.particle, state, {}, geo, extra),
+            written=writes or None, calendar=self._calendar(t_n, step_len, time_dir))
         proposals = []
         for k, (status, reason, z) in enumerate(outs):
             self._check(k, status, reason, z, z_bot)
             proposals.append(StatusProposal(status=status, reason=reason, z_override=z))
-        return tuple(proposals)
+        return tuple(proposals), writes
 
 
-def make_post_step(resolved, mesh, numerics, folder: Optional[Path]) -> Optional[PostStep]:
+def make_post_step(resolved, mesh, numerics, folder: Optional[Path], *,
+                   epoch: Optional[Tuple[str, str]] = None) -> Optional[PostStep]:
     """The :class:`PostStep` of a preflighted run; None when its plan has no ``post_step``
-    driver (no module has a ``post_step`` kernel)."""
+    driver (no module has a ``post_step`` kernel).  ``epoch`` is ``(units, calendar)`` of the
+    forcing time axis (:func:`kelp.readers.time_axis_epoch`), read only when a kernel reads a
+    calendar input (refused without one, as the preflight refuses it)."""
     plan = getattr(resolved, "plan", None)
     if plan is None or plan.post is None:
         return None
@@ -677,6 +812,8 @@ def make_post_step(resolved, mesh, numerics, folder: Optional[Path]) -> Optional
     proposals = tuple((by_id[k.module_id].name,
                        tuple(by_id[k.module_id].optional.get("proposals", ())))
                       for k in kernels)
+    facts = getattr(resolved, "facts", None)
     return PostStep(plan, mesh, numerics, folder, constants=run_constants(resolved, layout),
                     seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
-                    proposals=proposals)
+                    proposals=proposals, two_d=getattr(facts, "vertical", None) == "2d",
+                    epoch=epoch)

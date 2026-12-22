@@ -340,6 +340,66 @@ the tracker was developed privately from 2026-06.
     `dvm_light_source`/`dvm_attenuation`). Stateless with no per-particle
     properties or random draws; pairs with `modules.buoyancy` by summing
     vertical speeds inside each sub-step.
+- Built-in **sea_ice** physics module (`modules.sea_ice`,
+  `kelp.modules.sea_ice:SeaIce`, module id `34`, version `"2"`;
+  `docs/sea_ice.md`, `examples/config_sea_ice_fesom2.yaml`,
+  `examples/config_sea_ice_healpix.yaml`) for 2-D pure sea-ice drift on the
+  FESOM2 node mesh and HEALPix dual-mesh stores (horizontal diffusion off;
+  Euler, RK2, or RK4; `uv_interp: barycentric`; forward and backward):
+  - Primary-field masking (`FieldRequirement(..., evaluator="masked_uv",
+    params={"floor": conc_floor})`, `kelp.numerics.ice_drift`): interpolates
+    the model ice velocity (`mode.var_u`, `mode.var_v`, explicitly named) over
+    valid vertices (`A_k >= conc_floor` inclusive, finite `A`, `u`, `v`) with
+    zero-clamped, renormalised barycentric/Wachspress weights, concentration
+    blended in time as `A0 + a · (A1 − A0)`, and linear concentration `conc_at`
+    over all finite vertices. Discrete mode reads every stage from the
+    end-of-step record (`vel_u`/`vel_v` is stage 1's masked velocity).
+  - End-of-step rules (`sea_ice_post` on the 2-D `post_step` hook): retires
+    particles (`RETIRED` / `ICE_ABSENT`) after `min_ice_free_steps` consecutive
+    step ends with `A_p < conc_min` (or invalid `A_p`, threshold end
+    `ice_end_kind = 1`), or immediately at the step-start position when any RK
+    stage has no valid ice node (all-masked end `ice_end_kind = 2`); exit
+    steps (`OUTSIDE` or `beaching.on_failure`) hold the streak without ending
+    as `ICE_ABSENT`. Optional `landfast: true` anchors slow, packed ice
+    (`|u_ice| < u_fast`, `A_p >= A_fast` for `n_fast` consecutive steps,
+    default `ceil(7 d / |dt|)`, inside `landfast_gate`: `coastal_element`,
+    `depth` with `depth_max`, or `none`) as `BEACHED` / `LANDFAST` (skipped by
+    coastal resuspension; expires at `time.max_age_days` regardless of
+    `beaching.resuspension`) and releases back to `ALIVE` after `release_steps`
+    moving steps at the anchor. Optional `year_class: true` counts survived
+    15 September (north) / 15 March (south) minima in forward runs.
+  - Per-realization data preflight (`kelp.engine.primary_ice:preflight_ice`,
+    before any output and in `kelp info`): refuses undeclared clocks, cadence
+    above 1 d (+ 60 s) or irregular (> 60 s) on unshifted source timestamps in
+    the axis's own calendar, CF time bounds differing from the cadence by
+    `> 60 s`, cumulative discrete-clock drift over traversed records
+    (replacing `_check_discrete_dt` in pure-ice runs), element-layout `u`/`v`,
+    non-yearly FESOM2 directories or year gaps, and missing bathymetry under
+    `landfast_gate: depth`; decides concentration units (fraction or percent)
+    from the values with per-file provenance (accepting a later ice-free file
+    in both units and warning when the `units` attribute disagrees); emits a
+    step-length speed warning when the 99th percentile of `|u_ice|·|dt|/h_node`
+    exceeds `0.5`; stamps `ice_*` global attributes and prints a `Sea ice`
+    block in `kelp info`.
+  - New HEALPix configuration key `mesh.wet_mask_vars` (list of 1–2 variable
+    names of `mesh.meshpath`, required for pure ice on HEALPix, dropped from
+    run/compatibility/cache records while `null`), grid verification in
+    `HealpixReader.prepare`, ice-only 5 % non-finite guard, no zeroing of
+    non-finite ice velocities, and open-water handling for joined `v` and
+    `conc_var` stores (including startup probes).
+  - Core module-contract extensions: `post_step` kernels in 2-D (refusing
+    `z_top`, `z_bot`, `z`), property inputs of `float64`/`float32`/`int32`/
+    `int8`/`uint8` with finite initial values, masked property writes
+    (`KernelSpec.write_when`), calendar inputs (`cal_md0`, `cal_md`,
+    `cal_dyear`, requiring a calendar epoch in `preflight_modules`), optional
+    `Module.backward_proposals()`, per-trajectory 1-D module properties
+    (`PropertySpec.scope="trajectory"`, optional CF `flags`, NaN initial
+    values, `TrajectoryWriter.declare_summaries`/`write_summaries`, restored on
+    resume reopen and joined by `utils/concat_trajectories.py`), and declared
+    reason codes 5–10 through `TrajectoryWriter.declare_reasons` and
+    `statistics.failures` (code-mapped `reason` coordinate and
+    `beached_to_retired` transition, plus pure-ice refusals of unmasked `u`/`v`
+    statistics quantities, `statistics.references`, and `FlowSampler`).
 
 ### Changed
 
@@ -370,6 +430,17 @@ the tracker was developed privately from 2026-06.
   the number of threads. A `BEACHED` particle whose failure reason is
   `StatusReason.LANDFAST` (when failure reasons are tracked) never resuspends
   and keeps a zero `wet_streak`. Runs remain byte-identical to 1.3.0.
+- KELP refuses FESOM2 output whose vectors are in the model's rotated frame
+  (`FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation ≠ 0`); earlier
+  versions tracked them as geographic. The rule
+  (`kelp.readers.check_fesom_frame`) reads the global attributes of every
+  source file of `u` and `v` in the FESOM2 reader (single file or store, a
+  separate `v` file, every yearly file, the `u*`/`v*` directory files) and of
+  the main and `v` stores in the HEALPix reader when they carry them; it
+  compares both flags with `≠ 0`, so older (−1) and newer (1) FESOM2 output
+  are both read as written. Runs on files with the vectors rotated back
+  (autorotate on), on an unrotated mesh, or without the attributes are
+  unchanged, `kelp info` text included (docs/io_and_time.md §2).
 
 ## [1.3.1] - 2026-12-14
 

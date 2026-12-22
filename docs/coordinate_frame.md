@@ -161,6 +161,13 @@ layout (node or element):
 u, v = c * u - s * v,  s * u + c * v
 ```
 
+This assumes that the input velocity files carry **geographic** east/north
+vectors (true whether `mesh.rotation` is set or not). Both the FESOM2 and
+HEALPix readers verify FESOM2 global attributes when opening velocity files
+(`readers.check_fesom_frame`, `io_and_time.md` §2): a file carrying
+`FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation != 0` stores
+rotated-grid vectors and is refused before tracking starts.
+
 For a 3-D field shaped `(K−1, X)` the carrier factors `(c, s)` of shape `(X,)`
 broadcast across the vertical-layer axis, since the spatial axis is last. A NaN
 in either component makes both NaN after the mix; so the HEALPix reader's

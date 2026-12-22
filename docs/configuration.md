@@ -14,6 +14,7 @@
 > `src/kelp/engine/registry.py:resolve_config`,
 > `src/kelp/modules/buoyancy.py:Buoyancy`,
 > `src/kelp/modules/dvm.py:DielMigration`,
+> `src/kelp/modules/sea_ice.py:SeaIce`,
 > `src/kelp/engine/solar_time.py:days_since_j2000`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
@@ -116,10 +117,10 @@ Rules enforced by `load_config` (verified against the code):
 | `temporal_interp` | `false` | `true` = linearly interpolate velocity between the two bracketing file snapshots at every step; allows `dt < file_dt`. `false` = discrete mode, one file snapshot per step. CLI flag `--temporal-interp` overrides. |
 | `temporal_reconstruction` | `linear` | How velocity is blended in time between file snapshots. `linear` = the 2-snapshot lerp (default, byte-identical to prior behaviour). `pchip` = a 4-snapshot monotone-cubic (Fritsch–Carlson) reconstruction so RK4 separates from RK2 at coarse `file_dt` (otherwise both collapse to the O(file_dt²) linear floor). Active **only** with `temporal_interp: true` (else a one-time warning that it is inert). 2D least-squares uses fused Numba kernels (the 4-snapshot cubic is blended inline per element), and so does 3-D RK2 on node-layout `barycentric` z-level meshes (`w_interp` nearest/barycentric); the other 3D, node-layout and `barycentric` cases use the unfused RK path. Falls back to linear (one-time warning) at the first/last interval where fewer than 4 snapshots exist. No overshoot; works in 3D. |
 | `velocity_float32` | `false` | Keep velocity `u`/`v`/`w` in **float32** (their native FESOM2 on-disk dtype) instead of upcasting to float64 — **halves velocity-snapshot memory and read/decode cost** on big meshes. Bit-identical to the default float64 when the store holds float32 (all per-particle arithmetic runs in float64 accumulators; a float32 value is its exact float64 upcast); a float64 store is rounded to float32 on read. TODO 5.3. (Caveats: rotated FESOM2 rounds the rotated u/v at ~float32 eps; FESOM-C 2D `sigma_mean`/`Vpuls` reduce in float64 then downcast — both negligible, default path unaffected.) |
-| `output_float32` | `false` | Write the trajectory record variables in **float32**: `lon`, `lat`, `z`, `vel_u`, `vel_v`, `vel_w`, every sampled field and every written module property, each value the float32 rounding of the float64 value the run computed. `time`, the `release_*` variables, the restart block of the trajectory file, the standalone restart file and the statistics store stay float64, integer variables are unchanged; the run itself computes in float64, so particles move exactly as without the key. The file gets the global attribute `output_float32 = 1`; Zarr chunks keep the float64 chunk shapes (half the bytes per chunk); the fill value stays NaN. Rounding bounds of a stored value: longitude at most 0.85 m beyond ±128°, latitude at most 0.42 m beyond ±64°, depth at most 0.24 mm at 4–8 km, velocities, sampled fields and module properties about 6e-8 relative — not for differences of positions below a metre. Not the same as `velocity_float32` (the velocities read from the forcing). A store is continued only with the precision it was written with: the key is recorded in the run record as `trajectory_dtype: float32`, so `kelp run --resume` (and `kelp info --resume`) refuses a job that flips it, and `--stop-every` legs and wall-clock resumes continue a float32 store exactly. `utils/concat_trajectories.py` refuses shards of different precisions and names the variable; `load_trajectories` returns float32 arrays. Accepts only `true` or `false`. `kelp info` prints `Trajectory output: float32 (...)` when a trajectory store is written. The key is outside the statistics compatibility record (`io_and_time.md` §5). |
+| `output_float32` | `false` | Write the trajectory record variables in **float32**: `lon`, `lat`, `z`, `vel_u`, `vel_v`, `vel_w`, every sampled field and every written record-scope float module property, each value the float32 rounding of the float64 value the run computed. `time`, the `release_*` variables, the restart block of the trajectory file, the standalone restart file and the statistics store stay float64, integer variables and 1-D trajectory-scope module summaries (`scope="trajectory"`) stay in their declared dtype; the run itself computes in float64, so particles move exactly as without the key. The file gets the global attribute `output_float32 = 1`; Zarr chunks keep the float64 chunk shapes (half the bytes per chunk); the fill value stays NaN. Rounding bounds of a stored value: longitude at most 0.85 m beyond ±128°, latitude at most 0.42 m beyond ±64°, depth at most 0.24 mm at 4–8 km, velocities, sampled fields and module properties about 6e-8 relative — not for differences of positions below a metre. Not the same as `velocity_float32` (the velocities read from the forcing). A store is continued only with the precision it was written with: the key is recorded in the run record as `trajectory_dtype: float32`, so `kelp run --resume` (and `kelp info --resume`) refuses a job that flips it, and `--stop-every` legs and wall-clock resumes continue a float32 store exactly. `utils/concat_trajectories.py` refuses shards of different precisions and names the variable; `load_trajectories` returns float32 arrays. Accepts only `true` or `false`. `kelp info` prints `Trajectory output: float32 (...)` when a trajectory store is written. The key is outside the statistics compatibility record (`io_and_time.md` §5). |
 | `prefetch_size` | `1` | **Batch read-ahead**: read this many consecutive velocity snapshots per disk read (one `isel(time=slice).load()`) instead of one-per-step. The main I/O lever on big meshes where reading a snapshot (~seconds) dwarfs a tracking step (~ms). `1` = per-timestep, byte-identical. The window load reads EVERY variable of the opened dataset at full depth and in the on-disk dtype for `prefetch_size` records (the level pick, `max_levels` and the float32 cast happen afterwards, per record), so peak RAM ≈ `prefetch_size` × that raw window plus the processed snapshots — size so that fits. With `temporal_reconstruction: pchip`, `>= 4` is recommended (one window covers the 4-snapshot stencil); smaller values are correct, just more reads. Disabled (per-timestep reads) under `time.on_exhausted: cycle` and under `shared_fields_dir`. TODO 5.2. |
 | `prefetch_background` | `false` (`0`) | **Background read-ahead** (`false`/`0` off, `true`/`1` one record or prefetch window ahead, `2` two ahead; validated at load). Queued helper reads are **serialized** (each queued read waits for the previous one to finish so reader calls never overlap) and read velocities plus every sampled scalar, including resident `statistics.variables`, while tracking steps run; outputs are bit-identical. Each additional **record** read ahead holds one extra resident snapshot in memory, and each prefetch window contributes up to `prefetch_size` records (accounted for in the statistics preflight memory check as `+ depth × window`). At startup the run prints `prefetch_background: <depth> record(s)|window(s) read ahead` (appending `; NetCDF writes wait for input reads` unless the input dataset is recognized as HDF5-free) or `prefetch_background: off (Numba threading layer)`. Because NetCDF/HDF5 is not thread-safe, periodic NetCDF trajectory appends and checkpoints fence (`settle`) reads in flight unless the dataset is recognized as HDF5-free (`_hdf5_free`, which treats unrecognized backends and dask wrappers conservatively); final cleanup (`vel_cache.close`) joins the active helper for every backend. Stays active under `--max-wall`: the longest background read measured in the job is added to `WallBudget.margin()`, no new read is queued after a stop is requested, and any active read is joined on stop. Under Numba's `workqueue` threading layer, falls back to synchronous reads with a warning (set `NUMBA_THREADING_LAYER=omp` or `tbb`). If an active `shared_fields_dir` snapshot cache fails and disables at runtime while depth is `2`, depth drops to `1` with a warning noting that resident records are now private copies. Operational key excluded from the run record and statistics compatibility record (`performance.md`). |
-| `shared_fields_dir` | `null` | **Node-shared snapshot cache** (the memory lever for SHARDED runs): when the cache opens with a valid generation (`shared_fields_generation`), one co-resident process wins an `flock` writer election, builds each processed velocity snapshot (and every resident `statistics.variables` scalar), and publishes it atomically (`<key>.tmp.<pid>` → `os.rename`); sibling processes attach the SAME bytes as read-only memory maps (`mmap_mode="r"`) — one physical copy per node instead of one per process, one store read instead of S, and no aligned read spikes at model-day boundaries. When active, it also shares the decoded static statistics inputs (labels, fields and references, via `_SharedInputs`; kept across record `gc`) and the start-up statistics variable-size probe (`probe<index>`). Point it at a directory on a node-local tmpfs (one publisher per node) or a run directory on the shared filesystem (one publisher across nodes; each node still shares mapped pages via its page cache). **tmpfs memory accounting:** files in a node-local tmpfs count against the job's cgroup memory limit, mapped pages can also appear in each process's RSS, and the cache imposes no size cap — shards of one run that drift apart (for example, each stopping on its own wall budget) map separate record windows and lose the sharing. Matching root, namespace tag and generation permit reuse across processes or jobs; set a fresh generation for a separate run or after an in-place input rewrite. The namespace tag hashes `mesh`, `mode`, the `ncinput*` paths, `velocity_float32`, diffusion field names, beaching dry-mask variable, the added `statistics.variables` read set (when non-empty), file/entry size and mtime fingerprints, and engine version. Off by default (byte-identical); startup fallback (e.g. missing generation) and static-input fallback (`_SharedInputs.get`) fall back independently to local reads/decoding with a warning, whereas an active snapshot-cache failure during tracking falls back to local reads and drops `prefetch_background: 2` to `1`; forces `prefetch_size: 1`. Outputs are bitwise identical with the cache on or off. A snapshot carries its `uv_vertical` placement (checked in each attaching process); `mode.uv_vertical` is part of `mode`. |
+| `shared_fields_dir` | `null` | **Node-shared snapshot cache** (the memory lever for SHARDED runs): when the cache opens with a valid generation (`shared_fields_generation`), one co-resident process wins an `flock` writer election, builds each processed velocity snapshot (and every resident `statistics.variables` scalar), and publishes it atomically (`<key>.tmp.<pid>` → `os.rename`); sibling processes attach the SAME bytes as read-only memory maps (`mmap_mode="r"`) — one physical copy per node instead of one per process, one store read instead of S, and no aligned read spikes at model-day boundaries. When active, it also shares the decoded static statistics inputs (labels, fields and references, via `_SharedInputs`; kept across record `gc`) and the start-up statistics variable-size probe (`probe<index>`). Point it at a directory on a node-local tmpfs (one publisher per node) or a run directory on the shared filesystem (one publisher across nodes; each node still shares mapped pages via its page cache). **tmpfs memory accounting:** files in a node-local tmpfs count against the job's cgroup memory limit, mapped pages can also appear in each process's RSS, and the cache imposes no size cap — shards of one run that drift apart (for example, each stopping on its own wall budget) map separate record windows and lose the sharing. Matching root, namespace tag and generation permit reuse across processes or jobs; set a fresh generation for a separate run or after an in-place input rewrite. The namespace tag hashes `mesh` (with `mesh.wet_mask_vars` included only when set), `mode`, the `ncinput*` paths, `velocity_float32`, diffusion field names, beaching dry-mask variable, the added `statistics.variables` read set (when non-empty), a pure-ice run's concentration variable (and `ice_no_zero` on HEALPix, where non-finite ice velocities stay unzeroed), file/entry size and mtime fingerprints, and engine version. Off by default (byte-identical); startup fallback (e.g. missing generation) and static-input fallback (`_SharedInputs.get`) fall back independently to local reads/decoding with a warning, whereas an active snapshot-cache failure during tracking falls back to local reads and drops `prefetch_background: 2` to `1`; forces `prefetch_size: 1`. Outputs are bitwise identical with the cache on or off. A snapshot carries its `uv_vertical` placement (checked in each attaching process); `mode.uv_vertical` is part of `mode`. |
 | `shared_fields_generation` | `null` | Namespace generation of the shared snapshot cache (2026-09-23): shards of one run must share it, separate runs never reuse each other's snapshots. `null` = `$KELP_SHARED_FIELDS_GENERATION`, else the SLURM array id (array tasks share it) or job id, plus the srun step id when set (the tasks of one `srun` share it, two sequential steps do not) — so a chain leg or a rerun after rewriting a store never reads stale snapshots (the size/mtime fingerprint of the data paths cannot see an in-place rewrite of a nested Zarr chunk). Outside SLURM with neither set, the cache is not used (local reads, one warning naming this key). Two runs started one after the other in the same batch step without `srun` share the SLURM value — give each its own generation. Each process registers itself in the namespace; a new run removes the namespaces of earlier runs whose processes have all ended (a process killed on another node keeps its namespace — clear the directory after a campaign). |
 | `checkpoint_freq` | `0` (off) | Write a restart checkpoint every N steps. Outside resume mode, it is written into the trajectory output file (overwritten each time; requires `data.output_path` or `-o`, and when `statistics:` is present a standalone restart beside the statistics store is written as well). In **resume mode** (`numerics.resume: auto`, `numerics.max_wall_minutes`, or `numerics.stop_every` set), checkpoints go **only** to the standalone restart file (`<store>_restart.nc` or `<trajectory>_restart.nc`) — the trajectory file's embedded `restart_*` block is not written — and `checkpoint_freq: 0` still writes a checkpoint on a `stop_every` / wall-budget stop and at the end of the run (`running.md`, `io_and_time.md` §6). CLI flag `--checkpoint-freq` overrides. For direct API callers outside resume mode: `writers.load_restart` → validate the frame (`tracking._validate_restart_frame`), `mode.uv_vertical` (`tracking._validate_restart_uv_vertical`: `load_restart(...)["uv_vertical"]`, `None` = `layer`) and, with `time.max_age_days`, the maximum age (`tracking._validate_restart_max_age`: `load_restart(...)["max_age_steps"]`) → `run_single_realization`. |
 | `resume` | `never` | `never` or `auto` (validated at load). With `auto` (or CLI `--resume`), `kelp run` continues from the latest complete standalone checkpoint of this run, appending to the same trajectory store and continuing the same statistics store; when no checkpoint exists it starts at step 0. Setting `resume: auto`, `max_wall_minutes`, or `stop_every` turns on **resume mode**, which writes the resumable standalone-checkpoint layout, stamps `kelp_run_record` on the trajectory store, and refuses `time.num_runs > 1`, `n_steps < 1`, or a run with no destination before any output. Without all three keys every run is byte-identical to one without them. Excluded from the run record and statistics compatibility record so toggling it between jobs is allowed (`running.md`, `io_and_time.md` §6). |
@@ -200,6 +201,7 @@ the remaining keys are not even validated.
 | `nemo_grid` | `"tpoint"` | **nemo only.** `"tpoint"` = the T-point path (quads of T-points, face→T averaging, `uv_interp: barycentric`, 2-D, grid axes within 2° of E/N). `"cgrid"` = exact Arakawa C-grid (Delandmeter & van Sebille 2019): elements are the wet T-cells with their four F-point corners, u/v stay on the cell faces, no flow crosses a land face. Needs `glamf`/`gphif` + `tmask` in `meshpath`; **`numerics.uv_interp` becomes `nemo_cgrid` by itself** (any other interpolator is refused). 2-D and 3-D (`mode.Fdrift3D`, z-levels with partial bottom cells; W from continuity, `ncinput_w` refused), rotated/curvilinear grids, regional boxes and global ORCA (seam and north fold detected from the coordinates, no key; raster edges are open, a particle that leaves ends OUTSIDE). Details: `docs/nemo.md` §2–4, refusals §6. |
 | `nemo_partial_cells` | `"shrunk"` | **nemo only, `nemo_grid: cgrid` 3-D.** Metres of the fractional level inside a partial bottom cell. `"shrunk"` (NEMO <= 4.2): the cell spans `[top, top + e3t_0]`, `z = top + s*e3t_0`. `"porous"` (NEMO 5): it spans the full reference layer, `z = top + s*e3t_1d(k)`. Only depth in metres differs (seeds' z -> s, output z): fluxes, W, lon/lat and the s-trajectories are identical; written to the output of a 3-D run as the attribute `nemo_partial_cells` (a 2-D run ignores the key). |
 | `healpix_geometry` | `"dual"` | **healpix only.** Mesh mapping of the pixelation: `"dual"` = nodes are pixel centres (node-layout u/v ⇒ `uv_interp: barycentric` required); `"pixel"` = elements are the pixels themselves, nodes are pixel corners (element-layout u/v ⇒ the fused `leastsq` kernels and `edge_leastsq` apply). `"pixel"` is **2-D only in v1**: `sample_vars`, spatial Kh (em/m1) and `Fdrift3D` fail fast. See docs/healpix.md §1b. |
+| `wet_mask_vars` | `null` | **healpix only** (another mesh type is refused: "mesh.wet_mask_vars applies to mesh.type healpix only"). One or two variable names of the `meshpath` store, e.g. `[uo, vo]`, whose finite values at record 0 on the tracked level form the wet mask, in place of the u and v found there; the store then need not hold `mode.var_u` / `var_v` (a listed name it lacks is refused naming the store). For runs whose tracked velocity is NaN in open water (sea-ice velocities): `meshpath` points at an ocean-velocity store of the same grid, and the reader checks before any output (and in `kelp info`) that `data.ncinput` has the same nside, ordering and cell count, naming both stores when not. Required by a pure-ice HEALPix run. Unset, the mask is built as before; the key enters the run record, the statistics compatibility record and the shared-fields tag only when set. See docs/healpix.md §2. |
 | `crop_bbox` | `null` | **healpix only.** Regional crop applied at mesh build: a pixel-centre test against `[W, E, S, N]` (degrees; `W > E` = a window crossing the dateline). A raw span `E − W ≥ 360` (e.g. `[-180, 180, S, N]`) means **all longitudes** (a pure latitude band); `W` and `E` that name the *same* meridian after wrapping (e.g. `[180, -180]` or `[350, -10]`) are ambiguous (0°- or 360°-wide) and are rejected with a pointer to the `span ≥ 360` form. The memory lever for zoom ≥ 10 — particles die at the crop edge like at any mesh boundary. |
 | `levels` | `null` | **healpix only.** Vertical interface depths for stores whose level axis is bare indices (GRIB kerchunk streams, e.g. ng5): a FESOM `aux3d.out` path (line 1 = K, then K interface depths; the node-bathymetry tail is ignored) **or** an inline list of metres. In 2-D it also provides per-cell bathymetry (deepest finite level of the u column → interface depth), which the beaching depth criteria need; without it (and without a `deptho` variable in the store) `mesh.depth` is all zeros. Values are `abs()`-ed and must be strictly increasing. They are the K **interface** depths, not the K−1 layer mid-depths: in 3-D every vertical axis of the store is checked strictly against the full table (before any `mode.max_levels` cut) — w exactly K entries; u, v and the 3-D scalars read (`sample_vars`, the beaching dry mask) K−1, or K with an empty last level — and a mismatch is refused (u, v and w before any output file exists and in `kelp info`; `healpix.md` §2). A store that carries its own `level_interfaces_m` table uses it; a `levels` that differs from it is refused. |
 
@@ -212,7 +214,7 @@ the remaining keys are not even validated.
 | `ncinput_v` | `""` | Separate v-velocity file, for datasets where u and v live in different files. Empty = v is in `ncinput`. FESOM 1.4: more files, a directory or a glob, whose files simply join those of `ncinput`. HEALPix: the one store that holds v, with `ncinput` as u's store (a list is refused; the checks in §5.1 and healpix.md §2, "Separate stores"). |
 | `ncinput_w` | `""` | Separate vertical-velocity file (3-D). Empty = no W or W is in `ncinput`. FESOM 1.4: as `ncinput_v`. HEALPix: the one store that holds w, checked like `ncinput_v`, not opened in a 2-D run (one warning); for a store without w, `utils/reconstruct_w_healpix.py` writes one (docs/w_reconstruction.md §6). |
 | `ncinput_eta` | `""` | **healpix only** (other readers reject it). Separate ssh store for products whose velocity store carries no sea-surface height — the ng5 recipe: u/v from the 3-D store, `avg_zos` from the 2-D store. Empty = ssh is in `ncinput`, or a `3D`→`2D` filename sibling is auto-derived; if neither exists the run proceeds with eta = 0 (one warning). Both stores must share the exact same time axis (validated). |
-| `ncinput_scalars` | `""` | **healpix only** (refused for every other mesh type when the data are opened). One store or a list of stores searched for the variables the run reads as scalars — `mode.sample_vars` and, with beaching enabled, `beaching.dry_mask_var`: each comes from the first of these stores that holds it, else from `ncinput`, else the run is refused naming every store searched. Only those variables are joined; every listed store is checked like `ncinput_v` (§5.1), and none is opened when the run reads no scalar (one warning). An empty entry in the list is refused. Empty (default) = scalars from `ncinput`. |
+| `ncinput_scalars` | `""` | **healpix only** (refused for every other mesh type when the data are opened). One store or a list of stores searched for the variables the run reads as scalars — `mode.sample_vars`, `statistics.variables`, a pure-ice run's `conc_var`, and, with beaching enabled, `beaching.dry_mask_var`: each comes from the first of these stores that holds it, else from `ncinput`, else the run is refused naming every store searched. Only those variables are joined; every listed store is checked like `ncinput_v` (§5.1), and none is opened when the run reads no scalar (one warning). An empty entry in the list is refused. Empty (default) = scalars from `ncinput`. |
 | `inicloud` | `""` (required) | Initial particle positions: whitespace-separated text, one particle per row, `lon lat [depth] [release_sec] [weight] [cluster] [extra ...]` in degrees (+ metres positive down; + seconds; + the particle's weight; + cluster id; + optional extra columns from column 7 onward), `#` comments allowed. Depth column is optional (0 when absent). The optional 4th column is a **delayed-release offset in seconds** from the run start (default 0 = released immediately); see `time.n_pulses` / `time.pulse_interval`. The optional 5th column is the particle's **weight**, read only with `statistics.weights` (§7.1; depth and release offset must then be written, 0 allowed) and ignored otherwise. The optional 6th column is the **cluster id**, read only with `statistics.pairs`. Columns 7 and beyond (1-based) carry per-particle `float64` values read by physics modules whose `init_particles` kernels take `seed_column_<k>` (such as `modules.buoyancy` with `w_sink.source: seed_column`, §8.1; columns 1–6 must be present on each row, 0 allowed for unused columns). Coordinates are geographic even for rotated-frame runs. |
 | `particle_offset` | `null` | Global index of the seed file's first particle in the full release, for a run over one SHARD of it (2026-10-04). Every random draw (diffusion, the vertical Az kick, stochastic beaching and resuspension) is keyed by `particle_offset + i`, so a sharded run with ONE common seed merges into exactly the unsharded run. `null` = the `# kelp particle_offset N` header that `utils/split_seeds.py` writes into every shard file, else 0. A value that disagrees with the header is refused. A pulsed release (`time.n_pulses > 1`, or `time.release_dates` with more than one date) is refused whenever a shard header or `data.particle_offset` is present, offset 0 included: it replicates the seed set, so the particles of a shard are not a block of the full release and their random draws would not be keyed as in the unsharded run. Run a pulsed release unsharded; `utils/split_seeds.py` reads only the seed file and cannot refuse it, but `kelp run` and `kelp info` do (`kelp info` prints `error: time: …` and exits with 1). An integer in [0, 2⁶³). Any comment before the data that mentions `particle_offset` or `particle-offset` (any case) must be exactly that header with ASCII digits (a near miss such as `particle_offset: 5` is refused, never read as 0; prose like "particle offset from the coast" is not affected). Stamped as the output attribute `particle_offset`, next to `random_draws` (0/1: whether the run draws random numbers at all). |
 | `output_path` | `""` (in-memory) | Trajectory output. Backend chosen **by extension**: `.zarr` → Zarr v3, anything else → NetCDF4 (use `.nc`; a wrong extension is not rejected, it just writes NetCDF). Empty = keep trajectories in memory only (returned as `TrajectoryRecord` objects). The file follows output format 2 (`kelp_output_format = 2`: dimensions `trajectory`/`time`, CF calendar time, `release_*` variables) — layout in `io_and_time.md` §5. With `time.num_runs > 1`, each realization gets a suffixed file: `name_r0.nc`, `name_r1.nc`, … CLI `-o/--output` overrides. **Reading output mid-run:** a NetCDF4 file is HDF5-locked and unreadable by other processes until the run closes it (and a hard-killed run leaves it un-closed) — use `.zarr` (lock-free, readable as it grows) or `numerics.output_flush_every` (buffered NetCDF) to inspect partial results during a long run. |
@@ -469,7 +471,7 @@ spaced records without known windows (§6, `on_exhausted`), come only when a run
 | `n_pulses` | `1` | **Delayed/staggered release.** Re-release the whole seed set this many times (pulses) at the *same* coordinates, `pulse_interval` seconds apart: pulse `p` is released `p·pulse_interval` after the run start. With `release_dates` it is set to the number of dates; leave it out there. Total particles = `n_pulses × (seeds in inicloud)`. `1` (default) = single release. Composes additively with the per-particle `release_sec` seed column (pulse `p` adds `p·pulse_interval` to each seed's own offset). Release time is an offset from the run start (→ step index `round(sec/dt)`), so it behaves identically forward and backward. Frozen particles are written as NaN with status `not_released` until they activate; the output's `release_time` holds each particle's rounded release instant (`io_and_time.md` §5.3). `1` + `pulse_interval=0` + no seed column → byte-identical to no feature. |
 | `pulse_interval` | `0.0` | Seconds between release pulses (see `n_pulses`). Must be `> 0` when `n_pulses > 1`, and 0 (or absent) with `release_dates`. |
 | `release_dates` | `null` | **Release at calendar dates.** A list of ISO dates or date-times (`"2001-01-31"`, `"2001-01-31T06:00"`) on the calendar of the dataset's time axis. The whole seed set is released once at each date, one pulse per date, in place of `n_pulses × pulse_interval`; `n_pulses` becomes the number of dates. Quote the dates: unquoted YAML dates are accepted too, but a quoted string is read exactly as written. Refused at load: an empty list, a value that is not an ISO date, an explicit `n_pulses > 1`, any `pulse_interval` other than 0 and `num_runs > 1`. When the run starts, before any output, each date is placed on the run's step grid: it must equal `T_g0 + k·|dt|` in the run direction, with `k` a whole number (to `1e-5·max(|dt|, 1 s)` seconds) from 0 to `n_steps − 1`. `T_g0` is the start of global step 0: the time of the start record (its window centre under `data.time_averaging: mean`, so daily means start at 12:00 and dates at 00:00 lie off the grid when `dt` is one day), or, with `temporal_interp: true` and `start_date`, the start date itself. Refused: a time axis without a calendar epoch (units and calendar), a date that the calendar does not have (29 February on `noleap`), dates that do not increase in a forward run or decrease in a backward run, two dates on the same step, a date before the run start or after its last step, and a date off the step grid (the message names the two nearest valid instants). Pulse `p` is released at step `k_p`, plus each seed's own 4th-column offset; a single date at `T_g0` releases everything at the start, as a run without the key does. The output attribute `release_dates` holds the dates joined by commas, and `release_time` (`io_and_time.md` §5.3) gives each particle its date. `kelp info` prints the pulse table with the release step of each date (`running.md`). |
-| `max_age_days` | `null` | **Maximum particle age.** Each particle moves for this many days after its own release and then stops for good with status `expired` (code 5). A finite number of days > 0 (checked at load). When the run starts it must be a whole number `N = max_age_days · 86400 / |dt|` of steps (to `1e-5·max(|dt|, 1 s)` seconds) and at least one step; otherwise the run is refused before any output, with the two nearest valid values in days. A particle released at global step `r` (its release step, 0 without a delayed release) moves in the steps `r … r+N−1` and is EXPIRED from the start of step `r+N`, before the integrator call: an ALIVE particle always; a BEACHED one only when `numerics.beaching.resuspension` is not `never` (with `never` it stays BEACHED); an OUTSIDE particle stays OUTSIDE. A stranding or an exit in its last step of motion is therefore recorded as such. The first record written after step `r+N` (with `output_freq > 1`, the first record at or after it) shows the particle at its final position with status 5 and NaN velocities and sampled fields; later records show NaN positions with status 5, as for a particle not yet released. The integrators skip an expired particle, but it keeps its row in memory and in every record (`performance.md` §3). Output attributes `max_age_days` and `max_age_steps`; the `status` flags gain `5 expired` (`io_and_time.md` §5.1). Restarts store `N` (`load_restart(...)["max_age_steps"]`); `kelp run --resume` checks it automatically (and direct API callers check it with `tracking._validate_restart_max_age`), refusing another `max_age_days` or `dt` and the key added or removed, and `run_single_realization` refuses a restart state holding expired particles in a run without the key (`io_and_time.md` §6). The in-run statistics treat `expired` as an end state of its own (`statistics.md` §4); a particle is retired only when its step `r+N` is a step of the run, so a run of `N + 1` steps with one release at step 0 closes every pending pass, open stay and open interval of the statistics in its last step (`statistics.md` §4, "Closing every open interval inside the run"). `kelp info` prints the age in days and steps. `null` (default): no maximum age, and the run is byte-identical to one without the key. |
+| `max_age_days` | `null` | **Maximum particle age.** Each particle moves for this many days after its own release and then stops for good with status `expired` (code 5). A finite number of days > 0 (checked at load). When the run starts it must be a whole number `N = max_age_days · 86400 / |dt|` of steps (to `1e-5·max(|dt|, 1 s)` seconds) and at least one step; otherwise the run is refused before any output, with the two nearest valid values in days. A particle released at global step `r` (its release step, 0 without a delayed release) moves in the steps `r … r+N−1` and is EXPIRED from the start of step `r+N`, before the integrator call: an ALIVE or SURFACED particle always; a BEACHED one when `numerics.beaching.resuspension` is not `never`, or when its reason is `LANDFAST` (`modules.sea_ice`, clearing the reason to `0`; with `never` any other stranded particle stays BEACHED); `SETTLED`, `RETIRED` and `OUTSIDE` stay as they are. A stranding or an exit in its last step of motion is therefore recorded as such. The first record written after step `r+N` (with `output_freq > 1`, the first record at or after it) shows the particle at its final position with status 5 and NaN velocities and sampled fields; later records show NaN positions with status 5, as for a particle not yet released. The integrators skip an expired particle, but it keeps its row in memory and in every record (`performance.md` §3). Output attributes `max_age_days` and `max_age_steps`; the `status` flags gain `5 expired` (`io_and_time.md` §5.1). Restarts store `N` (`load_restart(...)["max_age_steps"]`); `kelp run --resume` checks it automatically (and direct API callers check it with `tracking._validate_restart_max_age`), refusing another `max_age_days` or `dt` and the key added or removed, and `run_single_realization` refuses a restart state holding expired particles in a run without the key (`io_and_time.md` §6). The in-run statistics treat `expired` as an end state of its own (`statistics.md` §4); a particle is retired only when its step `r+N` is a step of the run, so a run of `N + 1` steps with one release at step 0 closes every pending pass, open stay and open interval of the statistics in its last step (`statistics.md` §4, "Closing every open interval inside the run"). `kelp info` prints the age in days and steps. `null` (default): no maximum age, and the run is byte-identical to one without the key. |
 
 ## 7. `statistics` — in-run statistics
 
@@ -959,6 +961,14 @@ scope and the step length (`statistics.headroom` or the seed file, `statistics.m
   likewise a `references` entry without `depth_bins` in a 3-D run;
 - `w` in `sums`, `log_properties` or `extrema` on a sigma mesh (`mesh.type: fesomc`,
   where vertical velocity is a dia-sigma flux);
+- in a pure sea-ice run (`modules.sea_ice`), any item type not extended for
+  module statuses (`field_events`, `field_excursions`, `regions`,
+  `age_moments`, `along_path`, `pair_separation`), and any unmasked
+  primary-velocity quantity (`u`, `v`, `u_eddy`, `v_eddy` and their
+  `delta_`/`change_` forms in `sums`, `log_properties` or `along_path`
+  `extrema`, `age_moments` with `velocity` or `davis`, and
+  `statistics.references` — refused at `load_config`, `kelp info` and run
+  start; `sea_ice.md` §8);
 - `change_sums` without `log_properties` or `z` in `change_sums.products`, and
   `delta_z` in `sums`, in a 2-D run;
 - a `crossings`, `horizon_crossings`, `field_events`, `regions`, `age_moments`,
@@ -1083,25 +1093,32 @@ modules:
   - declared per-particle properties (valid dtypes, unique names, no reserved
     names such as `wet_streak`, no name of a fixed hook input from
     `kelp.api.HOOK_INPUTS` such as `dt` or `z_top`, and no name starting with
-    `seed_column_`; each `PropertySpec` carries `to_write: bool = True`,
-    checked to be a Python `bool` or `numpy.bool_` — core `wet_streak` sets
-    `to_write=False` and is never written). Every float property (`float64` or
-    `float32`) of a configured module with `to_write=True` becomes a
-    `(trajectory, time)` record variable (`io_and_time.md` §5.1, §5.5); two
-    rules apply at module resolution (and in `kelp info`) to written properties
-    only (`to_write=False` passes both):
-    - an integer property (`int64`, `int32`, `int8`, `uint8`) with
-      `to_write=True` is refused:
+    `seed_column_`; each `PropertySpec` carries `to_write: bool = True` and
+    `scope: str = "record"` (`"record"` or `"trajectory"`), checked to be a
+    Python `bool` or `numpy.bool_` — core `wet_streak` sets `to_write=False`
+    and is never written). Every float property (`float64` or `float32`) of a
+    configured module with `scope="record"` and `to_write=True` becomes a
+    `(trajectory, time)` record variable (`io_and_time.md` §5.1, §5.5); every
+    property with `scope="trajectory"` (requiring `to_write=True`, any dtype
+    in `PROPERTY_DTYPES`, optional CF `flags` on integer dtypes) becomes a 1-D
+    `(trajectory,)` per-trajectory summary variable in its own dtype
+    (unaffected by `numerics.output_float32: true`). Two rules apply at module
+    resolution (and in `kelp info`) to written properties only
+    (`to_write=False` passes both):
+    - a record-scope integer property (`int64`, `int32`, `int8`, `uint8` with
+      `scope="record"` and `to_write=True`) is refused:
       `"modules.<m>: property '<p>' (<dtype>) is written to the trajectory output, which this version of KELP does for float properties only; valid: PropertySpec(..., to_write=False), or the dtype float64 or float32"`;
-    - a written property sharing a name with an entry of `mode.sample_vars` is
-      refused:
+    - a written property of either scope sharing a name with an entry of
+      `mode.sample_vars` is refused:
       `"modules.<m>: property '<p>' is written to the trajectory output, and mode.sample_vars writes a sampled field of the same name; valid: a property name not in mode.sample_vars, or PropertySpec(..., to_write=False)"`;
     - core output names (`lon`, `lat`, `z`, `status`, `vel_u`, `vel_v`,
       `vel_w`, `failure_reason`, `release_*`, `restart_*`, …) are already
       refused for every property;
-    - in `kelp info`, each module with written properties prints an `output:`
-      line right after its `properties:` line listing their names (omitted when
-      the module has none);
+    - in `kelp info`, each module with written record-scope properties prints
+      an `output:` line right after its `properties:` line listing their names,
+      and each module with trajectory-scope summaries prints a
+      `per trajectory:` line listing their names (either line is omitted when
+      empty);
   - declared resources (no unknown names, at most one writer per single-writer
     resource or property, every read `extras.<property>` declared by an active
     module or a core property, deterministic topological run order with ties
@@ -1114,34 +1131,48 @@ modules:
     rules refusing absorbing boundary outcomes (any outcome other than
     `clamp_alive`) in backward 3-D runs and refusing the status proposals of
     a module with a `post_step` kernel in backward runs (2-D and 3-D, checked
-    after the outcome rule and before the module's own backward policy; a
-    module that only declares proposals, with no `post_step` kernel to issue
-    them, runs backward);
+    after the outcome rule and before the module's own backward policy; the
+    pairs the module lists in its optional `backward_proposals()` are allowed
+    backward, and a pair there that `proposals()` does not give is refused in
+    either direction; a module that only declares proposals, with no
+    `post_step` kernel to issue them, runs backward);
   - kernel inputs and outputs for the three driven hooks (`init_particles`,
     `vertical_velocity`, and `post_step`: fixed names from
-    `kelp.api.HOOK_INPUTS`, `float64` run properties, `const.<identifier>`, and
-    `seed_column_<k>` with `k >= 7` for `init_particles`; `post_step` kernels
-    have outputs `(status, reason, z)` or `(status, reason)`, require
-    `status.proposal` in `resources().writes`, and require a 3-D run; in a
+    `kelp.api.HOOK_INPUTS`, run properties of the dtype `float64`, `float32`,
+    `int32`, `int8` or `uint8` with a finite initial value (`int64` and a NaN
+    initial value are refused naming the property), `const.<identifier>`, and
+    `seed_column_<k>` with `k >= 7` for `init_particles`; the `post_step`
+    inputs `ice_*` and `coastal` exist only in a run with a `masked_uv` field
+    requirement; `post_step` kernels
+    have outputs `(status, reason, z)` or `(status, reason)`, then optionally
+    written properties of their own module and write masks `mask.<name>`
+    (`KernelSpec.write_when` pairs each masked property with one mask; every
+    mask is used), and require
+    `status.proposal` in `resources().writes`; in a 2-D run a `post_step`
+    kernel may not read `z_top` or `z_bot` nor output `z`
+    (`"modules.<m>: kernel <fn>: a post_step kernel in a 2-D run cannot read z_top or z_bot or write z; valid: mode.Fdrift3D: true, or a kernel without them"`);
+    a proposal may carry any reason 0-10; in a
     module whose `proposals()` include `SURFACED` or `SETTLED` every
     `post_step` kernel has the depth output `(status, reason, z)`, and during
     the run a fired `SURFACED` proposal whose depth is not the `z_top` the
     kernel was given, or a fired `SETTLED` one not at the particle's `z_bot`,
     refuses the run; `ALIVE`, `BEACHED`, `OUTSIDE` and `RETIRED` proposals
     keep the kernel's depth); any kernel on another hook is refused.
-  - geographic position and solar time inputs for `vertical_velocity` kernels:
+  - geographic position inputs for `vertical_velocity` and `post_step` kernels
+    and solar time inputs for `vertical_velocity` kernels:
     - `lon_geo` and `lat_geo` give each particle's geographic position at the
       end of the step (un-rotated from the mesh frame via
       `kelp.core.rotation.unrotate_lonlat` when `mesh.rotation` is set, or the
       mesh-frame coordinates themselves on a geographic mesh; formed once per
-      step only when a term reads them). A `vertical_velocity` kernel that
-      reads `lon_geo` or `lat_geo` must declare
+      step only when a term reads them). A `vertical_velocity` or `post_step`
+      kernel that reads `lon_geo` or `lat_geo` must declare
       `KernelSpec(..., needs_geo_pos=True)`. Module resolution refuses
       (naming module and kernel):
       - `needs_geo_pos` not a Python `bool` or `numpy.bool_` (`int` `0`/`1`
         refused): `"modules.<m>: kernel <fn>: needs_geo_pos <v>; valid: True or False"`;
-      - `needs_geo_pos=True` on any hook other than `vertical_velocity`:
-        `"modules.<m>: kernel <fn>: needs_geo_pos is driven for vertical_velocity kernels only in this version of KELP"`;
+      - `needs_geo_pos=True` on any hook other than `vertical_velocity` and
+        `post_step`:
+        `"modules.<m>: kernel <fn>: needs_geo_pos is driven for vertical_velocity and post_step kernels only in this version of KELP"`;
       - reading `lon_geo` or `lat_geo` with `needs_geo_pos=False`:
         `"modules.<m>: kernel <fn>: reads <lon_geo|lat_geo>, which needs KernelSpec(..., needs_geo_pos=True)"`;
       - `needs_geo_pos=True` when the kernel reads neither `lon_geo` nor
@@ -1270,8 +1301,8 @@ modules:
   concurrent process its own `NUMBA_CACHE_DIR` (or pre-warm the cache). Cleanup
   is explicit only: `kelp.backends.numba.driver_gen.clean_generated(folder)`
   (or with `$KELP_GENERATED_DIR` set; raises `ValueError` if neither is given).
-- **Built-in and runtime-registered modules.** `buoyancy` (§8.1) and `dvm`
-  (§8.2) are the built-in physics modules shipping in this version (each
+- **Built-in and runtime-registered modules.** `buoyancy` (§8.1), `dvm`
+  (§8.2) and `sea_ice` (§8.3) are the built-in physics modules shipping in this version (each
   imported lazily when named under `modules:`). Additional custom modules may
   still be registered at run time with `kelp.engine.registry.register_module`
   and may declare per-particle properties, boundary outcomes, status proposals,
@@ -1860,6 +1891,132 @@ modules:
   statistical validation of migrating particles with vertical `A_z` mixing
   against an Eulerian finite-volume solution lives in
   `tests/test_dvm_validation.py`.
+
+### 8.3 `modules.sea_ice` — particles carried by sea ice
+
+Full guide (masked interpolation, clock and cadence rules, concentration units,
+vector frame, HEALPix wet mask, caveats, and refusals): `docs/sea_ice.md`.
+Ready templates: `examples/config_sea_ice_fesom2.yaml` and
+`examples/config_sea_ice_healpix.yaml`.
+
+`sea_ice` (`kelp.modules.sea_ice`, built-in module id `34`, version `"2"`)
+turns a 2-D run into a pure-ice run: the particles drift with the sea-ice
+velocity (`mode.var_u` / `mode.var_v` name it, for example `uice` / `vice`),
+which is used only where the ice concentration `conc_var` reaches
+`conc_floor` at an element node, and each particle ends when the ice under it
+is gone. Optional rules anchor slow, packed ice at the coast (LANDFAST) and
+count the September (north) or March (south) minima a particle has drifted
+through (the year class).
+
+```yaml
+modules:
+  sea_ice:
+    mode: pure
+    conc_var: a_ice          # the concentration variable (a fraction or a percentage)
+    conc_min: 0.15
+    min_ice_free_steps: 1
+    landfast: true           # optional
+    year_class: true         # optional
+```
+
+All fractions are fractions of 1, whatever the units of the store. Keys
+(strict: an unknown key, a wrong type, a `bool` for a number or a non-finite
+number is refused with `"modules.sea_ice: <key>: <value>; valid: ..."` before
+any output and in `kelp info`):
+
+| Key | Default | Valid | Refusal |
+|---|---|---|---|
+| `mode` | `pure` | `pure` | `two_state` "arrives in a later version of KELP"; anything else lists `pure` |
+| `conc_var` | required | non-empty string | missing: "conc_var is required: name the concentration variable (e.g. a_ice, avg_siconc)" |
+| `conc_floor` | 0.01 | `0 < conc_floor <= conc_min` | the range, with both values (the floor below which the ice model computes no ice velocity) |
+| `conc_min` | 0.15 | `conc_floor <= conc_min < 1` | the range, with both values |
+| `min_ice_free_steps` | 1 | integer >= 1 | an integer >= 1 |
+| `landfast` | `false` | `true` / `false` | - |
+| `u_fast` | 0.01 m/s | finite, > 0 | set with `landfast: false`: "has no effect without landfast: true" |
+| `A_fast` | 0.85 | `conc_min <= A_fast < 1` | the same |
+| `n_fast` | `null`: `ceil(7 d / \|dt\|)` | integer >= 1 or `null` | the same |
+| `release_steps` | 1 | integer >= 1 | the same |
+| `landfast_gate` | `coastal_element` | `coastal_element`, `depth`, `none` | the same; `depth` on a mesh without bathymetry (every depth <= 0) refused at the run start |
+| `depth_max` | 25 m | finite, > 0 | the same; set without `landfast_gate: depth` refused |
+| `year_class` | `false` | `true` / `false` | - |
+
+The bounds of `u_fast` and `A_fast` (and of `depth_max`, with
+`landfast_gate: depth`) are checked only with `landfast: true`, so without
+LANDFAST `conc_min` may lie above the default `A_fast` (0.85); with LANDFAST
+`conc_min <= A_fast` must hold, so a `conc_min` above 0.85 needs `A_fast` set.
+Every key enters the run record (defaults filled, `n_fast` as given), so a
+resumed run refuses a changed value. The rules, evaluated for each particle at
+every step end:
+
+- **The ice end.** A step end at which the concentration at the particle is
+  below `conc_min` or not valid (`conc_min` itself counts as ice) adds one to
+  an ice-free streak, ice resets it; at `min_ice_free_steps` consecutive
+  ice-free step ends the particle ends `RETIRED` / `ICE_ABSENT` at its step-end
+  position. A step in which a stage finds no ice node in its element
+  (all-masked) ends the particle at once at its step-start position, whatever
+  `min_ice_free_steps`. `BEACHED` particles of any reason are tested too (ice
+  melting under a beached or landfast particle ends it), except in the step
+  whose advection ended outside the mesh: an exit (`OUTSIDE`, or `BEACHED` /
+  `NONE` from the `on_failure` remap) neither counts nor resets the streak and
+  never ends the particle, so an exit and an ice end stay distinct.
+- **LANDFAST** (`landfast: true`). A particle `ALIVE` at the step start whose
+  step ended inside the mesh with a valid stencil, now `ALIVE` or stranded in
+  this step by a beaching criterion, inside the gate (`coastal_element`: its
+  element owns a coastline edge; `depth`: the depth of its nearest node is
+  `<= depth_max`; `none`: anywhere), on ice slower than `u_fast` with a
+  concentration `>= A_fast`, counts one step; at `n_fast` consecutive such
+  steps it becomes `BEACHED` / `LANDFAST` at its position (the anchor). The
+  beaching layer never resuspends a `LANDFAST` particle; the module releases it
+  (`ALIVE` / `NONE`) after `release_steps` consecutive steps with the ice at the
+  anchor moving at `>= u_fast`. At `time.max_age_days` a `LANDFAST` particle
+  expires (`EXPIRED` / `NONE`) whatever `beaching.resuspension` is.
+- **The year class** (`year_class: true`, forward runs only). The step whose
+  interval `(t_start, t_end]` holds 15 September 00:00 (particles at geographic
+  latitude >= 0) or 15 March 00:00 (south) adds one, also in the step the
+  particle's ice ends by the threshold, not on an all-masked end.
+
+Backward runs are allowed: the rules run unchanged (an `ICE_ABSENT` end then
+marks the formation of the ice), the year class stays 0. Every sea-ice run
+needs a time axis with a calendar epoch (`units: "seconds since <date>"`),
+since the rules read the calendar date of each step.
+
+**Output.** Per-particle summaries `(trajectory,)` in the trajectory store:
+`ice_end_n` (the step boundary of the end on the run's global step grid, −1
+none: `g + 1`, the step end, for a threshold end in the 0-based step `g`; `g`,
+the step start, for an all-masked end in that step), `ice_end_conc` (the
+concentration of the end, step end or step start; NaN when not valid or no
+end), `ice_end_kind` (`0 none, 1 threshold, 2 all_masked`); with
+`landfast: true` also `landfast_entries`, `landfast_first_n` (−1 none),
+`landfast_first_lon`, `landfast_first_lat` (the geographic position of the
+first entry, NaN none); with `year_class: true` also `year_class`. The streaks
+are restart state, not output. Global attributes: `sea_ice_mode`,
+`sea_ice_conc_var`, `sea_ice_conc_floor`, `sea_ice_conc_min`,
+`sea_ice_min_ice_free_steps`, `sea_ice_landfast` (0/1), `sea_ice_year_class`
+(0/1); with LANDFAST also `sea_ice_u_fast`, `sea_ice_A_fast`, `sea_ice_n_fast`
+(resolved), `sea_ice_release_steps`, `sea_ice_landfast_gate`, and
+`sea_ice_depth_max` with the depth gate. The core adds the data decisions of
+the run: `ice_conc_var`, `ice_conc_min`, `ice_conc_floor`,
+`ice_conc_units_decision` (the units decided from the values, with the
+deciding file, record and maximum), `ice_conc_units_attribute` (the
+variable's `units` attribute, when it has one), `ice_conc_interp`
+(`masked_barycentric`), `ice_vector_frame`, `ice_wet_mask_source` (HEALPix),
+`ice_clock` (the declared clock) and `ice_end_meaning` (forward: melt,
+divergence or drift into open water; backward: formation). `kelp info` prints
+the same decisions in a `Sea ice (pure-ice mode, modules.sea_ice):` block
+after the `Modules:` block, with the record cadence, the ice end, LANDFAST
+(with the resolved `n_fast`) and the year class; the warnings (a `units`
+attribute that disagrees with the values, an ice step longer than half the
+shortest incident edge at more than 1 % of the ice nodes) print as
+`warning: ...`.
+
+- **Tests:** the configuration table, the declaration, the run constants and
+  the rules on single particles (with the status resolver) live in
+  `tests/test_sea_ice_module.py`; configured runs on equator strips against
+  reference numbers (the stop steps in both clock modes, `--stop-every`
+  resume, the exit step, the all-masked end, LANDFAST break-out, anchoring
+  without break-out and without a gate, backward runs, same-step stranding,
+  the year class, maximum age, rotated frames, pulsed release, the calendar
+  refusal) live in `tests/test_sea_ice_v2_runs.py`.
 
 ## 9. Command-line overrides
 

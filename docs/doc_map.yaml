@@ -126,6 +126,7 @@ dev_engine:
   - src/kelp/api/preflight.py:Preflight
   - src/kelp/api/preflight.py:PreflightContext
   - src/kelp/modules/dvm.py:DielMigration
+  - src/kelp/modules/sea_ice.py:SeaIce
   doc: docs/dev/engine.md
   verified_at: 508afef
 dev_integrators:
@@ -138,6 +139,7 @@ dev_integrators:
   - src/kelp/numerics/nemo_cgrid.py:nemo_cgrid3d_step
   - src/kelp/engine/column.py:ColumnStep
   - src/kelp/engine/column.py:hand_over_kick
+  - src/kelp/numerics/ice_drift.py:ice_step_2d
   doc: docs/dev/integrators.md
   verified_at: 5238cf7
 dev_mesh:
@@ -163,6 +165,8 @@ dev_numerics:
   - src/kelp/numerics/beaching.py:_bernoulli_draws
   - src/kelp/numerics/sampling.py:sample_field
   - src/kelp/numerics/nemo_cgrid.py:sample_field_nemo_cgrid
+  - src/kelp/numerics/ice_drift.py:_masked_bary_elem
+  - src/kelp/numerics/ice_drift.py:ice_post_eval
   - src/kelp/numerics/vertical_uv.py:depth_points
   - src/kelp/numerics/vertical_uv.py:check_depth_linear_record
   - src/kelp/numerics/interpolate.py:_interp_barycentric_core_dl
@@ -394,6 +398,8 @@ modules:
   - src/kelp/modules/dvm.py:w_solar_switch
   - src/kelp/modules/dvm.py:w_isolume
   - src/kelp/modules/dvm.py:w_fixed_band
+  - src/kelp/modules/sea_ice.py:SeaIce
+  - src/kelp/modules/sea_ice.py:sea_ice_post
   - tests/test_buoyancy_reentrain.py
   doc: docs/configuration.md
   verified_at: 5238cf7
@@ -427,6 +433,34 @@ running:
   - src/kelp/cli/main.py:main
   - src/kelp/resume.py:WallBudget
   doc: docs/running.md
+  verified_at: 508afef
+sea_ice:
+  code:
+  - src/kelp/numerics/ice_drift.py:_masked_combine
+  - src/kelp/numerics/ice_drift.py:_masked_bary_elem
+  - src/kelp/numerics/ice_drift.py:ice_step_2d
+  - src/kelp/numerics/ice_drift.py:ice_post_eval
+  - src/kelp/numerics/ice_drift.py:IceStepArgs
+  - src/kelp/engine/primary_ice.py:clock_text
+  - src/kelp/engine/primary_ice.py:source_axis
+  - src/kelp/engine/primary_ice.py:records_read
+  - src/kelp/engine/primary_ice.py:cadence_decision
+  - src/kelp/engine/primary_ice.py:bounds_check
+  - src/kelp/engine/primary_ice.py:check_discrete_clock
+  - src/kelp/engine/primary_ice.py:units_scan
+  - src/kelp/engine/primary_ice.py:units_recheck
+  - src/kelp/engine/primary_ice.py:conc_segments
+  - src/kelp/engine/primary_ice.py:decide_units
+  - src/kelp/engine/primary_ice.py:preflight_ice
+  - src/kelp/engine/primary_ice.py:post_eval
+  - src/kelp/engine/primary_ice.py:speed_warning
+  - src/kelp/engine/primary_ice.py:info_block
+  - src/kelp/engine/primary_ice.py:ice_attributes
+  - src/kelp/modules/sea_ice.py:SeaIce
+  - src/kelp/modules/sea_ice.py:sea_ice_post
+  - src/kelp/readers/__init__.py:check_fesom_frame
+  - src/kelp/readers/healpix.py:IceReadArgs
+  doc: docs/sea_ice.md
   verified_at: 508afef
 shared_fields:
   code:
@@ -505,7 +539,7 @@ time_integration:
   - src/kelp/numerics/integrators.py:_run_fused_2d_tinterp
   - src/kelp/core/io.py:LazyLerpField
   doc: docs/time_integration.md
-  verified_at: afde846
+  verified_at: 558effa
 validation_and_performance:
   code:
   - tests/test_3d_analytical.py

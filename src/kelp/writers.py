@@ -103,7 +103,8 @@ import os
 
 import numpy as np
 
-from .core.particles import ParticleState, ParticleStatus, status_to_string
+from .core.particles import (ParticleState, ParticleStatus, StatusReason,
+                             failure_reason_to_string, status_to_string)
 from .core.properties import (CORE_RESTART_NAMES, PROPERTY_DTYPES,
                               RESTART_EXTRA_PREFIX, Extras, PropertySpec,
                               restart_variable)
@@ -228,6 +229,41 @@ _FAILURE_ATTRS = {
 }
 
 
+def _checked_reason_codes(codes) -> Tuple[int, ...]:
+    """The reason codes of a store's ``failure_reason`` flags: a sorted tuple of
+    unique StatusReason codes holding 0-4.  Refused (ValueError): a bool or
+    numpy.bool_, a value that is not an integer, a code that is not a
+    StatusReason value, codes without one of 0-4."""
+    members = sorted(int(m) for m in StatusReason)
+    out = set()
+    for v in codes:     # read once: a generator is fine
+        if isinstance(v, (bool, np.bool_)) or not isinstance(v, numbers.Integral):
+            raise ValueError(
+                f"declare_reasons: the reason codes must be integers, got {v!r} "
+                f"(allowed: {members})")
+        k = int(v)
+        if k not in members:
+            raise ValueError(
+                f"declare_reasons: {k} is not a StatusReason code (allowed: {members})")
+        out.add(k)
+    base = _failure_flag_values()
+    missing = [k for k in base if k not in out]
+    if missing:
+        raise ValueError(
+            "declare_reasons: the reason codes must hold "
+            + ", ".join(f"{failure_reason_to_string(k)} ({k})" for k in base)
+            + "; missing: " + ", ".join(str(k) for k in missing))
+    return tuple(sorted(out))
+
+
+def _reason_flags(codes):
+    """``(flag_values, flag_meanings)`` of ``failure_reason``: the declared
+    codes (None: 0-4 with the meanings of earlier versions)."""
+    if codes is None:
+        return _failure_flag_values(), _FAILURE_ATTRS["flag_meanings"]
+    return tuple(codes), " ".join(failure_reason_to_string(k) for k in codes)
+
+
 def _time_attrs(units, calendar=None, origin_note=None, cycle_period=None):
     """Attributes of ``time`` (spec §4); CF time attributes only with an epoch."""
     a = {"long_name": "time at the end of the recorded step", "units": units}
@@ -293,6 +329,76 @@ def _checked_property_specs(specs) -> tuple:
             raise ValueError(
                 f"sampled variable name '{name}' is reserved in "
                 "trajectory output — rename the dataset variable")
+    return out
+
+
+def _summary_attrs(spec) -> dict:
+    """Attributes of a per-trajectory (1-D) module-property variable:
+    ``units``, ``standard_name`` and ``long_name`` of the spec when set (in
+    that order), ``comment`` (the spec's, else the default property
+    comment), then ``flag_values`` (an array of the property's dtype) and
+    ``flag_meanings`` when the spec has ``flags``.  No ``coordinates``: the
+    variable has no record dimension."""
+    a = {}
+    for k in ("units", "standard_name", "long_name"):
+        v = getattr(spec, k)
+        if v is not None:
+            a[k] = v
+    a["comment"] = spec.comment if spec.comment is not None else _PROPERTY_COMMENT
+    if spec.flags is not None:
+        a["flag_values"] = np.array([int(v) for v, _m in spec.flags],
+                                    dtype=np.dtype(spec.dtype))
+        a["flag_meanings"] = " ".join(m for _v, m in spec.flags)
+    return a
+
+
+def _checked_summary_specs(specs) -> tuple:
+    """The specs of :meth:`TrajectoryWriter.declare_summaries`, checked:
+    each a :class:`PropertySpec` (``TypeError``) of scope ``"trajectory"``
+    and a dtype of ``PROPERTY_DTYPES``, named outside the schema and the
+    ``restart_`` prefix (``ValueError``)."""
+    out = tuple(specs)
+    for spec in out:
+        if not isinstance(spec, PropertySpec):
+            raise TypeError(
+                f"declare_summaries: {spec!r} is not a PropertySpec")
+        if spec.scope != "trajectory":
+            raise ValueError(
+                f"declare_summaries: property '{spec.name}' has the scope "
+                f"{spec.scope!r}; only properties of scope 'trajectory' are "
+                "written as one value per trajectory")
+        if spec.dtype not in PROPERTY_DTYPES:
+            raise ValueError(
+                f"declare_summaries: property '{spec.name}' has the dtype "
+                f"{spec.dtype}; valid: {', '.join(PROPERTY_DTYPES)}")
+        name = spec.name
+        if name in _RESERVED_VAR_NAMES or name.startswith("restart_"):
+            raise ValueError(
+                f"declare_summaries: the name '{name}' is reserved in the "
+                "trajectory output")
+    return out
+
+
+def _checked_summary_values(values, declared, n) -> dict:
+    """The arrays of :meth:`TrajectoryWriter.write_summaries`: each name
+    declared (``declared``: name -> dtype), each array ``(n,)`` of that
+    dtype; ``ValueError`` before anything is written."""
+    out = {}
+    for name, arr in values.items():
+        if name not in declared:
+            raise ValueError(
+                f"write_summaries: {name!r} is not a declared summary; "
+                "declare it with declare_summaries first")
+        a = np.asarray(arr)
+        if a.shape != (int(n),):
+            raise ValueError(
+                f"write_summaries: {name} has the shape {a.shape}; the store "
+                f"holds {int(n)} trajectories")
+        if a.dtype != np.dtype(declared[name]):
+            raise ValueError(
+                f"write_summaries: {name} is given as {a.dtype}, declared "
+                f"{np.dtype(declared[name])}")
+        out[name] = a
     return out
 
 
@@ -591,6 +697,7 @@ class _NetCDF4Backend:
         self._has_uv = False   # vel_u/vel_v created?
         self._has_w = False    # vel_w created? (independent: none in 2-D)
         self._surfaced_declared = False   # SURFACED among the status flags?
+        self._reason_codes = None         # failure_reason flags (None: 0-4)
         self._sample_attrs = dict(sample_var_attrs or {})
         self._sampled_names = []  # sampled-field variables created so far
         # (units, calendar, origin note) of `time`
@@ -604,6 +711,7 @@ class _NetCDF4Backend:
         self._flush_every = int(flush_every or 0)
         self._buf = []  # list of buffered record tuples (see append())
         self._opened_here = False  # did _begin_write open the ds itself?
+        self._summaries = {}  # per-trajectory variables declared: name -> dtype
 
     def open(self):
         import netCDF4 as nc4
@@ -651,10 +759,12 @@ class _NetCDF4Backend:
         self._has_uv = False
         self._has_w = False
         self._surfaced_declared = False
+        self._reason_codes = None
         self._sampled_names = []
         self._time_units = ("seconds", None, None)
         self._buf = []
         self._opened_here = False
+        self._summaries = {}
         self._is_open = True
         if self._flush_every > 0:
             # Buffered mode: the schema now exists on disk; release the file
@@ -706,9 +816,11 @@ class _NetCDF4Backend:
         self._has_uv = "vel_u" in rec
         self._has_w = "vel_w" in rec
         self._surfaced_declared = False
+        self._reason_codes = None
         self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
                                and not k.startswith("restart_")]
         self._time_units = _time_units_of(tattrs)
+        self._summaries = {}
         self._ds = None if self._flush_every > 0 else nc4.Dataset(
             self._path, "a")
         self._is_open = True
@@ -828,9 +940,10 @@ class _NetCDF4Backend:
             "failure_reason", "i1", ("trajectory", "time"),
             zlib=True, complevel=4,
         )
+        values, meanings = _reason_flags(self._reason_codes)
         v.long_name = _FAILURE_ATTRS["long_name"]
-        v.flag_values = np.array(_failure_flag_values(), dtype=np.int8)
-        v.flag_meanings = _FAILURE_ATTRS["flag_meanings"]
+        v.flag_values = np.array(values, dtype=np.int8)
+        v.flag_meanings = meanings
         v.coordinates = _FAILURE_ATTRS["coordinates"]
         # created after records exist (a direct writer user; tracking
         # allocates it at the start): the earlier records are NONE (0), not
@@ -1194,6 +1307,52 @@ class _NetCDF4Backend:
         finally:
             self._end_write()
 
+    def declare_summaries(self, specs):
+        """Create the per-trajectory variables now (see
+        :meth:`TrajectoryWriter.declare_summaries`); ``specs`` checked."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_summaries().")
+        if not specs:
+            return
+        self._begin_write()
+        try:
+            for spec in specs:
+                dt = np.dtype(spec.dtype)
+                if spec.name in self._ds.variables:
+                    # a reopened store: the variable and its values are kept
+                    var = self._ds.variables[spec.name]
+                    if var.dimensions != ("trajectory",) or var.dtype != dt:
+                        raise ValueError(
+                            f"declare_summaries: {self._path} holds a variable "
+                            f"'{spec.name}' {var.dimensions} {var.dtype}, the "
+                            f"run writes ('trajectory',) {dt}")
+                else:
+                    var = self._ds.createVariable(spec.name, dt, ("trajectory",),
+                                                  fill_value=False)
+                    for attr, val in _summary_attrs(spec).items():
+                        var.setncattr(attr, val)
+                    var[:] = np.full(self._np, spec.initial, dtype=dt)
+                self._summaries[spec.name] = dt
+        finally:
+            self._end_write()
+
+    def write_summaries(self, values):
+        """Write whole per-trajectory arrays (checked by the caller)."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before write_summaries().")
+        if not values:
+            return
+        self._begin_write()
+        try:
+            for name, arr in values.items():
+                self._ds.variables[name][:] = arr
+        finally:
+            self._end_write()
+
     def declare_expired_status(self):
         """Extend the ``status`` flag attributes with the expired status code."""
         if not self._is_open:
@@ -1234,6 +1393,28 @@ class _NetCDF4Backend:
                 for name in ("vel_u", "vel_v"):
                     if name in self._ds.variables:
                         self._ds.variables[name].setncattr("comment", _VEL_COMMENT_MOBILE)
+        finally:
+            self._end_write()
+
+    def declare_reasons(self, codes):
+        """Set the ``failure_reason`` flag attributes to exactly ``codes``
+        (checked by the caller), now when the variable exists, else at its
+        creation."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_reasons().")
+        self._reason_codes = tuple(codes)
+        if "failure_reason" not in self._ds.variables:
+            return
+        if self._flush_every > 0:
+            self._flush()
+        self._begin_write()
+        try:
+            values, meanings = _reason_flags(self._reason_codes)
+            v = self._ds.variables["failure_reason"]
+            v.flag_values = np.array(values, dtype=np.int8)
+            v.flag_meanings = meanings
         finally:
             self._end_write()
 
@@ -1302,6 +1483,7 @@ class _ZarrBackend:
         self._has_uv = False       # vel_u/vel_v created?
         self._has_w = False        # vel_w created? (independent: none in 2-D)
         self._surfaced_declared = False   # SURFACED among the status flags?
+        self._reason_codes = None         # failure_reason flags (None: 0-4)
         # (units, calendar, origin note) of `time`
         self._time_units = ("seconds", None, None)
         self._sample_attrs = dict(sample_var_attrs or {})
@@ -1323,6 +1505,7 @@ class _ZarrBackend:
                                          self.TARGET_CHUNK_BYTES // per_col)))
         self._obs_buf = []   # buffered records (copies), flushed a chunk at a time
         self._flushed = 0    # obs already written to disk
+        self._summaries = {}  # per-trajectory arrays declared: name -> dtype
 
     def open(self):
         import zarr
@@ -1380,8 +1563,10 @@ class _ZarrBackend:
         self._has_uv = False
         self._has_w = False
         self._surfaced_declared = False
+        self._reason_codes = None
         self._time_units = ("seconds", None, None)
         self._sampled_names = []
+        self._summaries = {}
         self._is_open = True
 
     def reopen(self, n, run_record, last_time, properties=()):
@@ -1450,9 +1635,11 @@ class _ZarrBackend:
         self._has_uv = "vel_u" in rec
         self._has_w = "vel_w" in rec
         self._surfaced_declared = False
+        self._reason_codes = None
         self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
                                and not k.startswith("restart_")]
         self._time_units = _time_units_of(tattrs)
+        self._summaries = {}
         self._is_open = True
 
     def flush(self):
@@ -1506,8 +1693,10 @@ class _ZarrBackend:
         the int8 default fill 0 = NONE."""
         if "failure_reason" in self._store:
             return
+        values, meanings = _reason_flags(self._reason_codes)
         attrs = dict(_FAILURE_ATTRS)
-        attrs["flag_values"] = list(_failure_flag_values())
+        attrs["flag_meanings"] = meanings
+        attrs["flag_values"] = list(values)
         self._create_rec_array("failure_reason", "i1", None, attrs)
 
     def _ensure_sampled_vars(self, names):
@@ -1792,6 +1981,46 @@ class _ZarrBackend:
                                    _property_attrs(spec))
             self._sampled_names.append(spec.name)
 
+    def declare_summaries(self, specs):
+        """Create the per-trajectory arrays now (see
+        :meth:`TrajectoryWriter.declare_summaries`); ``specs`` checked."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_summaries().")
+        for spec in specs:
+            dt = np.dtype(spec.dtype)
+            if spec.name in self._store:
+                # a reopened store: the array and its values are kept
+                arr = self._store[spec.name]
+                dims = tuple(getattr(arr.metadata, "dimension_names", None) or ())
+                if dims != ("trajectory",) or arr.dtype != dt:
+                    raise ValueError(
+                        f"declare_summaries: {self._path} holds an array "
+                        f"'{spec.name}' {dims} {arr.dtype}, the run writes "
+                        f"('trajectory',) {dt}")
+            else:
+                # the fill value is the initial value: every element is
+                # defined before the first write
+                arr = self._store.create_array(
+                    spec.name, shape=(self._np,), dtype=dt,
+                    fill_value=dt.type(spec.initial),
+                    dimension_names=("trajectory",))
+                attrs = _summary_attrs(spec)
+                if "flag_values" in attrs:
+                    attrs["flag_values"] = [int(v) for v in attrs["flag_values"]]
+                arr.attrs.update(attrs)
+            self._summaries[spec.name] = dt
+
+    def write_summaries(self, values):
+        """Write whole per-trajectory arrays (checked by the caller)."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before write_summaries().")
+        for name, arr in values.items():
+            self._store[name][:] = arr
+
     def declare_expired_status(self):
         """Extend the ``status`` flag attributes with the expired status code."""
         if not self._is_open:
@@ -1826,6 +2055,24 @@ class _ZarrBackend:
             for name in ("vel_u", "vel_v"):
                 if name in self._store:
                     self._store[name].attrs["comment"] = _VEL_COMMENT_MOBILE
+
+    def declare_reasons(self, codes):
+        """Set the ``failure_reason`` flag attributes to exactly ``codes``
+        (checked by the caller), now when the array exists, else at its
+        creation."""
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_reasons().")
+        self._reason_codes = tuple(codes)
+        if "failure_reason" not in self._store:
+            return
+        self._flush_block()
+        values, meanings = _reason_flags(self._reason_codes)
+        self._store["failure_reason"].attrs.update({
+            "flag_values": list(values),
+            "flag_meanings": meanings,
+        })
 
     def _pad_lazy_vars(self):
         """Pad any lazily-created (trajectory, time) array that is shorter
@@ -2107,6 +2354,43 @@ class TrajectoryWriter:
         """
         self._backend.declare_properties(_checked_property_specs(specs))
 
+    def declare_summaries(self, specs: Sequence[PropertySpec]) -> None:
+        """Create one ``(trajectory,)`` variable per module property of scope
+        ``"trajectory"`` now, holding the spec's initial value.
+
+        Each variable is named after the property and has the property's own
+        dtype (any of ``PROPERTY_DTYPES``; a float64 property stays float64
+        under ``float32``, as the ``release_*`` variables do), the
+        attributes ``units``, ``standard_name`` and ``long_name`` of the spec
+        when set, ``comment`` (the spec's, else "per-particle module
+        property"), ``flag_values`` / ``flag_meanings`` from the spec's
+        ``flags``, and neither ``coordinates`` nor ``_FillValue``: every value
+        is defined (Zarr: the fill value is the initial value).  A variable
+        the store already holds (a reopened store) is kept with its values,
+        so the call may be repeated; one of another shape or dtype is refused
+        (``ValueError``).  ``run_single_realization`` calls it right after
+        :meth:`declare_properties`, for a fresh and a reopened writer alike.
+        Refused before anything is created: a spec that is not a
+        :class:`~kelp.core.properties.PropertySpec` (``TypeError``), a scope
+        other than ``"trajectory"``, a name of the trajectory schema or
+        starting with ``restart_`` (``ValueError``), a writer that is not
+        open (``RuntimeError``).
+        """
+        self._backend.declare_summaries(_checked_summary_specs(specs))
+
+    def write_summaries(self, values: Dict[str, np.ndarray]) -> None:
+        """Write the per-trajectory variables: ``values`` maps a declared
+        name (:meth:`declare_summaries`) to its ``(n_particles,)`` array of
+        the declared dtype (the particles the file holds, already selected).
+
+        The whole variable is overwritten: NetCDF synced (as a checkpoint
+        is), Zarr written at once (lock-free, readable mid-run).  Refused
+        with ``ValueError`` before anything is written: a name not declared,
+        an array of another shape or dtype.
+        """
+        self._backend.write_summaries(_checked_summary_values(
+            values, self._backend._summaries, self.n_particles))
+
     def declare_expired_status(self) -> None:
         """Replace the ``status`` variable's ``flag_values`` and
         ``flag_meanings`` attributes to include the expired status code.
@@ -2146,6 +2430,28 @@ class TrajectoryWriter:
         """
         self._backend.declare_statuses(_checked_status_codes(codes),
                                        surfaced_moves=bool(surfaced_moves))
+
+    def declare_reasons(self, codes) -> None:
+        """Set the ``failure_reason`` variable's ``flag_values`` and
+        ``flag_meanings`` attributes to exactly the reason codes ``codes``.
+
+        ``codes`` is an iterable of integer :class:`StatusReason` codes
+        (``int``, ``numpy.integer`` or enum members; read once) that holds
+        0-4; it is sorted and made unique, and both attributes are formed from
+        that one tuple (``flag_meanings`` by
+        :func:`~kelp.core.particles.failure_reason_to_string`).  The variable
+        is created at the first record that carries reasons: the attributes
+        are set now when it exists, else at its creation; calling it again
+        (a reopened store) writes the same values.  Refused with
+        ``ValueError`` before any attribute is written: a ``bool`` or
+        ``numpy.bool_``, a value that is not an integer, a code that is not a
+        ``StatusReason`` value, codes without one of 0-4.  Leaves
+        ``long_name`` and ``coordinates`` unchanged.
+        ``run_single_realization`` calls it only when the run's modules
+        declare a reason beyond 0-4 (e.g. ``ICE_ABSENT``, ``LANDFAST``); a
+        writer that never calls it writes the flags 0-4 of earlier versions.
+        """
+        self._backend.declare_reasons(_checked_reason_codes(codes))
 
     def set_trajectory_ids(self, ids) -> None:
         """Overwrite the ``trajectory`` coordinate (default ``0..P-1``), e.g.

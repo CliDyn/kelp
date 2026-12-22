@@ -30,7 +30,13 @@ INIT_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g
 VERTICAL_FIXED = ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
                   "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000")
 POST_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
-              "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason")
+              "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason",
+              "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
+              "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
+              "cal_md0", "cal_md", "cal_dyear")
+#: the post_step inputs a run without a masked primary field, without needs_geo_pos, may read
+POST_PLAIN = tuple(x for x in POST_FIXED
+                   if not x.startswith("ice_") and x not in ("coastal", "lon_geo", "lat_geo"))
 FIXED = {"init_particles": INIT_FIXED, "vertical_velocity": VERTICAL_FIXED,
          "post_step": POST_FIXED}
 
@@ -95,7 +101,7 @@ def _input_message(name, x, hook):
     fixed = FIXED[hook]
     seed = ", seed_column_<k> with k >= 7" if hook == "init_particles" else ""
     return (f"modules.{name}: kernel kern: input {x!r} is not an input of the hook {hook}; "
-            f"valid: {', '.join(fixed)}, a float64 property of the run, const.<name>{seed}")
+            f"valid: {', '.join(fixed)}, a property of the run, const.<name>{seed}")
 
 
 # --- the input vocabulary --------------------------------------------------------------------
@@ -151,19 +157,21 @@ def test_hook_inputs_refused(sandbox, tmp_path, hook, x):
 
 def test_kernel_reads_a_property_of_a_later_module(sandbox, tmp_path):
     """A kernel of module ``a`` may read the float64 property ``b_scale`` of module ``b`` (later by
-    name); ``b``'s int32 property is refused with the input message.
+    name); ``b``'s int64 property is refused naming the property and the kernel dtypes.
 
     Mutant: the input checks run per module in step 3, before the later module's properties are
     known -> red (``b_scale`` refused)."""
     registry.register_module(_vertical_module(("b_scale", "z_refl"), props=(), name="a",
                                               module_id=50))
     registry.register_module(make_module("b", 51, props=(
-        "b_scale", PropertySpec("b_count", "int32", initial=0, to_write=False))))
+        "b_scale", PropertySpec("b_count", "int64", initial=0, to_write=False))))
     got = _accepted(tmp_path, {"a": {}, "b": {}})
     assert {m.name for m in got.modules} == {"a", "b"}
     registry.register_module(_vertical_module(("b_count",), props=(), name="c", module_id=52))
     direct, configured = _refusals(tmp_path, {"b": {}, "c": {}})
-    assert direct == configured == _input_message("c", "b_count", "vertical_velocity")
+    assert direct == configured == ("modules.c: kernel kern: property b_count (int64) is not a "
+                                    "kernel input; valid dtypes: float64, float32, int32, int8, "
+                                    "uint8")
 
 
 # --- the outputs -----------------------------------------------------------------------------
@@ -287,24 +295,25 @@ def _post_module(inputs, *, outputs=("status", "reason", "z"), props=("k_a",),
 
 
 def _post_output_message(name, outputs):
-    return (f"modules.{name}: kernel kern: a post_step kernel has the outputs (status, reason, "
-            f"z) or (status, reason), got {tuple(outputs)!r}; valid: the outputs status, reason "
-            "and optionally z, in that order")
+    return (f"modules.{name}: kernel kern: a post_step kernel has the outputs (status, reason[, "
+            f"z], <writes>...), got {tuple(outputs)!r}; valid: status, reason and optionally z, "
+            f"in that order, then properties of the module {name} and mask.<name> outputs")
 
 
 def test_post_step_inputs_accepted(sandbox, tmp_path):
-    """A ``post_step`` kernel reading every fixed name of the hook, a float64 property and
-    ``const.x`` resolves in a 3-D run, with ``status.proposal`` and one proposal; a name of
-    another hook (``seed_column_7``, ``z_refl``, ``sub_step``) is refused with the message that
-    lists the valid names.
+    """A ``post_step`` kernel reading every fixed name of the hook a run without a masked
+    primary field and without ``needs_geo_pos`` gives (the others: ``tests/
+    test_module_post_contract.py``), a float64 property and ``const.x`` resolves in a 3-D run,
+    with ``status.proposal`` and one proposal; a name of another hook (``seed_column_7``,
+    ``z_refl``, ``sub_step``) is refused with the message that lists the valid names.
 
     Mutants: a name dropped from the ``post_step`` row -> red (refused input);
     ``seed_column_<k>`` accepted for ``post_step`` -> red (the second part)."""
-    registry.register_module(_post_module(POST_FIXED + ("k_a", "const.x")))
+    registry.register_module(_post_module(POST_PLAIN + ("k_a", "const.x")))
     got = _accepted(tmp_path, {"k": {}})
     (kernel,) = got.modules[0].kernels
     assert kernel.hook == "post_step"
-    assert kernel.inputs == POST_FIXED + ("k_a", "const.x")
+    assert kernel.inputs == POST_PLAIN + ("k_a", "const.x")
     assert got.modules[0].optional["proposals"] == ((1, 0),)
     for i, x in enumerate(("seed_column_7", "z_refl", "sub_step", "dt_sub")):
         registry.register_module(_post_module(("status0", x), name=f"r{i}", module_id=51 + i))
@@ -317,11 +326,12 @@ def test_post_step_inputs_accepted(sandbox, tmp_path):
 @pytest.mark.parametrize("outputs,accepted", [
     (("status", "reason", "z"), True), (("status", "reason"), True),
     ((), False), (("z",), False), (("status",), False), (("reason", "status", "z"), False),
-    (("status", "reason", "z", "x"), False), (("w_sink",), False),
+    (("w_sink",), False), (("status", "reason", "x", "z"), False),
 ])
 def test_post_step_outputs(sandbox, tmp_path, outputs, accepted):
     """A ``post_step`` kernel has the outputs ``(status, reason, z)`` or ``(status, reason)``,
-    in that order; any other tuple is refused naming the rule, through ``resolve_modules`` and
+    in that order, then its writes (``tests/test_module_post_contract.py``); any other head, or
+    ``z`` after the writes, is refused naming the rule, through ``resolve_modules`` and
     ``load_config``.
 
     Mutant: the branch falls through to the ``vertical_velocity`` rule -> red (a one-output tuple
@@ -347,15 +357,16 @@ def test_post_step_needs_status_proposal(sandbox, tmp_path):
 
 
 def test_post_step_refused_in_2d(sandbox, tmp_path):
-    """A ``post_step`` kernel in a 2-D run is refused (its column bounds do not exist there),
-    through ``resolve_modules`` and through ``load_config`` on a 2-D YAML configuration; nothing
-    is written beside the configuration.  The same module resolves in 3-D.
+    """A ``post_step`` kernel that reads the column bounds is refused in a 2-D run (the bounds do
+    not exist there), through ``resolve_modules`` and through ``load_config`` on a 2-D YAML
+    configuration; nothing is written beside the configuration.  The same module resolves in
+    3-D.  (A 2-D kernel without them: ``tests/test_module_post_contract.py``.)
 
     Mutant: the 2-D check dropped -> red (the 2-D run accepted)."""
     registry.register_module(_post_module(("status0", "z_top", "z_bot")))
     path = _module_probe.with_modules(_yaml(tmp_path, None, three_d=False), {"k": {}})
-    message = ("modules.k: kernel kern: a post_step kernel needs a 3-D run in this version of "
-               "KELP; valid: mode.Fdrift3D: true")
+    message = ("modules.k: kernel kern: a post_step kernel in a 2-D run cannot read z_top or "
+               "z_bot or write z; valid: mode.Fdrift3D: true, or a kernel without them")
     with pytest.raises(ValueError) as configured:
         load_config(str(path))
     with pytest.raises(ValueError) as direct:

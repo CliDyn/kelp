@@ -405,10 +405,13 @@ memory is follows from the item shapes and is printed by `kelp info` and the run
 - **Output size ∝ tracers × records.** e.g. 1.5 M particles × 730 records (`output_freq 5`, 10 yr)
   ≈ 17 GB. Choose `output_freq` for the cadence you need; `checkpoint_freq` ≈ yearly is plenty for
   restart safety on multi-hour runs.
-- **float32 records (`numerics.output_float32: true`).** The record variables (`lon`, `lat`, `z`,
-  the velocities and the sampled fields) are written as float32: 4 bytes per value instead of 8,
-  so these variables take half the space on disk before compression and half the memory when read
-  back; `time`, the release variables, the restart block and the statistics store stay float64.
+- **float32 records (`numerics.output_float32: true`).** The float record
+  variables (`lon`, `lat`, `z`, the velocities, the sampled fields and any
+  written record-scope float module properties) are written as float32: 4 bytes
+  per value instead of 8, so these variables take half the space on disk before
+  compression and half the memory when read back; `time`, the release variables,
+  the restart block and the statistics store stay float64, and 1-D
+  trajectory-scope module summaries stay in their declared dtype.
   The Zarr chunk shapes are those of the float64 store, so each chunk holds half the bytes (about
   2 MB instead of 4 MB). How much a compressed store shrinks depends on the data and has not been
   measured. The tracking itself is unchanged (it computes in float64). The rounding bounds of a

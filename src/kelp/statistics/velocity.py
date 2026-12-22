@@ -145,7 +145,8 @@ class FlowSampler:
     Raises
     ------
     ValueError
-        ``numerics.dt`` missing; ``time.start_date`` missing; the time
+        A configuration whose modules mask the primary velocity (pure ice,
+        ``ResolvedModules.primary_mask``); ``numerics.dt`` missing; ``time.start_date`` missing; the time
         coordinate cannot be decoded; every refusal a run makes before its
         first step, with the run's functions and messages (the stamp options,
         ``time.start_date`` off the records, the discrete cycle and ``dt``, the
@@ -168,6 +169,15 @@ class FlowSampler:
         cfg = _load(config)
         num, t, data, mode = cfg.numerics, cfg.time, cfg.data, cfg.mode
         # 1. what the configuration alone decides
+        if getattr(cfg, "modules", None):
+            from ..engine.registry import resolve_config
+            mask = resolve_config(cfg).primary_mask
+            if mask is not None:
+                raise ValueError(
+                    f"FlowSampler: modules.{mask[0]} masks the primary velocity with the "
+                    f"concentration {mask[1]!r} (pure ice); this sampler interpolates the "
+                    "unmasked primary velocity, not the velocity the run moves with; not "
+                    "available with pure ice in this version")
         if num.dt is None:
             raise ValueError(
                 "numerics.dt: missing: the release instants are whole steps of dt; "

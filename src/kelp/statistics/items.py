@@ -48,7 +48,8 @@ from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence,
 
 import numpy as np
 
-from ..core.particles import MOBILE_STATUSES, ParticleStatus, in_set, status_to_string
+from ..core.particles import (MOBILE_STATUSES, ParticleStatus, StatusReason, in_set,
+                              status_to_string)
 from ..engine.status import declared_codes
 from . import clock as _clock
 from .base import (Accumulator, DenseArray, ResolvedInputs, RunContext, StateArray, Statistic,
@@ -58,7 +59,7 @@ from .config import ItemSpec, snapshot_steps, status_codes
 from .grids import DerivedLabels, band_label, boxes_label, label_layer
 from .lines import find_crossings, find_horizon_crossings
 
-__all__ = ["Counts", "Failures", "TRANSITIONS", "TRANSITIONS_EXPIRY", "REASON_CODES",
+__all__ = ["Counts", "Failures", "TRANSITIONS", "TRANSITIONS_EXPIRY", "REASON_CODES", "reason_lut",
            "Snapshots", "END_STATES", "END_STATES_EXPIRY", "POSITION_STATES",
            "POSITION_STATES_EXPIRY", "Crossings", "HorizonCrossings", "WEIGHT_TWINS",
            "failure_transitions", "snapshot_end_states", "snapshot_position_states"]
@@ -70,6 +71,7 @@ _EXPIRED = int(ParticleStatus.EXPIRED)
 _SURFACED = int(ParticleStatus.SURFACED)
 _SETTLED = int(ParticleStatus.SETTLED)
 _RETIRED = int(ParticleStatus.RETIRED)
+_ICE_ABSENT = int(StatusReason.ICE_ABSENT)
 _NO_SEGMENT_LABELS = np.empty((0, 0), dtype=np.int32)
 
 #: The observable transitions a ``failures`` item counts, in the order of its
@@ -87,8 +89,8 @@ TRANSITIONS_EXPIRY: Tuple[Tuple[str, int, int], ...] = TRANSITIONS + (
 )
 
 
-def failure_transitions(expiry: bool,
-                        declared: Tuple[int, ...]) -> Tuple[Tuple[str, int, int], ...]:
+def failure_transitions(expiry: bool, declared: Tuple[int, ...],
+                        reasons: Tuple[int, ...] = ()) -> Tuple[Tuple[str, int, int], ...]:
     """The transitions of a ``failures`` item, in the order of its ``transition`` dim.
 
     :data:`TRANSITIONS` (with ``expiry``: :data:`TRANSITIONS_EXPIRY`), then,
@@ -97,7 +99,11 @@ def failure_transitions(expiry: bool,
     ``surfaced_to_outside`` and, with ``expiry``, ``surfaced_to_expired``;
     SETTLED (7) ``alive_to_settled`` and, when SURFACED is declared too,
     ``surfaced_to_settled``; RETIRED (8) ``alive_to_retired`` and, when
-    SURFACED is declared too, ``surfaced_to_retired``.
+    SURFACED is declared too, ``surfaced_to_retired``; last, after every
+    other transition, ``beached_to_retired`` when RETIRED is declared and
+    ``ICE_ABSENT`` (5) is among ``reasons`` (ice melting under a beached or
+    landfast particle; a run whose RETIRED comes from a boundary outcome
+    keeps the list without it).
 
     Parameters
     ----------
@@ -105,6 +111,9 @@ def failure_transitions(expiry: bool,
         The run sets ``time.max_age_days``.
     declared : tuple of int
         The module statuses (6-8) the run's modules declare.
+    reasons : tuple of int
+        The run's declared reason codes (``config.run_reasons``); ``()``
+        gives the list of a run without ``ICE_ABSENT``.
 
     Returns
     -------
@@ -127,6 +136,8 @@ def failure_transitions(expiry: bool,
         else:
             raise ValueError(f"failure_transitions: {c} is not a module status; valid: "
                              f"{_SURFACED}, {_SETTLED}, {_RETIRED}")
+    if _RETIRED in codes and _ICE_ABSENT in {int(r) for r in reasons}:
+        out.append(("beached_to_retired", _BEACHED, _RETIRED))
     return tuple(out)
 
 
@@ -158,11 +169,24 @@ def _status_attr(status: Union[str, Tuple[str, ...]]) -> Union[str, List[str]]:
     return status if isinstance(status, str) else [str(n) for n in status]
 
 
-#: The declared reason codes, the coordinate of the ``reason`` dim (0 ... 4).
+#: The reason codes of a run whose modules declare none beyond 0 ... 4: the
+#: coordinate of the ``reason`` dim of such a run.  A run that declares more
+#: (``config.run_reasons``) has its own codes in code order, and items map a
+#: code to its index through :func:`reason_lut`.
 REASON_CODES: np.ndarray = np.array(declared_codes(max_age=False).reasons, dtype=np.int32)
 if REASON_CODES.tolist() != list(range(REASON_CODES.size)):  # pragma: no cover - code contract
     raise RuntimeError("statistics: the declared reason codes must be 0 ... n-1, got "
                        f"{REASON_CODES.tolist()}")
+
+
+def reason_lut(codes: Sequence[int]) -> np.ndarray:
+    """int64 ``(max(codes) + 1,)``: the index of each code of ``codes`` (sorted,
+    unique) in that sequence, -1 for every other code; ``REASON_CODES`` gives
+    the identity ``0 ... 4``."""
+    codes = [int(c) for c in codes]
+    lut = np.full(max(codes) + 1, -1, dtype=np.int64)
+    lut[np.asarray(codes, dtype=np.int64)] = np.arange(len(codes), dtype=np.int64)
+    return lut
 
 #: The dim each coordinate of a binned item belongs to (cohort table columns: ``cohort``).
 _COORD_DIM = {"cell_lon": "cell", "cell_lat": "cell", "pixel": "cell",
@@ -712,21 +736,27 @@ class Failures(_Binned):
     :data:`TRANSITIONS_EXPIRY`; next to module statuses also the transitions
     of each declared one, :func:`failure_transitions`) between the pre-step
     and the post-hook status, binned at the post-hook
-    position at the step end; the ``reason`` index is the post-step
-    reason code when the run tracks it (an expiring SURFACED particle
-    carries reason 0).  A failure that the
+    position at the step end; the ``reason`` index is the index of the
+    post-step reason code in the run's declared reasons (``reasons``; a code
+    the run does not declare is not binned) when the run tracks them (an
+    expiring SURFACED or LANDFAST particle carries reason 0).  A failure that the
     beaching hook remaps and resuspends within one call is not observable and
     not counted.
     """
 
     def _transitions(self) -> Tuple[Tuple[str, int, int], ...]:
-        return failure_transitions(self.expiry, self.declared)
+        return failure_transitions(self.expiry, self.declared, self.reasons)
 
     def _extra_dims(self, track_reason: bool) -> List[Tuple[str, int]]:
         out = [("transition", len(self._transitions()))]
         if track_reason:
-            out.append(("reason", int(REASON_CODES.size)))
+            out.append(("reason", len(self.reasons)))
         return out
+
+    def start(self, ctx: RunContext, state_in: Optional[Dict[str, np.ndarray]]) -> None:
+        """As every binned item; the code -> index table of the run's reasons is built once."""
+        super().start(ctx, state_in)
+        self._reason_lut = reason_lut(self.reasons)
 
     def update(self, view: StepView) -> None:
         s0, s1 = view.status0, view.status1
@@ -744,14 +774,16 @@ class Failures(_Binned):
         extra = [("transition", t[hit])]
         if self._ctx.track_reason:
             r = view.reason1[sel].astype(np.int64)
-            extra.append(("reason", np.where((r >= 0) & (r < REASON_CODES.size), r, -1)))
+            lut = self._reason_lut
+            ok = (r >= 0) & (r < lut.size)
+            extra.append(("reason", np.where(ok, lut[np.where(ok, r, 0)], -1)))
         self._add(view, sel, extra)
 
     def _extra_coords(self) -> Dict[str, np.ndarray]:
         out = {"transition": np.array([name for name, _, _ in self._transitions()],
                                       dtype=str)}
         if self._ctx.track_reason:
-            out["reason"] = REASON_CODES.copy()
+            out["reason"] = np.array(self.reasons, dtype=np.int32)
         return out
 
     def attrs(self) -> Dict[str, object]:

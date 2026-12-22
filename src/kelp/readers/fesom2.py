@@ -25,6 +25,7 @@ from . import (
     _detect_field_layout,
     _classify_layout_meta,
     _align_onto_time_axis,
+    check_fesom_frame,
 )
 
 #: Appended to a refused W attachment: the usual cause.
@@ -856,7 +857,7 @@ def _fesom2_var_files(src, name):
     return files
 
 
-def _wanted_var_names(mode_cfg, diffusion=None):
+def _wanted_var_names(mode_cfg, diffusion=None, extra=()):
     """Resolve the variable SPECS to assemble from the config.
 
     Returns a list of ``(candidates, required, is_w)`` tuples where
@@ -871,6 +872,8 @@ def _wanted_var_names(mode_cfg, diffusion=None):
       - eta: explicit ``var_eta``   — required; else the alias list ``ssh``/
         ``eta``/``zos`` — optional (no raise if none present).
       - explicit ``sample_vars``    — each required.
+      - ``extra`` (a pure-ice run's concentration) — each required, after
+        ``sample_vars``.
       - ``diffusion.var_az``        — required, when the vertical Az kick
         is active (``enabled`` + ``az_enabled``) in a 3-D run.
     """
@@ -890,6 +893,9 @@ def _wanted_var_names(mode_cfg, diffusion=None):
         for name in sv:
             if name:
                 specs.append(([name], True, False))
+    for name in extra:
+        if name:
+            specs.append(([str(name)], True, False))
     az_on = (diffusion is not None
              and getattr(diffusion, "enabled", False)
              and getattr(diffusion, "az_enabled", False))
@@ -931,11 +937,42 @@ def _warn_year_gap(name, files):
             RuntimeWarning, stacklevel=3)
 
 
-def _open_var_mf(files, name):
+#: the refusal of a directory pure ice does not read (``open_dataset`` with
+#: ``extra_vars``)
+_PURE_ICE_LAYOUT = ("pure ice reads a FESOM2 directory only in the yearly layout "
+                    "<var>.fesom.<YYYY>.nc with consecutive years; {var}: {found}")
+
+
+def _year_tokens(files) -> list:
+    """The sorted year tokens of ``<name>.fesom.<YYYY>.<ext>`` files."""
+    return sorted({y for y in (_parse_year(f) for f in files) if y is not None})
+
+
+def _refuse_year_gap(name, files):
+    """Pure ice: refuse a gap in the year tokens of ``name`` (in place of
+    :func:`_warn_year_gap`'s warning; the records would be bridged across
+    the missing year)."""
+    years = _year_tokens(files)
+    missing = [y for y in range(years[0], years[-1] + 1) if y not in years] if years else []
+    if missing:
+        raise ValueError(_PURE_ICE_LAYOUT.format(
+            var=name, found=(f"years {', '.join(map(str, years))} "
+                             f"(missing {', '.join(map(str, missing))})")))
+
+
+def _open_var_mf(files, name, *, check_frame: bool = False):
     """Lazy open_mfdataset for one variable across its yearly files (works for
-    a single-file list too — stays dask-backed)."""
+    a single-file list too — stays dask-backed).
+
+    ``check_frame`` (u and v): the global attributes of every file are read
+    header-only and checked by :func:`check_fesom_frame` before the merge —
+    the returned bare variable keeps none of them."""
     import xarray as xr
     eng = _detect_engine(files[0])
+    if check_frame:
+        for f in files:
+            with xr.open_dataset(str(f), engine=eng, decode_times=False) as hd:
+                check_fesom_frame(hd.attrs, str(f))
     try:
         ds = xr.open_mfdataset(
             [str(f) for f in files], combine="by_coords", engine=eng,
@@ -986,7 +1023,7 @@ def _validate_merged_time(ds):
             "yearly files).")
 
 
-def _multifile_open(src, mode_cfg, diffusion=None):
+def _multifile_open(src, mode_cfg, diffusion=None, extra=()):
     """Lazy per-variable open_mfdataset + merge across years.
 
     Returns a merged xr.Dataset (dask-backed) when ``src`` is an exact
@@ -996,12 +1033,24 @@ def _multifile_open(src, mode_cfg, diffusion=None):
     ``ValueError`` naming the var + glob.  ``diffusion`` (when the Az
     kick is active) adds ``var_az`` to the assembled family — cycle1
     stores ``Av.fesom.<year>.nc`` per year like every other variable.
+
+    ``extra`` (a pure-ice run: the concentration) adds required names after
+    ``sample_vars``; with it, ``var_u``, ``var_v`` and each extra name must
+    have consecutive year tokens (a gap is refused here, where the other
+    variables get the warning of :func:`_warn_year_gap`) and the years of
+    ``var_u`` (a name without a file for one of them is refused as a
+    required variable).  ``extra=()`` keeps every rule as it was.
     """
     import xarray as xr
     if not _is_exact_layout(src, mode_cfg):
         return None
+    g = lambda a, d: (getattr(mode_cfg, a, None) or d) if mode_cfg else d
+    strict = ({g("var_u", "u"), g("var_v", "v")} | {str(n) for n in extra if n}
+              if extra else set())
+    years_of = {}
     parts, seen = [], set()
-    for candidates, required, is_w in _wanted_var_names(mode_cfg, diffusion):
+    for i_spec, (candidates, required, is_w) in enumerate(
+            _wanted_var_names(mode_cfg, diffusion, extra)):
         opened = None
         for name in candidates:
             files = _fesom2_var_files(src, name)
@@ -1011,8 +1060,13 @@ def _multifile_open(src, mode_cfg, diffusion=None):
             if name in seen:        # already assembled (e.g. listed twice)
                 break
             seen.add(name)
-            _warn_year_gap(name, files)
-            parts.append(_open_var_mf(files, name))
+            if name in strict:
+                _refuse_year_gap(name, files)
+                years_of[name] = _year_tokens(files)
+            else:
+                _warn_year_gap(name, files)
+            # the first two specs are u and v: their files carry the frame
+            parts.append(_open_var_mf(files, name, check_frame=i_spec < 2))
             break
         if opened is None and required:
             tried = " / ".join(f"{c}.fesom.*.nc" for c in candidates)
@@ -1025,6 +1079,17 @@ def _multifile_open(src, mode_cfg, diffusion=None):
                 f"found (no files matched {tried} under {src}).")
     if not parts:
         return None
+    u_name = g("var_u", "u")
+    if strict and u_name in years_of:
+        for name, years in years_of.items():
+            missing = [y for y in years_of[u_name] if y not in years]
+            if missing:
+                for p in parts:
+                    p.close()
+                raise ValueError(
+                    f"multi-year FESOM2: required variable {name!r} has no file for the "
+                    f"years {missing} that {u_name!r} covers (no "
+                    f"{name}.fesom.<YYYY>.nc for them under {src}).")
     # join="exact" makes a mixed-cadence family (monthly u vs daily w) fail
     # loudly: xarray raises AlignmentError on newer versions and a plain
     # ValueError on older ones (AlignmentError did not exist before ~2023.8).
@@ -1143,7 +1208,7 @@ class Fesom2Reader:
 
     @staticmethod
     def open_dataset(path: str, v_path=None, w_path=None, mode_cfg=None,
-                     diffusion=None) -> xr.Dataset:
+                     diffusion=None, extra_vars: Sequence[str] = ()) -> xr.Dataset:
         """Open FESOM2 velocity dataset.
 
         Accepts:
@@ -1179,6 +1244,16 @@ class Fesom2Reader:
             assembles the ``var_az`` family (e.g. ``Av.fesom.<year>.nc``).
             Ignored otherwise; single files/broad-glob dirs are unaffected
             (Az is then read from the opened dataset directly).
+        extra_vars : sequence of str
+            Names a pure-ice run reads besides the configured ones (the
+            concentration).  Non-empty, it selects the pure-ice rules: a
+            directory is read only in the yearly layout, each name assembled
+            like ``mode.sample_vars``, with consecutive years for ``var_u``,
+            ``var_v`` and these names (else refused before the broad glob:
+            :data:`_PURE_ICE_LAYOUT`); a separate ``v_path`` file of a single
+            file or store is attached as ``mode.var_v`` (that variable of the
+            file; refused when it has none), not as ``v``.  Empty (every other
+            run): the rules above, unchanged.
 
         Returns
         -------
@@ -1202,10 +1277,22 @@ class Fesom2Reader:
         # clear ValueErrors itself (missing required var, mixed cadence,
         # non-monotonic time); returns None for a non-exact dir (broad-glob
         # fallthrough below).
+        pure_ice = bool(extra_vars)
         if src.is_dir() and mode_cfg is not None:
-            merged = _multifile_open(src, mode_cfg, diffusion)
+            merged = _multifile_open(src, mode_cfg, diffusion,
+                                     extra=tuple(extra_vars))
             if merged is not None:
                 return merged
+        if pure_ice and src.is_dir() and engine != "zarr":
+            # not the yearly layout: the broad u*/v* glob below would take
+            # the first pair it finds
+            u_name = (getattr(mode_cfg, "var_u", None) if mode_cfg else None) or "u"
+            near = sorted(p.name for p in src.iterdir()
+                          if p.name.startswith(u_name))[:6]
+            found = f"no file {u_name}.fesom.<YYYY>.nc or .zarr in {src}"
+            if near:
+                found += f" (found: {', '.join(near)})"
+            raise ValueError(_PURE_ICE_LAYOUT.format(var=u_name, found=found))
         # Mixed-layout guard: per-year Az files in a directory whose
         # velocities did NOT enter the exact layout would fall to the
         # broad glob and silently use a single year of Az.
@@ -1228,6 +1315,11 @@ class Fesom2Reader:
         # Single file or Zarr store (not a directory of split files)
         if src.is_file() or engine == "zarr":
             ds_u = xr.open_dataset(src, engine=engine)
+            try:
+                check_fesom_frame(ds_u.attrs, str(src))
+            except ValueError:
+                ds_u.close()
+                raise
             # Standardise names
             renames = {}
             for alias, std in [("ua", "u"), ("u_vel", "u"),
@@ -1237,10 +1329,36 @@ class Fesom2Reader:
             if renames:
                 ds_u = ds_u.rename(renames)
 
-            # Merge separate v file if provided
-            if v_path is not None and "v" not in ds_u:
+            # pure ice: the separate v file holds mode.var_v (e.g. vice),
+            # attached under its own name — the u file may hold an ocean v
+            var_v = ((getattr(mode_cfg, "var_v", None) if mode_cfg else None)
+                     or "v")
+            if pure_ice and v_path is not None and var_v not in ds_u:
                 vp = Path(v_path).expanduser()
                 ds_v = xr.open_dataset(vp, engine=_detect_engine(vp))
+                try:
+                    check_fesom_frame(ds_v.attrs, str(vp))
+                    if var_v not in ds_v:
+                        raise ValueError(
+                            f"data.ncinput_v {vp} has no variable {var_v}; "
+                            f"variables present: {sorted(map(str, ds_v.data_vars))}")
+                    ds_u[var_v] = _align_onto_time_axis(
+                        ds_u, ds_v[var_v], f"v file {vp}", f"the u file {src}",
+                        require_time=True)
+                except ValueError:
+                    ds_v.close()
+                    ds_u.close()
+                    raise
+            # Merge separate v file if provided
+            elif not pure_ice and v_path is not None and "v" not in ds_u:
+                vp = Path(v_path).expanduser()
+                ds_v = xr.open_dataset(vp, engine=_detect_engine(vp))
+                try:
+                    check_fesom_frame(ds_v.attrs, str(vp))
+                except ValueError:
+                    ds_v.close()
+                    ds_u.close()
+                    raise
                 v_renames = {}
                 for alias, std in [("va", "v"), ("v_vel", "v")]:
                     if alias in ds_v and std not in ds_v:
@@ -1302,6 +1420,8 @@ class Fesom2Reader:
         try:
             ds_u = _open(u_files[0])
             ds_v = _open(v_files[0])
+            check_fesom_frame(ds_u.attrs, str(u_files[0]))
+            check_fesom_frame(ds_v.attrs, str(v_files[0]))
 
             # Pick the velocity variable (may have different names)
             u_key = "u" if "u" in ds_u else list(ds_u.data_vars)[0]

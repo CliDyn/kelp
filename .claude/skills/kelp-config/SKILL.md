@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (such as buoyancy for settling or rising particles and dvm for diel vertical migration), resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (buoyancy for settling or rising particles, dvm for diel vertical migration, sea_ice for 2-D pure sea-ice drift), resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -242,8 +242,9 @@ numerics:
   #             kh_meridional: 100.0, seed: 42}
 
 mesh:
-  type: fesom2            # fesom2 / fesom14 / fesomc
+  type: fesom2            # fesom2 / fesom14 / fesomc / healpix / nemo
   meshpath: path/to/fesom.mesh.diag.nc
+  # wet_mask_vars: [uo, vo] # healpix only: build the wet mask from record 0 of meshpath (required for pure sea-ice HEALPix runs)
   # rotation: fesom2      # default when the release or the expected drift reaches poleward of 60 °N/S (FESOM2/HEALPix): the lon/lat metric degenerates near the pole; output stays geographic
   # grid_hash_cell_size: 0.5   # speed only: nodes per nearest-node hash window — pick with utils/check_grid_hash_cell.py
   # exact_nearest: true        # default true (exact anchor for any cell); false + grid_hash_cell_rule: legacy = pre-2026-09-14 anchors bit for bit
@@ -305,7 +306,8 @@ else the run is refused with the two nearest valid values. A particle moves exac
 that age shows it alive); the first later record shows status 5 at the final
 position with NaN velocities and samples, and every record after that has NaN
 positions. A beached particle expires too when
-`beaching.resuspension` is not `never`; a particle that left the domain stays
+`beaching.resuspension` is not `never`, and a `LANDFAST` particle of
+`modules.sea_ice` always expires; a particle that left the domain stays
 `outside`. A recommendation, not a rule: use the key when a long pulsed release
 needs only a fixed follow-up per pulse (e.g. 365 d per pulse over a decade), since
 expired particles leave the integration kernels; they still hold memory and output
@@ -384,11 +386,15 @@ statistics:
 
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
-load. This version ships two built-in modules for 3-D runs (`mode.Fdrift3D:
-true` on FESOM2, FESOM 1.4, HEALPix z-levels, or FESOM-C sigma; refused in 2-D,
-with `rk45`, and with NEMO C-grid 3-D): **`buoyancy`** (settling or rising
-particles) and **`dvm`** (diel vertical migration). Both may run together in
-the same configuration; their vertical speeds sum inside each column sub-step.
+load. This version ships three built-in modules: two for 3-D runs
+(`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix z-levels, or FESOM-C
+sigma; refused in 2-D, with `rk45`, and with NEMO C-grid 3-D) — **`buoyancy`**
+(settling or rising particles) and **`dvm`** (diel vertical migration), which
+may run together in the same configuration (their vertical speeds sum inside
+each column sub-step) — and one for 2-D runs (`mode.Fdrift3D: false` on
+FESOM2 node mesh or HEALPix dual mesh with horizontal diffusion off; refused
+in 3-D, with `rk45`, with diffusion on, and on other meshes) — **`sea_ice`**
+(pure sea-ice drift).
 
 ```yaml
 modules:
@@ -419,6 +425,14 @@ modules:
     # z_min: 0.0                  # isolume: >= 0 m
     # z_max: null                 # isolume: null (local bed) or >= z_min m
     dt_switch: 600.0              # solar_switch and isolume only: >= 1.0 s (default 600.0)
+  # sea_ice:                      # 2-D only (fesom2 node mesh or healpix dual mesh; diffusion off)
+  #   mode: pure                  # only mode in this version
+  #   conc_var: a_ice             # required: concentration variable (e.g. a_ice, avg_siconc)
+  #   conc_floor: 0.01            # optional: stencil mask floor (fraction of 1)
+  #   conc_min: 0.15              # optional: ice-end threshold (fraction of 1)
+  #   min_ice_free_steps: 1       # optional: consecutive ice-free step ends to retire
+  #   landfast: false             # optional: true enables u_fast, A_fast, n_fast, release_steps, landfast_gate, depth_max
+  #   year_class: false           # optional (forward only): count 15 Sep / 15 Mar minima survived
 ```
 
 - **Key rules (`buoyancy`):** `w_sink` is in m/s, **positive down** (negative values rise),
@@ -468,6 +482,34 @@ modules:
   use `clamp_alive` if resting swimmers should remain `ALIVE`). Check `kelp
   info config.yaml` for `N_sub`, `Solar time:`, and outer-step warnings. Full
   schema and refusals: `docs/configuration.md` §8.2.
+- **Key rules (`sea_ice`):** 2-D only (`mode.Fdrift3D: false`) on `fesom2`
+  (node-layout ice velocities) or `healpix` (`mesh.healpix_geometry: dual` +
+  `mesh.wet_mask_vars: [uo, vo]` pointing `mesh.meshpath` at an ocean-velocity
+  store) with horizontal diffusion off, `numerics.uv_interp: barycentric`,
+  `elem_search: local`, `temporal_reconstruction: linear`, `mode.sigma_layer`
+  null or `0`, `time.on_exhausted: stop`, explicit `mode.var_u` and
+  `mode.var_v` (e.g. `uice`/`vice` or `avg_siue`/`avg_sivn`), and a **declared
+  clock** (`data.time_averaging: mean` for end-stamped means, or
+  `data.time_stamp: start|centre` + `data.time_window: calendar_day`; unset
+  clock is refused). Every threshold (`conc_floor` default `0.01`, `conc_min`
+  default `0.15`, `A_fast` default `0.85`) is a fraction of 1 regardless of
+  whether the store holds fractions or percentages (preflight decides units
+  from the values). Optional `landfast: true` enables `u_fast`, `A_fast`,
+  `n_fast` (`null` → `ceil(7 d / |dt|)`), `release_steps`, `landfast_gate`
+  (`coastal_element`, `depth` needing bathymetry, or `none`), and `depth_max`
+  (`depth` gate only); setting any landfast key with `landfast: false` is
+  refused. Optional `year_class: true` counts 15 Sep / 15 Mar minima forward
+  only. Every sea-ice run requires a time axis with a calendar epoch and
+  regular daily or finer cadence (`<= 1 d + 60 s`) on unshifted source stamps;
+  FESOM2 output with `FESOM_autorotate_back_to_geo = 0` and
+  `FESOM_force_rotation != 0` is refused in all FESOM2/HEALPix runs. Writes
+  1-D `(trajectory,)` summary variables (`ice_end_*`, and with features on
+  `landfast_*`, `year_class`) in their own dtypes (unaffected by
+  `output_float32`), plus `sea_ice_*` and `ice_*` global attributes. Check
+  `kelp info config.yaml` for the `Sea ice` block and units/speed warnings.
+  Templates: `examples/config_sea_ice_fesom2.yaml` and
+  `examples/config_sea_ice_healpix.yaml`. Full guide: `docs/sea_ice.md`,
+  `docs/configuration.md` §8.3.
 
 ## Beaching on a coastal mesh
 

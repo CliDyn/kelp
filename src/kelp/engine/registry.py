@@ -19,10 +19,12 @@ Methods added to the protocol after its first version are optional: the
 registry looks each up on the configured instance and, when it is absent,
 calls its default from :data:`OPTIONAL_METHODS`.  In this version they are
 ``boundaries()`` (a :class:`kelp.api.Boundaries`: the outcomes at the sea
-surface and the bed, default both ``CLAMP_ALIVE``) and ``proposals()`` (the
-``(status, reason)`` pairs the module may propose, default none); both are
-checked against the module's resources (``boundary.surface``,
-``boundary.bottom``, ``status.proposal``) and decide the declared codes.
+surface and the bed, default both ``CLAMP_ALIVE``), ``proposals()`` (the
+``(status, reason)`` pairs the module may propose, default none) and
+``backward_proposals()`` (the pairs of ``proposals()`` the module allows in a
+backward run, default none); the first two are checked against the module's
+resources (``boundary.surface``, ``boundary.bottom``, ``status.proposal``) and
+decide the declared codes.
 
 This module imports only the standard library, NumPy, ``kelp.api``,
 ``kelp.core.properties``, ``kelp.core.particles`` and the engine's resources,
@@ -43,14 +45,17 @@ from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tupl
 import numpy as np
 
 from ..api import (HOOK_INPUTS, KNOWN_HOOKS, MODULE_ID_MIN, REQUIRED_ATTRIBUTES, REQUIRED_METHODS,
-                   BackwardPolicy, Boundaries, KernelSpec, Outcome, Preflight, Resources)
+                   BackwardPolicy, Boundaries, FieldRequirement, KernelSpec, Outcome, Preflight,
+                   Resources)
 from ..api import ids as _api_ids
-from ..core.particles import (MODULE_STATUSES, ParticleStatus, failure_reason_to_string,
-                              status_to_string)
-from ..core.properties import PropertySpec, check_property_specs, written_properties
+from ..core.particles import (MODULE_STATUSES, ParticleStatus, StatusReason,
+                              failure_reason_to_string, status_to_string)
+from ..core.properties import (CORE_RESTART_NAMES, PropertySpec, check_property_specs,
+                               trajectory_properties, written_properties)
 from . import capabilities
 from . import resources
 from .capabilities import CapabilityRow, RunFacts
+from .primary_ice import CLOCK_REFUSAL
 from .status import DeclaredCodes, declared_codes
 
 __all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "OPTIONAL_METHODS",
@@ -62,11 +67,26 @@ __all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "OP
 BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "buoyancy": "kelp.modules.buoyancy:Buoyancy",
     "dvm": "kelp.modules.dvm:DielMigration",
+    "sea_ice": "kelp.modules.sea_ice:SeaIce",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step"})
-#: the outputs a post_step kernel may have, in this order: a status proposal and, optionally, its depth
+#: the fixed head of the outputs of a post_step kernel: a status proposal and, optionally, its
+#: depth; the writes (properties of the kernel's module and mask.<name> outputs) follow the head
 POST_STEP_OUTPUTS: Tuple[Tuple[str, ...], ...] = (("status", "reason", "z"), ("status", "reason"))
+#: the dtypes of a property a kernel reads (each exactly representable in float64, the type the
+#: driver passes) and of a property a post_step kernel writes
+_KERNEL_DTYPES: Tuple[str, ...] = ("float64", "float32", "int32", "int8", "uint8")
+#: a write-mask output of a post_step kernel
+_MASK_PREFIX = "mask."
+_MASK = re.compile(r"mask\.[a-z][a-z0-9_]*\Z")
+#: the core properties (no module writes them)
+_CORE_PROPERTIES: FrozenSet[str] = frozenset(CORE_RESTART_NAMES)
+#: post_step inputs that exist only in a run with a masked primary field (pure-ice mode)
+_MASKED_INPUTS: Tuple[str, ...] = ("ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok",
+                                   "ice_speed", "ice_all_masked", "ice_outside", "coastal")
+#: the inputs of a post_step kernel that bound a vertical column (3-D runs only)
+_COLUMN_BOUNDS: Tuple[str, ...] = ("z_top", "z_bot")
 #: the statuses whose post_step proposal must carry a depth: the column bound the particle rests at
 _BOUND_STATUSES: Tuple[int, ...] = (int(ParticleStatus.SURFACED), int(ParticleStatus.SETTLED))
 #: a run whose modules write one of these resources has an active vertical column step in 3-D
@@ -80,12 +100,13 @@ _HOOK_INPUT_NAMES: FrozenSet[str] = frozenset().union(*HOOK_INPUTS.values())
 #: the inputs of the geographic position: a kernel that reads one declares needs_geo_pos=True
 _GEO_INPUTS: Tuple[str, ...] = ("lon_geo", "lat_geo")
 #: the hooks whose kernels may declare needs_geo_pos in this version of KELP
-_GEO_HOOKS: FrozenSet[str] = frozenset({"vertical_velocity"})
+_GEO_HOOKS: FrozenSet[str] = frozenset({"vertical_velocity", "post_step"})
 _SEED_COLUMN_PREFIX = "seed_column_"
 #: name -> default(instance) of every optional protocol method
 OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
     "boundaries": lambda m: Boundaries(),
     "proposals": lambda m: (),
+    "backward_proposals": lambda m: (),
 })
 #: the outcomes accepted at the sea surface and at the bed
 SURFACE_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SURFACED,
@@ -96,14 +117,17 @@ BOTTOM_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SETTLED,
 PROPOSABLE: Tuple[int, ...] = (int(ParticleStatus.ALIVE), int(ParticleStatus.BEACHED),
                                int(ParticleStatus.OUTSIDE), int(ParticleStatus.SURFACED),
                                int(ParticleStatus.SETTLED), int(ParticleStatus.RETIRED))
-#: the reasons a proposal may carry: those the trajectory store's flags list in this version
-_PROPOSABLE_REASONS = range(0, 5)
+#: the reasons a proposal may carry: every StatusReason member (0-10)
+_PROPOSABLE_REASONS: Tuple[int, ...] = tuple(int(r) for r in StatusReason)
 #: the status each non-default outcome declares
 _OUTCOME_STATUS: Mapping[Outcome, int] = MappingProxyType({
     Outcome.TO_SURFACED: int(ParticleStatus.SURFACED),
     Outcome.TO_SETTLED: int(ParticleStatus.SETTLED),
     Outcome.TO_RETIRED: int(ParticleStatus.RETIRED),
 })
+#: the one field requirement this version reads: the primary velocity interpolated with a
+#: concentration mask (stream, role, evaluator; params exactly {"floor": f}, 0 < f < 1)
+_MASKED_PRIMARY = ("primary", "active_stage", "masked_uv")
 #: kernel inputs that need the failure reasons tracked
 REASON_INPUTS: FrozenSet[str] = frozenset({"reason0", "reason"})
 #: module ids and random-stream ids are below this limit (16 bits)
@@ -240,6 +264,10 @@ class ResolvedModules:
     declared: DeclaredCodes               # codes of facts.max_age, the outcomes and the proposals
     needs_reasons: bool                   # an outcome, a proposal or a kernel input needs reasons
     plan: Optional[object] = None         # the run's preflight result, set by kelp.engine.preflight
+    # (module, var, floor) of the run's one masked_uv field requirement; None without one
+    primary_mask: Optional[Tuple[str, str, float]] = None
+    # the masked-primary data decision of a realization, set by the preflight (never by resolution)
+    primary_ice: Optional[object] = None
 
 
 def _json_hint(value) -> str:
@@ -371,35 +399,60 @@ def _is_code(value) -> bool:
             and not isinstance(value, (bool, np.bool_)))
 
 
-def _check_proposals(name: str, props, writes: FrozenSet[str]) -> Tuple[Tuple[int, int], ...]:
-    """The proposals of module ``name`` as the sorted tuple of unique (status, reason) int pairs.
-    TypeError: not a tuple or list, an item not a 2-tuple, an element not an integer or a bool;
-    ValueError: a status not in PROPOSABLE, a reason not in 0-4, proposals without the resource
-    status.proposal or the resource without proposals."""
+def _pairs(name: str, method: str, props) -> Tuple[Tuple[int, int], ...]:
+    """The (status, reason) pairs ``props`` that the method ``method`` of module ``name`` returned,
+    as the sorted tuple of unique int pairs.  TypeError: not a tuple or list, an item not a
+    2-tuple, an element not an integer or a bool; ValueError: a status not in PROPOSABLE, a reason
+    not in 0-10 (every StatusReason)."""
     if not isinstance(props, (tuple, list)):
-        raise TypeError(f"modules.{name}: proposals must return a tuple of (status, reason) "
+        raise TypeError(f"modules.{name}: {method} must return a tuple of (status, reason) "
                         f"pairs, got {_type_name(props)}")
     pairs = set()
     for i, item in enumerate(props):
         if not (isinstance(item, tuple) and len(item) == 2 and all(_is_code(v) for v in item)):
-            raise TypeError(f"modules.{name}: proposals[{i}] must be a (status, reason) pair of "
+            raise TypeError(f"modules.{name}: {method}[{i}] must be a (status, reason) pair of "
                             f"integers, got {item!r}")
         status, reason = int(item[0]), int(item[1])
         if status not in PROPOSABLE:
             valid = ", ".join(f"{status_to_string(c)} ({c})" for c in PROPOSABLE)
-            raise ValueError(f"modules.{name}: proposals[{i}]: status {status} cannot be "
+            raise ValueError(f"modules.{name}: {method}[{i}]: status {status} cannot be "
                              f"proposed by a module; valid: {valid}")
         if reason not in _PROPOSABLE_REASONS:
-            raise ValueError(f"modules.{name}: proposals[{i}]: reason {reason} is not written by "
+            raise ValueError(f"modules.{name}: {method}[{i}]: reason {reason} is not written by "
                              f"this version of KELP; valid: {_PROPOSABLE_REASONS[0]}-"
                              f"{_PROPOSABLE_REASONS[-1]}")
         pairs.add((status, reason))
+    return tuple(sorted(pairs))
+
+
+def _pair_names(pairs) -> str:
+    return ", ".join(f"{status_to_string(s)}/{failure_reason_to_string(r)}" for s, r in pairs)
+
+
+def _check_proposals(name: str, props, writes: FrozenSet[str]) -> Tuple[Tuple[int, int], ...]:
+    """The proposals of module ``name`` as the sorted tuple of unique (status, reason) int pairs
+    (:func:`_pairs`); ValueError also for proposals without the resource status.proposal or the
+    resource without proposals."""
+    pairs = _pairs(name, "proposals", props)
     if pairs and "status.proposal" not in writes:
         raise ValueError(f"modules.{name}: proposals need the resource status.proposal in "
                          "resources().writes")
     if not pairs and "status.proposal" in writes:
         raise ValueError(f"modules.{name}: writes status.proposal but proposes nothing")
-    return tuple(sorted(pairs))
+    return pairs
+
+
+def _check_backward_set(name: str, backward_props, props: Tuple[Tuple[int, int], ...]
+                        ) -> Tuple[Tuple[int, int], ...]:
+    """The pairs of ``backward_proposals()`` of module ``name`` (:func:`_pairs`), each one of the
+    checked ``proposals()`` ``props``; refuses (ValueError) the first that is not, in either time
+    direction."""
+    pairs = _pairs(name, "backward_proposals", backward_props)
+    for s, r in pairs:
+        if (s, r) not in props:
+            raise ValueError(f"modules.{name}: backward_proposals gives ({status_to_string(s)}, "
+                             f"{failure_reason_to_string(r)}), which proposals() does not")
+    return pairs
 
 
 def _check_backward_outcomes(name: str, bounds: Boundaries, facts: RunFacts) -> None:
@@ -417,32 +470,38 @@ def _check_backward_outcomes(name: str, bounds: Boundaries, facts: RunFacts) -> 
 
 
 def _check_backward_proposals(name: str, props: Tuple[Tuple[int, int], ...],
+                              backward_props: Tuple[Tuple[int, int], ...],
                               kernels: Tuple[KernelSpec, ...], facts: RunFacts) -> None:
     """Refuses (ValueError) the status proposals of a module with a ``post_step`` kernel (the
-    kernel that issues them) in a backward run, 2-D or 3-D: a proposed status change is not
-    time-reversible.  A module that only declares proposals, without such a kernel, is not
-    refused here (its absorbing boundary outcomes are refused by
-    :func:`_check_backward_outcomes`).  ``props`` are the checked pairs of
-    :func:`_check_proposals`."""
+    kernel that issues them) in a backward run, 2-D or 3-D, except those the module allows
+    backward (``backward_proposals()``, default none): a proposed status change is in general not
+    time-reversible.  The message names the pairs outside ``backward_props``.  A module that
+    only declares proposals, without such a kernel, is not refused here (its absorbing boundary
+    outcomes are refused by :func:`_check_backward_outcomes`).  ``props`` are the checked pairs of
+    :func:`_check_proposals`, ``backward_props`` those of :func:`_check_backward_set`."""
     if facts.time_dir >= 0 or not props:
         return
     if not any(k.hook == "post_step" for k in kernels):
         return
-    pairs = ", ".join(f"{status_to_string(s)}/{failure_reason_to_string(r)}" for s, r in props)
-    raise ValueError(f"modules.{name}: the status proposals {pairs} cannot run backward (a "
-                     "proposed status change is not time-reversible); valid: a forward run")
+    outside = [p for p in props if p not in backward_props]
+    if not outside:
+        return
+    raise ValueError(f"modules.{name}: the status proposals {_pair_names(outside)} cannot run "
+                     "backward (a proposed status change is not time-reversible); valid: a "
+                     "forward run")
 
 
 def _function_name(kernel: KernelSpec) -> str:
     return getattr(kernel.function, "__name__", repr(kernel.function))
 
 
-def _is_hook_input(x, hook: str, float_properties: FrozenSet[str]) -> bool:
-    """A fixed input of ``hook``, a float64 property of the run, ``const.<identifier>`` (not a
-    keyword) or, for init_particles only, ``seed_column_<k>`` with ``k >= 7`` (no leading zero)."""
+def _is_hook_input(x, hook: str) -> bool:
+    """A fixed input of ``hook``, ``const.<identifier>`` (not a keyword) or, for init_particles
+    only, ``seed_column_<k>`` with ``k >= 7`` (no leading zero).  A property of the run is
+    checked before (:func:`_property_input_refusal`)."""
     if not isinstance(x, str):
         return False
-    if x in HOOK_INPUTS[hook] or x in float_properties:
+    if x in HOOK_INPUTS[hook]:
         return True
     if x.startswith("const."):
         rest = x[len("const."):]
@@ -453,14 +512,121 @@ def _is_hook_input(x, hook: str, float_properties: FrozenSet[str]) -> bool:
     return False
 
 
-def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
+def _property_input_refusal(spec: PropertySpec) -> Optional[str]:
+    """Why the property ``spec`` is not a kernel input (None: it is one): its dtype is not one of
+    :data:`_KERNEL_DTYPES` (``int64`` is not exactly representable in the float64 the driver
+    passes), or its initial value is NaN (the driver owns NaN: a kernel computes finite values,
+    and such a property is written under a write mask)."""
+    if spec.dtype not in _KERNEL_DTYPES:
+        return (f"property {spec.name} ({spec.dtype}) is not a kernel input; valid dtypes: "
+                f"{', '.join(_KERNEL_DTYPES)}")
+    if math.isnan(float(spec.initial)):
+        return (f"property {spec.name} has a NaN initial value, which no kernel reads; write it "
+                "under a write mask (KernelSpec.write_when)")
+    return None
+
+
+def _article(hook: str) -> str:
+    return "an" if hook[0] in "aeiou" else "a"
+
+
+def _check_post_outputs(where: str, name: str, outputs: Tuple[str, ...],
+                        own: Mapping[str, PropertySpec], owners: Mapping[str, str]
+                        ) -> Tuple[int, List[str], List[str]]:
+    """The outputs of a ``post_step`` kernel of module ``name``: the head ``(status, reason)`` or
+    ``(status, reason, z)``, then the writes, each once: a property of the module (``own``: name
+    -> spec) of a dtype of :data:`_KERNEL_DTYPES`, or ``mask.<name>``.  Returns the length of the
+    head, the property outputs and the mask outputs, in order; refuses (ValueError) naming the
+    output and the rule (``owners``: property name -> module, for another module's property)."""
+    head = 3 if tuple(outputs[:3]) == POST_STEP_OUTPUTS[0] else 2
+    writes = tuple(outputs[head:])
+    if tuple(outputs[:2]) != POST_STEP_OUTPUTS[1] or any(o in POST_STEP_OUTPUTS[0]
+                                                         for o in writes):
+        raise ValueError(f"{where}: a post_step kernel has the outputs (status, reason[, z], "
+                         f"<writes>...), got {tuple(outputs)!r}; valid: status, reason and "
+                         f"optionally z, in that order, then properties of the module {name} "
+                         "and mask.<name> outputs")
+    valid = f"valid: a property of the module {name}, or {_MASK_PREFIX}<name>"
+    props: List[str] = []
+    masks: List[str] = []
+    for o in writes:
+        if o in props or o in masks:
+            raise ValueError(f"{where}: output {o!r} is given twice; valid: each written property "
+                             "and mask once")
+        if isinstance(o, str) and o.startswith(_MASK_PREFIX):
+            if not _MASK.match(o):
+                raise ValueError(f"{where}: output {o!r}: a write mask is named "
+                                 f"{_MASK_PREFIX}<name> with <name> matching [a-z][a-z0-9_]*")
+            masks.append(o)
+        elif isinstance(o, str) and o in own:
+            dtype = own[o].dtype
+            if dtype not in _KERNEL_DTYPES:
+                raise ValueError(f"{where}: output {o!r} ({dtype}) is not a kernel output; valid "
+                                 f"dtypes: {', '.join(_KERNEL_DTYPES)}")
+            props.append(o)
+        elif o in _CORE_PROPERTIES:
+            raise ValueError(f"{where}: output {o!r} is a core property, which no module writes; "
+                             f"{valid}")
+        elif o in owners:
+            raise ValueError(f"{where}: output {o!r} is a property of the module {owners[o]}; "
+                             f"{valid}")
+        else:
+            raise ValueError(f"{where}: output {o!r} is neither a property of the module {name} "
+                             f"nor a write mask; valid: a property of the module {name} "
+                             f"({_listed(own)}), or {_MASK_PREFIX}<name>")
+    return head, props, masks
+
+
+def _check_write_when(where: str, kernel: KernelSpec, props: List[str], masks: List[str]) -> None:
+    """``kernel.write_when``: a tuple (or list) of ``(property, mask)`` pairs of str, on a
+    ``post_step`` kernel only (``()`` elsewhere); each entry a property output and a mask output
+    of the kernel, each property in at most one entry, every mask output in at least one.
+    Refuses (ValueError) naming the entry."""
+    ww = kernel.write_when
+    shaped = isinstance(ww, (tuple, list)) and all(
+        isinstance(e, (tuple, list)) and len(e) == 2 and all(isinstance(v, str) for v in e)
+        for e in ww)
+    if kernel.hook != "post_step":
+        if not shaped or len(ww) > 0:
+            raise ValueError(f"{where}: write_when is driven for post_step kernels only; valid: "
+                             f"write_when=() on {_article(kernel.hook)} {kernel.hook} kernel")
+        return
+    if not shaped:
+        raise ValueError(f"{where}: write_when {ww!r}; valid: a tuple of (property, mask) pairs "
+                         "of str")
+    assigned: Dict[str, str] = {}
+    for entry in ww:
+        prop, mask = entry
+        label = f"{where}: write_when entry {tuple(entry)!r}"
+        if prop not in props:
+            raise ValueError(f"{label}: {prop} is not a property output of the kernel; valid: "
+                             f"{_listed(props)}")
+        if mask not in masks:
+            raise ValueError(f"{label}: {mask} is not a mask output of the kernel; valid: "
+                             f"{_listed(masks)}")
+        if prop in assigned:
+            raise ValueError(f"{label}: {prop} has a mask already ({assigned[prop]}); valid: one "
+                             "mask per property")
+        assigned[prop] = mask
+    used = set(assigned.values())
+    for mask in masks:
+        if mask not in used:
+            raise ValueError(f"{where}: mask output {mask} is used by no write_when entry; valid: "
+                             f"an entry (<property>, {mask}), or no such output")
+
+
+def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...],
+                   primary_mask: Optional[Tuple[str, str, float]] = None) -> None:
     """The inputs and outputs of the kernels of the driven hooks (the hooks of HOOK_INPUTS), per
-    module in name order, per kernel in declaration order, against the float64 properties of the
-    whole run; refuses (ValueError) naming the module, the kernel and the rule."""
-    float_properties = frozenset(p.name for p in properties if p.dtype == "float64")
+    module in name order, per kernel in declaration order, against the properties of the whole
+    run and the run's masked primary field; refuses (ValueError) naming the module, the kernel
+    and the rule."""
+    by_name = {p.name: p for p in properties}
+    owners = {s.name: n for n in names for s in parts[n]["specs"]}
     init_writers: Dict[str, Tuple[str, str]] = {}
     for name in names:
         own = sorted(s.name for s in parts[name]["specs"] if s.dtype == "float64")
+        own_specs = {s.name: s for s in parts[name]["specs"]}
         for kernel in parts[name]["kernels"]:
             hook = kernel.hook
             if hook not in HOOK_INPUTS:
@@ -472,16 +638,49 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
                 raise ValueError(f"{where}: needs_geo_pos {geo!r}; valid: True or False")
             geo = bool(geo)
             if geo and hook not in _GEO_HOOKS:
-                raise ValueError(f"{where}: needs_geo_pos is driven for vertical_velocity "
-                                 "kernels only in this version of KELP")
+                raise ValueError(f"{where}: needs_geo_pos is driven for vertical_velocity and "
+                                 "post_step kernels only in this version of KELP")
             for x in kernel.inputs:
-                if not _is_hook_input(x, hook, float_properties):
+                if isinstance(x, str) and x in by_name:
+                    why = _property_input_refusal(by_name[x])
+                    if why is not None:
+                        raise ValueError(f"{where}: {why}")
+                    continue
+                if not _is_hook_input(x, hook):
                     seed = (f", seed_column_<k> with k >= {_SEED_COLUMN_MIN}"
                             if hook == "init_particles" else "")
                     raise ValueError(f"{where}: input {x!r} is not an input of the hook {hook}; "
-                                     f"valid: {', '.join(HOOK_INPUTS[hook])}, a float64 property "
-                                     f"of the run, const.<name>{seed}")
+                                     f"valid: {', '.join(HOOK_INPUTS[hook])}, a property of the "
+                                     f"run, const.<name>{seed}")
+                if hook == "post_step" and x in _MASKED_INPUTS and primary_mask is None:
+                    raise ValueError(f"{where}: reads {x}, which needs a module with a masked_uv "
+                                     "field requirement (pure-ice mode)")
+            if hook in _GEO_HOOKS:
+                read_geo = [x for x in _GEO_INPUTS if x in kernel.inputs]
+                if read_geo and not geo:
+                    raise ValueError(f"{where}: reads {read_geo[0]}, which needs "
+                                     "KernelSpec(..., needs_geo_pos=True)")
+                if geo and not read_geo:
+                    raise ValueError(f"{where}: needs_geo_pos=True, but the kernel reads neither "
+                                     f"{' nor '.join(_GEO_INPUTS)}; valid: needs_geo_pos=False, "
+                                     f"or the inputs {', '.join(_GEO_INPUTS)}")
             outputs = tuple(kernel.outputs)
+            if hook == "post_step":
+                head, props, masks = _check_post_outputs(where, name, outputs, own_specs, owners)
+                _check_write_when(where, kernel, props, masks)
+                if "status.proposal" not in parts[name]["writes"]:
+                    raise ValueError(f"{where}: a post_step kernel needs the resource "
+                                     "status.proposal in resources().writes")
+                bound = sorted({s for s, _r in parts[name]["optional"].get("proposals", ())
+                                if s in _BOUND_STATUSES})
+                if bound and head != 3:
+                    names_ = " and ".join(status_to_string(s) for s in bound)
+                    raise ValueError(f"{where}: a post_step kernel of a module that proposes "
+                                     f"{names_} has the outputs (status, reason, z), got "
+                                     f"{outputs!r}; valid: the depth output z, z_top for "
+                                     "surfaced and z_bot for settled")
+                continue
+            _check_write_when(where, kernel, [], [])
             if hook == "init_particles":
                 if len(outputs) != 1:
                     raise ValueError(f"{where}: an init_particles kernel has exactly one output, "
@@ -498,31 +697,7 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
                                      f"{other_module}; valid: one init_particles kernel per "
                                      "property")
                 init_writers[out] = (name, fn)
-            elif hook == "post_step":
-                if outputs not in POST_STEP_OUTPUTS:
-                    raise ValueError(f"{where}: a post_step kernel has the outputs (status, "
-                                     f"reason, z) or (status, reason), got {outputs!r}; valid: "
-                                     "the outputs status, reason and optionally z, in that order")
-                if "status.proposal" not in parts[name]["writes"]:
-                    raise ValueError(f"{where}: a post_step kernel needs the resource "
-                                     "status.proposal in resources().writes")
-                bound = sorted({s for s, _r in parts[name]["optional"].get("proposals", ())
-                                if s in _BOUND_STATUSES})
-                if bound and outputs != POST_STEP_OUTPUTS[0]:
-                    names = " and ".join(status_to_string(s) for s in bound)
-                    raise ValueError(f"{where}: a post_step kernel of a module that proposes "
-                                     f"{names} has the outputs (status, reason, z), got "
-                                     f"{outputs!r}; valid: the depth output z, z_top for "
-                                     "surfaced and z_bot for settled")
             else:  # vertical_velocity
-                read_geo = [x for x in _GEO_INPUTS if x in kernel.inputs]
-                if read_geo and not geo:
-                    raise ValueError(f"{where}: reads {read_geo[0]}, which needs "
-                                     "KernelSpec(..., needs_geo_pos=True)")
-                if geo and not read_geo:
-                    raise ValueError(f"{where}: needs_geo_pos=True, but the kernel reads neither "
-                                     f"{' nor '.join(_GEO_INPUTS)}; valid: needs_geo_pos=False, "
-                                     f"or the inputs {', '.join(_GEO_INPUTS)}")
                 if len(outputs) != 1:
                     raise ValueError(f"{where}: a vertical_velocity kernel has exactly one output, "
                                      f"got {len(outputs)}; valid: one output, the term in m/s "
@@ -532,17 +707,77 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
                                      "velocity.vertical in resources().writes")
 
 
-def _check_post_step_vertical(names, parts, facts: RunFacts) -> None:
-    """Refuses (ValueError) a post_step kernel in a 2-D run: its inputs ``z_top``, ``z_bot`` are
-    the bounds of a vertical column, which a 2-D run does not have."""
+def _check_post_step_2d(names, parts, facts: RunFacts) -> None:
+    """Refuses (ValueError) a post_step kernel in a 2-D run that reads ``z_top`` or ``z_bot`` or
+    outputs ``z``: the bounds of a vertical column, which a 2-D run does not have."""
     if facts.vertical != "2d":
         return
     for name in names:
         for kernel in parts[name]["kernels"]:
-            if kernel.hook == "post_step":
+            if kernel.hook != "post_step":
+                continue
+            if (any(x in _COLUMN_BOUNDS for x in kernel.inputs)
+                    or tuple(kernel.outputs[:3]) == POST_STEP_OUTPUTS[0]):
                 raise ValueError(f"modules.{name}: kernel {_function_name(kernel)}: a post_step "
-                                 "kernel needs a 3-D run in this version of KELP; valid: "
-                                 "mode.Fdrift3D: true")
+                                 "kernel in a 2-D run cannot read z_top or z_bot or write z; "
+                                 "valid: mode.Fdrift3D: true, or a kernel without them")
+
+
+def _check_fields(name: str, fields) -> Optional[Tuple[str, float]]:
+    """The field requirements of module ``name``: none, or exactly one masked primary field
+    (``stream="primary"``, ``role="active_stage"``, ``evaluator="masked_uv"``, ``params`` exactly
+    ``{"floor": f}`` with ``0 < f < 1``).  Returns ``(var, floor)`` of that requirement or None.
+    Refuses (TypeError) an item that is not a FieldRequirement; (ValueError) any other requirement
+    and a second one: "modules.<name>: field requirement <repr> arrives in a later version of
+    KELP"."""
+    found: Optional[Tuple[str, float]] = None
+    for req in fields:
+        if not isinstance(req, FieldRequirement):
+            raise TypeError(f"modules.{name}: required_fields must give FieldRequirement items, "
+                            f"got {_type_name(req)}")
+        params = req.params
+        accepted = (found is None
+                    and (req.stream, req.role, req.evaluator) == _MASKED_PRIMARY
+                    and params is not None and set(params) == {"floor"}
+                    and 0.0 < params["floor"] < 1.0)
+        if not accepted:
+            raise ValueError(f"modules.{name}: field requirement {req!r} arrives in a later "
+                             "version of KELP")
+        found = (req.var, float(params["floor"]))
+    return found
+
+
+def _check_primary_mask_facts(primary_mask: Tuple[str, str, float], facts: RunFacts) -> None:
+    """The facts a masked primary field runs with; refuses (ValueError) the first that does not
+    hold, naming the module and the key to set."""
+    m = primary_mask[0]
+    healpix = facts.mesh == "healpix"
+    if facts.uv_interp != "barycentric":
+        raise ValueError(f"modules.{m}: the masked stencil is barycentric; set "
+                         f"numerics.uv_interp: barycentric (got {facts.uv_interp})")
+    if facts.elem_search == "walk":
+        raise ValueError(f"modules.{m}: numerics.elem_search: walk is not supported with pure "
+                         "ice in this version")
+    if facts.pchip:
+        raise ValueError(f"modules.{m}: numerics.temporal_reconstruction: pchip is not "
+                         "supported with pure ice in this version")
+    if facts.sigma_layer not in (None, 0):
+        raise ValueError(f"modules.{m}: pure ice tracks the surface field; mode.sigma_layer "
+                         f"must be null or 0 (got {facts.sigma_layer})")
+    if not facts.var_uv_set:
+        raise ValueError(f"modules.{m}: name the ice velocity explicitly: set mode.var_u and "
+                         "mode.var_v (e.g. uice, vice)")
+    if not facts.clock_declared:
+        raise ValueError(f"modules.{m}: {CLOCK_REFUSAL}")
+    if healpix and facts.healpix_geometry == "pixel":
+        raise ValueError(f"modules.{m}: pure ice needs mesh.healpix_geometry: dual (node "
+                         "scalars)")
+    if facts.on_exhausted == "cycle":
+        raise ValueError(f"modules.{m}: time.on_exhausted: cycle is not supported with pure ice "
+                         "in this version")
+    if healpix and not facts.wet_mask_vars_set:
+        raise ValueError(f"modules.{m}: the wet mask must come from an ocean-velocity store: "
+                         "set mesh.wet_mask_vars")
 
 
 def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[ResolvedModules]:
@@ -554,38 +789,58 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     2. every name known (a built-in class is imported and checked);
     3. per module, in name order: its config, the canonical config (exactly
        JSON values), its properties (a property written to the trajectory
-       output, ``to_write``, has a float dtype and a name not in
-       ``mode.sample_vars``, ``facts.sample_vars``; an unwritten property
-       passes both), no required field, its kernels (KernelSpec
+       output at every record, ``to_write`` with scope ``"record"``, has a
+       float dtype; a written property of either scope has a name not in
+       ``mode.sample_vars``, ``facts.sample_vars``; a trajectory-scope property
+       may have any dtype; an unwritten property passes both), its field
+       requirements (none, or one masked primary field: ``stream="primary"``,
+       ``role="active_stage"``, ``evaluator="masked_uv"``,
+       ``params={"floor": f}`` with ``0 < f < 1``; any other "arrives in a
+       later version of KELP"), its kernels (KernelSpec
        items of a known hook the version drives; stored), its random streams,
        its backward policy, its resources, the optional methods: the boundaries
        (a Boundaries of Outcome members, each accepted at its side, a
        non-default outcome exactly with the side's resource), then the
        proposals (integer (status, reason) pairs, a proposable status, a reason
-       in 0-4, non-empty exactly with ``status.proposal``); then the backward
-       rules of a backward run: none but ``clamp_alive`` at both boundaries in
-       3-D, no proposal of a module with a ``post_step`` kernel (2-D and 3-D;
-       a module that only declares proposals is accepted), the module's own
-       backward policy;
-    4. across modules: the writers and readers of every resource, the run order,
-       the properties together, then the kernels of the driven hooks: every
-       input a name of ``kelp.api.HOOK_INPUTS`` for its hook, a float64
-       property of the run (any module's), ``const.<identifier>`` or (init
-       only) ``seed_column_<k>`` with ``k >= 7``; an ``init_particles`` kernel
-       writes exactly one float64 property of its own module, no property
-       written by two; a ``vertical_velocity`` kernel has exactly one output and
-       its module writes ``velocity.vertical`` (a writer of that resource
-       without such a kernel is accepted); a ``post_step`` kernel has the
-       outputs of :data:`POST_STEP_OUTPUTS` and its module writes
-       ``status.proposal``; in a module that proposes ``SURFACED`` or
-       ``SETTLED`` it has the depth output ``z`` (the run refuses a fired
-       ``SURFACED`` proposal not at ``z_top``, a ``SETTLED`` one not at
-       ``z_bot``); ``KernelSpec.needs_geo_pos`` is a bool (``numpy.bool_``
-       accepted), true only on a ``vertical_velocity`` kernel, and true
-       exactly when the kernel reads ``lon_geo`` or ``lat_geo`` (``n_j2000``
-       needs no flag);
-    5. the capability matrix of the run, then no ``post_step`` kernel in a 2-D
-       run;
+       in 0-10, non-empty exactly with ``status.proposal``), then the
+       backward proposals (``backward_proposals()``, default none: pairs of
+       the proposals); then the backward rules of a backward run: none but
+       ``clamp_alive`` at both boundaries in 3-D, no proposal outside the
+       backward proposals of a module with a ``post_step`` kernel (2-D and
+       3-D; a module that only declares proposals is accepted), the module's
+       own backward policy;
+    4. across modules: one masked primary field per run at most, the writers
+       and readers of every resource, the run order, the properties together,
+       then the kernels of the driven hooks: every input a name of
+       ``kelp.api.HOOK_INPUTS`` for its hook, a property of the run (any
+       module's) of the dtype float64, float32, int32, int8 or uint8 with a
+       finite initial value (``int64`` and a NaN initial value refused naming
+       the property), ``const.<identifier>`` or (init only)
+       ``seed_column_<k>`` with ``k >= 7``; the ``post_step`` inputs
+       ``ice_*`` and ``coastal`` only with a masked primary field; an
+       ``init_particles`` kernel writes exactly one float64 property of its
+       own module, no property written by two; a ``vertical_velocity`` kernel
+       has exactly one output and its module writes ``velocity.vertical`` (a
+       writer of that resource without such a kernel is accepted); a
+       ``post_step`` kernel has the outputs ``(status, reason[, z],
+       *writes)`` (the head of :data:`POST_STEP_OUTPUTS`; each write once, a
+       property of its own module of a kernel dtype or ``mask.<name>``), its
+       ``KernelSpec.write_when`` maps each masked property output to one mask
+       output and uses every mask output (``write_when`` on another hook is
+       refused), and its module writes ``status.proposal``; in a module that
+       proposes ``SURFACED`` or ``SETTLED`` it has the depth output ``z``
+       (the run refuses a fired ``SURFACED`` proposal not at ``z_top``, a
+       ``SETTLED`` one not at ``z_bot``); ``KernelSpec.needs_geo_pos`` is a
+       bool (``numpy.bool_`` accepted), true only on a ``vertical_velocity``
+       or ``post_step`` kernel, and true exactly when the kernel reads
+       ``lon_geo`` or ``lat_geo`` (``n_j2000`` needs no flag);
+    5. the capability matrix of the run, then, with a masked primary field
+       (``ResolvedModules.primary_mask``), the run facts it needs
+       (``numerics.uv_interp: barycentric``, no ``elem_search: walk``, no PCHIP,
+       ``mode.sigma_layer`` null or 0, ``mode.var_u`` and ``mode.var_v`` named, a
+       declared clock, the HEALPix dual geometry, no ``on_exhausted: cycle``,
+       ``mesh.wet_mask_vars`` on HEALPix), then in a 2-D run no ``post_step``
+       kernel that reads ``z_top`` or ``z_bot`` or outputs ``z``;
     6. the pair rules.
     """
     if not _check_raw(raw):
@@ -629,21 +884,21 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             if spec.name in _HOOK_INPUT_NAMES or spec.name.startswith(_SEED_COLUMN_PREFIX):
                 raise ValueError(f"modules.{name}: property {spec.name!r}: the name is reserved "
                                  "(an input of a hook, or seed_column_<k>)")
-        for spec in written_properties(specs):
+        record_written = written_properties(specs)
+        for spec in record_written:
             if np.dtype(spec.dtype).kind in "iu":
                 raise ValueError(f"modules.{name}: property {spec.name!r} ({spec.dtype}) is "
                                  "written to the trajectory output, which this version of KELP "
                                  "does for float properties only; valid: PropertySpec(..., "
                                  "to_write=False), or the dtype float64 or float32")
+        # a written variable of either scope may not take the name of a sampled field
+        for spec in record_written + trajectory_properties(specs):
             if spec.name in facts.sample_vars:
                 raise ValueError(f"modules.{name}: property {spec.name!r} is written to the "
                                  "trajectory output, and mode.sample_vars writes a sampled field "
                                  "of the same name; valid: a property name not in "
                                  "mode.sample_vars, or PropertySpec(..., to_write=False)")
-        fields = tuple(inst.required_fields())
-        if fields:
-            raise ValueError(f"modules.{name}: module fields are not read by this version of KELP "
-                             f"(required_fields gives {len(fields)})")
+        masked = _check_fields(name, tuple(inst.required_fields()))
         kernels = tuple(inst.kernels())
         for kernel in kernels:
             if not isinstance(kernel, KernelSpec):
@@ -673,10 +928,11 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         props = optional["proposals"] if "proposals" in optional else ()
         bounds = _check_boundaries(name, bounds, writes)
         props = _check_proposals(name, props, writes)
+        back_props = _check_backward_set(name, optional.get("backward_proposals", ()), props)
         # the backward rules: the outcome check first (its message names the side and the
         # outcome to change), then the proposals, then the module's own policy
         _check_backward_outcomes(name, bounds, facts)
-        _check_backward_proposals(name, props, kernels, facts)
+        _check_backward_proposals(name, props, back_props, kernels, facts)
         if backward is BackwardPolicy.REFUSE and facts.time_dir < 0:
             raise ValueError(f"modules.{name}: backward tracking refused by the module "
                              f"(backward policy {backward.value})")
@@ -684,6 +940,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
             optional["boundaries"] = bounds
         if "proposals" in optional:
             optional["proposals"] = props
+        if "backward_proposals" in optional:
+            optional["backward_proposals"] = back_props
         statuses = [_OUTCOME_STATUS[o] for o in (bounds.surface, bounds.bottom)
                     if o is not Outcome.CLAMP_ALIVE]
         statuses += [s for s, _ in props]
@@ -692,17 +950,26 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         parts[name] = dict(cls=cls, inst=inst, config=config, specs=specs, writes=writes,
                            reads=frozenset(declared.reads), backward=backward, streams=streams,
                            optional=optional, statuses=statuses, reasons=[r for _, r in props],
-                           needs_reasons=needs, kernels=kernels)
+                           needs_reasons=needs, kernels=kernels, masked=masked)
     # 4. across modules
+    masked_names = [n for n in names if parts[n]["masked"] is not None]
+    if len(masked_names) > 1:
+        raise ValueError(f"modules: one primary-field mask per run: {masked_names[0]} and "
+                         f"{masked_names[1]} both request masked_uv")
+    primary_mask = None
+    if masked_names:
+        primary_mask = (masked_names[0],) + parts[masked_names[0]]["masked"]
     all_writes = {n: parts[n]["writes"] for n in names}
     all_reads = {n: parts[n]["reads"] for n in names}
     resources.check_writers_and_reads(all_writes, all_reads)
     order = resources.order_modules(all_writes, all_reads)
     properties = check_property_specs([s for n in names for s in parts[n]["specs"]])
-    _check_kernels(names, parts, properties)
-    # 5. the capability matrix, then the hooks a 2-D run cannot drive
+    _check_kernels(names, parts, properties, primary_mask)
+    # 5. the capability matrix, then the post_step inputs and outputs a 2-D run cannot drive
     rows = capabilities.check_capabilities(facts, names)
-    _check_post_step_vertical(names, parts, facts)
+    if primary_mask is not None:
+        _check_primary_mask_facts(primary_mask, facts)
+    _check_post_step_2d(names, parts, facts)
     # 6. the pair rules
     resources.check_pair_rules(all_writes, facts)
     # 7. the result
@@ -725,7 +992,7 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     needs_reasons = any(parts[n]["needs_reasons"] for n in names)
     return ResolvedModules(modules=tuple(resolved), properties=properties, record=record,
                            attribute=attribute, facts=facts, declared=declared_set,
-                           needs_reasons=needs_reasons)
+                           needs_reasons=needs_reasons, primary_mask=primary_mask)
 
 
 def resolve_config(config) -> Optional[ResolvedModules]:
@@ -762,7 +1029,8 @@ def _listed(items) -> str:
 def info_lines(resolved: ResolvedModules) -> List[str]:
     """The ``Modules:`` block of ``kelp info``: the run order, then one block per
     module in run order (properties, then ``output:`` with the properties written
-    to the trajectory output when it has any, writes, reads, backward policy,
+    to the trajectory output at every record when it has any, then ``per
+    trajectory:`` with its properties of scope ``"trajectory"`` when it has any, writes, reads, backward policy,
     capability; then its outcomes when one is not ``clamp_alive`` and its
     proposals when it has any); at the end the declared statuses when a module status (6-8) is
     declared, and a line on the failure reasons when the modules need them."""
@@ -774,6 +1042,9 @@ def info_lines(resolved: ResolvedModules) -> List[str]:
         written = written_properties(m.properties)
         if written:
             lines.append(f"      {'output:':<15}" + ", ".join(p.name for p in written))
+        summaries = trajectory_properties(m.properties)
+        if summaries:
+            lines.append(f"      {'per trajectory:':<15} " + ", ".join(p.name for p in summaries))
         lines.append(f"      {'writes:':<15}" + _listed(m.writes))
         lines.append(f"      {'reads:':<15}" + _listed(m.reads))
         lines.append(f"      {'backward:':<15}" + m.backward.value)

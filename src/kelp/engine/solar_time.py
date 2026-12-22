@@ -36,6 +36,13 @@ The calendar mappings (names compared lower-case):
   would move the time of day by 20 min per model day.
 
 Any other calendar (``julian``, ``none``, …) and an axis without a calendar is refused.
+
+:func:`calendar_md` gives the calendar inputs of a ``post_step`` kernel
+(``cal_md0``, ``cal_md``, ``cal_dyear``): the date of a run-clock time in the axis'
+own calendar (no mapping to Gregorian instants) as ``100·month + day + seconds of the
+day / 86400`` and the year; it takes the calendars of :data:`CALENDAR_MAPPINGS` and
+``julian``.
+
 This module imports NumPy at its top and ``cftime`` inside the functions.
 """
 from __future__ import annotations
@@ -43,7 +50,7 @@ from __future__ import annotations
 import datetime as _dt
 import warnings
 from types import MappingProxyType
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -178,3 +185,64 @@ def days_since_j2000(times, units: str, calendar: str) -> np.ndarray:
     secs = np.array([_seconds_since_j2000(d, mapping, cal) for d in dates],
                     dtype=np.float64).reshape(t.shape)
     return (secs + frac.reshape(t.shape)) / _SECONDS_PER_DAY
+
+
+#: the calendars of :func:`calendar_md`: those of :data:`CALENDAR_MAPPINGS` and ``julian``
+CALENDAR_MD_CALENDARS = tuple(CALENDAR_MAPPINGS) + ("julian",)
+
+
+def calendar_md(t: float, units: str, calendar: str) -> Tuple[float, int]:
+    """The calendar date of a run-clock time as ``(100·month + day + s/86400, year)``.
+
+    The date is that of the time axis' own calendar (labels, not a Gregorian
+    instant): ``s`` is the seconds since midnight of that day.  Whole seconds
+    are split off as :func:`days_since_j2000` splits them: the date of
+    ``floor(t)`` comes from ``cftime.num2date``, and the epoch's fraction of
+    a second plus ``t − floor(t)`` is added to the seconds of the day (a sum
+    of a whole second or more carries into the next second first, so the
+    value at midnight is the next day's ``100·month + day``).
+
+    Parameters
+    ----------
+    t : float
+        Seconds since the epoch of ``units`` (negative before it).
+    units : str
+        ``"seconds since YYYY-MM-DD hh:mm:ss[.f]"``, the epoch of the time axis.
+    calendar : str
+        The axis's CF calendar (:data:`CALENDAR_MD_CALENDARS`; compared lower-case).
+
+    Returns
+    -------
+    (float, int)
+        ``100·month + day + seconds_of_day / 86400`` and the calendar year,
+        e.g. ``(314.5, 2005)`` for 2005-03-14T12:00.
+
+    Raises
+    ------
+    ValueError
+        For a calendar outside :data:`CALENDAR_MD_CALENDARS` or ``None`` (naming it
+        and the valid list), and for units that are not ``seconds since`` an epoch.
+    """
+    cal = calendar.lower() if isinstance(calendar, str) else None
+    if cal not in CALENDAR_MD_CALENDARS:
+        raise ValueError(
+            f"time axis calendar {calendar!r}: the calendar inputs cal_md0, cal_md, cal_dyear "
+            f"support {', '.join(CALENDAR_MD_CALENDARS)}")
+    if not str(units).strip().lower().startswith("seconds since "):
+        raise ValueError(
+            f"time axis units {units!r}: the calendar inputs cal_md0, cal_md, cal_dyear need "
+            f"a run clock in 'seconds since' an epoch")
+    import cftime
+
+    t = float(t)
+    whole = float(np.floor(t))
+    frac = t - whole
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", cftime.CFWarning)
+        d = cftime.num2date(whole, units, calendar=cal, only_use_cftime_datetimes=True)
+    part = d.microsecond / 1_000_000.0 + frac
+    if part >= 1.0:
+        d = d.replace(microsecond=0) + _dt.timedelta(seconds=1)
+        part -= 1.0
+    seconds = float(d.hour * 3600 + d.minute * 60 + d.second) + part
+    return 100.0 * d.month + d.day + seconds / _SECONDS_PER_DAY, int(d.year)

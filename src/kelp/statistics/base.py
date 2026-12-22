@@ -941,6 +941,13 @@ class Statistic(abc.ABC):
         modules declare, sorted.  Set per instance next to ``expiry`` by
         ``build_statistics_set`` and ``info_lines`` (default ``()``: a run
         whose modules declare none of them, or a run without modules).
+    reasons : tuple of int
+        The run's declared reason codes in code order
+        (``config.run_reasons``): the ``reason`` coordinate of a ``failures``
+        item, whose ``beached_to_retired`` transition needs ``ICE_ABSENT`` (5)
+        among them.  Set per instance next to ``declared`` (default
+        ``(0, 1, 2, 3, 4)``: a run whose modules declare no other reason, or a
+        run without modules).
     """
     type: ClassVar[str] = ""
     table_rule: ClassVar[Dict[str, str]] = {"shards": "concat", "legs": "last", "jobs": "concat"}
@@ -954,6 +961,7 @@ class Statistic(abc.ABC):
     primary_array: ClassVar[Optional[str]] = "count"
     expiry: bool = False
     declared: Tuple[int, ...] = ()
+    reasons: Tuple[int, ...] = (0, 1, 2, 3, 4)
 
     @classmethod
     def table_step_rule(cls, column: str) -> Optional[str]:

@@ -135,20 +135,23 @@ def _config(tmp_path, data, modules, *, n_steps=4, center=(5.0, 5.0), depths=(10
 # ---------------------------------------------------------------------------
 
 def test_hook_vocabulary_and_kernel_flag():
-    """``vertical_velocity`` ends with ``lon_geo``, ``lat_geo``, ``n_j2000``; the other hooks
-    are unchanged; ``KernelSpec.needs_geo_pos`` is the last field, default False.
+    """``vertical_velocity`` ends with ``lon_geo``, ``lat_geo``, ``n_j2000``; ``init_particles``
+    reads none of them and ``post_step`` the geographic position but not ``n_j2000`` (its
+    other inputs: ``tests/test_module_post_contract.py``); ``KernelSpec.needs_geo_pos`` is the
+    fifth field, default False.
 
-    Mutant: the three names added to ``post_step`` too -> red."""
+    Mutant: ``n_j2000`` added to ``post_step`` too -> red."""
     vertical = api.HOOK_INPUTS["vertical_velocity"]
     assert vertical[-3:] == ("lon_geo", "lat_geo", "n_j2000")
     assert vertical[:-3] == ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub",
                              "sub_step", "z_top", "z_bot")
-    for hook in ("init_particles", "post_step"):
-        assert not {"lon_geo", "lat_geo", "n_j2000"} & set(api.HOOK_INPUTS[hook]), hook
+    assert not {"lon_geo", "lat_geo", "n_j2000"} & set(api.HOOK_INPUTS["init_particles"])
+    assert {"lon_geo", "lat_geo"} <= set(api.HOOK_INPUTS["post_step"])
+    assert "n_j2000" not in api.HOOK_INPUTS["post_step"]
     assert len(api.HOOK_INPUTS["init_particles"]) == 13
-    assert len(api.HOOK_INPUTS["post_step"]) == 19
+    assert len(api.HOOK_INPUTS["post_step"]) == 33
     assert KernelSpec("vertical_velocity", kern).needs_geo_pos is False
-    assert [f.name for f in dataclasses.fields(KernelSpec)][-1] == "needs_geo_pos"
+    assert [f.name for f in dataclasses.fields(KernelSpec)][4] == "needs_geo_pos"
     # positional construction of the four older fields is unchanged
     spec = KernelSpec("vertical_velocity", kern, ("lon",), ("dw",))
     assert (spec.inputs, spec.outputs, spec.needs_geo_pos) == (("lon",), ("dw",), False)
@@ -174,11 +177,11 @@ def _module(hook, inputs, flag, *, outputs=("dw",), props=(), writes=("velocity.
     ("vertical_velocity", ("z_refl", "lat_geo"), False,
      "modules.g: kernel kern: reads lat_geo, which needs KernelSpec(..., needs_geo_pos=True)"),
     ("init_particles", ("lon",), True,
-     "modules.g: kernel kern: needs_geo_pos is driven for vertical_velocity kernels only in "
-     "this version of KELP"),
+     "modules.g: kernel kern: needs_geo_pos is driven for vertical_velocity and post_step "
+     "kernels only in this version of KELP"),
     ("post_step", ("status",), True,
-     "modules.g: kernel kern: needs_geo_pos is driven for vertical_velocity kernels only in "
-     "this version of KELP"),
+     "modules.g: kernel kern: needs_geo_pos=True, but the kernel reads neither lon_geo nor "
+     "lat_geo; valid: needs_geo_pos=False, or the inputs lon_geo, lat_geo"),
     ("vertical_velocity", ("lon", "n_j2000"), True,
      "modules.g: kernel kern: needs_geo_pos=True, but the kernel reads neither lon_geo nor "
      "lat_geo; valid: needs_geo_pos=False, or the inputs lon_geo, lat_geo"),

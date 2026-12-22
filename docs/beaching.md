@@ -49,9 +49,11 @@ beaching layer.
 
 With `time.max_age_days` a particle that reaches its maximum age becomes
 EXPIRED at the start of the next step, for good. A BEACHED particle expires
-too, but only when it could still re-float, that is when `resuspension` is not
-`never`; under `never` a stranded particle stays BEACHED, so the beached count
-keeps every stranding. A particle that strands in its last step of motion is
+too when `resuspension` is not `never`, or when its reason is `LANDFAST`
+(code 9, set by `modules.sea_ice` with `landfast: true` — clearing its reason
+to `0` so the reason reflects the current status); under `never` any other
+stranded particle stays BEACHED, so the beached count keeps every coastal
+stranding. A particle that strands in its last step of motion is
 recorded as stranded in that step and expires at the start of the following
 one. The beaching hook leaves EXPIRED particles alone, so expiry cannot be
 undone (`configuration.md` §6).
@@ -212,9 +214,10 @@ dry flat draws no release chance at all.
 **Landfast exclusion:** when the run tracks failure reasons
 (`mode.track_failure_reason`), any `BEACHED` particle whose reason is
 `StatusReason.LANDFAST` (code 9) is left out of the entire resuspension block: it
-never resuspends under any policy and its `wet_streak` counter stays 0. No part of
-this version sets `LANDFAST`, so every run behaves identically until a physics
-module uses it.
+never resuspends under any policy and its `wet_streak` counter stays 0. The
+built-in `sea_ice` module (`modules.sea_ice` with `landfast: true`) sets
+`LANDFAST` and releases those particles through its own `post_step` kernel
+(`sea_ice.md` §5).
 
 
 **failure_reason interplay** (2026-08-16): the `on_failure` remap turns a

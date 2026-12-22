@@ -746,6 +746,26 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   `jobs` merge accepts different values when every job sets the key (one release per
   job, each with its own age); a job with it and one without are refused.
 
+## Pure sea-ice runs (`modules.sea_ice`)
+
+- `modules.sea_ice` declares `RETIRED` (status 8) with reason `ICE_ABSENT` (5)
+  and, when `landfast: true`, `LANDFAST` (9). The six item types not yet
+  extended for module statuses (`field_events`, `field_excursions`, `regions`,
+  `age_moments`, `along_path`, `pair_separation`) are refused; `budget`,
+  `counts`, `snapshots`, `failures`, `crossings`, `horizon_crossings`,
+  `face_transports`, `sums`, and `statistics.end_record` run.
+- `failures` maps post-step reason codes through the run's declared `reason`
+  coordinate (`0 1 2 3 4 5`, or `0 1 2 3 4 5 9` with `landfast: true`; codes,
+  not 0-based indices) and appends `beached_to_retired` last (ice melting under
+  a beached or landfast particle). Stores with different `reason` coordinates
+  cannot be merged.
+- Unmasked primary-velocity quantities are refused at load (`u`, `v`, `u_eddy`,
+  `v_eddy` and their `delta_`/`change_` forms in `sums.quantities`,
+  `log_properties`, and `along_path.extrema`; `age_moments` with `velocity` or
+  `davis`; `statistics.references`; and `kelp.statistics.FlowSampler` /
+  `sample_velocity`). Listing `conc_var` in `statistics.variables` keeps it in
+  the physics payload without writing it to trajectory output.
+
 ## Row properties, weights, trajectories and store format
 
 - **Row properties (`log_properties`):** `crossings` (`log: true`),

@@ -23,7 +23,8 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .particles import MOBILE_STATUSES, ParticleState, ParticleStatus, in_set, make_state
+from .particles import (MOBILE_STATUSES, ParticleState, ParticleStatus, StatusReason, in_set,
+                        make_state)
 
 
 #: Relative tolerance band for whole-step grid checks: ``band = STEP_GRID_REL_BAND * max(|dt|, 1.0)`` s.
@@ -131,38 +132,52 @@ def expire_aged(
     ``EXPIRED`` if it is in the mobile set (``MOBILE_STATUSES``: ``ALIVE``
     or ``SURFACED``), or ``BEACHED`` when ``include_beached`` is True.
     ``SETTLED`` and ``RETIRED`` particles never expire in this version of
-    KELP; ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.  An
-    expiring ``SURFACED`` particle's ``failure_reason`` is cleared to 0.
-    Returns the same ``ParticleState`` object when nothing changes.
+    KELP; ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.  A
+    ``BEACHED`` particle whose ``failure_reason`` is ``LANDFAST`` (set only by
+    a module, which alone can release it) expires also when
+    ``include_beached`` is False.  The reason of an expiring ``SURFACED`` or
+    ``LANDFAST`` particle is cleared to 0 (the reason describes the current
+    status).  Returns the same ``ParticleState`` object when nothing
+    changes, and keeps the ``failure_reason`` array when no expiring
+    particle carries one of those two.
     """
     if max_age_steps is None:
         return state
     n_max = int(max_age_steps)
     g = int(global_step_i)
     rs = state.release_step
+    if rs is None and g < n_max:
+        return state
+    fr = state.failure_reason
+    beached = state.status == ParticleStatus.BEACHED
+    eligible = in_set(state.status, MOBILE_STATUSES)
+    landfast = None
+    if fr is not None:
+        landfast = beached & (fr == StatusReason.LANDFAST)
+        if not landfast.any():
+            landfast = None
+    if include_beached:
+        eligible = eligible | beached
+    elif landfast is not None:
+        eligible = eligible | landfast
     if rs is None:
-        if g < n_max:
-            return state
-        to_exp = in_set(state.status, MOBILE_STATUSES)
-        if include_beached:
-            to_exp = to_exp | (state.status == ParticleStatus.BEACHED)
+        to_exp = eligible
     else:
         r = np.maximum(np.asarray(rs, dtype=np.int64), 0)
-        due = (g - r) >= n_max
-        eligible = in_set(state.status, MOBILE_STATUSES)
-        if include_beached:
-            eligible = eligible | (state.status == ParticleStatus.BEACHED)
-        to_exp = due & eligible
+        to_exp = ((g - r) >= n_max) & eligible
     if not np.any(to_exp):
         return state
     status = state.status.copy()
     status[to_exp] = ParticleStatus.EXPIRED
-    fr = state.failure_reason
     if fr is not None:
         # the reason describes the current status: an expiring SURFACED
-        # particle drops SURFACE_HIT, as an expiring ALIVE or BEACHED one
-        # carries NONE (the array is kept when no SURFACED particle expires)
-        clear = to_exp & (state.status == ParticleStatus.SURFACED)
+        # particle drops SURFACE_HIT and an expiring LANDFAST one LANDFAST, as
+        # an expiring ALIVE or BEACHED one carries NONE (the array is kept
+        # when no such particle expires)
+        held = state.status == ParticleStatus.SURFACED
+        if landfast is not None:
+            held = held | landfast
+        clear = to_exp & held
         if np.any(clear):
             fr = fr.copy()
             fr[clear] = 0

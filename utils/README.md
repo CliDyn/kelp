@@ -8,7 +8,7 @@ arguments (`--help`).
 | Tool | Driven by | What it does |
 |------|-----------|--------------|
 | `extract_fesom_region.py` | YAML (`--config`) | Cut a region out of a large FESOM2 mesh + variable files → a smaller NetCDF/Zarr subset that the FESOM2 reader loads directly. |
-| `extract_healpix_region.py` | YAML (positional) | Cut a pixel subset out of a HEALPix store → one self-describing Zarr the HEALPix reader consumes transparently (docs/healpix.md §4). With an interface table (the store's own, else `source.levels`) every vertical axis is checked against it before any cut; `region.max_levels: M` then keeps M interfaces for w and M−1 entries for the layer variables, and the extract carries the table and the source's bed. `max_levels: 1` = a surface extract for 2-D runs (no table). |
+| `extract_healpix_region.py` | YAML (positional) | Cut a pixel subset out of a HEALPix store → one self-describing Zarr the HEALPix reader consumes transparently (docs/healpix.md §4). With an interface table (the store's own, else `source.levels`) every vertical axis is checked against it before any cut; `region.max_levels: M` then keeps M interfaces for w and M−1 entries for the layer variables, and the extract carries the table and the source's bed. `max_levels: 1` = a surface extract for 2-D runs (no table). For a sea-ice extract, list the ice variables (such as `uice`, `vice`, `a_ice`) explicitly under `variables:`. |
 | `reconstruct_w.py` | YAML (`--config`) | Reconstruct Cartesian vertical velocity W from u, v, ssh when the model output has no W. |
 | `reconstruct_w_healpix.py` | YAML (positional) | Reconstruct the vertical velocity w from layer u, v and the sea-surface height of a HEALPix store (whole sphere, NEST) into a store in the DestinE layout that the HEALPix reader takes through `data.ncinput_w`; resumable, one flag per record (docs/w_reconstruction.md §6). |
 | `check_grid_hash_cell.py` | a run config | Report nodes per grid-hash window and widened anchors for candidate cells, at the seeds and the element centres. |
@@ -39,6 +39,9 @@ Config sections (full annotated example: `extract_fesom_region.example.yaml`):
   Velocity as `u_path`/`v_path` (+ optional `w_path`/`ssh_path`) or an `input`
   directory of `u*`/`v*`/… ; any extras under `extra_vars` (node- or
   element-based). Common name aliases (`temp`/`thetao`, `salt`/`so`) are applied.
+  For a pure sea-ice extract, point `u_path` and `v_path` at `uice` and `vice`
+  and include `a_ice` in `extra_vars` (or list `uice`, `vice`, `a_ice` in the
+  extractor's `variables:` for `extract_healpix_region.py`).
 - **`region`** — `mode: bbox` with a nested `bbox: {min_lon, max_lon, min_lat,
   max_lat}`; or `center_radius` with `center: {lon, lat}` + `radius_km`; or
   `polygon` with `polygon_path`. An element is kept when it intersects the
@@ -211,7 +214,11 @@ trajectory output formats (`docs/io_and_time.md` §5):
 - **Format 2** (global attribute `kelp_output_format = 2`, record dimension
   `time`): the merged store keeps the record dimension `time`, the `time`
   `units` and `calendar`, and the `release_*` variables (one value per
-  particle, concatenated like the particles). Float arrays keep NaN as fill
+  particle, concatenated like the particles). Every other `(trajectory,)`
+  variable — the per-trajectory module properties, of any integer or float
+  dtype — is joined the same way in its own dtype, thinned shards included;
+  its dtype and attributes must be equal in every shard, else the merge is
+  refused naming the variable and the shard. Float arrays keep NaN as fill
   value, and the merged `trajectory` holds the global particle index, starting
   at the first shard's `particle_offset`. A shard written without velocity
   variables because none of its particles was ever alive (before 2026-10-14 a

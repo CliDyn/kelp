@@ -40,6 +40,9 @@ RESERVED_NAMES = frozenset({
 }) | frozenset(CORE_RESTART_NAMES)
 
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
+_FLAG_MEANING = re.compile(r"[a-z0-9_]+")
+#: the scopes a property may have
+PROPERTY_SCOPES = ("record", "trajectory")
 
 
 @dataclass(frozen=True)
@@ -61,8 +64,21 @@ class PropertySpec:
     units, standard_name, long_name : str or None
         Descriptive attributes.
     to_write : bool
-        ``True``: written to the trajectory output at every record (float
-        dtypes only in this version).
+        ``True``: written to the trajectory output; with ``scope="record"``
+        at every record (float dtypes only in this version), with
+        ``scope="trajectory"`` as one value per trajectory.
+    scope : str
+        ``"record"`` (default): a value per record, written as a
+        ``(trajectory, time)`` variable when ``to_write``.
+        ``"trajectory"``: one value per trajectory, written as a
+        ``(trajectory,)`` variable in the property's own dtype (any dtype of
+        :data:`PROPERTY_DTYPES`; needs ``to_write=True``).
+    flags : tuple of (int, str) pairs or None
+        CF ``flag_values`` and ``flag_meanings`` of an integer property of
+        scope ``"trajectory"``.
+    comment : str or None
+        The ``comment`` attribute of a trajectory-scope variable; ``None``
+        gives the default comment.
     """
     name: str
     dtype: str
@@ -72,6 +88,9 @@ class PropertySpec:
     standard_name: Optional[str] = None
     long_name: Optional[str] = None
     to_write: bool = True
+    scope: str = "record"
+    flags: Optional[Tuple[Tuple[int, str], ...]] = None
+    comment: Optional[str] = None
 
 
 #: the core property of the beaching model, carried exactly when beaching is on
@@ -144,6 +163,12 @@ def _initial_refusal(spec: PropertySpec) -> Optional[str]:
         xf = float(x)
     except OverflowError:
         return "not finite as a float"
+    if np.isnan(xf) and (not spec.to_write or spec.scope == "trajectory"):
+        # "none yet" of a property that is never written per record
+        return None
+    if np.isnan(xf):
+        return ("a float dtype takes a finite number; NaN only for a property not "
+                "written per record (to_write=False or scope='trajectory')")
     if not np.isfinite(xf):
         return "a float dtype takes a finite number"
     with np.errstate(over="ignore"):
@@ -151,6 +176,37 @@ def _initial_refusal(spec: PropertySpec) -> Optional[str]:
     if not np.isfinite(cast):
         return f"not finite after the cast to {spec.dtype}"
     return None
+
+
+def _is_int(x) -> bool:
+    return isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_))
+
+
+def _check_flags(spec: PropertySpec, where: str) -> None:
+    """The rules of ``spec.flags`` (not None); ``ValueError`` naming the rule."""
+    dt = np.dtype(spec.dtype)
+    if dt.kind not in "iu" or spec.scope != "trajectory":
+        raise ValueError(f"{where}: flags are allowed only on an integer property of scope "
+                         "'trajectory'")
+    flags = spec.flags
+    pairs = isinstance(flags, tuple) and len(flags) > 0 and all(
+        isinstance(f, tuple) and len(f) == 2 and _is_int(f[0]) and isinstance(f[1], str)
+        for f in flags)
+    if not pairs:
+        raise ValueError(f"{where}: flags {flags!r}; valid: a non-empty tuple of (int value, "
+                         "str meaning) pairs")
+    info = np.iinfo(dt)
+    seen = set()
+    for value, meaning in flags:
+        v = int(value)
+        if v in seen:
+            raise ValueError(f"{where}: flag value {v} is given twice")
+        seen.add(v)
+        if not info.min <= v <= info.max:
+            raise ValueError(f"{where}: flag value {v} is outside [{int(info.min)}, "
+                             f"{int(info.max)}] of {spec.dtype}")
+        if not _FLAG_MEANING.fullmatch(meaning):
+            raise ValueError(f"{where}: flag meaning {meaning!r} must match [a-z0-9_]+")
 
 
 def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, ...]:
@@ -164,8 +220,15 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
     an ``initial`` that does not fit the dtype: a boolean for any dtype; for
     an integer dtype anything but a finite whole number inside the dtype's
     range; for a float dtype anything not finite before and after the cast
-    (``0.1`` for ``float32`` is accepted although it rounds); a ``to_write``
-    that is not a bool (``int`` 0 and 1 included; ``numpy.bool_`` passes).
+    (``0.1`` for ``float32`` is accepted although it rounds) — NaN is accepted
+    for a float property not written per record (``to_write=False`` or
+    ``scope="trajectory"``), infinity never; a ``to_write`` that is not a bool
+    (``int`` 0 and 1 included; ``numpy.bool_`` passes); a ``scope`` not in
+    :data:`PROPERTY_SCOPES`; scope ``"trajectory"`` without ``to_write``;
+    ``flags`` on anything but an integer property of scope ``"trajectory"``,
+    ``flags`` that are not a non-empty tuple of ``(int, str)`` pairs, a flag
+    value given twice or outside the dtype's range, a flag meaning not
+    matching ``[a-z0-9_]+``; a ``comment`` that is not a str or None.
     """
     out = []
     seen = set()
@@ -190,19 +253,36 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
         if tuple(spec.shape_tail) != ():
             raise ValueError(f"{where}: shape_tail {tuple(spec.shape_tail)}; valid: () "
                              "(one value per particle)")
+        if not isinstance(spec.scope, str) or spec.scope not in PROPERTY_SCOPES:
+            raise ValueError(f"{where}: scope {spec.scope!r}; valid: "
+                             f"{', '.join(PROPERTY_SCOPES)}")
         why = _initial_refusal(spec)
         if why is not None:
             raise ValueError(f"{where}: initial {spec.initial!r} does not fit the dtype "
                              f"{spec.dtype}: {why}")
         if not isinstance(spec.to_write, (bool, np.bool_)):
             raise ValueError(f"{where}: to_write {spec.to_write!r}; valid: True or False")
+        if spec.scope == "trajectory" and not spec.to_write:
+            raise ValueError(f"{where}: scope 'trajectory' needs to_write=True (one value "
+                             "per trajectory written to the output)")
+        if spec.flags is not None:
+            _check_flags(spec, where)
+        if spec.comment is not None and not isinstance(spec.comment, str):
+            raise ValueError(f"{where}: comment {spec.comment!r}; valid: a str or None")
         out.append(spec)
     return tuple(sorted(out, key=lambda s: s.name))
 
 
 def written_properties(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, ...]:
-    """The specs of ``specs`` with ``to_write``, in the given order."""
-    return tuple(spec for spec in specs if spec.to_write)
+    """The specs of ``specs`` written at every record: ``to_write`` and scope
+    ``"record"``, in the given order."""
+    return tuple(spec for spec in specs if spec.to_write and spec.scope == "record")
+
+
+def trajectory_properties(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, ...]:
+    """The specs of ``specs`` of scope ``"trajectory"`` (one value per
+    trajectory in the output), in the given order."""
+    return tuple(spec for spec in specs if spec.scope == "trajectory")
 
 
 def restart_variable(name: str) -> str:
@@ -247,6 +327,7 @@ def build_extras(specs: Sequence[PropertySpec], n: int, *,
     return out
 
 
-__all__ = ["PROPERTY_DTYPES", "RESTART_EXTRA_PREFIX", "RESERVED_NAMES",
+__all__ = ["PROPERTY_DTYPES", "PROPERTY_SCOPES", "RESTART_EXTRA_PREFIX", "RESERVED_NAMES",
            "CORE_RESTART_NAMES", "PropertySpec", "WET_STREAK", "Extras",
-           "check_property_specs", "written_properties", "restart_variable", "build_extras"]
+           "check_property_specs", "written_properties", "trajectory_properties",
+           "restart_variable", "build_extras"]

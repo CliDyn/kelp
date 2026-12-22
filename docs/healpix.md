@@ -196,6 +196,60 @@ main store (plus the eta store), and runs are unchanged. The rules:
   a run with separate stores uses the whole stores, with `mesh.crop_bbox` for a
   region.
 
+**The vector frame of a FESOM2 remap** (2026-12). A store remapped from FESOM2
+output keeps the `FESOM_autorotate_back_to_geo` and `FESOM_force_rotation`
+global attributes. When they say that the vectors are in the model's rotated
+frame (`FESOM_autorotate_back_to_geo = 0` with `FESOM_force_rotation ≠ 0`), the
+run is refused before any output, naming the store: the main store in the
+reader hook `prepare`, a `data.ncinput_v` store when it is joined. Stores with
+the vectors rotated back (−1 or 1), from an unrotated mesh, or without the
+attributes (the DestinE stores) are read as before. The rule and its reasons:
+`io_and_time.md` §2, "The vector frame of FESOM2 output".
+
+**The wet mask from another store** (`mesh.wet_mask_vars`, 2026-12). An ice
+velocity is NaN over open water in some stores (SIMIP-style `siu`/`siv`), so
+the mask "finite u and v at record 0" of an ice store covers only the first
+record's ice, and a particle that later drifts into newly frozen water leaves
+the mesh. `mesh.wet_mask_vars: [uo, vo]` (or one name) builds the wet mask
+from those variables of `mesh.meshpath` instead — an ocean-velocity store on
+the same grid — at record 0 on the tracked level; that store need not hold
+`mode.var_u` / `var_v`, a listed name it lacks is refused naming it, and the
+mesh carries no `healpix_wet_mask = "u"` stamp. Because the mesh store is not
+the data store, the reader hook `prepare` compares, first and with or without
+a mode, the data store's nside and ordering (its `crs`; a store without one is
+taken at the mesh's nside in NEST) and the cell count of u with the mesh
+store's, and refuses a mismatch naming both stores. A pure-ice run on HEALPix
+requires the key.
+
+**Reads of a pure-ice run.** In a run whose module masks the primary velocity
+with a concentration (`modules.sea_ice`), the ice velocity is the main store,
+v comes from `data.ncinput_v` and the concentration from
+`data.ncinput_scalars` (it joins the names the run reads, as the dry mask
+does, and stays in every step's fields even when the statistics read it too).
+Each record read is then:
+
+- *The 5 % guard on the ice.* The record's concentration `A` is read first;
+  the fraction of non-finite u or v is counted only over the nodes where `A`
+  is finite and `A · scale ≥ floor` (the run's units scale and the mask
+  floor), so open water that is NaN in the ice store does not count; with no
+  such node the fraction is 0 and the record is read.
+- *Open water, not an empty store.* The empty-record refusal of joined
+  variables (above) is not applied to v or to the concentration: a record
+  without a finite value at the tracked nodes is ice-free there. A record
+  without a finite concentration gives one warning (once per process and
+  store) naming the store and the record: "treated as open water (a store
+  written for part of the period looks the same)". The startup probes of
+  `mode.sample_vars` and `statistics.variables` take the same rule for the
+  concentration; every other variable keeps the refusal.
+- *No zeroing.* Non-finite u and v are left as they are, so the masked
+  interpolation drops such nodes (zeroed, an ice node without a velocity would
+  count as ice at rest).
+
+Every run without the module reads exactly as described above. The full
+pure-ice guide (stencil masking, clock and cadence rules, units from values,
+`LANDFAST`, year class, summaries, and refusals) is in `sea_ice.md`, with a
+ready template in `examples/config_sea_ice_healpix.yaml`.
+
 A store without w, such as ICON in the DestinE stores, gets one from
 `utils/reconstruct_w_healpix.py`, which reconstructs w from u, v and the
 sea-surface height and writes a store that `data.ncinput_w` takes

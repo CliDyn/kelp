@@ -175,11 +175,15 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   in the attributes: key per-particle data such as a seed row or a pulse by these ids,
   never by position, and never assume a regular spacing).
 - `z` is depth, **positive-down metres** — take `abs()` if you only want magnitude.
-- `status`: **ALIVE = 1, BEACHED = 2, OUTSIDE = 3, NOT_RELEASED = 4**, and **EXPIRED = 5** only in
+- `status`: **ALIVE = 1, BEACHED = 2, OUTSIDE = 3, NOT_RELEASED = 4**, **EXPIRED = 5** only in
   a run with `time.max_age_days` (the store's global attribute `max_age_steps` and the
-  `flag_values` of `status` then list it). Filter to `status == ALIVE` for presence maps / live
-  paths. Positions of not-yet-released particles are NaN; dead and beached particles keep their
-  frozen last position. An expired particle is alive through age `max_age_steps` (its last step of
+  `flag_values` of `status` then list it), and module statuses **SURFACED = 6, SETTLED = 7,
+  RETIRED = 8** when declared by the run's physics modules (listed in `status` `flag_values` /
+  `flag_meanings`). Similarly, `failure_reason` carries codes `0..4` plus any module-declared
+  codes in `5..10` (`ICE_ABSENT = 5`, `LANDFAST = 9` for `modules.sea_ice`) in `flag_values` /
+  `flag_meanings`. Filter to `status == ALIVE` for presence maps / live
+  paths. Positions of not-yet-released particles are NaN; dead, beached, settled, and retired
+  particles keep their frozen last position. An expired particle is alive through age `max_age_steps` (its last step of
   motion), shows status 5 at its final position in the first record after that, and has NaN
   positions in every later record: take its end position from that first status-5 record (or from
   the last finite position), never from the last record.
@@ -203,15 +207,27 @@ Authoritative description: `docs/io_and_time.md` §5–§6. Which format: `ds.at
   `release_time` is the schedule rounded to `dt` and never NaN (a particle never activated has
   one after the last record); the positions are NaN only after a resume from a pre-format-2 restart.
 - `vel_u, vel_v, vel_w` = the FLOW velocity (same sign forward and backward) the integrator evaluated
-  at the step's START position and time (`rk45`: at the end of its last accepted substep); NaN unless the particle was ALIVE through the whole step
+  at the step's START position and time (`rk45`: at the end of its last accepted substep; in a
+  pure sea-ice run in discrete mode, stage 1's masked velocity from the end-of-step record at the
+  step-start position); NaN unless the particle was ALIVE through the whole step
   (or SURFACED for `vel_u`/`vel_v`; NaN on dying records and for dead, beached, settled, retired or not-released particles); no `vel_w` in 2-D. Sampled fields (`sample_vars`)
   are at the record's instant (discrete mode: the forcing record at the end of the step) and are NaN outside the mobile set (`ALIVE` or `SURFACED`).
-- **Module properties** (e.g. `w_sink` from `modules.buoyancy`, in m/s positive down; `comment = "per-particle module property"`):
-  each written float property of a configured module is a `(trajectory, time)` variable holding the
-  particle's own value — not a flow value sampled at its position (unchanged in backward runs). It
-  is finite wherever the record's position is finite (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`,
-  `BEACHED`, `OUTSIDE`, and `EXPIRED` on its first record at or after retirement) and NaN only
-  where the position is NaN (`NOT_RELEASED`, and `EXPIRED` on later records).
+- **Module properties and 1-D trajectory summaries:**
+  - *Record-scope properties* (e.g. `w_sink` from `modules.buoyancy`, in m/s positive down; `comment = "per-particle module property"`):
+    each written float property of a configured module (`scope="record"`) is a `(trajectory, time)` variable holding the
+    particle's own value — not a flow value sampled at its position (unchanged in backward runs). It
+    is finite wherever the record's position is finite (`ALIVE`, `SURFACED`, `SETTLED`, `RETIRED`,
+    `BEACHED`, `OUTSIDE`, and `EXPIRED` on its first record at or after retirement) and NaN only
+    where the position is NaN (`NOT_RELEASED`, and `EXPIRED` on later records).
+  - *Trajectory-scope summaries* (e.g. `ice_end_n`, `ice_end_conc`, `ice_end_kind`, and with features
+    on `landfast_entries`, `landfast_first_n`, `landfast_first_lon`, `landfast_first_lat`, `year_class`
+    from `modules.sea_ice`): 1-D `(trajectory,)` variables in their declared dtype (unaffected by
+    `numerics.output_float32: true`, no `coordinates` attribute; integer summaries may carry CF
+    `flag_values`/`flag_meanings` such as `ice_end_kind` `0 none 1 threshold 2 all_masked`). Written
+    at checkpoints, restored on resume reopen, and written at loop finish; read once per store (no
+    time loop needed). In `xr.concat` across chain segments with `data_vars="minimal"`, check that
+    the last segment holds the final summary values (each segment writes its own end-of-segment
+    values).
 - **Precision:** a store with the global attribute `output_float32 = 1` (run with
   `numerics.output_float32: true`) holds `lon`, `lat`, `z`, `vel_*`, the sampled fields and any
   written module properties as float32, each the rounded float64 value of the run (`time`,

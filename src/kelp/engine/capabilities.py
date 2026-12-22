@@ -2,7 +2,8 @@
 
 :func:`run_facts` reads the facts of a run from its configuration
 (backend, mesh, vertical coordinate, integrator, diffusion scheme and its
-resolved composition, time direction, maximum age); :data:`ROWS` is the table of
+resolved composition, time direction, maximum age, and the facts a masked
+primary field needs); :data:`ROWS` is the table of
 verdicts, the first matching row decides.  :func:`render_markdown` prints
 the table that ``docs/architecture.md`` carries.
 
@@ -46,6 +47,27 @@ class RunFacts:
     sample_vars : tuple of str
         ``mode.sample_vars``, the sampled fields the trajectory output
         writes; ``()`` by default.  Not part of :meth:`describe`.
+    uv_interp, elem_search : str
+        ``numerics.uv_interp`` (default ``"leastsq"``) and
+        ``numerics.elem_search`` (default ``"local"``).
+    pchip : bool
+        ``numerics.temporal_reconstruction`` is ``"pchip"``.
+    sigma_layer : int or None
+        ``mode.sigma_layer``.
+    healpix_geometry : str
+        ``mesh.healpix_geometry`` (default ``"dual"``).
+    on_exhausted : str
+        ``time.on_exhausted`` (default ``"stop"``).
+    var_uv_set : bool
+        ``mode.var_u`` and ``mode.var_v`` are both named (neither None nor empty).
+    clock_declared : bool
+        ``data.time_averaging`` or ``data.time_stamp`` is set.
+    wet_mask_vars_set : bool
+        ``mesh.wet_mask_vars`` is set.
+
+    The fields after ``sample_vars`` are read only by the checks of a masked
+    primary field (``ResolvedModules.primary_mask``); none is part of
+    :meth:`describe`.
     """
     backend: str
     mesh: str
@@ -56,6 +78,15 @@ class RunFacts:
     time_dir: float
     max_age: bool = False
     sample_vars: Tuple[str, ...] = ()
+    uv_interp: str = "leastsq"
+    elem_search: str = "local"
+    pchip: bool = False
+    sigma_layer: Optional[int] = None
+    healpix_geometry: str = "dual"
+    on_exhausted: str = "stop"
+    var_uv_set: bool = False
+    clock_declared: bool = False
+    wet_mask_vars_set: bool = False
 
     def describe(self) -> str:
         """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
@@ -67,6 +98,9 @@ def run_facts(config) -> RunFacts:
     """The facts of the run of ``config`` (an ``AppConfig`` or any object with
     its ``mode``, ``mesh`` and ``numerics`` attributes; without a ``time``
     attribute ``max_age`` is False; ``sample_vars`` from ``mode.sample_vars``).
+    The facts of a masked primary field are read with their defaults where
+    the object lacks the section or the key (``time``, ``data``,
+    ``mesh.wet_mask_vars``, ...).
 
     A combination of diffusion scheme and integrator that the run refuses
     (``NotImplementedError`` of :func:`kelp.core.config.resolve_composition`)
@@ -94,12 +128,26 @@ def run_facts(config) -> RunFacts:
     else:
         diffusion = "off"
         composition = None
+    mode, mesh, numerics = config.mode, config.mesh, config.numerics
+    time_cfg = getattr(config, "time", None)
+    data_cfg = getattr(config, "data", None)
     return RunFacts(backend="numba", mesh=mesh_type, vertical=vertical, integrator=integrator,
                     diffusion=diffusion, composition=composition,
                     time_dir=float(config.mode.time_dir),
-                    max_age=getattr(getattr(config, "time", None), "max_age_days", None) is not None,
+                    max_age=getattr(time_cfg, "max_age_days", None) is not None,
                     sample_vars=tuple(str(v) for v in
-                                      (getattr(config.mode, "sample_vars", None) or ())))
+                                      (getattr(config.mode, "sample_vars", None) or ())),
+                    uv_interp=str(getattr(numerics, "uv_interp", "leastsq")),
+                    elem_search=str(getattr(numerics, "elem_search", "local")),
+                    pchip=getattr(numerics, "temporal_reconstruction", "linear") == "pchip",
+                    sigma_layer=getattr(mode, "sigma_layer", None),
+                    healpix_geometry=str(getattr(mesh, "healpix_geometry", "dual")),
+                    on_exhausted=str(getattr(time_cfg, "on_exhausted", "stop")),
+                    var_uv_set=bool(getattr(mode, "var_u", None))
+                    and bool(getattr(mode, "var_v", None)),
+                    clock_declared=(getattr(data_cfg, "time_averaging", None) is not None
+                                    or getattr(data_cfg, "time_stamp", None) is not None),
+                    wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)))
 
 
 @dataclass(frozen=True)
@@ -138,6 +186,13 @@ ROWS: Tuple[CapabilityRow, ...] = (
                   "the vertical column step on the end-of-step sigma column"),
     CapabilityRow("fesomc_sigma", "numba", "fesomc", "sigma", "*", "*", "*", False,
                   "no other module supports sigma coordinates in this version"),
+    CapabilityRow("sea_ice_fesom2", "numba", "fesom2", "2d", "*", "off", "sea_ice", True,
+                  "pure-ice mode on the FESOM2 node mesh"),
+    CapabilityRow("sea_ice_healpix", "numba", "healpix", "2d", "*", "off", "sea_ice", True,
+                  "pure-ice mode on the HEALPix dual mesh"),
+    CapabilityRow("sea_ice_other", "*", "*", "*", "*", "*", "sea_ice", False,
+                  "pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in "
+                  "this version"),
     CapabilityRow("default", "*", "*", "*", "*", "*", "*", True,
                   "the fixed-step Euler, RK2 and RK4 paths"),
 )

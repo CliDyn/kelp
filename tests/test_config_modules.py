@@ -19,7 +19,10 @@ from kelp.core.config import AppConfig, load_config
 from kelp.engine import registry
 from tests._module_probe import Probe
 
-EXAMPLES = sorted((Path(__file__).parents[1] / "examples").glob("config_*.yaml"))
+_ALL_EXAMPLES = sorted((Path(__file__).parents[1] / "examples").glob("config_*.yaml"))
+#: the examples without a ``modules:`` section, and those with one (each loads)
+EXAMPLES = [p for p in _ALL_EXAMPLES if "\nmodules:" not in "\n" + p.read_text(encoding="utf-8")]
+MODULE_EXAMPLES = [p for p in _ALL_EXAMPLES if p not in EXAMPLES]
 
 MINIMAL_YAML = """\
 mode:
@@ -71,6 +74,15 @@ def test_appconfig_fields():
 
 def test_examples_are_there():
     assert len(EXAMPLES) == 9
+    assert [p.name for p in MODULE_EXAMPLES] == [
+        "config_sea_ice_fesom2.yaml", "config_sea_ice_healpix.yaml"]
+
+
+@pytest.mark.parametrize("path", MODULE_EXAMPLES, ids=[p.name for p in MODULE_EXAMPLES])
+def test_module_examples_load(path):
+    """An example with a ``modules:`` section loads and keeps it."""
+    cfg = load_config(str(path))
+    assert set(cfg.modules) == {"sea_ice"}
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=[p.name for p in EXAMPLES])

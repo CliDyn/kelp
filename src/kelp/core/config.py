@@ -681,6 +681,15 @@ class MeshConfig:
     #            (element-layout u/v => the fused leastsq kernels;
     #            v1 is 2-D only, no sampling / spatial Kh).
     healpix_geometry: str = "dual"
+    # The variables of mesh.meshpath whose finite values at record 0 (on the
+    # tracked level) form the wet mask, in place of the u / v found there:
+    # one or two names, e.g. [uo, vo] of an ocean-velocity store when the
+    # tracked velocity (sea ice) is NaN in open water.  The data store's grid
+    # must equal that store's (checked in the reader's prepare).  None (the
+    # default) = the mask from u and v of mesh.meshpath, as before; required
+    # by a pure-ice HEALPix run.  Dropped from the run record, the statistics
+    # compatibility record and the shared-fields tag while None.
+    wet_mask_vars: Optional[List[str]] = None
     # NEMO only: "tpoint" (default; quads of T-points + face->T averaging,
     # uv_interp barycentric) or "cgrid" (exact Arakawa C-grid: F-point cells,
     # needs glamf/gphif in meshpath, uv_interp nemo_cgrid).
@@ -746,6 +755,17 @@ class MeshConfig:
                 "mesh.healpix_geometry must be 'dual' or 'pixel', got "
                 f"{self.healpix_geometry!r}"
             )
+        if self.wet_mask_vars is not None:
+            if self.type != "healpix":
+                raise ValueError("mesh.wet_mask_vars applies to mesh.type healpix only")
+            names = self.wet_mask_vars
+            ok = (isinstance(names, (list, tuple)) and 1 <= len(names) <= 2
+                  and all(isinstance(n, str) and n.strip() for n in names))
+            if not ok:
+                raise ValueError(
+                    "mesh.wet_mask_vars must be a list of one or two variable names "
+                    f"of mesh.meshpath (e.g. [uo, vo]), got {names!r}")
+            self.wet_mask_vars = [str(n) for n in names]
         if self.healpix_zoom is not None:
             if (isinstance(self.healpix_zoom, bool)
                     or not isinstance(self.healpix_zoom, int)
@@ -1219,7 +1239,8 @@ def load_config(path: str) -> AppConfig:
         from ..statistics.config import check_statuses
         check_statuses(cfg.statistics,
                        declared=(resolved.declared if resolved is not None else None),
-                       expiry=cfg.time.max_age_days is not None)
+                       expiry=cfg.time.max_age_days is not None,
+                       primary_mask=(resolved.primary_mask if resolved is not None else None))
     return cfg
 
 

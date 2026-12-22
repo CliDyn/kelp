@@ -61,6 +61,11 @@ Safety rules (2026-08 review):
   (float32 and float64 records) are refused, naming the variable — never
   converted; the merged store keeps the shards' dtype (and their
   ``output_float32`` attribute);
+- every ``(trajectory,)`` variable (``release_*`` and the per-trajectory
+  module properties of any dtype, ``PropertySpec(scope="trajectory")``) is
+  joined along ``trajectory`` in its own dtype, thinned shards included; its
+  dtype and attributes must be equal in every shard (refused naming the
+  variable and the shard);
 - every shard variable must have exactly ``(count, n_obs)`` /
   ``(count,)`` shape (a truncated store — e.g. a killed job — raises
   instead of being broadcast);
@@ -342,6 +347,30 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                 "variable a config will ever have, so a set difference "
                 "means the shard configs differed")
     names0 = union
+
+    # per-trajectory (trajectory,) variables (release_*, module summaries of
+    # any dtype): one dtype and one attribute set across the shards — the
+    # merged variable takes the first shard's attributes
+    for name in sorted(names0):
+        first = None
+        for p, g, names in zip(shard_paths, groups, per_names):
+            if name not in names or g[name].ndim != 1 or name == "time":
+                continue
+            a = g[name]
+            key = (np.dtype(a.dtype), dict(a.attrs))
+            if first is None:
+                first = key
+                continue
+            if key[0] != first[0]:
+                raise ValueError(
+                    f"shard {p}: variable {name!r} is {key[0].name}, the first "
+                    f"shard's {first[0].name} — shards must come from identical "
+                    "configurations")
+            if key[1] != first[1]:
+                raise ValueError(
+                    f"shard {p}: the attributes of variable {name!r} differ from "
+                    "the first shard's — shards must come from identical "
+                    "configurations")
 
     # the rows each shard holds, copied at the cumulative row counts
     counts = [int(g["lon"].shape[0]) for g in groups]

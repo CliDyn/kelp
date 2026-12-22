@@ -220,10 +220,13 @@ def _needs_preflight_lines(resolved, diffusion) -> bool:
     column step that runs, an active column step with
     ``numerics.diffusion.az_dt_sub_max`` or ``az_guard_f`` set (checked, or
     without effect), or a module with its own ``preflight`` or
-    ``attributes``."""
+    ``attributes``; or a masked primary field (pure ice: the data checks of
+    its preflight)."""
     from ..engine.preflight import _kick_runs
     from ..engine.registry import column_active
 
+    if getattr(resolved, "primary_mask", None) is not None:
+        return True
     hooks = {spec.hook for m in resolved.modules for spec in m.kernels}
     if "init_particles" in hooks or "post_step" in hooks:
         return True
@@ -293,9 +296,48 @@ def _module_lines(config, reader, mesh, ds):
     epoch = time_axis_epoch(ds)
     units, calendar = epoch if epoch is not None else ("seconds", None)
 
-    def context(idx0, t_first, t_last):
+    # a pure-ice run (a masked primary field): the data decisions of every
+    # realization's own window, as the run makes them (once per start)
+    ice_decisions = {}
+    ice_clock = {}
+
+    ice_warned = []
+
+    def decision_of(start, k):
+        if start not in ice_decisions:
+            import warnings
+            from ..engine.primary_ice import preflight_ice
+            times_, n_clock_ = ice_clock["times"], ice_clock["n_steps"]
+            # the warnings of the data checks (units attribute, step length)
+            # as one line each, "warning: ...", on stderr like the errors
+            # (also those given before a refusal)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                try:
+                    ice_decisions[start] = preflight_ice(
+                        config, mesh, reader, ds, resolved, start_idx=start[0],
+                        sim_time_start=start[1], file_times=times_, n_steps=n_clock_,
+                        dt=dt, time_dir=direction,
+                        temporal_interp=bool(config.numerics.temporal_interp),
+                        realization=k)
+                finally:
+                    for w in caught:
+                        text = str(w.message)
+                        if text not in ice_warned:
+                            ice_warned.append(text)
+                            print(f"warning: {text}", file=sys.stderr)
+        return ice_decisions[start]
+
+    def context(idx0, t_first, t_last, start=None):
         def first_record():
-            return reader.read_velocities(ds, idx0, mesh, config.mode, diffusion=diffusion)
+            kw = {}
+            if (resolved.primary_mask is not None and config.mesh.type == "healpix"
+                    and start is not None):
+                from ..readers.healpix import IceReadArgs
+                d = decision_of(start, starts.index(start))
+                kw["ice"] = IceReadArgs(conc_var=d.conc_var, floor=d.floor, scale=d.scale)
+            return reader.read_velocities(ds, idx0, mesh, config.mode, diffusion=diffusion,
+                                          **kw)
 
         return build_context(
             config, mesh, dt=dt, time_dir=float(direction),
@@ -313,13 +355,14 @@ def _module_lines(config, reader, mesh, ds):
             start_idx, sim_time_start, num_runs=config.time.num_runs,
             run_interval=config.time.run_interval, file_times=times, n_time_total=n_time,
             on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+        ice_clock.update(times=times, n_steps=n_clock)
 
         def context_of(start):
             return context(*preflight_clock(
                 temporal_interp=bool(config.numerics.temporal_interp),
                 sim_time_start=start[1], start_idx=start[0], file_times=times,
                 n_time_total=n_time, n_steps=n_clock, dt=dt, time_dir=direction,
-                on_exhausted=on_exhausted, cycle=cyc))
+                on_exhausted=on_exhausted, cycle=cyc), start=start)
     else:
         times, _file_dt = extract_time_info(ds)
         idx0 = max(0, min(int(getattr(config.time, "start_time_idx", 0) or 0), n_time - 1))
@@ -331,40 +374,95 @@ def _module_lines(config, reader, mesh, ds):
             return context(idx0, t_first, t_last)
 
     plans = preflight_realizations(resolved, starts, context_of, diffusion=diffusion)
+    if resolved.primary_mask is not None and ice_clock:
+        # every realization start the run preflights (a refusal: exit 1)
+        for k, start in enumerate(starts):
+            decision_of(start, k)
     yield from realization_lines(
         plans, run_folder=run_folder_of(config.data.output_path or None, config.statistics),
         folder_line=True)
+    if resolved.primary_mask is not None and ice_decisions:
+        yield from _ice_lines(config, resolved, [decision_of(s, k) for k, s in enumerate(starts)],
+                              dt)
+
+
+def _ice_lines(config, resolved, decisions, dt):
+    """The pure-ice block of ``kelp info`` (``engine.primary_ice.info_block``)
+    after the ``Modules:`` block: one block when every realization made the
+    same decisions, else one per realization (its index in the header)."""
+    from ..engine.primary_ice import info_block
+
+    name = resolved.primary_mask[0]
+    module = next((m.module for m in resolved.modules if m.name == name), None)
+    blocks = [info_block(d, config, module, dt=dt) for d in decisions]
+    if all(b == blocks[0] for b in blocks):
+        yield from blocks[0]
+        return
+    for k, block in enumerate(blocks):
+        yield block[0][:-1] + f", realization {k}:"
+        yield from block[1:]
+
+
+def _masked_primary(config) -> bool:
+    """Whether the run's modules mask its primary velocity (pure sea ice);
+    False without modules or when they do not resolve (the ``Modules:``
+    block reports that)."""
+    if not config.modules:
+        return False
+    from ..engine.registry import resolve_config
+    try:
+        resolved = resolve_config(config)
+    except Exception:
+        return False
+    return resolved is not None and resolved.primary_mask is not None
 
 
 def _check_realization_starts(config, ds) -> None:
-    """The run's refusal of a realization that starts outside the records under
-    ``on_exhausted: stop`` (:func:`kelp.readers.refuse_realization_starts`, the
-    function the run calls), on the start :func:`kelp.readers.run_clock_start`
-    resolves.  Nothing is checked when the step or the step count is unknown or
-    the start does not resolve (the run reports those).
+    """The run's refusals of the realizations' starts, on the start
+    :func:`kelp.readers.run_clock_start` resolves, with the functions the run
+    calls: under ``on_exhausted: stop`` a realization that starts outside the
+    records (:func:`kelp.readers.refuse_realization_starts`), and, in a run
+    whose modules mask the primary velocity (pure sea ice), a
+    time-interpolated RK step grid that misses the records at any
+    realization's start (:func:`kelp.readers.refuse_step_grid_starts`; other
+    runs keep their ``kelp info`` as it was).  Nothing is checked when the
+    step or the step count is unknown or the start does not resolve (the run
+    reports those).
 
     Raises
     ------
     ValueError
         The run's message.
     """
-    if config.time.on_exhausted != "stop":
+    masked = _masked_primary(config)
+    on_exhausted = config.time.on_exhausted
+    if on_exhausted != "stop" and not masked:
         return
-    from ..readers import refuse_realization_starts, run_clock_start
+    from ..readers import (exact_cycle, refuse_realization_starts, refuse_step_grid_starts,
+                           run_clock_start)
     from ..statistics.config import _info_steps
 
     n_steps, dt = _info_steps(config, ds)
     if n_steps is None or not dt:
         return
     try:
-        times, start_idx, sim_time_start, _n = run_clock_start(config, ds, dt=abs(float(dt)))
+        times, start_idx, sim_time_start, n_clock = run_clock_start(config, ds,
+                                                                    dt=abs(float(dt)))
     except ValueError:
         return
     n_time = int(ds.sizes["time"]) if "time" in ds.dims else 0
-    refuse_realization_starts(
-        config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
-        n_time_total=n_time, on_exhausted="stop",
-        temporal_interp=bool(config.numerics.temporal_interp), dt=abs(float(dt)), cyc=None)
+    temporal_interp = bool(config.numerics.temporal_interp)
+    if on_exhausted == "stop":
+        refuse_realization_starts(
+            config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
+            n_time_total=n_time, on_exhausted="stop", temporal_interp=temporal_interp,
+            dt=abs(float(dt)), cyc=None)
+    if masked:
+        cyc = exact_cycle(ds, times, n_time) if on_exhausted == "cycle" else None
+        refuse_step_grid_starts(
+            config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
+            n_time_total=n_time, on_exhausted=on_exhausted, temporal_interp=temporal_interp,
+            dt=abs(float(dt)), cyc=cyc, n_steps=n_clock)
 
 
 def _seed_release_column(config) -> bool:
@@ -574,6 +672,20 @@ def _cmd_info(args: argparse.Namespace) -> int:
         print(f"error: {refusal}", file=sys.stderr)
         return 1
 
+    # the physics modules resolved before the mesh is read (and again for the
+    # Modules: block): a pure-ice run (a masked primary field) opens its
+    # concentration with the dataset
+    extra_vars = ()
+    if config.modules:
+        try:
+            from ..engine.registry import resolve_config
+            resolved = resolve_config(config)
+        except ValueError as exc:
+            print(f"error: modules: {exc}", file=sys.stderr)
+            return 1
+        if resolved.primary_mask is not None:
+            extra_vars = (str(resolved.primary_mask[1]),)
+
     print(f"Config: {config_path}")
     print(f"  Mesh type: {config.mesh.type}")
     print(f"  Mesh path: {config.mesh.meshpath}")
@@ -620,7 +732,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         # the levels and the open_dataset keywords of a run (the max_levels
         # cut, separate v/w/eta paths, the var_az diffusion block, the stamp
         # options, the beaching dry mask): one helper with run_tracking
-        ds = _open_run_dataset(reader, mesh, config)
+        ds = _open_run_dataset(reader, mesh, config, extra_vars=extra_vars)
     except Exception as exc:
         print(f"error: could not open dataset {config.data.ncinput!r}: {exc}",
               file=sys.stderr)
@@ -641,7 +753,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
             from ..readers.healpix import describe_stores
             for line in describe_stores(ds, mesh, config.mode,
                                         config.data.ncinput,
-                                        _scalar_names(config)):
+                                        _scalar_names(config, extra=extra_vars)):
                 print(line)
         if "time" in ds.dims:
             n_time = ds.sizes["time"]
@@ -663,7 +775,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         for line in lines:
             print(line)
-        # every realization's start on the records under on_exhausted: stop,
+        # every realization's start on the records under on_exhausted: stop
+        # (and, with a masked primary field, on an RK run's step grid),
         # refused as the run refuses it (one function with the run)
         try:
             _check_realization_starts(config, ds)

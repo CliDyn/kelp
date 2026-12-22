@@ -5,7 +5,7 @@
 > **Does not cover:** the method internals (see `localization.md`,
 > `velocity_interpolation.md`, `time_integration.md`, `vertical.md`,
 > `diffusion.md`, `beaching.md`, `coordinate_frame.md`, `field_sampling.md`,
-> `io_and_time.md`, `statistics.md`); config keys (see `configuration.md`).
+> `io_and_time.md`, `statistics.md`, `sea_ice.md`); config keys (see `configuration.md`).
 > **Code:** `src/kelp/tracking.py:run_tracking`,
 > `src/kelp/tracking.py:run_single_realization`,
 > `src/kelp/engine/capabilities.py:render_markdown`.
@@ -182,16 +182,24 @@ driver that calls `load_mesh` directly must apply them itself.
 
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration.md` §8) declares its per-particle
-properties, the resources it writes and reads, its random-stream identifiers,
-its backward-tracking policy, its boundary outcomes, and kernels on the three
-hooks this version drives: `init_particles`, `vertical_velocity` (the
-vertical column step; `configuration.md` §8, `dev/engine.md`) and `post_step`,
-and (in later versions) its required fields. Two built-in physics modules ship:
-`buoyancy` (`kelp.modules.buoyancy`, id `32`: per-particle settling or rise
-velocity with sea-surface and bed outcomes) and `dvm` (`kelp.modules.dvm`,
-id `33`: diel vertical migration toward a depth band set by the sun or by an
-isolume of clear-sky light; with `buoyancy` the two speeds add); properties are carried,
-checkpointed, and resumed, and runs without modules remain byte-identical.
+properties (record-scope or 1-D trajectory-scope), the resources it writes and
+reads, its random-stream identifiers, its backward-tracking policy, its
+boundary outcomes, its status proposals (and optional `backward_proposals`),
+any primary-field mask requirement (`FieldRequirement` with
+`evaluator="masked_uv"`), and kernels on the three hooks this version drives:
+`init_particles`, `vertical_velocity` (the vertical column step;
+`configuration.md` §8, `dev/engine.md`), and `post_step` (in 2-D and 3-D).
+Three built-in physics modules ship: `buoyancy` (`kelp.modules.buoyancy`, id
+`32`: per-particle settling or rise velocity with sea-surface and bed outcomes
+and optional surface re-entrainment), `dvm` (`kelp.modules.dvm`, id `33`: diel
+vertical migration toward a depth band set by the sun or by an isolume of
+clear-sky light; with `buoyancy` the two speeds add), and `sea_ice`
+(`kelp.modules.sea_ice`, id `34`, version `"2"`: 2-D pure sea-ice drift with a
+concentration-masked primary velocity stencil, ice-end retirement, optional
+`LANDFAST` anchoring, and optional year class; `sea_ice.md`). Properties are
+carried, checkpointed, and resumed, and runs without modules remain
+byte-identical (except for the FESOM2 rotated-frame vector refusal,
+`io_and_time.md` §2).
 
 Before any output is opened, the module registry checks every configured module
 against the facts of the run (backend, mesh family, vertical coordinate,
@@ -210,6 +218,9 @@ rows are evaluated from top to bottom and the first matching row decides.
 | dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
 | dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
 | fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
+| sea_ice_fesom2 | numba | fesom2 | 2d | any | off | sea_ice | yes | pure-ice mode on the FESOM2 node mesh |
+| sea_ice_healpix | numba | healpix | 2d | any | off | sea_ice | yes | pure-ice mode on the HEALPix dual mesh |
+| sea_ice_other | any | any | any | any | any | sea_ice | no | pure-ice mode runs 2-D on fesom2 or healpix with horizontal diffusion off in this version |
 | default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
 
 The first matching row decides.
@@ -225,9 +236,9 @@ the new particles' properties — in resume mode this activation runs right afte
 the forcing-exhaustion check so a step without forcing does not alter the
 state), get the velocity for this moment, keep the pre-step state (`prev_state`)
 and retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
-SURFACED, or BEACHED when resuspension is possible, → EXPIRED; only with
-`time.max_age_days`, after `prev_state` is kept and before the integrator, so
-an expired particle does not move in that step), move the particles, run the
+SURFACED, or BEACHED when resuspension is possible or its reason is `LANDFAST`,
+→ EXPIRED; only with `time.max_age_days`, after `prev_state` is kept and before
+the integrator, so an expired particle does not move in that step), move the particles, run the
 vertical column step (only when it runs, see below), fold them back into the
 periodic window (when configured), optionally apply the beaching rules, run any
 `post_step` module kernels (`PostStep.step`), settle all status proposals via
@@ -253,8 +264,9 @@ distinction matters for everything downstream.
 
 - *Temporal-interpolation mode* (`temporal_interp: true`) lets the tracking
   `dt` be smaller than the file spacing; with RK2/RK4/RK45 every record the run
-  reaches must lie on the step grid (`tracking._check_step_grid`, refused at
-  startup otherwise). The simulation tracks its own clock in seconds, set to
+  reaches must lie on the step grid (`readers._check_step_grid`, shared with
+  `kelp info` for pure-ice runs via `readers.refuse_step_grid_starts` and
+  re-imported by `tracking`; refused at startup otherwise). The simulation tracks its own clock in seconds, set to
   each record a step ends on; each step resolves which two adjacent snapshots bracket the current
   time (`_resolve_time_bracket`) and builds a blended payload from them
   (`_build_vel_payload`). When the time sits strictly between two snapshots the
@@ -278,7 +290,13 @@ position, integrates the new position over `dt`, and applies any stochastic
 diffusion kick — returning a brand-new `ParticleState` rather than mutating the
 old one (every integrator builds the result with `.replace()`; states are
 immutable). Particles that leave the domain or fail interpolation are reverted
-to their pre-step position and marked OUTSIDE. The velocity-interpolation
+to their pre-step position and marked OUTSIDE. In a pure sea-ice run
+(`ResolvedModules.primary_mask` set by `modules.sea_ice`), `euler_step` /
+`rk2_step` / `rk4_step` receive `ice=IceStepArgs(...)` and dispatch to
+`numerics/ice_drift.py:ice_step_2d`, which evaluates every stage with the
+concentration-masked barycentric stencil, records the `all_masked`, `outside`,
+and step-start concentration scratch arrays, and checks arrival containment
+(`sea_ice.md` §1). The velocity-interpolation
 method is described in `velocity_interpolation.md` and `interpolation.md`, the
 integration schemes in `time_integration.md`, the vertical motion in
 `vertical.md`, and the diffusion kick in `diffusion.md`.
@@ -307,12 +325,18 @@ feature off is byte-identical. See `configuration.md`.
 enabled, a post-step hook (`_apply_beaching_hook`) runs after the integrator
 and periodic fold and before the time clock advances. It may turn particles
 that contacted the coast or shallow water into BEACHED, and may release
-previously beached particles back to ALIVE. When beaching is disabled the hook
+previously beached particles back to ALIVE (skipping particles with reason
+`LANDFAST`). When beaching is disabled the hook
 is skipped entirely and the path is unchanged. See `beaching.md`. Immediately
-after the beaching hook, any `post_step` kernels of configured 3-D physics
-modules run on the folded end-of-step state (`kelp.engine.column.PostStep`;
-buoyancy re-entrainment is one), appending their proposals to the column step's
-proposal when it ran. Every step then passes the state through the status
+after the beaching hook, in a pure sea-ice run `engine/primary_ice.py:post_eval`
+evaluates the end-of-step concentration, masked ice speed, and coastal flag at
+the post-hook positions (anchors for `BEACHED` particles). Then any `post_step`
+kernels of configured 2-D or 3-D physics modules run on the folded end-of-step
+state (`kelp.engine.column.PostStep`; buoyancy re-entrainment in 3-D and
+`sea_ice_post` in 2-D), returning their status proposals and any property
+writes (applied via `state.with_extras` before resolution) and appending their
+proposals to the column step's proposal when it ran. Every step then passes the
+state through the status
 resolver (`resolve_state` in `src/kelp/engine/status.py`) with the beaching
 outcome as its base and those proposals, before the simulation clock advances
 and `stats.update` runs; without proposals the resolver returns the state
@@ -342,8 +366,10 @@ any requested scalar fields are sampled at the post-step particle positions
 (`_sample_record_fields`); on a rotated mesh the positions and velocity
 diagnostics are un-rotated back to geographic on a copy for output
 (`_geo_view_for_record`) while the working state stays in the mesh frame. The
-snapshot is then handed to `writer.append` (which casts the record variables
-to float32 only with `numerics.output_float32`; the run itself stays float64,
+snapshot is then handed to `writer.append` (which casts the float record
+variables — including written record-scope float module properties — to float32
+only with `numerics.output_float32`; 1-D trajectory-scope summaries stay in
+their declared dtype and the run itself stays float64,
 `io_and_time.md` §5). Restart checkpoints are written at
 the configured interval. Field sampling is covered in `field_sampling.md` and
 the rotated frame in `coordinate_frame.md`.
@@ -371,8 +397,11 @@ sequenceDiagram
         end
         L->>B: beaching hook (if enabled)
         B-->>L: state, wet_streak (stored in state.extras via with_extras)
-        opt post_step kernels (3-D runs with physics modules)
-            L->>L: PostStep.step (status proposals, e.g. re-entrainment)
+        opt pure-ice end-of-step evaluation (modules.sea_ice)
+            L->>L: primary_ice.post_eval (ice_conc, ice_speed, coastal)
+        end
+        opt post_step kernels (2-D or 3-D runs with physics modules)
+            L->>L: PostStep.step (status proposals + property writes, e.g. re-entrainment, sea_ice_post)
         end
         L->>L: resolve_state (status changes after the hook)
         L->>L: advance sim_time clock (temporal_interp mode)
@@ -528,11 +557,11 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 | `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; emitted by the absorbing boundary outcomes of the vertical column step and by `post_step` status proposals; output flag tables list them only when declared) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
 | `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle did not move with that component through the step: mobile set for `u`/`v`, column set for `w`; no `w` in 2-D) |
-| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle died (0–4 declared; 5–10 reserved and never set in this version; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and 0–4 flag table) |
+| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle changed status or died (0–4 always declared; 5–10 proposable by physics modules and declared when a module proposes them, e.g. `ICE_ABSENT` = 5 and `LANDFAST` = 9 for `modules.sea_ice`; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and lists the run's declared codes in `flag_values`/`flag_meanings`) |
 | `elem` | `(P,)` int32 or `None` | carried containing element (`elem_search: walk`); `None` otherwise |
 | `release_step` | `(P,)` int32 or `None` | delayed-release activation step; `None` without a delayed release |
 | `release_lon`, `release_lat`, `release_z` | `(P,)` float64 or `None` | release position in the mesh frame, set when the run starts at global step 0, checkpointed; written (geographic) as the output's `release_*` variables. `None` only for a state resumed from a restart older than output format 2 |
-| `extras` | read-only `Extras` mapping of `str` to `(P,)` array | per-particle properties (`src/kelp/core/properties.py:PropertySpec`), empty by default; carried by `replace`, `subset` and `snapshot` (added under `"extras"` only when non-empty) and updated only via `with_extras` (returns a new state). Holds `wet_streak` (`int32`) when beaching is enabled and any properties declared through `run_single_realization(..., properties=...)` or `run_single_realization(..., modules=...)`; checkpointed in restarts; the float properties of configured modules with `to_write` (buoyancy's `w_sink`) are also written as trajectory record variables, while `wet_streak`, properties with `to_write=False` and those passed only through `properties=` are not |
+| `extras` | read-only `Extras` mapping of `str` to `(P,)` array | per-particle properties (`src/kelp/core/properties.py:PropertySpec`), empty by default; carried by `replace`, `subset` and `snapshot` (added under `"extras"` only when non-empty) and updated only via `with_extras` (returns a new state). Holds `wet_streak` (`int32`) when beaching is enabled and any properties declared through `run_single_realization(..., properties=...)` or `run_single_realization(..., modules=...)`; checkpointed in restarts; record-scope float properties of configured modules with `to_write=True` (such as buoyancy's `w_sink`) are written as `(trajectory, time)` record variables and trajectory-scope properties (`scope="trajectory"`, such as `sea_ice`'s `ice_end_*`, `landfast_*`, `year_class`) are written as 1-D `(trajectory,)` summary variables in their own dtype, while `wet_streak`, properties with `to_write=False`, and those passed only through `properties=` are not written |
 
 A `ParticleState` is seeded from the initial-position file at the start of the
 run and is the object passed into, and returned from, every integrator step.
@@ -565,6 +594,10 @@ names the boundaries; the depth lives there.
   crossings, snapshots, fixed-point sums and products, level-set crossings with
   holds and row properties accumulated at every step into a statistics store; its
   merges, reading and post-run analysis helpers.
+- **`sea_ice.md`** — pure sea-ice drift (`modules.sea_ice`): concentration-masked
+  velocity interpolation, ice-end and `LANDFAST` rules, year class, clock and
+  cadence checks, concentration units, FESOM2 vector frame, HEALPix wet mask,
+  and 1-D trajectory summaries.
 - **`interpolation.md`** *(exists)* — formula-level reference for every
   interpolation method, keyed by config option.
 - **`configuration.md`** *(exists)* — the full YAML configuration reference:

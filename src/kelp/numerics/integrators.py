@@ -281,6 +281,47 @@ def _zero_dead_velocity(state: ParticleState) -> ParticleState:
                          w=None if state.w is None else np.zeros_like(state.w))
 
 
+def _ice_dispatch(state: ParticleState, vel: VelocityField, mesh: Mesh,
+                  dt: float, time_dir: float, ice, order: int,
+                  kwargs) -> ParticleState:
+    """The pure-ice step of ``euler_step`` / ``rk2_step`` / ``rk4_step``
+    (``ice`` set): checked, then :func:`kelp.numerics.ice_drift.ice_step_2d`.
+
+    The ice step is 2-D, on node-layout velocities interpolated
+    barycentrically, without a PCHIP bundle and without diffusion; anything
+    else is refused (the backstop for direct callers: a configured run is
+    refused at resolution).  With no particle alive the scratch flags are
+    zeroed and the state comes back as from every other path
+    (:func:`_zero_dead_velocity`), so a flag of the previous step never
+    reaches the post-step evaluation.  ``ice_drift`` is imported here, so a
+    run without ice neither imports nor compiles it.
+    """
+    from .ice_drift import IceStepArgs, ice_step_2d
+    if not isinstance(ice, IceStepArgs):
+        raise ValueError(f"ice: an IceStepArgs is needed, got {type(ice).__name__}")
+    if _is_3d(vel):
+        raise ValueError("ice: the pure-ice step is 2-D only (a 3-D velocity field was given)")
+    uv_interp = kwargs.get("uv_interp", "leastsq")
+    if uv_interp != "barycentric":
+        raise ValueError(f"ice: the pure-ice step interpolates barycentrically, got "
+                         f"uv_interp={uv_interp!r}")
+    layout = getattr(vel, "uv_layout", "element")
+    if layout != "node":
+        raise ValueError(f"ice: the pure-ice step needs node-layout velocities, got {layout!r}")
+    if kwargs.get("recon", None) is not None:
+        raise ValueError("ice: the pure-ice step has no PCHIP reconstruction (recon must be None)")
+    if kwargs.get("diffusion", None) is not None:
+        raise ValueError("ice: the pure-ice step has no diffusion (diffusion must be None)")
+    if not np.any(state.alive_mask):
+        ice.all_masked[:] = 0
+        ice.outside[:] = 0
+        ice.conc0[:] = 0.0
+        ice.conc0_ok[:] = 0
+        return _zero_dead_velocity(state)
+    return ice_step_2d(state, vel, kwargs.get("vel_next", None), kwargs.get("dt_to_next", None),
+                       mesh, dt, time_dir, ice, order)
+
+
 def _apply_combined_em_step(state: ParticleState,
                             vel: VelocityField,
                             mesh: Mesh, dt: float, time_dir: float,
@@ -5173,12 +5214,22 @@ def euler_step(
     layer : int
         Vertical layer index (0 for 2-D).  Ignored in 3D mode
         (per-particle layers computed automatically).
+    ice : IceStepArgs, optional (keyword)
+        The masked pure-ice step (:func:`kelp.numerics.ice_drift.ice_step_2d`,
+        order 1) in place of the ocean step: 2-D, node-layout velocities,
+        ``uv_interp="barycentric"``, no ``recon``, no ``diffusion`` (else
+        refused); ``vel_next`` / ``dt_to_next`` as for the ocean step.  No
+        alive particle: the scratch flags are zeroed and the state returned
+        with its velocities zeroed.  ``None`` (the default) changes nothing.
 
     Returns
     -------
     ParticleState
         New state after one Euler step.
     """
+    ice = kwargs.pop("ice", None)
+    if ice is not None:
+        return _ice_dispatch(state, vel, mesh, dt, time_dir, ice, 1, kwargs)
     if kwargs.get("uv_interp") == "nemo_cgrid" and _is_3d(vel):
         from .nemo_cgrid import nemo_cgrid3d_step
         return nemo_cgrid3d_step(state, vel, mesh, dt, time_dir, "euler", kwargs)
@@ -5621,7 +5672,13 @@ def rk2_step(
 
     Stage 1: half Euler step → midpoint position.
     Stage 2: evaluate velocity at midpoint, full step from original position.
+
+    ``ice=`` (an ``IceStepArgs``): the masked pure-ice step of order 2
+    instead, as in :func:`euler_step`.
     """
+    ice = kwargs.pop("ice", None)
+    if ice is not None:
+        return _ice_dispatch(state, vel, mesh, dt, time_dir, ice, 2, kwargs)
     if kwargs.get("uv_interp") == "nemo_cgrid" and _is_3d(vel):
         from .nemo_cgrid import nemo_cgrid3d_step
         return nemo_cgrid3d_step(state, vel, mesh, dt, time_dir, "rk2", kwargs)
@@ -6023,7 +6080,13 @@ def rk4_step(
 
     Uses a single velocity field (no temporal interpolation).
     Four spatial evaluations at staggered positions.
+
+    ``ice=`` (an ``IceStepArgs``): the masked pure-ice step of order 4
+    instead, as in :func:`euler_step`.
     """
+    ice = kwargs.pop("ice", None)
+    if ice is not None:
+        return _ice_dispatch(state, vel, mesh, dt, time_dir, ice, 4, kwargs)
     if kwargs.get("uv_interp") == "nemo_cgrid" and _is_3d(vel):
         from .nemo_cgrid import nemo_cgrid3d_step
         return nemo_cgrid3d_step(state, vel, mesh, dt, time_dir, "rk4", kwargs)
@@ -6471,7 +6534,10 @@ def rk45_step(
     count and ``lon_end``/``lat_end``, the position where the returned
     ``u``/``v`` were evaluated — the end of the step BEFORE any diffusion
     kick; the tracking layer un-rotates the recorded velocity there).
+    ``ice=`` is refused: there is no adaptive pure-ice step.
     """
+    if kwargs.pop("ice", None) is not None:
+        raise ValueError("rk45 has no pure-ice step")
     _check_depth_linear_entry(vel, mesh, kwargs.get("uv_interp", "leastsq"),
                               "rk45", vel_next=kwargs.get("vel_next"),
                               recon=kwargs.get("recon"))

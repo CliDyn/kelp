@@ -24,6 +24,11 @@ evaluate alike:
    edge values (``RULE3_INPUTS``), with ``ops.select`` replaced by a version
    that asserts it.  A domain error in an unselected branch raises in the
    Python reference before ``select`` is reached, which fails as well.
+   A ``post_step`` kernel that writes an integer property returns, for that
+   output, an integral value inside the dtype's range on every row
+   (``check_integer_outputs``; the driver casts it to the property's dtype as
+   it casts the status and reason codes); its mask outputs are finite (the
+   check above).
 4. **loops** -- ``for <name> in range(c)`` or ``range(c1, c2)`` with each
    bound an int literal or a module int constant, no ``for ... else``; a
    loop with bounds that are values is ``ops.fori_loop`` whose body is the
@@ -56,6 +61,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import re
 import importlib.util
 import math
 import shutil
@@ -64,6 +70,7 @@ import types
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Mapping, Sequence, Set, Tuple
 
+import numpy as np
 import pytest
 
 from kelp.api import ops as kelp_ops
@@ -72,7 +79,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 
 PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
-                   "tests._physics_post", "kelp.modules.buoyancy", "kelp.modules.dvm")
+                   "tests._physics_post", "kelp.modules.buoyancy", "kelp.modules.dvm",
+                   "kelp.modules.sea_ice")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -631,6 +639,39 @@ def check_select_branches(function, rows: Sequence[Tuple[Any, ...]], monkeypatch
                     raise AssertionError(f"rule 3: {label}{row} returned a value that is not finite: {result!r}")
 
 
+#: the integer dtypes a post_step kernel may write
+_INTEGER_WRITE_DTYPES = ("int32", "int8", "uint8")
+
+
+def integer_output_positions(spec, properties) -> Dict[int, str]:
+    """``{index in the returned tuple: dtype}`` of each output of the ``post_step`` kernel
+    ``spec`` that is an integer property of ``properties`` (the module's ``PropertySpec``s)."""
+    if spec.hook != "post_step":
+        return {}
+    dtypes = {p.name: p.dtype for p in properties}
+    return {i: dtypes[o] for i, o in enumerate(spec.outputs)
+            if dtypes.get(o) in _INTEGER_WRITE_DTYPES}
+
+
+def check_integer_outputs(function, rows: Sequence[Tuple[Any, ...]],
+                          positions: Mapping[int, str]) -> None:
+    """Call ``function`` on every row; each output at a position of ``positions`` is an integral
+    value inside the range of its dtype (the driver casts it to that dtype)."""
+    label = f"{function.__module__}.{function.__name__}"
+    for row in rows:
+        result = function(*row)
+        values = result if isinstance(result, tuple) else (result,)
+        for i, dtype in positions.items():
+            value = float(values[i])
+            info = np.iinfo(dtype)
+            if not (math.isfinite(value) and value == math.floor(value)):
+                raise AssertionError(f"rule 3: {label}{row} returned {values[i]!r} for the {dtype} "
+                                     f"output {i}, which is not integral")
+            if not info.min <= value <= info.max:
+                raise AssertionError(f"rule 3: {label}{row} returned {values[i]!r} for the {dtype} "
+                                     f"output {i}, outside [{info.min}, {info.max}]")
+
+
 def _sediment_rows() -> List[Tuple[float, float, float, float]]:
     """(d, rho_p, rho_w, nu_w): sizes from 0 to 1 cm, densities on both sides of the water's and equal to it."""
     rows = []
@@ -748,6 +789,46 @@ def _reentrain_rows() -> List[Tuple[Any, ...]]:
     return rows
 
 
+def _sea_ice_rows() -> List[Tuple[Any, ...]]:
+    """The 34 inputs of ``sea_ice_post``: every (step-start, post-hook status, reason) pair the
+    kernel meets (ALIVE, stranded in the step, LANDFAST, a remapped exit, SURFACED, the int8
+    edges); ice, ``conc_min`` itself, ice-free and not valid (0, as the evaluation gives it);
+    clean, all-masked, exit and both steps; the five constant sets (no LANDFAST, each gate, longer
+    streak limits, no year class); and cycled through them: the ice speed, the coastal flag and
+    the nearest-node depth, both hemispheres and the equator, the year-class calendar rows with
+    ``cal_dyear`` 0, 1 and 2, both time directions, the step index and the counters at the edges
+    their integer outputs can reach (``g + 1`` and ``e + 1`` at the int32 top, ``y + 1`` at the
+    int8 top)."""
+    import itertools
+    codes = ((1, 1, 0), (1, 2, 0), (1, 2, 9), (2, 2, 9), (2, 2, 0), (1, 3, 2), (6, 6, 3),
+             (-128, 127, 127))
+    concs = ((0.9, 1.0, 0.9, 1.0), (0.15, 1.0, 0.9, 1.0), (0.10, 1.0, 0.0, 0.0),
+             (0.0, 0.0, 0.0, 0.0), (0.95, 1.0, 0.95, 1.0))
+    flags = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0))
+    consts = ((0.15, 1.0, 1.0, 0.01, 0.85, 7.0, 1.0, 1.0, 25.0, 1.0),
+              (0.15, 1.0, 0.0, 0.01, 0.85, 7.0, 1.0, 1.0, 25.0, 0.0),
+              (0.4, 3.0, 1.0, 0.02, 0.9, 1.0, 2.0, 0.0, 25.0, 1.0),
+              (0.15, 1.0, 1.0, 0.01, 0.85, 1008.0, 1.0, 2.0, 10.0, 1.0),
+              (0.01, 2.0, 1.0, 1e-9, 0.99, 1.0, 1.0, 1.0, 1e-3, 1.0))
+    places = ((0.0, 1000.0, 10.0, 75.0), (1.0, 10.0, -180.0, 0.0), (1.0, 0.0, 179.9, -1e-9),
+              (0.0, -5.0, 0.0, -70.0), (1.0, 25.0, 30.0, 89.9))
+    speeds = (0.0, 0.004, 0.0275, 1e-12)
+    dates = ((601.0, 602.0, 0.0), (914.5, 915.0, 0.0), (915.0, 916.0, 0.0), (314.5, 315.0, 0.0),
+             (1231.5, 101.5, 1.0), (800.0, 101.0, 1.0), (1231.0, 401.0, 1.0),
+             (1231.0, 101.0, 2.0))
+    counters = ((0.0, 0.0, 0.0, 0.0, 0.0), (2.0, 6.0, 0.0, 1.0, 5.0), (0.0, 0.0, 1.0, 0.0, 0.0),
+                (4.0, 1007.0, 3.0, 2.0 ** 31 - 2.0, 126.0), (1.0, 0.0, 0.0, 0.0, -128.0))
+    steps = (0.0, 7.0, 2.0 ** 31 - 2.0)
+    rows = []
+    for n, (code, conc, flag, const) in enumerate(itertools.product(codes, concs, flags, consts)):
+        coastal, depth, lon, lat = places[n % len(places)]
+        md0, md, dyear = dates[n % len(dates)]
+        rows.append((steps[n % len(steps)], (1.0, -1.0)[n % 2]) + code + conc
+                    + (speeds[n % len(speeds)],) + flag + (coastal, depth, lon, lat, md0, md, dyear)
+                    + counters[n % len(counters)] + const)
+    return rows
+
+
 RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "tests._physics_settling.settling_velocity": _sediment_rows(),
     "tests._physics_drag.drag_velocity": _drag_rows(),
@@ -800,6 +881,7 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.buoyancy.reentrain": _reentrain_rows(),
     "kelp.modules.dvm.w_solar_switch": _dvm_solar_switch_rows(),
     "kelp.modules.dvm.w_isolume": _dvm_isolume_rows(),
+    "kelp.modules.sea_ice.sea_ice_post": _sea_ice_rows(),
     "kelp.modules.dvm.w_fixed_band": [row[:4] + b for row in _dvm_column_rows()[::4]
                                       for b in ((0.01, 0.005, 50.0, 80.0),
                                                 (1e-5, 0.3, 400.0, 400.0))],
@@ -1205,7 +1287,8 @@ def _configured_modules():
     """``(kernel module, configured module)`` of every module class whose kernels an enrolled
     physics module holds: the buoyancy module in each source and outcome pair and with
     re-entrainment, the test modules
-    in each kernel choice."""
+    in each kernel choice, the sea-ice module with LANDFAST off and on (each gate) and with the
+    year class."""
     from kelp.modules import buoyancy
     from tests import _module_column, _physics_column
     out = []
@@ -1224,6 +1307,11 @@ def _configured_modules():
         out.append((_physics_column, _module_column.Sinker.parse_config(raw)))
     for raw in ({}, {"seed_column": None}):
         out.append((_physics_column, _module_column.ColumnEcho.parse_config(raw)))
+    from kelp.modules import sea_ice
+    for raw in ({}, {"year_class": True}, {"landfast": True},
+                {"landfast": True, "landfast_gate": "none", "year_class": True},
+                {"landfast": True, "landfast_gate": "depth", "depth_max": 10.0, "n_fast": 3}):
+        out.append((sea_ice, sea_ice.SeaIce.parse_config(dict({"conc_var": "a_ice"}, **raw))))
     return out
 
 
@@ -1240,8 +1328,9 @@ def test_kernels_name_only_kernel_functions():
         for spec in module.kernels():
             assert any(spec.function is fn for fn in allowed), (physics.__name__, spec)
             reached.setdefault(physics.__name__, set()).add(spec.function.__name__)
-    from kelp.modules import buoyancy
+    from kelp.modules import buoyancy, sea_ice
     assert reached["kelp.modules.buoyancy"] == {fn.__name__ for fn in buoyancy.KERNEL_FUNCTIONS}
+    assert reached["kelp.modules.sea_ice"] == {fn.__name__ for fn in sea_ice.KERNEL_FUNCTIONS}
 
 
 @pytest.mark.parametrize("spelling, n_findings", [
@@ -1276,3 +1365,64 @@ def test_kernel_functions_entries_checked(tmp_path):
     findings = check_module(_load_from(path, "phys_entries"))
     assert len(findings) == 2, findings
     assert all("rule 1: KERNEL_FUNCTIONS entry" in f for f in findings), findings
+
+
+def test_integer_property_outputs_integral_and_in_range():
+    """Every ``post_step`` kernel of a configured module (``_configured_modules``) that writes an
+    integer property returns, on every row of its ``RULE3_INPUTS`` table, an integral value inside
+    the property's dtype for that output.
+
+    Mutant: a kernel returning a half-integer for such an output -> red (pinned on a fixture by
+    ``test_ast_rules_integer_outputs``)."""
+    for physics, module in _configured_modules():
+        for spec in module.kernels():
+            positions = integer_output_positions(spec, tuple(module.properties()))
+            if positions:
+                key = f"{physics.__name__}.{spec.function.__name__}"
+                check_integer_outputs(spec.function, RULE3_INPUTS[key], positions)
+
+
+_INTEGER_KERNEL = """from kelp.api import ops
+
+
+def post_count(status0, x):
+    return status0, 0.0, x, ops.select(x > 0.0, 1.0, 0.0)
+
+
+KERNEL_FUNCTIONS = (post_count,)
+"""
+
+
+@pytest.mark.parametrize("dtype,value,error", [
+    ("int32", 2.0, None), ("int32", -7.0, None), ("int32", 2.5, "is not integral"),
+    ("int32", 2.0 ** 31, "outside [-2147483648, 2147483647]"),
+    ("int8", 127.0, None), ("int8", 128.0, "outside [-128, 127]"),
+    ("uint8", 255.0, None), ("uint8", -1.0, "outside [0, 255]"),
+], ids=["int32", "int32_negative", "half", "int32_high", "int8_top", "int8_high", "uint8_top",
+        "uint8_negative"])
+def test_ast_rules_integer_outputs(tmp_path, monkeypatch, dtype, value, error):
+    """A fixture kernel that follows rules 1-5 and writes its input ``x`` to an integer property
+    under a mask: the integer-output check fails on a row giving ``2.5`` for an ``int32`` output
+    and on values outside the dtype (``2**31``, ``128`` for ``int8``, ``-1`` for ``uint8``),
+    while the finite-branch check passes on every one of these rows (it sees only finite values).
+
+    Mutant: ``check_integer_outputs`` checking finiteness only -> red on ``half`` and the range
+    rows; the range check dropped -> red on the range rows."""
+    from kelp.api import KernelSpec, PropertySpec
+    path = tmp_path / "phys_integer.py"
+    path.write_text(_INTEGER_KERNEL, encoding="utf-8")
+    module = _load_from(path, "phys_integer")
+    assert check_module(module) == []
+    spec = KernelSpec("post_step", module.post_count, ("status0", "x"),
+                      ("status", "reason", "p_count", "mask.set"),
+                      write_when=(("p_count", "mask.set"),))
+    props = (PropertySpec("p_count", dtype, initial=0, scope="trajectory"),)
+    positions = integer_output_positions(spec, props)
+    assert positions == {2: dtype}
+    rows = [(1, value)]
+    check_select_branches(module.post_count, rows, monkeypatch)
+    if error is None:
+        check_integer_outputs(module.post_count, rows, positions)
+    else:
+        with pytest.raises(AssertionError, match=re.escape(error)):
+            check_integer_outputs(module.post_count, rows, positions)

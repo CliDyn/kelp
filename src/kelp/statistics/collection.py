@@ -44,7 +44,7 @@ from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      _check_along_path_extrema_names, _pair_item_body, added_read_vars,
                      band_label_definition, check_statuses, declared_of, derived_label_lines,
                      derived_line, format_bytes, item_bins, memory_estimate, module_statuses,
-                     resolve_destination, store_format)
+                     primary_mask_of, resolve_destination, run_reasons, store_format)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
@@ -1894,7 +1894,8 @@ _COMPAT_SKIP = {
 }
 #: Keys dropped from the compatibility record while at their ``None`` default
 #: so stores written without them stay byte-identical.
-_COMPAT_DROP_IF_NONE = {"time": ("max_age_days", "release_dates")}
+_COMPAT_DROP_IF_NONE = {"time": ("max_age_days", "release_dates"),
+                        "mesh": ("wet_mask_vars",)}
 
 
 def _canonical_json(obj: Any) -> str:
@@ -2102,7 +2103,8 @@ def _check_seed_grid(seed_grid: Optional[Tuple[int, ...]],
 # ---------------------------------------------------------------------------
 
 def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
-                     mesh_type=None, declared=None, expiry: bool = False) -> None:
+                     mesh_type=None, declared=None, expiry: bool = False,
+                     primary_mask=None) -> None:
     """The refusals that need the configuration alone (no input is read).
 
     ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
@@ -2111,11 +2113,15 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
     mesh); with neither the sigma check is skipped.  ``declared`` (the
     ``DeclaredCodes`` of the run's modules, None without modules) and
     ``expiry`` (``time.max_age_days`` set) go to
-    :func:`~kelp.statistics.config.check_statuses`, which runs first.
+    :func:`~kelp.statistics.config.check_statuses`, which runs first, with
+    ``primary_mask`` (``ResolvedModules.primary_mask`` of the run, None
+    without a masked primary velocity): its statistics that read the
+    unmasked primary velocity are refused there
+    (:func:`~kelp.statistics.config.check_pure_ice`).
     """
     from ..readers import time_axis_epoch
 
-    check_statuses(stats, declared=declared, expiry=expiry)
+    check_statuses(stats, declared=declared, expiry=expiry, primary_mask=primary_mask)
 
     three_d = bool(getattr(mode, "Fdrift3D", False))
     if mesh is not None:
@@ -2634,7 +2640,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     run_declared = declared_of(config)
     expiry = getattr(config.time, "max_age_days", None) is not None
     _config_refusals(stats, mode, numerics, ds, mesh=mesh, declared=run_declared,
-                     expiry=expiry)
+                     expiry=expiry, primary_mask=primary_mask_of(config))
     derived = _resolve_derived(stats, ds) if stats.derived else {}
     expected = _expected_particles(config, particle_offset, n_particles)
     _check_seed_grid(stats.seed_grid, expected, int(config.time.n_pulses))
@@ -2658,6 +2664,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                     "which needs a 3-D run (mode.Fdrift3D: true); this run is 2-D; valid: "
                     "lines without depth_range")
     declared = module_statuses(run_declared)
+    reasons = run_reasons(run_declared)
     items: Dict[str, Statistic] = {}
     for i, it in enumerate(stats.items):
         cls = ITEM_TYPES.get(it.type)
@@ -2667,6 +2674,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         item = cls(it, inputs)
         item.expiry = expiry
         item.declared = declared
+        item.reasons = reasons
         if getattr(item, "needs_pairs", False):
             item.bind_pairs(pairs)
         items[it.name] = item

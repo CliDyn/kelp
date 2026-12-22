@@ -36,7 +36,13 @@ class Module(Protocol):
       against ``boundary.surface`` and ``boundary.bottom`` in ``resources().writes``; default
       ``Boundaries()`` (both ``CLAMP_ALIVE``).
     - ``proposals() -> Sequence[Tuple[int, int]]``: the ``(status, reason)`` pairs the module
-      may propose, checked against ``status.proposal`` in ``resources().writes``; default ``()``.
+      may propose (any reason 0-10), checked against ``status.proposal`` in
+      ``resources().writes``; default ``()``.
+    - ``backward_proposals() -> Sequence[Tuple[int, int]]``: the pairs of ``proposals()`` the
+      module's ``post_step`` kernel may propose in a backward run (``mode.time_dir < 0``); a
+      backward run with any other proposal of such a module is refused, and a pair that
+      ``proposals()`` does not give is refused in either direction; default ``()`` (no
+      proposal runs backward).
     - ``preflight(context) -> Preflight``: the module's checks and constants before any output,
       from the run's ``PreflightContext``; default ``Preflight()``.
     - ``attributes(preflight, run_substeps) -> Mapping[str, Any]``: global attributes of the

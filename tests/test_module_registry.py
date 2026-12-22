@@ -155,12 +155,12 @@ def test_bad_top_level_refused(sandbox, raw):
 def test_unknown_and_bad_raw(sandbox):
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, dvm"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, dvm, sea_ice"
     _with_probe()
     registry.register_module(Echo)
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, dvm, echo, probe"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, dvm, echo, probe, sea_ice"
     sandbox.setattr(registry, "BUILTIN_MODULES", {})
     sandbox.setattr(registry, "_RUNTIME_MODULES", {})
     with pytest.raises(ValueError) as exc:
@@ -272,11 +272,16 @@ def test_properties_checked_per_module_and_together(sandbox):
 
 
 def test_required_fields_refused(sandbox):
-    """Mutant: the emptiness check dropped."""
+    """A field requirement other than the masked primary field arrives later
+    (the accepted form: ``tests/test_sea_ice_contract.py``). Mutant: the check
+    of the requirement's form dropped."""
     registry.register_module(make_module(
         "f", 50, fields=(FieldRequirement("ocean", "temp", "passive_step"),)))
-    with pytest.raises(ValueError, match="modules.f: module fields are not read by this version"):
+    with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"f": {}}, _facts())
+    assert str(exc.value) == ("modules.f: field requirement FieldRequirement(stream='ocean', "
+                              "var='temp', role='passive_step', evaluator=None, params=None) "
+                              "arrives in a later version of KELP")
 
 
 @pytest.mark.parametrize("hook", sorted(set(KNOWN_HOOKS) - registry.DRIVEN_HOOKS))

@@ -69,6 +69,7 @@ import json
 import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Sequence, Union
 
@@ -96,7 +97,7 @@ _BLOSC_LOCK = threading.Lock()
 from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          find_nonconvex_quads, validate_quad_convexity)
-from . import register, _detect_engine, resolve_w_sign
+from . import register, _detect_engine, resolve_w_sign, check_fesom_frame
 
 
 def _require_healpy():
@@ -980,6 +981,44 @@ def _refuse_empty_joined(ds, name, arr, record) -> None:
         "reconstruct that record or run inside the records it covers")
 
 
+def _open_water_joined(ds, name, arr, record) -> None:
+    """The open-water form of :func:`_refuse_empty_joined` for a pure-ice
+    run's concentration: a joined ``name`` whose compacted record ``arr`` has
+    no finite value at the tracked node columns is ice-free there, not a
+    store without data — one warning per process and store, naming the
+    record (a store written for part of the period looks the same).
+    Nothing for a variable of the main store or a record with data."""
+    path = _variable_sources(ds).get(str(name))
+    if path is None or np.isfinite(arr).any():
+        return
+    if not isinstance(record, str):
+        record = _record_label(ds, record)
+    _warn_once(("open-water", str(name), str(path)),
+               f"healpix reader: {name!r} from {path} has no finite value at {record}; "
+               "treated as open water (a store written for part of the period looks "
+               "the same)")
+
+
+@dataclass(frozen=True)
+class IceReadArgs:
+    """The reads of a pure-ice run on HEALPix (``read_velocities(..., ice=)``).
+
+    Attributes
+    ----------
+    conc_var : str
+        The concentration variable (``modules.sea_ice.conc_var``).
+    floor : float
+        The validity floor of a node (``A * scale >= floor``, inclusive; the
+        mask of the masked interpolation).
+    scale : float
+        1.0 for a fraction, 0.01 for a percent store (the units decision of
+        the run's preflight).
+    """
+    conc_var: str
+    floor: float
+    scale: float
+
+
 def _one_store(path, key):
     """``path`` as one store path (str), or None when unset; a list or a
     tuple is refused: ``key`` takes one store for the healpix reader."""
@@ -1140,6 +1179,10 @@ def _join_separate_stores(ds, v_path, w_path, scalar_paths, scalar_names,
                 continue
             ds_x = _open_healpix_store(path)
             opened.append(ds_x)
+            if attr == "var_v":
+                # a FESOM2 remap keeps the FESOM frame attributes; the
+                # joined bare variable keeps no global attributes
+                check_fesom_frame(ds_x.attrs, str(path))
             what = f"{key} store {path!r}"
             _check_separate_store(ds, ds_x, what, cells)
             override = getattr(cfg, attr, None) if cfg else None
@@ -2049,6 +2092,33 @@ def _rotate_uv_blocked(u, v, c_n, s_n):
     return un, vn
 
 
+def _check_wet_mask_grid(mesh, ds, mode_cfg) -> None:
+    """Refuse a data store ``ds`` whose grid differs from the store the
+    mesh's wet mask came from (``mesh.wet_mask_vars``): the nside and the
+    ordering when ``ds`` carries a ``crs`` (a store without one is taken at
+    the mesh's nside in NEST, as ``load_mesh`` takes one), and the cell count
+    of u (``mode.var_u``, else the aliases; not checked when u resolves to
+    nothing — the u/v check that follows refuses that)."""
+    md = mesh.metadata
+    mask_path = md.get("healpix_meshpath")
+    data_path = str(ds.encoding.get("source") or "the main store (data.ncinput)")
+    want = (int(md["healpix_nside"]), str(mesh._healpix_data_order),
+            int(mesh._healpix_data_ncells))
+    nside, order = _find_crs(ds)
+    if nside is None:
+        nside, order = want[0], "nest"
+    u_name = _first_soft(ds, _U_ALIASES,
+                         getattr(mode_cfg, "var_u", None) if mode_cfg else None)
+    cells = int(ds[u_name].shape[-1]) if u_name is not None else want[2]
+    got = (int(nside), str(order), cells)
+    if got != want:
+        raise ValueError(
+            f"healpix reader: the data store {data_path!r} (data.ncinput) is not on "
+            f"the grid of the wet-mask store {mask_path!r} (mesh.meshpath, "
+            f"mesh.wet_mask_vars): nside {got[0]}, {got[1]} ordering, {got[2]} cells "
+            f"against nside {want[0]}, {want[1]} ordering, {want[2]} cells")
+
+
 @register("healpix")
 class HealpixReader:
     """Reader for HEALPix-gridded ocean products (2-D and 3-D)."""
@@ -2065,6 +2135,15 @@ class HealpixReader:
         with u but no v (v in its own store, ``data.ncinput_v``) builds the
         wet mask from finite u alone and sets
         ``mesh.metadata["healpix_wet_mask"] = "u"``.
+
+        With ``mesh_cfg.wet_mask_vars`` (one or two names; a pure-ice run
+        whose ice velocity is NaN in open water) the wet mask is finite
+        values of those variables at record 0 of ``mesh.meshpath`` on the
+        tracked level, in place of u and v (the store need not hold
+        ``var_u`` or ``var_v``; a name it lacks is refused naming the store);
+        the mesh records ``metadata["healpix_meshpath"]`` and
+        ``metadata["healpix_wet_mask_vars"]`` (for the grid check of
+        :meth:`prepare`) and never the ``"u"`` stamp.
         """
         hp = _require_healpy()
         path = str(mesh_cfg.meshpath)
@@ -2085,13 +2164,26 @@ class HealpixReader:
                     f"{order!r} (nest or ring).")
 
             cfg = mode_cfg
-            u_name = _first(ds, _U_ALIASES,
-                            getattr(cfg, "var_u", None) if cfg else None)
-            # soft: v may live in its own store (data.ncinput_v), where
-            # mode.var_v names it; the run's prepare hook refuses a v that
-            # resolves nowhere
-            v_name = _first_soft(ds, _V_ALIASES,
-                                 getattr(cfg, "var_v", None) if cfg else None)
+            mask_vars = getattr(mesh_cfg, "wet_mask_vars", None)
+            if mask_vars:
+                # the wet mask from named variables of this store (an ocean
+                # velocity next to an ice velocity that is NaN in open water)
+                for nm in mask_vars:
+                    if nm not in ds.variables:
+                        raise ValueError(
+                            f"healpix store {path!r} (mesh.meshpath): "
+                            f"mesh.wet_mask_vars names {nm!r}, which it does not "
+                            f"hold (present: {sorted(ds.data_vars)[:12]})")
+                u_name = mask_vars[0]
+                v_name = mask_vars[1] if len(mask_vars) > 1 else None
+            else:
+                u_name = _first(ds, _U_ALIASES,
+                                getattr(cfg, "var_u", None) if cfg else None)
+                # soft: v may live in its own store (data.ncinput_v), where
+                # mode.var_v names it; the run's prepare hook refuses a v that
+                # resolves nowhere
+                v_name = _first_soft(ds, _V_ALIASES,
+                                     getattr(cfg, "var_v", None) if cfg else None)
             if u_name is None:
                 raise KeyError(
                     f"healpix store {path!r}: no u/v variable found "
@@ -2302,7 +2394,10 @@ class HealpixReader:
                 mesh._healpix_data_idx = carrier_pix
             mesh._healpix_data_order = order
             mesh._healpix_data_ncells = ncells
-            if v_name is None:
+            if mask_vars:
+                mesh.metadata["healpix_meshpath"] = path
+                mesh.metadata["healpix_wet_mask_vars"] = list(mask_vars)
+            elif v_name is None:
                 mesh.metadata["healpix_wet_mask"] = "u"
             if (nfin_u is not None and geometry == "dual"
                     and nfin_u.size == ncells):
@@ -2567,7 +2662,23 @@ class HealpixReader:
         reads take such a variable as K-1 layers.  Cost: at most one plane
         of u and one of v.
         Scalars are checked where they are read (the probes of a run).
+
+        First of all, with a mode or without: the FESOM2 vector-frame rule
+        (:func:`kelp.readers.check_fesom_frame`) on the main store's global
+        attributes — a store remapped from FESOM2 output keeps them, so
+        one whose vectors are in the model's rotated frame is refused; a
+        store without them (DestinE) passes.  A separate v store is checked
+        where it is joined (``open_dataset``).
+
+        Then, with a mode or without, on a mesh whose wet mask came from
+        ``mesh.wet_mask_vars`` (another store than the data): the data
+        store's nside and ordering (its ``crs``) and cell count must equal
+        the wet-mask store's (:func:`_check_wet_mask_grid`).
         """
+        check_fesom_frame(ds.attrs, str(ds.encoding.get("source")
+                                        or "the main store (data.ncinput)"))
+        if (getattr(mesh, "metadata", None) or {}).get("healpix_wet_mask_vars"):
+            _check_wet_mask_grid(mesh, ds, mode_cfg)
         if mode_cfg is None:
             return
         _uv_names(ds, mode_cfg)
@@ -2687,11 +2798,34 @@ class HealpixReader:
 
     @staticmethod
     def read_velocities(ds, timestep, mesh, mode_cfg=None, diffusion=None,
-                        sample_vars=None, velocity_float32=False):
+                        sample_vars=None, velocity_float32=False,
+                        ice: Optional[IceReadArgs] = None):
+        """The velocity field of record ``timestep`` on the mesh nodes (or
+        elements on the pixel geometry), with eta, w in 3-D, the scalars
+        ``sample_vars`` and spatial Kh.
+
+        ``ice`` (:class:`IceReadArgs`, a pure-ice run; 2-D dual geometry
+        only): the concentration ``ice.conc_var`` of the record is read first
+        (open water allowed: no joined-store refusal, one warning when it
+        has no finite value) and reused for the scalars; the 5 % non-finite
+        guard counts non-finite u or v only over the nodes whose
+        concentration is finite with ``A * scale >= floor`` (fraction 0 when
+        there are none); v is not checked by the joined-store rule (the
+        guard covers it); non-finite u and v are left as they are (the
+        masked interpolation drops such nodes).  Without ``ice`` every rule
+        is as before.
+        """
         from ..core.io import VelocityField
 
         cfg = mode_cfg
         is_3d = cfg is not None and getattr(cfg, "Fdrift3D", False)
+        conc = None
+        if ice is not None:
+            if is_3d:
+                raise ValueError("healpix reader: the pure-ice read (ice=...) is 2-D only")
+            conc = HealpixReader._read_scalars(
+                ds, timestep, mesh, [ice.conc_var], cfg, per_step=True,
+                open_water_ok=(ice.conc_var,))[ice.conc_var]
         geometry = (mesh.metadata.get("healpix_geometry", "dual")
                     if getattr(mesh, "metadata", None) else "dual")
         if geometry == "pixel":
@@ -2766,7 +2900,8 @@ class HealpixReader:
                                   u_name, cfg)
             v = _compact_to_nodes(ds[v_name].isel(time=timestep), mesh,
                                   v_name, cfg)
-            _refuse_empty_joined(ds, v_name, v, timestep)
+            if ice is None:
+                _refuse_empty_joined(ds, v_name, v, timestep)
             surf_bad = ~(np.isfinite(u) & np.isfinite(v))
 
         # Rotated frame: the store carries GEOGRAPHIC east/north — apply
@@ -2822,7 +2957,28 @@ class HealpixReader:
         u = u.astype(vd, copy=False)
         v = v.astype(vd, copy=False)
 
-        if surf_bad.any():
+        if ice is not None:
+            # pure ice: open water may be NaN in an ice store, so the guard
+            # counts the ice-covered nodes only; nothing is zeroed
+            fin = np.isfinite(conc)
+            base = fin & (np.where(fin, conc, 0.0) * ice.scale >= ice.floor)
+            n_base = int(base.sum())
+            n_bad = int((surf_bad & base).sum())
+            frac = n_bad / n_base if n_base > 0 else 0.0
+            if frac > 0.05:
+                raise ValueError(
+                    f"healpix reader: {frac:.1%} of wet nodes carry "
+                    f"non-finite u/v at timestep {timestep} — this is not "
+                    "coastal mask drift; check the store, variable names "
+                    "and level selection.  (Pure ice: counted over the "
+                    f"{n_base} nodes with {ice.conc_var} at or above the "
+                    "floor.)")
+            if n_bad:
+                _warn_once(("nan-uv-ice", u_name),
+                           f"healpix reader: {n_bad} ice-covered node(s) carry "
+                           f"non-finite u/v at timestep {timestep} — left "
+                           "non-finite (the masked interpolation drops them).")
+        elif surf_bad.any():
             # masks are static by convention; a few non-finite wet nodes
             # on the TRACKED (surface) layer mean the t=0-derived mask has
             # drifted — zeroed below.  A LARGE bad fraction is not drift,
@@ -2842,9 +2998,11 @@ class HealpixReader:
         # zero ALL non-finite velocities: below-bottom levels are NaN in
         # healpix products (finite-prefix columns), and the u- vs w-family
         # bottoms disagree per cell (ng5 remap quirk) — zero flow in the
-        # ground is the correct clamped behaviour.
-        _zero_nonfinite_inplace(u)
-        _zero_nonfinite_inplace(v)
+        # ground is the correct clamped behaviour.  Pure ice: u, v are left
+        # as they are (2-D: no w).
+        if ice is None:
+            _zero_nonfinite_inplace(u)
+            _zero_nonfinite_inplace(v)
         if w is not None:
             _zero_nonfinite_inplace(w)
 
@@ -2873,7 +3031,15 @@ class HealpixReader:
                 eta = eta_c
 
         scalars = None
-        if sample_vars:
+        if sample_vars and conc is not None:
+            # the concentration read above, reused in its place
+            rest = [nm for nm in sample_vars if nm != ice.conc_var]
+            got = (HealpixReader._read_scalars(
+                ds, timestep, mesh, rest, mode_cfg, per_step=True)
+                if rest else {})
+            scalars = {nm: (conc if nm == ice.conc_var else got[nm])
+                       for nm in sample_vars}
+        elif sample_vars:
             scalars = HealpixReader._read_scalars(
                 ds, timestep, mesh, sample_vars, mode_cfg, per_step=True)
 
@@ -2897,7 +3063,8 @@ class HealpixReader:
             scalars=scalars, **kh_kwargs)
 
     @staticmethod
-    def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None):
+    def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None, *,
+                           open_water_ok: Sequence[str] = ()):
         """Node values of the scalars ``varnames`` at record ``timestep``.
 
         The probe-grade read (the engine's sampling and dry-mask probes call
@@ -2906,16 +3073,24 @@ class HealpixReader:
         plane read and counted, and data there gives the W-OLD warning;
         the per-step reads of ``read_velocities`` skip that plane.  On
         every other store both refuse data in it (M-P).
+
+        ``open_water_ok``: names whose record without a finite value at the
+        tracked node columns is open water (a pure-ice run's concentration,
+        ``readers.open_water_kwargs``) — one warning in place of the
+        joined-store refusal; every other name keeps the refusal.
         """
         return HealpixReader._read_scalars(ds, timestep, mesh, varnames,
-                                           mode_cfg, per_step=False)
+                                           mode_cfg, per_step=False,
+                                           open_water_ok=open_water_ok)
 
     @staticmethod
     def _read_scalars(ds, timestep, mesh, varnames, mode_cfg=None, *,
-                      per_step):
+                      per_step, open_water_ok: Sequence[str] = ()):
         """The scalar read of both paths: ``per_step=False`` for the probe
         (``read_scalar_fields``), ``per_step=True`` for the reads of
-        ``read_velocities`` (an old extract's K-th plane is not read)."""
+        ``read_velocities`` (an old extract's K-th plane is not read).
+        A name in ``open_water_ok`` gets :func:`_open_water_joined` in place
+        of :func:`_refuse_empty_joined`."""
         if (getattr(mesh, "metadata", None)
                 and mesh.metadata.get("healpix_geometry") == "pixel"):
             # scalars compact at pixel CENTRES = elements here, which
@@ -2975,11 +3150,15 @@ class HealpixReader:
                 arr = _compact_3d(da, mesh, nm, int(mesh.sigma.size) - 1,
                                   family="layers", table=table,
                                   record=record, last=last, ds=ds)
-                _refuse_empty_joined(ds, nm, arr, record)
+                empty = (_open_water_joined if nm in open_water_ok
+                         else _refuse_empty_joined)
+                empty(ds, nm, arr, record)
                 out[nm] = _ffill_columns(arr, inplace=True)
             else:
                 out[nm] = _compact_to_nodes(da, mesh, nm, mode_cfg)
-                _refuse_empty_joined(ds, nm, out[nm], timestep)
+                empty = (_open_water_joined if nm in open_water_ok
+                         else _refuse_empty_joined)
+                empty(ds, nm, out[nm], timestep)
         if old_with_data:
             _warn_old_extract(ds, mesh, old_with_data)
         return out

@@ -154,6 +154,36 @@ their own (`ncinput_v`, `ncinput_w`, `ncinput_scalars`), each checked against
 `ncinput` (exact time axis, grid, cells) before its variable is joined:
 `healpix.md` §2, "Separate stores".
 
+### The vector frame of FESOM2 output
+
+FESOM2 can run on a rotated grid and writes two global attributes on every
+output file: `FESOM_autorotate_back_to_geo` (the vectors were rotated back to
+geographic east/north before writing) and `FESOM_force_rotation` (the model ran
+on a rotated grid). A Fortran logical is stored as an integer, `.true.` as −1 in
+older output (CORE2) and as 1 in newer FESOM2, so both are compared with `≠ 0`.
+KELP tracks geographic vectors only, so the readers apply one rule to every
+source file of `u` and `v` before they take the variables out of it:
+
+- `FESOM_autorotate_back_to_geo ≠ 0`: geographic, accepted;
+- `FESOM_autorotate_back_to_geo = 0` and `FESOM_force_rotation = 0`: an
+  unrotated mesh, geographic, accepted;
+- `FESOM_autorotate_back_to_geo = 0` and `FESOM_force_rotation ≠ 0`: the vectors
+  are in the model's rotated frame; the run is refused before any output (and
+  `kelp info` exits with an `error:` line) naming the file, because the Euler
+  angles are not in the output and nothing can rotate them back — write the
+  output with autorotate on;
+- no attribute, or only one of the two attributes: accepted, as before.
+
+The FESOM2 reader checks the single file or store and a separate `v` file, every
+yearly file of `u` and `v` in the multi-year layout (header only), and the `u*`
+and `v*` files of the directory case. The HEALPix reader applies the same rule to
+the main store and to a separate `v` store when they carry the attributes (a
+store remapped from FESOM2 output keeps them; stores without them pass). Scalar
+files (`temp`, `ssh`, …) and the other readers are not checked. Releases up to
+1.3 tracked such rotated-frame vectors as if they were geographic. KELP's own
+rotated tracking frame (`mesh.rotation`) is a different thing: the readers still
+rotate the geographic vectors into it.
+
 ## §3 The time axis
 
 Reading the data is only half the job; the tracker also has to know *what time*
@@ -204,9 +234,16 @@ tracker blends adjacent snapshots to produce a velocity at each sub-step time.
 That blending — and the accuracy caveat that comes with linear interpolation
 between snapshots — is the subject of `time_integration.md`. In discrete mode a
 `dt` unlike the file step, or irregular record times, are refused at startup
-(`tracking._check_discrete_dt`);
-in temporal-interpolation mode RK2, RK4 and RK45 refuse a `dt` that does not
-put every record the run reaches on the step grid (`tracking._check_step_grid`;
+(`tracking._check_discrete_dt`); in a pure sea-ice run (`modules.sea_ice`),
+that whole-axis check is replaced by a cumulative grid check over only the
+records the run traverses (`engine/primary_ice.py:check_discrete_clock`:
+`|t_rec[start + g·dir] − (t_rec[start] + g·dir·|dt|)| <= max(0.1 s,
+1e-3·|dt|)` for `g = 0 … n_steps`, so a gap outside the run's window is
+accepted while small cumulative drift is refused; a resumed run is checked on
+the start record and the boundaries of the uncut run; see `sea_ice.md` §3).
+In temporal-interpolation mode RK2, RK4 and RK45 refuse a `dt` that does not
+put every record the run reaches on the step grid (`readers._check_step_grid`,
+shared with `kelp info` for pure-ice runs via `readers.refuse_step_grid_starts`;
 a step that straddled a snapshot ran on a steady velocity), and a step that
 reaches a snapshot to within `1e-5·dt`, the roundoff of the run clock, ends
 exactly on it and sets the clock to it (`time_integration.md`).
@@ -501,11 +538,12 @@ axis.
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
 | `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
 | `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |
-| `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (none, interpolation_failed, out_of_bounds, surface_hit, bottom_hit), `coordinates = "lat lon z"`; fill 0 (none) in Zarr, while NetCDF omits `_FillValue` and writes explicit zeros so xarray does not mask `NONE` (0) |
+| `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (`none interpolation_failed out_of_bounds surface_hit bottom_hit`), plus any codes in 5–10 declared by the run's modules in sorted order (`TrajectoryWriter.declare_reasons`, e.g. `5` `ice_absent` and `9` `landfast` for `modules.sea_ice`), `coordinates = "lat lon z"`; fill 0 (none) in Zarr, while NetCDF omits `_FillValue` and writes explicit zeros so xarray does not mask `NONE` (0) |
 | `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `comment` on their meaning (§5.4), no `coordinates`; fill NaN |
 | `vel_w` | `(trajectory, time)` | float64 | 3-D runs only | as `vel_u`; positive down |
 | sampled fields (`temp`, …) | `(trajectory, time)` | float64 | `mode.sample_vars` | the source variable's `units` and `long_name`, `coordinates = "lat lon z"`, a `comment` on the sampling instant (§5.5); fill NaN |
-| module properties (`w_sink`, …) | `(trajectory, time)` | float64 | when a configured module declares a float property with `to_write=True` (the default; e.g. `w_sink` from `modules.buoyancy`) | the spec's `units`, `standard_name` and `long_name` when set, `comment = "per-particle module property"`, `coordinates = "lat lon z"`; fill NaN; declared up front (`TrajectoryWriter.declare_properties`) and masked to NaN for dormant and hidden-expired rows by `mask_dormant_for_record` (§5.5) |
+| module properties (`w_sink`, …) | `(trajectory, time)` | float64 | when a configured module declares a record-scope float property with `to_write=True` (the default; e.g. `w_sink` from `modules.buoyancy`) | the spec's `units`, `standard_name` and `long_name` when set, `comment = "per-particle module property"`, `coordinates = "lat lon z"`; fill NaN; declared up front (`TrajectoryWriter.declare_properties`) and masked to NaN for dormant and hidden-expired rows by `mask_dormant_for_record` (§5.5) |
+| trajectory summaries (`ice_end_n`, …) | `(trajectory)` | declared dtype (`int8`/`uint8`/`int32`/`int64`/`float32`/`float64`) | when a configured module declares a `scope="trajectory"` property (e.g. `ice_end_*`, `landfast_*`, `year_class` from `modules.sea_ice`) | the property's `units`, `standard_name`, `long_name`, `comment`, and optional integer `flag_values`/`flag_meanings`; no `coordinates`, no `_FillValue`; always in its declared dtype (unaffected by `numerics.output_float32: true`); declared up front (`TrajectoryWriter.declare_summaries`) and written at checkpoints, resume reopen, and loop finish (§5.5) |
 | `release_lon` | `(trajectory)` | float64 | written by `run_single_realization` | `units = "degrees_east"`; fill NaN |
 | `release_lat` | `(trajectory)` | float64 | as above | `units = "degrees_north"`; fill NaN |
 | `release_z` | `(trajectory)` | float64 | as above | `units = "m"`, depth positive down; fill NaN |
@@ -799,6 +837,21 @@ through trajectory thinning, multi-realization files, resumable legs and
 returns it under its own name too. Direct `run_single_realization(properties=...)`
 calls without `modules=` write no property variables.
 
+**Per-trajectory module summaries (`ice_end_n`, …).** A module property
+declared with `scope="trajectory"` (and `to_write=True`; any dtype in
+`PROPERTY_DTYPES`) is created once per particle as a 1-D `(trajectory,)`
+variable in its declared dtype (`TrajectoryWriter.declare_summaries`), without
+a `coordinates` attribute and unaffected by `numerics.output_float32: true`.
+Its live values (selected by the store's trajectory thinning, like
+`release_*`) are written at every embedded checkpoint, restored from the
+checkpoint right after reopen/truncation in resume mode, and written again at
+every clean finish of the loop (including wall-budget, `--stop-every`, and
+`SIGTERM` stops and runs with `checkpoint_freq: 0`). Integer summaries may
+carry CF `flag_values` and `flag_meanings` (such as `ice_end_kind`: `0 none,
+1 threshold, 2 all_masked`). `utils/concat_trajectories.py` joins every 1-D
+summary variable along `trajectory` across shards, refusing dtype or attribute
+mismatches.
+
 ### 5.6 CF conventions and the one deviation
 
 The file states `Conventions = "CF-1.8"` and `featureType = "trajectory"`. The
@@ -880,7 +933,8 @@ module's random streams count only when one of its kernels runs) and
 `git` binary); in 3-D also `w_interp`, `w_positive` and `w_contract`
 (`reader-converted-2026-09-23` — an output without it was written by an engine
 that used FESOM2/HEALPix W unconverted); option-dependent attributes (diffusion,
-beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`, …)
+beaching, rotation, `uv_vertical = "linear"` for `mode.uv_vertical: linear`,
+and `ice_*` data-decision attributes for pure sea-ice runs — `sea_ice.md` §8)
 only when the option is on. A pulsed release writes `n_pulses` (when above 1),
 a run with `time.max_age_days` writes `max_age_days` (float, days) and
 `max_age_steps` (int, the resolved number of steps), and a run with

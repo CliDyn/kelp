@@ -126,9 +126,10 @@ def test_every_column_is_matched(column, value, other):
     assert (miss.row_id, miss.allowed) == ("default", True)
 
 
-def test_healpix_never_refused_for_sea_ice_or_buoyancy():
-    """No row refuses HEALPix or FESOM2; buoyancy only in 2-D (its own row, any mesh).
-    Mutant: a refusing row for HEALPix 3-D."""
+def test_healpix_and_fesom2_rows_for_sea_ice_and_buoyancy():
+    """No row refuses HEALPix or FESOM2 by mesh; buoyancy only in 2-D (its own row, any
+    mesh); sea_ice only 2-D with diffusion off (its own rows, ``sea_ice_other`` refuses
+    the rest). Mutant: a refusing row for HEALPix 3-D."""
     for mesh in ("healpix", "fesom2"):
         for vertical, integ, diff in itertools.product(("2d", "z_level"), ("euler", "rk2", "rk4"),
                                                        ("off", "uniform", "em", "m1")):
@@ -137,6 +138,11 @@ def test_healpix_never_refused_for_sea_ice_or_buoyancy():
                 row = verdict(facts, name)
                 if name == "buoyancy" and vertical == "2d":
                     assert (row.row_id, row.allowed) == ("buoyancy_2d", False), (facts, name)
+                elif name == "sea_ice":
+                    if vertical == "2d" and diff == "off":
+                        assert (row.row_id, row.allowed) == (f"sea_ice_{mesh}", True), (facts,)
+                    else:
+                        assert (row.row_id, row.allowed) == ("sea_ice_other", False), (facts,)
                 else:
                     assert row.allowed, (facts, name)
         assert not any(r.mesh == mesh and not r.allowed for r in capabilities.ROWS)
