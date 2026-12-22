@@ -23,7 +23,7 @@ from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .particles import ParticleState, ParticleStatus, make_state
+from .particles import MOBILE_STATUSES, ParticleState, ParticleStatus, in_set, make_state
 
 
 #: Relative tolerance band for whole-step grid checks: ``band = STEP_GRID_REL_BAND * max(|dt|, 1.0)`` s.
@@ -128,8 +128,11 @@ def expire_aged(
     Evaluated at the start of step ``global_step_i`` (after activation and
     pre-step captures, before the integrator call): a particle with
     ``global_step_i - max(release_step, 0) >= max_age_steps`` becomes
-    ``EXPIRED`` if it is ``ALIVE`` (or ``BEACHED`` when ``include_beached``
-    is True).  ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.
+    ``EXPIRED`` if it is in the mobile set (``MOBILE_STATUSES``: ``ALIVE``
+    or ``SURFACED``), or ``BEACHED`` when ``include_beached`` is True.
+    ``SETTLED`` and ``RETIRED`` particles never expire in this version of
+    KELP; ``OUTSIDE`` and ``NOT_RELEASED`` particles are untouched.  An
+    expiring ``SURFACED`` particle's ``failure_reason`` is cleared to 0.
     Returns the same ``ParticleState`` object when nothing changes.
     """
     if max_age_steps is None:
@@ -140,24 +143,30 @@ def expire_aged(
     if rs is None:
         if g < n_max:
             return state
+        to_exp = in_set(state.status, MOBILE_STATUSES)
         if include_beached:
-            to_exp = ((state.status == ParticleStatus.ALIVE)
-                      | (state.status == ParticleStatus.BEACHED))
-        else:
-            to_exp = state.status == ParticleStatus.ALIVE
+            to_exp = to_exp | (state.status == ParticleStatus.BEACHED)
     else:
         r = np.maximum(np.asarray(rs, dtype=np.int64), 0)
         due = (g - r) >= n_max
+        eligible = in_set(state.status, MOBILE_STATUSES)
         if include_beached:
-            eligible = ((state.status == ParticleStatus.ALIVE)
-                        | (state.status == ParticleStatus.BEACHED))
-        else:
-            eligible = state.status == ParticleStatus.ALIVE
+            eligible = eligible | (state.status == ParticleStatus.BEACHED)
         to_exp = due & eligible
     if not np.any(to_exp):
         return state
     status = state.status.copy()
     status[to_exp] = ParticleStatus.EXPIRED
+    fr = state.failure_reason
+    if fr is not None:
+        # the reason describes the current status: an expiring SURFACED
+        # particle drops SURFACE_HIT, as an expiring ALIVE or BEACHED one
+        # carries NONE (the array is kept when no SURFACED particle expires)
+        clear = to_exp & (state.status == ParticleStatus.SURFACED)
+        if np.any(clear):
+            fr = fr.copy()
+            fr[clear] = 0
+            return state.replace(status=status, failure_reason=fr)
     return state.replace(status=status)
 
 
@@ -558,33 +567,46 @@ def mask_dormant_for_record(
 
 def mask_inactive_velocity(state: ParticleState,
                            prev_status) -> ParticleState:
-    """NaN-mask ``u/v/w`` for OUTPUT where the particle was not ALIVE through
-    the whole step.
+    """NaN-mask ``u/v/w`` for OUTPUT where the particle did not move with
+    them through the whole step.
 
     ``prev_status`` is the status after the release activation and before
     the step; ``state.status`` is the status after the step and the
-    beaching hook.  A velocity is defined only where both are ``ALIVE``: the
-    record in which a particle dies or strands, every later record of a
-    dead, stranded or dormant particle, and a particle resuspended during
-    this step (the kernels skipped it and wrote 0) all get NaN (output
-    format 2).  Returns the SAME object when nothing is masked; the input
-    arrays are never modified.
+    beaching hook.  ``u`` and ``v`` are defined only where both are in the
+    mobile set (``MOBILE_STATUSES``: ``ALIVE`` or ``SURFACED``), ``w`` only
+    where both are in the column set (``COLUMN_STATUSES``: ``ALIVE``; a
+    SURFACED particle stays on ``z = 0``).  So the record in which a
+    particle dies or strands, every later record of a dead, stranded,
+    settled, retired or dormant particle, and a particle resuspended during
+    this step (the kernels skipped it and wrote 0) get NaN in all three;
+    a record of a SURFACED particle, and the one in which it becomes or
+    stops being SURFACED, get NaN in ``w`` only (output format 2).  Each
+    mask counts only when its arrays are there (``w`` is None in 2-D).
+    Returns the SAME object when nothing is masked, and passes an array
+    whose mask is not applied on as the same array; the input arrays are
+    never modified.
     """
-    if state.u is None and state.w is None:
+    if state.u is None and state.v is None and state.w is None:
         return state
-    bad = ((state.status != ParticleStatus.ALIVE)
-           | (np.asarray(prev_status) != ParticleStatus.ALIVE))
-    if not np.any(bad):
+    st, pv = state.status, np.asarray(prev_status)
+    bad_uv = ~(in_set(st, MOBILE_STATUSES) & in_set(pv, MOBILE_STATUSES))
+    bad_w = (st != ParticleStatus.ALIVE) | (pv != ParticleStatus.ALIVE)   # the column set
+    mask_uv = (state.u is not None or state.v is not None) and bool(bad_uv.any())
+    mask_w = state.w is not None and bool(bad_w.any())
+    if not (mask_uv or mask_w):
         return state
 
-    def _nan(a):
+    def _nan(a, mask):
         if a is None:
             return None
         b = np.array(a, dtype=np.float64, copy=True)
-        b[bad] = np.nan
+        b[mask] = np.nan
         return b
 
-    return state.replace(u=_nan(state.u), v=_nan(state.v), w=_nan(state.w))
+    return state.replace(
+        u=_nan(state.u, bad_uv) if mask_uv else state.u,
+        v=_nan(state.v, bad_uv) if mask_uv else state.v,
+        w=_nan(state.w, bad_w) if mask_w else state.w)
 
 
 #: header that ``utils/split_seeds.py`` writes into every shard seed file

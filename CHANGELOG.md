@@ -33,7 +33,8 @@ the tracker was developed privately from 2026-06.
   `ICE_ABSENT`, `MELTED`, `MORTALITY`, `TRAPPED`, `LANDFAST`, `GROUNDED`)
   keeping `FailureReason` as an alias for the same class; string and count
   helpers recognise the new codes and include them only when their count is
-  above zero, while output flag tables and statistics see only 1–5 and 0–4.
+  above zero, while output flag tables and statistics see only 1–5 and 0–4
+  (the `status` flags list 6–8 only in a run whose modules declare them, below).
 - `kelp.engine.status`: `declared_codes` (the status and reason codes a run
   declares, feeding the `reason` coordinate of `failures` statistics items) and
   the per-step status resolver (`NO_CHANGE`, `RANK`, `IGNORE_PROPOSALS`,
@@ -71,6 +72,25 @@ the tracker was developed privately from 2026-06.
   `kelp info` without importing `kelp.tracking`. No built-in module ships and
   no hook is driven in this version; runs without modules remain byte-identical
   to 1.3.0.
+- Optional physics-module methods `boundaries()` (returning `kelp.api.Boundaries`
+  of `Outcome` values for the sea surface and the bed) and `proposals()`
+  (declaring the `(status, reason)` pairs a module may propose), each checked
+  against its module resources. Modules can now declare the `surfaced`,
+  `settled`, and `retired` particle statuses: the trajectory store's `status`
+  flag attributes list exactly the run's declared codes
+  (`TrajectoryWriter.declare_statuses`), `surfaced` particles drift with the
+  horizontal flow at the sea surface (`z = 0`), wrap across periodic domains,
+  sample scalar fields, remain eligible for coastal beaching, age expiry, and
+  presence maps, and keep their horizontal velocities in trajectory output while
+  masking `vel_w` to NaN; `settled` and `retired` particles stay fixed. The
+  status sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`, `COASTAL_STATUSES`,
+  `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`) and `in_set` are exported from
+  `kelp.api`. Failure reasons are tracked automatically whenever a run's modules
+  need them (non-default boundary outcomes, status proposals, or kernels reading
+  reasons), `run_single_realization` accepts `modules=`, and a `statistics:`
+  section is refused in this version when a run's modules declare `surfaced`,
+  `settled`, or `retired`. No module of this version produces these statuses,
+  and runs without modules remain byte-identical to 1.3.1.
 
 ### Changed
 

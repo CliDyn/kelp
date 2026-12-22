@@ -224,7 +224,8 @@ The file follows output format 2 (`kelp_output_format = 2`): dimensions
 `trajectory` and `time`, `time` in seconds since the first forcing record with
 that record's date as CF epoch and the forcing's calendar, release positions
 and times per particle, velocities NaN where a particle was not alive through
-the step. Files written by earlier engines (record dimension `obs`) stay
+the step (in a run whose modules declare `surfaced`: `vel_u`/`vel_v` also kept
+for a surfaced particle, `vel_w` NaN for it). Files written by earlier engines (record dimension `obs`) stay
 readable. The full layout is in [`io_and_time.md`](io_and_time.md) §5.
 
 `numerics.output_float32: true` writes the record variables (`lon`, `lat`, `z`,

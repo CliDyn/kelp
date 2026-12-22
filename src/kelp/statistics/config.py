@@ -3516,6 +3516,51 @@ def _info_pairs(config, spec: PairsSpec):
     return pp.summary_line(), pp
 
 
+def declared_of(config) -> Optional["DeclaredCodes"]:
+    """The declared codes of the config's modules; None without a modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return None
+    from ..engine.registry import resolve_config
+    return resolve_config(config).declared
+
+
+def check_statuses(stats, *, declared, expiry) -> None:
+    """Refuse a ``statistics:`` section next to modules that declare a module status.
+
+    The in-run statistics of this version of KELP know the statuses 1-5
+    only, so a run whose modules declare SURFACED, SETTLED or RETIRED
+    (a boundary outcome other than ``clamp_alive``, or a proposal of such a
+    status) is refused before any statistics input is read.
+
+    Parameters
+    ----------
+    stats : StatisticsConfig
+        The run's ``statistics:`` section.
+    declared : DeclaredCodes or None
+        The codes the run's modules declare (``ResolvedModules.declared``);
+        None for a run without modules.
+    expiry : bool
+        Whether the run sets ``time.max_age_days`` (not read in this version).
+
+    Raises
+    ------
+    ValueError
+        ``declared`` holds a status 6-8; the message names the declared ones.
+    """
+    if declared is None:
+        return
+    from ..core.particles import MODULE_STATUSES, ParticleStatus
+    held = [int(s) for s in declared.statuses if int(s) in MODULE_STATUSES]
+    if not held:
+        return
+    names = ", ".join(ParticleStatus(s).name.lower() for s in held)
+    raise ValueError(
+        f"statistics: this run's modules declare the statuses {names}, which the in-run "
+        "statistics of this version of KELP do not handle; valid: a run without the "
+        "statistics: section, or modules that state no boundary outcome and propose no "
+        "such status")
+
+
 def info_lines(config, ds) -> List[str]:
     """The ``kelp info`` summary of the ``statistics:`` section.
 
@@ -3586,7 +3631,8 @@ def info_lines(config, ds) -> List[str]:
         refusals of the weight column (a row without a fifth column, a
         weight that is not finite) and of ``resolve_weights``; the integer
         headroom check of the run (:func:`base.check_headroom`) when the
-        scope and the step length are known.
+        scope and the step length are known; modules that declare a module
+        status (6-8) (:func:`check_statuses`).
     """
     from types import SimpleNamespace
 
@@ -3597,6 +3643,9 @@ def info_lines(config, ds) -> List[str]:
     from .collection import _check_seed_grid, _config_refusals, _expected_particles
 
     stats: StatisticsConfig = config.statistics
+    # the statuses the run's modules declare (a config built in Python skips load_config)
+    check_statuses(stats, declared=declared_of(config),
+                   expiry=getattr(config.time, "max_age_days", None) is not None)
     _config_refusals(stats, config.mode, config.numerics, ds,
                      mesh_type=getattr(config.mesh, "type", None))
     seed_grid_line: Optional[str] = None
@@ -3658,7 +3707,8 @@ def info_lines(config, ds) -> List[str]:
     from .base import ITEM_TYPES, PARTIAL_MAX_TOTAL_BYTES
 
     three_d = bool(getattr(config.mode, "Fdrift3D", False))
-    track_reason = bool(getattr(config.mode, "track_failure_reason", False))
+    from ..resume import effective_track_failure_reason
+    track_reason = effective_track_failure_reason(config)
     quants = None
     if any(it.type in ("sums", "age_moments")
            or (it.type == "pair_separation" and it.options.get("moments", False))

@@ -12,14 +12,21 @@ streams, backward policy and resources; then across modules the writers and
 readers of every resource, the run order, the capability matrix of the run
 and the pair rules.  The result carries the run order, the properties the
 run declares, the record kept in the run record and the statistics
-compatibility record, and the trajectory attribute.
+compatibility record, the trajectory attribute, the status and reason codes
+the run declares and whether the run needs failure reasons.
 
-Methods a later version of KELP adds to the protocol are optional: the
+Methods added to the protocol after its first version are optional: the
 registry looks each up on the configured instance and, when it is absent,
-calls its default from :data:`OPTIONAL_METHODS` (none in this version).
+calls its default from :data:`OPTIONAL_METHODS`.  In this version they are
+``boundaries()`` (a :class:`kelp.api.Boundaries`: the outcomes at the sea
+surface and the bed, default both ``CLAMP_ALIVE``) and ``proposals()`` (the
+``(status, reason)`` pairs the module may propose, default none); both are
+checked against the module's resources (``boundary.surface``,
+``boundary.bottom``, ``status.proposal``) and decide the declared codes.
 
-This module imports only the standard library, ``kelp.api``,
-``kelp.core.properties`` and the engine's resources and capabilities.
+This module imports only the standard library, NumPy, ``kelp.api``,
+``kelp.core.properties``, ``kelp.core.particles`` and the engine's resources,
+capabilities and status codes.
 """
 from __future__ import annotations
 
@@ -32,24 +39,51 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
+import numpy as np
+
 from ..api import (KNOWN_HOOKS, MODULE_ID_MIN, REQUIRED_ATTRIBUTES, REQUIRED_METHODS,
-                   BackwardPolicy, KernelSpec, Resources)
+                   BackwardPolicy, Boundaries, KernelSpec, Outcome, Resources)
 from ..api import ids as _api_ids
+from ..core.particles import (MODULE_STATUSES, ParticleStatus, failure_reason_to_string,
+                              status_to_string)
 from ..core.properties import PropertySpec, check_property_specs
 from . import capabilities
 from . import resources
 from .capabilities import CapabilityRow, RunFacts
+from .status import DeclaredCodes, declared_codes
 
-__all__ = ["BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "OPTIONAL_METHODS", "ResolvedModule",
-           "ResolvedModules", "info_lines", "known_modules", "register_module", "resolve_config",
-           "resolve_modules"]
+__all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "OPTIONAL_METHODS",
+           "PROPOSABLE", "REASON_INPUTS", "ResolvedModule", "ResolvedModules", "SURFACE_OUTCOMES",
+           "info_lines", "known_modules", "register_module", "resolve_config", "resolve_modules"]
 
 #: name -> "package.module:Class" of every built-in module, imported on first use; none yet
 BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({})
 #: the hooks this version of KELP drives: none
 DRIVEN_HOOKS: FrozenSet[str] = frozenset()
-#: name -> default(instance) of every optional protocol method; none in this version
-OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({})
+#: name -> default(instance) of every optional protocol method
+OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
+    "boundaries": lambda m: Boundaries(),
+    "proposals": lambda m: (),
+})
+#: the outcomes accepted at the sea surface and at the bed
+SURFACE_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SURFACED,
+                                         Outcome.TO_RETIRED)
+BOTTOM_OUTCOMES: Tuple[Outcome, ...] = (Outcome.CLAMP_ALIVE, Outcome.TO_SETTLED,
+                                        Outcome.TO_RETIRED)
+#: the statuses a module may propose (int codes); EXPIRED belongs to time.max_age_days
+PROPOSABLE: Tuple[int, ...] = (int(ParticleStatus.ALIVE), int(ParticleStatus.BEACHED),
+                               int(ParticleStatus.OUTSIDE), int(ParticleStatus.SURFACED),
+                               int(ParticleStatus.SETTLED), int(ParticleStatus.RETIRED))
+#: the reasons a proposal may carry: those the trajectory store's flags list in this version
+_PROPOSABLE_REASONS = range(0, 5)
+#: the status each non-default outcome declares
+_OUTCOME_STATUS: Mapping[Outcome, int] = MappingProxyType({
+    Outcome.TO_SURFACED: int(ParticleStatus.SURFACED),
+    Outcome.TO_SETTLED: int(ParticleStatus.SETTLED),
+    Outcome.TO_RETIRED: int(ParticleStatus.RETIRED),
+})
+#: kernel inputs that need the failure reasons tracked
+REASON_INPUTS: FrozenSet[str] = frozenset({"reason0", "reason"})
 #: module ids and random-stream ids are below this limit (16 bits)
 ID_LIMIT = 2 ** 16
 _RUNTIME_MODULES: Dict[str, type] = {}
@@ -161,7 +195,7 @@ class ResolvedModule:
     backward: BackwardPolicy
     rng_streams: Mapping[str, int]
     capability: CapabilityRow            # the allowing row
-    optional: Mapping[str, Any]          # OPTIONAL_METHODS results
+    optional: Mapping[str, Any]          # OPTIONAL_METHODS results (boundaries, proposals canonical)
 
 
 @dataclass(frozen=True, eq=False)
@@ -172,6 +206,8 @@ class ResolvedModules:
     record: Dict[str, Any]                # {name: {"config": ..., "id": ..., "version": ...}}
     attribute: str                        # "name:version name:version", run order
     facts: RunFacts
+    declared: DeclaredCodes               # codes of facts.max_age, the outcomes and the proposals
+    needs_reasons: bool                   # an outcome, a proposal or a kernel input needs reasons
 
 
 def _json_hint(value) -> str:
@@ -263,6 +299,77 @@ def _check_raw(raw) -> bool:
     return len(raw) > 0
 
 
+def _outcome_names(outcomes) -> str:
+    return ", ".join(o.name.lower() for o in outcomes)
+
+
+def _check_boundaries(name: str, bounds, writes: FrozenSet[str]) -> Boundaries:
+    """The boundaries of module ``name``: a Boundaries of two Outcome members (else TypeError), each
+    accepted at its side (else ValueError), a non-default outcome exactly when the module writes the
+    side's resource (else ValueError, both directions)."""
+    if not isinstance(bounds, Boundaries):
+        raise TypeError(f"modules.{name}: boundaries must return a Boundaries, got "
+                        f"{_type_name(bounds)}")
+    for side in ("surface", "bottom"):
+        value = getattr(bounds, side)
+        if not isinstance(value, Outcome):
+            raise TypeError(f"modules.{name}: boundaries.{side} must be an Outcome, got "
+                            f"{_type_name(value)}")
+    for side, valid in (("surface", SURFACE_OUTCOMES), ("bottom", BOTTOM_OUTCOMES)):
+        value = getattr(bounds, side)
+        if value not in valid:
+            raise ValueError(f"modules.{name}: the {side} outcome {value.name.lower()} is not "
+                             f"accepted; valid at the {side}: {_outcome_names(valid)}")
+    for side, valid in (("surface", SURFACE_OUTCOMES), ("bottom", BOTTOM_OUTCOMES)):
+        value = getattr(bounds, side)
+        resource = f"boundary.{side}"
+        if value is not Outcome.CLAMP_ALIVE and resource not in writes:
+            raise ValueError(f"modules.{name}: the {side} outcome {value.name.lower()} needs the "
+                             f"resource {resource} in resources().writes")
+        if value is Outcome.CLAMP_ALIVE and resource in writes:
+            others = [o.name.lower() for o in valid if o is not Outcome.CLAMP_ALIVE]
+            raise ValueError(f"modules.{name}: writes {resource} but states the {side} outcome "
+                             f"{value.name.lower()}; valid: {' or '.join(others)} with that "
+                             "resource, or neither")
+    return bounds
+
+
+def _is_code(value) -> bool:
+    return (isinstance(value, numbers.Integral)
+            and not isinstance(value, (bool, np.bool_)))
+
+
+def _check_proposals(name: str, props, writes: FrozenSet[str]) -> Tuple[Tuple[int, int], ...]:
+    """The proposals of module ``name`` as the sorted tuple of unique (status, reason) int pairs.
+    TypeError: not a tuple or list, an item not a 2-tuple, an element not an integer or a bool;
+    ValueError: a status not in PROPOSABLE, a reason not in 0-4, proposals without the resource
+    status.proposal or the resource without proposals."""
+    if not isinstance(props, (tuple, list)):
+        raise TypeError(f"modules.{name}: proposals must return a tuple of (status, reason) "
+                        f"pairs, got {_type_name(props)}")
+    pairs = set()
+    for i, item in enumerate(props):
+        if not (isinstance(item, tuple) and len(item) == 2 and all(_is_code(v) for v in item)):
+            raise TypeError(f"modules.{name}: proposals[{i}] must be a (status, reason) pair of "
+                            f"integers, got {item!r}")
+        status, reason = int(item[0]), int(item[1])
+        if status not in PROPOSABLE:
+            valid = ", ".join(f"{status_to_string(c)} ({c})" for c in PROPOSABLE)
+            raise ValueError(f"modules.{name}: proposals[{i}]: status {status} cannot be "
+                             f"proposed by a module; valid: {valid}")
+        if reason not in _PROPOSABLE_REASONS:
+            raise ValueError(f"modules.{name}: proposals[{i}]: reason {reason} is not written by "
+                             f"this version of KELP; valid: {_PROPOSABLE_REASONS[0]}-"
+                             f"{_PROPOSABLE_REASONS[-1]}")
+        pairs.add((status, reason))
+    if pairs and "status.proposal" not in writes:
+        raise ValueError(f"modules.{name}: proposals need the resource status.proposal in "
+                         "resources().writes")
+    if not pairs and "status.proposal" in writes:
+        raise ValueError(f"modules.{name}: writes status.proposal but proposes nothing")
+    return tuple(sorted(pairs))
+
+
 def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[ResolvedModules]:
     """In this order: raw None -> None; raw not a Mapping -> ValueError ("modules: the section must be a
     mapping of module names to their settings (or empty), got list []"); raw empty -> None; else every
@@ -273,7 +380,11 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     3. per module, in name order: its config, the canonical config (exactly
        JSON values), its properties, no required field, its kernels (no hook is
        driven by this version), its random streams, its backward policy, its
-       resources, the optional methods;
+       resources, the optional methods: the boundaries (a Boundaries of Outcome
+       members, each accepted at its side, a non-default outcome exactly with
+       the side's resource), then the proposals (integer (status, reason)
+       pairs, a proposable status, a reason in 0-4, non-empty exactly with
+       ``status.proposal``);
     4. across modules: the writers and readers of every resource, the run order,
        the properties together;
     5. the capability matrix of the run;
@@ -320,7 +431,8 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         if fields:
             raise ValueError(f"modules.{name}: module fields are not read by this version of KELP "
                              f"(required_fields gives {len(fields)})")
-        for kernel in tuple(inst.kernels()):
+        kernels = tuple(inst.kernels())
+        for kernel in kernels:
             if not isinstance(kernel, KernelSpec):
                 raise TypeError(f"modules.{name}: kernels must give KernelSpec items, got "
                                 f"{_type_name(kernel)}")
@@ -347,9 +459,23 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
         for method, default in OPTIONAL_METHODS.items():
             bound = getattr(inst, method, None)
             optional[method] = bound() if bound is not None else default(inst)
+        bounds = optional["boundaries"] if "boundaries" in optional else Boundaries()
+        props = optional["proposals"] if "proposals" in optional else ()
+        bounds = _check_boundaries(name, bounds, writes)
+        props = _check_proposals(name, props, writes)
+        if "boundaries" in optional:
+            optional["boundaries"] = bounds
+        if "proposals" in optional:
+            optional["proposals"] = props
+        statuses = [_OUTCOME_STATUS[o] for o in (bounds.surface, bounds.bottom)
+                    if o is not Outcome.CLAMP_ALIVE]
+        statuses += [s for s, _ in props]
+        needs = (bounds != Boundaries() or bool(props)
+                 or any(REASON_INPUTS & set(k.inputs) for k in kernels))
         parts[name] = dict(cls=cls, inst=inst, config=config, specs=specs, writes=writes,
                            reads=frozenset(declared.reads), backward=backward, streams=streams,
-                           optional=optional)
+                           optional=optional, statuses=statuses, reasons=[r for _, r in props],
+                           needs_reasons=needs)
     # 4. across modules
     all_writes = {n: parts[n]["writes"] for n in names}
     all_reads = {n: parts[n]["reads"] for n in names}
@@ -373,8 +499,13 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
     record = {m.name: {"config": m.config, "id": m.module_id, "version": m.version}
               for m in sorted(resolved, key=lambda m: m.name)}
     attribute = " ".join(f"{m.name}:{m.version}" for m in resolved)
+    declared_set = declared_codes(facts.max_age,
+                                  [c for n in names for c in parts[n]["statuses"]],
+                                  [c for n in names for c in parts[n]["reasons"]])
+    needs_reasons = any(parts[n]["needs_reasons"] for n in names)
     return ResolvedModules(modules=tuple(resolved), properties=properties, record=record,
-                           attribute=attribute, facts=facts)
+                           attribute=attribute, facts=facts, declared=declared_set,
+                           needs_reasons=needs_reasons)
 
 
 def resolve_config(config) -> Optional[ResolvedModules]:
@@ -393,7 +524,10 @@ def _listed(items) -> str:
 
 def info_lines(resolved: ResolvedModules) -> List[str]:
     """The ``Modules:`` block of ``kelp info``: the run order, then one block per
-    module in run order (properties, writes, reads, backward policy, capability)."""
+    module in run order (properties, writes, reads, backward policy, capability;
+    then its outcomes when one is not ``clamp_alive`` and its proposals when it
+    has any); at the end the declared statuses when a module status (6-8) is
+    declared, and a line on the failure reasons when the modules need them."""
     lines = [f"  {'Modules:':<19}" + ", ".join(m.name for m in resolved.modules)]
     for m in resolved.modules:
         props = [f"{p.name} {p.dtype} initial {p.initial!r}" for p in m.properties]
@@ -403,4 +537,17 @@ def info_lines(resolved: ResolvedModules) -> List[str]:
         lines.append(f"      {'reads:':<15}" + _listed(m.reads))
         lines.append(f"      {'backward:':<15}" + m.backward.value)
         lines.append(f"      {'capability:':<15}allowed (row {m.capability.row_id})")
+        bounds = m.optional.get("boundaries", Boundaries())
+        if bounds != Boundaries():
+            lines.append(f"      {'outcomes:':<15}surface {bounds.surface.name.lower()}, "
+                         f"bottom {bounds.bottom.name.lower()}")
+        proposed = m.optional.get("proposals", ())
+        if proposed:
+            lines.append(f"      {'proposals:':<15}" + ", ".join(
+                f"{status_to_string(s)}/{failure_reason_to_string(r)}" for s, r in proposed))
+    if any(c in MODULE_STATUSES for c in resolved.declared.statuses):
+        lines.append(f"    {'statuses:':<17}" + " ".join(
+            status_to_string(c) for c in resolved.declared.statuses))
+    if resolved.needs_reasons:
+        lines.append(f"    {'failure reasons:':<17}tracked (the modules need them)")
     return lines

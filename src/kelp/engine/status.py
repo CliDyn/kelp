@@ -5,9 +5,10 @@ statuses are ``ALIVE``, ``BEACHED``, ``OUTSIDE`` and ``NOT_RELEASED``, plus
 ``EXPIRED`` with ``time.max_age_days``; the declared reasons are ``NONE``,
 ``INTERPOLATION_FAILED``, ``OUT_OF_BOUNDS``, ``SURFACE_HIT`` and
 ``BOTTOM_HIT``.  The reserved codes of :class:`~kelp.core.particles.ParticleStatus`
-(6-8) and :class:`~kelp.core.particles.StatusReason` (5-10) are declared only
-by a caller that passes them as extras; no part of this version does.  The
-declared sets equal the flag tables the trajectory writer puts on the
+(6-8) are declared only by a run whose modules state a boundary outcome or a
+proposal that produces them (:func:`kelp.engine.registry.resolve_modules`
+passes them as extras); the reserved :class:`~kelp.core.particles.StatusReason`
+codes (5-10) are declared by no part of this version.  The declared sets equal the flag tables the trajectory writer puts on the
 ``status`` and ``failure_reason`` variables, and the declared reasons are
 the coordinate of the ``reason`` dim of a ``failures`` statistics item.
 

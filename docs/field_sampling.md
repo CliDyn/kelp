@@ -236,7 +236,7 @@ At each record point, with sampling switched on:
    sample_field(values, mesh, state.lon, state.lat,
                 zs=state.z if values.ndim == 2 else None,
                 nearest=state.nearest_node,
-                alive=(state.status == ALIVE),
+                alive=in_set(state.status, MOBILE_STATUSES),   # ALIVE and SURFACED
                 eta=vel.eta,
                 method=sample_interp,
                 Dmin=Dmin)          # numerics.Dmin; used on sigma meshes only

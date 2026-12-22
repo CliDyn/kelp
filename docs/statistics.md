@@ -221,6 +221,11 @@ like any particle that is not ALIVE. The new coordinate values and attributes
 appear only in a run with the key (the item flag `expiry`); the stores of a run
 without it are byte-identical to those written before the key existed.
 
+In this version of KELP the in-run statistics handle statuses 1–5 only: a run
+whose modules declare `surfaced`, `settled` or `retired` (through a boundary
+outcome other than `clamp_alive` or a status proposal) is refused whenever a
+`statistics:` section is present.
+
 **Closing every open interval inside the run.** Whatever is still open at the
 store's last covered step — a pending pass of `field_events`, an open stay of
 `regions`, an open interval of `field_excursions` — is censored there (§9). With

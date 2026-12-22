@@ -90,13 +90,14 @@ the inner dimension so each track is contiguous per particle.  Files without
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
+import numbers
 import os
 
 import numpy as np
 
-from .core.particles import ParticleState, ParticleStatus
+from .core.particles import ParticleState, ParticleStatus, status_to_string
 from .core.properties import (CORE_RESTART_NAMES, PROPERTY_DTYPES,
                               RESTART_EXTRA_PREFIX, Extras, restart_variable)
 
@@ -173,6 +174,31 @@ _STATUS_FLAGS_EXPIRY = _STATUS_FLAGS + (
     int(ParticleStatus.EXPIRED),
 )
 _STATUS_MEANINGS_EXPIRY = "alive beached outside not_released expired"
+
+
+def _checked_status_codes(codes) -> Tuple[int, ...]:
+    """The status codes of a store's flags: a sorted tuple of unique ParticleStatus codes holding 1-4.
+    Refused (ValueError): a bool or numpy.bool_, a value that is not an integer, a code that is not a
+    ParticleStatus value, codes without one of 1-4."""
+    members = sorted(int(m) for m in ParticleStatus)
+    out = set()
+    for v in codes:     # read once: a generator is fine
+        if isinstance(v, (bool, np.bool_)) or not isinstance(v, numbers.Integral):
+            raise ValueError(
+                f"declare_statuses: the status codes must be integers, got {v!r} "
+                f"(allowed: {members})")
+        k = int(v)
+        if k not in members:
+            raise ValueError(
+                f"declare_statuses: {k} is not a ParticleStatus code (allowed: {members})")
+        out.add(k)
+    missing = [k for k in _STATUS_FLAGS if k not in out]
+    if missing:
+        raise ValueError(
+            "declare_statuses: the status codes must hold "
+            + ", ".join(f"{status_to_string(k)} ({k})" for k in _STATUS_FLAGS)
+            + "; missing: " + ", ".join(str(k) for k in missing))
+    return tuple(sorted(out))
 
 
 def _failure_flag_values():
@@ -1082,6 +1108,24 @@ class _NetCDF4Backend:
         finally:
             self._end_write()
 
+    def declare_statuses(self, codes):
+        """Set the ``status`` flag attributes to exactly ``codes`` (see
+        :func:`_checked_status_codes`)."""
+        c = _checked_status_codes(codes)
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_statuses().")
+        if self._flush_every > 0:
+            self._flush()
+        self._begin_write()
+        try:
+            sv = self._ds.variables["status"]
+            sv.flag_values = np.array(c, dtype=np.int32)
+            sv.flag_meanings = " ".join(status_to_string(k) for k in c)
+        finally:
+            self._end_write()
+
     def close(self):
         self._is_open = False
         if self._flush_every > 0:
@@ -1623,6 +1667,20 @@ class _ZarrBackend:
             "flag_meanings": _STATUS_MEANINGS_EXPIRY,
         })
 
+    def declare_statuses(self, codes):
+        """Set the ``status`` flag attributes to exactly ``codes`` (see
+        :func:`_checked_status_codes`)."""
+        c = _checked_status_codes(codes)
+        if not self._is_open:
+            raise RuntimeError(
+                "TrajectoryWriter is not open — call open() or use the "
+                "context manager before declare_statuses().")
+        self._flush_block()
+        self._store["status"].attrs.update({
+            "flag_values": list(c),
+            "flag_meanings": " ".join(status_to_string(k) for k in c),
+        })
+
     def _pad_lazy_vars(self):
         """Pad any lazily-created (trajectory, time) array that is shorter
         than the record count, so every record variable shares one width.
@@ -1774,8 +1832,8 @@ class TrajectoryWriter:
         then continues at record ``n_records``; the setup calls of a run
         (:meth:`set_global_attr`, :meth:`set_time_units`,
         :meth:`set_trajectory_ids`, :meth:`write_release`,
-        :meth:`declare_velocity`, :meth:`declare_expired_status`) may be
-        repeated with the same values.  Returns self.
+        :meth:`declare_velocity`, :meth:`declare_expired_status`,
+        :meth:`declare_statuses`) may be repeated with the same values.  Returns self.
         """
         n = int(n_records)
         if n < 0:
@@ -1877,6 +1935,26 @@ class TrajectoryWriter:
         :meth:`open`.
         """
         self._backend.declare_expired_status()
+
+    def declare_statuses(self, codes) -> None:
+        """Replace the ``status`` variable's ``flag_values`` and
+        ``flag_meanings`` attributes with exactly the status codes ``codes``.
+
+        ``codes`` is an iterable of integer :class:`ParticleStatus` codes
+        (``int``, ``numpy.integer`` or enum members; read once) that holds
+        1-4; it is sorted and made unique, and both attributes are formed
+        from that one tuple, so they always align (``flag_meanings`` by
+        :func:`~kelp.core.particles.status_to_string`).  Refused with
+        ``ValueError`` before any attribute is written: a ``bool`` or
+        ``numpy.bool_``, a value that is not an integer, a code that is not a
+        ``ParticleStatus`` value, codes without one of 1-4.  Leaves
+        ``long_name`` and ``coordinates`` unchanged.  ``(1, 2, 3, 4, 5)``
+        writes what :meth:`declare_expired_status` writes.
+        ``run_single_realization`` calls it, after
+        :meth:`declare_expired_status`, only when the run's modules declare
+        a status 6-8.
+        """
+        self._backend.declare_statuses(_checked_status_codes(codes))
 
     def set_trajectory_ids(self, ids) -> None:
         """Overwrite the ``trajectory`` coordinate (default ``0..P-1``), e.g.

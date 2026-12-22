@@ -1105,7 +1105,9 @@ def load_config(path: str) -> AppConfig:
     FileNotFoundError
         If the config file does not exist.
     ValueError
-        If required sections are missing.
+        If required sections are missing; a ``statistics:`` section next to
+        modules that declare a module status (6-8), which the in-run
+        statistics of this version do not handle.
     """
     config_path = Path(path).resolve()
     data = _validate_config_dict(_load_yaml(config_path))
@@ -1149,9 +1151,16 @@ def load_config(path: str) -> AppConfig:
         modules=data.get("modules"),
     )
     _resolve_paths(cfg, config_path.parent)
+    resolved = None
     if cfg.modules:  # the registry, imported only when the section is there
         from ..engine.registry import resolve_config
-        resolve_config(cfg)
+        resolved = resolve_config(cfg)
+    if cfg.statistics is not None:
+        # the in-run statistics and the statuses the modules declare
+        from ..statistics.config import check_statuses
+        check_statuses(cfg.statistics,
+                       declared=(resolved.declared if resolved is not None else None),
+                       expiry=cfg.time.max_age_days is not None)
     return cfg
 
 

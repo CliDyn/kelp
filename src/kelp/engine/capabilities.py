@@ -2,7 +2,7 @@
 
 :func:`run_facts` reads the facts of a run from its configuration
 (backend, mesh, vertical coordinate, integrator, diffusion scheme and its
-resolved composition, time direction); :data:`ROWS` is the table of
+resolved composition, time direction, maximum age); :data:`ROWS` is the table of
 verdicts, the first matching row decides.  :func:`render_markdown` prints
 the table that ``docs/architecture.md`` carries.
 
@@ -40,6 +40,9 @@ class RunFacts:
         combination of scheme and integrator is one the run refuses.
     time_dir : float
         ``mode.time_dir``.
+    max_age : bool
+        ``time.max_age_days`` is set (the run declares ``EXPIRED``); False by
+        default.  Not part of :meth:`describe`.
     """
     backend: str
     mesh: str
@@ -48,6 +51,7 @@ class RunFacts:
     diffusion: str
     composition: Optional[str]
     time_dir: float
+    max_age: bool = False
 
     def describe(self) -> str:
         """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
@@ -57,7 +61,8 @@ class RunFacts:
 
 def run_facts(config) -> RunFacts:
     """The facts of the run of ``config`` (an ``AppConfig`` or any object with
-    its ``mode``, ``mesh`` and ``numerics`` attributes).
+    its ``mode``, ``mesh`` and ``numerics`` attributes; without a ``time``
+    attribute ``max_age`` is False).
 
     A combination of diffusion scheme and integrator that the run refuses
     (``NotImplementedError`` of :func:`kelp.core.config.resolve_composition`)
@@ -87,7 +92,8 @@ def run_facts(config) -> RunFacts:
         composition = None
     return RunFacts(backend="numba", mesh=mesh_type, vertical=vertical, integrator=integrator,
                     diffusion=diffusion, composition=composition,
-                    time_dir=float(config.mode.time_dir))
+                    time_dir=float(config.mode.time_dir),
+                    max_age=getattr(getattr(config, "time", None), "max_age_days", None) is not None)
 
 
 @dataclass(frozen=True)

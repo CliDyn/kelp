@@ -500,8 +500,8 @@ axis.
 | `lon` | `(trajectory, time)` | float64 | always | `standard_name = "longitude"`, `units = "degrees_east"`; fill NaN |
 | `lat` | `(trajectory, time)` | float64 | always | `standard_name = "latitude"`, `units = "degrees_north"`; fill NaN |
 | `z` | `(trajectory, time)` | float64 | always | `standard_name = "depth"`, `units = "m"`, `positive = "down"`; 0 in 2-D; fill NaN |
-| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"`; in a run with `time.max_age_days` only, `flag_values = 1 2 3 4 5` and `flag_meanings = "alive beached outside not_released expired"` |
-| `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true` | `flag_values = 0 … 4` (none, interpolation_failed, out_of_bounds, surface_hit, bottom_hit), `coordinates = "lat lon z"`; fill 0 (none) |
+| `status` | `(trajectory, time)` | int32 | always | `flag_values = 1 2 3 4`, `flag_meanings = "alive beached outside not_released"`, `coordinates = "lat lon z"`; with `time.max_age_days`, `5` (`expired`) is added; in a run whose modules declare `surfaced` (`6`), `settled` (`7`) or `retired` (`8`), `flag_values` and `flag_meanings` list exactly the run's declared codes in sorted order (`TrajectoryWriter.declare_statuses`) |
+| `failure_reason` | `(trajectory, time)` | int8 | `mode.track_failure_reason: true`, or when the run's modules need failure reasons | `flag_values = 0 … 4` (none, interpolation_failed, out_of_bounds, surface_hit, bottom_hit), `coordinates = "lat lon z"`; fill 0 (none) |
 | `vel_u`, `vel_v` | `(trajectory, time)` | float64 | when a record carries velocities (from the first record of a tracking run) | `units = "m s-1"`, a `comment` on their meaning (§5.4), no `coordinates`; fill NaN |
 | `vel_w` | `(trajectory, time)` | float64 | 3-D runs only | as `vel_u`; positive down |
 | sampled fields (`temp`, …) | `(trajectory, time)` | float64 | `mode.sample_vars` | the source variable's `units` and `long_name`, `coordinates = "lat lon z"`, a `comment` on the sampling instant (§5.5); fill NaN |
@@ -552,7 +552,7 @@ particle that is not yet released are written as NaN (its `status` stays 4,
 not_released). In a run with `time.max_age_days`, a particle that has reached
 its maximum age has status 5 (expired) from the first record after its
 retirement step on: that record still holds its final position (velocities and
-sampled fields NaN, as for any particle that was not ALIVE through the step),
+sampled fields NaN, as for any particle that was not drifting through the step),
 and every later record holds NaN positions, velocities and sampled fields with
 status 5 (the status code exists only in such runs; `configuration.md` §6).
 With `numerics.output_freq > 1` the record that keeps the final position is the
@@ -726,13 +726,17 @@ forward and backward runs: the integrators carry `time_dir` times the velocity
 (the direction the particle moves), and the record path removes that factor.
 Format 1 wrote the time-reversed value in backward runs.
 
-**The NaN rule.** A velocity is written only where the particle was **ALIVE
-through the whole step**: ALIVE after the release activation and before the
-step, and still ALIVE after the step and the beaching hook. Everywhere else the
-value is NaN. This covers the record in which a particle dies or strands,
-every later record of a beached or outside particle, a particle that is not yet
-released, and a particle resuspended during this step (the kernels skipped it).
-The helper is `core.release.mask_inactive_velocity`; it masks the output copy
+**The NaN rule.** Each velocity component is written only where the particle
+moved with it **through the whole step**: `vel_u` and `vel_v` where the particle
+was in the mobile set (`ALIVE` or `SURFACED`) after the release activation and
+before the step, and still in the mobile set after the step and the beaching
+hook; `vel_w` where it was in the column set (`ALIVE`) both before and after
+(a `SURFACED` particle stays on `z = 0`, so `vel_w` is NaN while `vel_u` and
+`vel_v` are kept). Everywhere else the value is NaN. This covers the record in
+which a particle dies or strands, every later record of a beached, outside,
+settled or retired particle, a particle that is not yet released, and a particle
+resuspended during this step (the kernels skipped it). The helper is
+`core.release.mask_inactive_velocity`; it masks the output copy
 only, never the particle state.
 
 A 2-D run has **no `vel_w` variable** (format 1 wrote zeros). A tracking run
@@ -758,8 +762,8 @@ the record's time (`field_sampling.md` §4):
   start-of-step record is used. Format 1 used the start-of-step record in every
   discrete step, one record behind the label.
 
-The variable's `comment` states these rules. A particle that is not ALIVE at
-the record gets NaN.
+The variable's `comment` states these rules. A particle outside the mobile set
+(`ALIVE` or `SURFACED`) at the record gets NaN.
 
 ### 5.6 CF conventions and the one deviation
 
@@ -953,10 +957,12 @@ listed `restart_extra_<name>` property to `state.extras` in its stored dtype.
 placed into `r["state"].extras`, so existing chain-driver calls
 (`start_wet_streak=r["wet_streak"]`, `write_restart_file(..., wet_streak=...)`)
 stay valid unchanged (`start_wet_streak=` takes precedence over
-`init_state.extras["wet_streak"]`). A direct call that declares `properties=`
-on `run_single_realization` passes the same `properties=` on resume: any
-declared property missing from the restart, or any undeclared property present
-in it, is refused before any output. The resume recipe is
+`init_state.extras["wet_streak"]`). A direct call that declares `properties=` or `modules=` on
+`run_single_realization` passes the same `properties=` or `modules=` on resume:
+any declared property missing from the restart, any undeclared property present
+in it, any particle holding a module status (6–8) not declared by `modules=`, or
+a missing `failure_reason` array when `modules.needs_reasons` is true is refused
+before any output. The resume recipe is
 three steps: load the restart, **validate the coordinate frame** against the
 mesh you are about to run on, then hand the state to `run_single_realization`
 with `start_step_i` set to continue from where it left off and the time
@@ -1232,8 +1238,8 @@ a shard, the global particle identifiers (`set_trajectory_ids`) (§5).
 
 **Every output step.** `writer.append(state, time, sampled)` writes one
 record per particle, labelled with the time at the end of the step (§5.2);
-velocities of particles that were not alive through the step are written as
-NaN (§5.4).
+velocities of particles that did not move with them through the step are
+written as NaN (§5.4).
 
 **Every `checkpoint_freq` steps.** `writer.write_checkpoint(...)` overwrites the
 single restart record so the run can be resumed (§6).

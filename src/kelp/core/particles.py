@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Tuple
 
 import numpy as np
 
@@ -30,9 +30,10 @@ class ParticleStatus(IntEnum):
     ``ParticleState.failure_reason`` array.
 
     ``SURFACED`` (6), ``SETTLED`` (7) and ``RETIRED`` (8) are reserved for
-    physics modules: no part of this version sets them, so no run writes
-    them, and the string and count helpers mention them only when they
-    occur.
+    physics modules: a run declares them (in the status flags of its
+    trajectory store) only when its modules state a boundary outcome or a
+    proposal that produces them; no part of this version sets them, and
+    the string and count helpers mention them only when they occur.
     """
     ALIVE = 1         # actively being tracked
     BEACHED = 2       # stuck on coast / shallow water
@@ -135,6 +136,50 @@ def failure_reason_to_string(code: int) -> str:
         StatusReason.GROUNDED: "grounded",
     }
     return _map.get(code, f"unknown({code})")
+
+
+#: Sets of status codes (int): which particles a part of the step treats.
+#: Mobile: drift with the flow (u, v of the record kept).
+MOBILE_STATUSES: Tuple[int, ...] = (int(ParticleStatus.ALIVE), int(ParticleStatus.SURFACED))
+#: Column: move in the vertical (w of the record kept).
+COLUMN_STATUSES: Tuple[int, ...] = (int(ParticleStatus.ALIVE),)
+#: Coastal: may beach (the same codes as mobile, a set of its own).
+COASTAL_STATUSES: Tuple[int, ...] = (int(ParticleStatus.ALIVE), int(ParticleStatus.SURFACED))
+#: Immobile: stay where they are, may become mobile again.
+IMMOBILE_STATUSES: Tuple[int, ...] = (int(ParticleStatus.BEACHED), int(ParticleStatus.SETTLED))
+#: Terminal: never move again.
+TERMINAL_STATUSES: Tuple[int, ...] = (int(ParticleStatus.OUTSIDE), int(ParticleStatus.EXPIRED),
+                                      int(ParticleStatus.RETIRED))
+#: The codes only a run with modules declares.
+MODULE_STATUSES: Tuple[int, ...] = (int(ParticleStatus.SURFACED), int(ParticleStatus.SETTLED),
+                                    int(ParticleStatus.RETIRED))
+
+
+def in_set(status, codes) -> np.ndarray:
+    """Boolean array: ``status`` equals one of ``codes``.
+
+    Parameters
+    ----------
+    status : array_like of int
+        Status codes, any shape.
+    codes : sequence of int
+        A non-empty set of codes, e.g. :data:`MOBILE_STATUSES`.
+
+    Returns
+    -------
+    np.ndarray of bool
+        A fresh array of the shape of ``status`` (never a view); for a set
+        with ``ALIVE`` it equals ``status == ALIVE`` wherever no particle
+        holds one of the set's other codes.
+    """
+    status = np.asarray(status)
+    codes = tuple(codes)
+    if not codes:
+        raise ValueError("in_set: codes must hold at least one status code")
+    out = status == codes[0]
+    for c in codes[1:]:
+        out |= status == c
+    return out
 
 
 def count_by_status(status: np.ndarray) -> dict:
@@ -551,6 +596,13 @@ __all__ = [
     "failure_reason_to_string",
     "count_by_status",
     "count_failure_reasons",
+    "MOBILE_STATUSES",
+    "COLUMN_STATUSES",
+    "COASTAL_STATUSES",
+    "IMMOBILE_STATUSES",
+    "TERMINAL_STATUSES",
+    "MODULE_STATUSES",
+    "in_set",
     "ParticleState",
     "make_state",
     "load_particles",

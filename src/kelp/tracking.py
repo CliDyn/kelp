@@ -34,12 +34,13 @@ from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
 from .core.geometry import DEG2RAD
 from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
-from .core.particles import ParticleState, make_state, ParticleStatus, count_by_status
+from .core.particles import (COASTAL_STATUSES, MOBILE_STATUSES, MODULE_STATUSES, ParticleState,
+                             ParticleStatus, count_by_status, in_set, make_state)
 from .core.properties import (WET_STREAK, PropertySpec, build_extras,
                               check_property_specs)
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
-from .engine.status import resolve_state
+from .engine.status import declared_codes, resolve_state
 from .numerics.vertical_uv import (check_depth_linear_record,
                                    refuse_elem_cavities)
 from .readers import (get_reader, extract_time_info, time_axis_epoch,
@@ -180,9 +181,10 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
     Returns an obs-aligned ``{var_name: (P,) array}`` dict, or ``None`` when
     the velocity field carries no scalars (dormant path) or ``names`` filters
     all of them out.  Uses the fresh post-step ``state.nearest_node`` and
-    post-step positions; dead particles yield ``NaN`` (the sampler's
-    contract).  Sigma column geometry pulls eta from the *same* field the
-    scalars came from (``vel.eta``).  Sampling is direction-free — no
+    post-step positions; particles outside the mobile set (alive or
+    surfaced, ``MOBILE_STATUSES``) yield ``NaN`` (the sampler's contract).
+    Sigma column geometry pulls eta from the *same* field the scalars came
+    from (``vel.eta``).  Sampling is direction-free — no
     ``time_dir`` enters here.  ``Dmin`` is the run's minimum sigma-column
     thickness (``numerics.Dmin``), the same floor the step uses.  When
     ``names`` is given, only variables in ``names`` are sampled.
@@ -194,7 +196,7 @@ def _sample_record_fields(state, mesh, vel, sample_interp, Dmin=0.5,
         return None
     from .numerics.nemo_cgrid import sample_field_nemo_cgrid
     from .numerics.sampling import sample_field
-    alive = state.status == ParticleStatus.ALIVE
+    alive = in_set(state.status, MOBILE_STATUSES)
     out = {}
     for name, arr in vel.scalars.items():
         if keep is not None and name not in keep:
@@ -238,14 +240,20 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
 
     Order (spec Architecture §3):
       1. ``on_failure`` remap: a particle newly killed by the integrator
-         this step (ALIVE→OUTSIDE, position already reverted = frozen anchor)
+         this step (in the coastal set before the step, ALIVE or SURFACED,
+         and OUTSIDE after it; position already reverted = frozen anchor)
          becomes BEACHED when its anchor sits in coastal CONTEXT
          (``H_raw < zone_depth`` OR the anchor's containing element is
          coastal when topology is built).  Deep, non-coastal exits (open
          boundary) stay OUTSIDE.
       2. ``evaluate_beaching`` on the (possibly remapped) state: depth /
-         coastal_element / stochastic criteria + resuspension; the kernel
-         returns boolean decisions which are applied here.
+         coastal_element / stochastic criteria for the coastal set
+         (``COASTAL_STATUSES``: ALIVE and SURFACED; SETTLED and RETIRED
+         never beach) + resuspension; the kernel returns boolean decisions
+         which are applied here.  A SURFACED particle that beaches loses
+         its reason (0): a stranding is not a surface arrival; an ALIVE one
+         keeps its reason.  A resuspended particle comes back ALIVE (never
+         SURFACED), with the reason 0.
 
     Same-step flicker (accepted v1 behaviour, spec §Interaction rules): a
     particle remapped OUTSIDE→BEACHED in step 1 enters step 2 as BEACHED and
@@ -271,13 +279,13 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # Masks that drive both the containment subset and the two phases
     # below.  Computed up front so the containing-element lookup can run
     # on only the particles that consume it (perf gate — see below).
-    alive_mask = state.status == ParticleStatus.ALIVE
+    coastal_mask = in_set(state.status, COASTAL_STATUSES)
     beached_mask = state.status == ParticleStatus.BEACHED
-    # Newly killed by the integrator this step (ALIVE->OUTSIDE, position
-    # already reverted to a frozen in-domain anchor) — the on_failure
-    # remap consumes these even though they are OUTSIDE, not alive.
-    newly_failed_mask = (state.status == ParticleStatus.OUTSIDE) & (
-        prev_status == ParticleStatus.ALIVE)
+    # Newly killed by the integrator this step (coastal set -> OUTSIDE,
+    # position already reverted to a frozen in-domain anchor) — the
+    # on_failure remap consumes these even though they are OUTSIDE.
+    newly_failed_mask = (state.status == ParticleStatus.OUTSIDE) & in_set(
+        prev_status, COASTAL_STATUSES)
 
     # Defensive anchor refresh: a particle that fails on its FIRST step (or
     # on the unfused 3D-RK / sigma and diffusion combined/split-kick failure
@@ -299,8 +307,9 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     # Containing element of each particle (anchor for dead ones — the
     # integrator keeps the pre-step nearest_node on failure, so this is
     # the in-domain anchor element).  Computed once when topology is built,
-    # and ONLY for the particles that actually use it: ALIVE (criteria +
-    # zone-OR), BEACHED (resuspension), and newly-failed (on_failure remap).
+    # and ONLY for the particles that actually use it: the coastal set
+    # (criteria + zone-OR), BEACHED (resuspension), and newly-failed
+    # (on_failure remap).
     # Skipping the dead-and-settled majority avoids the measured ~8.8x
     # containment waste at high mortality (reviewer perf gate).  Non-subset
     # rows stay -1 so the downstream ``inside`` guards treat them as
@@ -308,7 +317,7 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
     containing = None
     if need_topo:
         containing = np.full(P, -1, dtype=np.int32)
-        sub = alive_mask | beached_mask | newly_failed_mask
+        sub = coastal_mask | beached_mask | newly_failed_mask
         if sub.any():
             idx = np.nonzero(sub)[0]
             ce, _ = find_containing_elements(
@@ -378,12 +387,16 @@ def _apply_beaching_hook(state, prev_status, mesh, vel, run_cfg, wet_streak,
 
     if to_beach.any() or to_release.any():
         new_status = state.status.copy()
+        # resuspended particles live again — drop any stale code
+        clear = to_release
+        surfaced_beached = to_beach & (state.status == ParticleStatus.SURFACED)
+        if surfaced_beached.any():
+            clear = clear | surfaced_beached    # a beached slick is not a surface arrival
         new_status[to_beach] = ParticleStatus.BEACHED
         new_status[to_release] = ParticleStatus.ALIVE
-        if state.failure_reason is not None and to_release.any():
-            # resuspended particles live again — drop any stale code
+        if state.failure_reason is not None and clear.any():
             fr = state.failure_reason.copy()
-            fr[to_release] = 0
+            fr[clear] = 0
             state = state.replace(failure_reason=fr)
         state = state.replace(status=new_status)
 
@@ -1785,16 +1798,17 @@ def _validate_periodic_windows(mesh, periodic_lon, periodic_lat,
 
 def _apply_periodic_wrap(state, mesh, periodic_lon, periodic_lat,
                          include_dormant=False):
-    """Fold ALIVE particles back into the periodic window(s).
+    """Fold the particles still drifting (the mobile set: alive or
+    surfaced, ``MOBILE_STATUSES``) back into the periodic window(s).
 
     The ghost-band contract: the mesh extends beyond the window by at
     least one step's displacement, particles track INTO the ghost band,
     and this post-step fold maps them back — so containment/search
     machinery needs no seam awareness.  In-window particles are bitwise
     untouched (only out-of-window ones are rewritten); dead/beached/
-    not-released particles keep their positions (death records stay
-    where they died).  Wrapped particles get a FRESH nearest-node
-    anchor at the folded position (the pre-fold anchor points at the
+    settled/retired/not-released particles keep their positions (death
+    records stay where they died).  Wrapped particles get a FRESH
+    nearest-node anchor at the folded position (the pre-fold anchor points at the
     ghost band, and beaching/sampling read it this same step) and a
     reset carried element under edge-walk tracking (the next walk
     re-seeds via its global fallback).  ``include_dormant=True`` (the
@@ -1808,7 +1822,7 @@ def _apply_periodic_wrap(state, mesh, periodic_lon, periodic_lat,
         return state
     lon = state.lon
     lat = state.lat
-    alive = state.alive_mask
+    alive = in_set(state.status, MOBILE_STATUSES)
     if include_dormant:
         alive = alive | (state.status == ParticleStatus.NOT_RELEASED)
     moved = np.zeros(state.n_particles, dtype=bool)
@@ -1842,6 +1856,40 @@ def _apply_periodic_wrap(state, mesh, periodic_lon, periodic_lat,
         elem[idx] = -1
         kw["elem"] = elem
     return state.replace(**kw)
+
+
+def _step_direct(step_fn, state, *args, **kwargs):
+    """``step_fn(state, ...)``: the step of a run that declares no SURFACED status."""
+    return step_fn(state, *args, **kwargs)
+
+
+def _step_mobile(step_fn, state, *args, **kwargs):
+    """``step_fn`` with SURFACED particles shown as ALIVE; afterwards SURFACED
+    is restored where the particle is still ALIVE, with ``z = 0``.
+
+    A surfaced particle drifts with the flow at the surface: the step
+    function moves it as an alive one, and the wrapper puts it back on
+    ``z = 0`` (a vertical displacement of the step is dropped).  One that
+    fails in the step stays as the step function left it (OUTSIDE, its
+    position reverted, its reason set when reasons are tracked).  The
+    status array keeps its dtype.  Without a SURFACED particle:
+    ``step_fn(state, ...)`` itself, the same call (the same state object
+    in, the step function's result object out).  The step functions
+    called directly see no SURFACED handling: their kernels skip every
+    status other than ALIVE.
+    """
+    surfaced = state.status == ParticleStatus.SURFACED
+    if not surfaced.any():
+        return step_fn(state, *args, **kwargs)
+    shown = state.status.copy()
+    shown[surfaced] = ParticleStatus.ALIVE
+    out = step_fn(state.replace(status=shown), *args, **kwargs)
+    kept = surfaced & (out.status == ParticleStatus.ALIVE)   # a failed one stays OUTSIDE, position reverted
+    status = out.status.copy()
+    status[kept] = ParticleStatus.SURFACED
+    z = out.z.copy()
+    z[kept] = 0.0
+    return out.replace(status=status, z=z)
 
 
 def _maybe_rotate_seeds(state, mesh):
@@ -2341,6 +2389,7 @@ def _run_single_realization(
     stop_flag=None,
     record_t_g0: Optional[float] = None,
     properties: Sequence[PropertySpec] = (),
+    modules=None,
     _resources: ExitStack,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
@@ -2542,6 +2591,23 @@ def _run_single_realization(
         declared property missing from ``init_state.extras`` (pass the
         state of ``load_restart`` and the same ``properties``).  No
         trajectory variable is written for a property.
+    modules : kelp.engine.registry.ResolvedModules or None
+        The run's physics modules (``resolve_config(config)``; ``None``, the
+        default: none).  With ``modules`` the properties are
+        ``modules.properties`` (a non-empty ``properties`` next to it is
+        refused), and the module statuses the modules declare
+        (``modules.declared.statuses`` among SURFACED, SETTLED and RETIRED)
+        are the ones the call accepts: a SURFACED particle drifts with the
+        flow at ``z = 0`` (the step functions see it as ALIVE), is folded at
+        a periodic window, re-anchored and sampled at the record like an
+        ALIVE one; SETTLED and RETIRED particles stay where they are.  The
+        loop wraps the step function only when SURFACED is declared.
+        Refused before any output: an initial state holding a status 6-8
+        the modules do not declare (``modules=None`` declares none; resume
+        with the ``modules`` section of the run that wrote the restart), and
+        ``stats`` next to modules that declare a module status (the in-run
+        statistics of this version do not handle them,
+        ``kelp.statistics.config.check_statuses``).
 
     Returns
     -------
@@ -2582,6 +2648,47 @@ def _run_single_realization(
             "time.max_age_days is not set (max_age_steps=None); resume with "
             "the time.max_age_days and numerics.dt of the run that wrote the "
             "restart")
+    # the physics modules: the properties come from them, and the module
+    # statuses (6-8) they declare are the only ones the initial state may hold
+    if modules is not None:
+        if len(tuple(properties)):
+            raise ValueError(
+                "modules and properties were both given; the properties of a run "
+                "with modules are modules.properties; valid: modules=... and no "
+                "properties, or properties=... and modules=None")
+        properties = modules.properties
+        module_statuses = tuple(s for s in modules.declared.statuses
+                                if s in MODULE_STATUSES)
+    else:
+        module_statuses = ()
+    _held = sorted(int(s) for s in np.unique(np.asarray(init_state.status))
+                   if int(s) in MODULE_STATUSES and int(s) not in module_statuses)
+    if _held:
+        _declared = (", ".join(ParticleStatus(s).name.lower() for s in module_statuses)
+                     or "none")
+        raise ValueError(
+            "the initial state holds particles with the statuses "
+            + ", ".join(f"{ParticleStatus(s).name.lower()} ({s})" for s in _held)
+            + f", which the modules of this run do not declare (module statuses "
+            f"declared: {_declared}); resume with the modules section of the run "
+            "that wrote the restart (modules=kelp.engine.registry.resolve_config(config))")
+    # modules that need failure reasons need the array on the initial state (a
+    # configured run allocates it: mode.track_failure_reason, or modules that need reasons)
+    if modules is not None and modules.needs_reasons and init_state.failure_reason is None:
+        raise ValueError(
+            "the modules of this run need failure reasons (they state a boundary outcome, "
+            "propose statuses or read a reason) but the initial state has no failure_reason "
+            "array; a configured run allocates it as under mode.track_failure_reason: true; "
+            "valid: init_state.replace(failure_reason=numpy.zeros(n_particles, "
+            "dtype=numpy.int8)), or modules that need no reasons")
+    # the statistics check: the in-run statistics of this version do not handle
+    # the module statuses, so a set next to modules that declare one is refused
+    if stats is not None and module_statuses:
+        from .statistics.config import check_statuses
+        check_statuses(stats.cfg, declared=modules.declared,
+                       expiry=max_age_steps is not None)
+    # the step function is wrapped only when the modules declare SURFACED
+    wrap_mobile = int(ParticleStatus.SURFACED) in module_statuses
     # the standalone statistics restart: refused or required before the
     # statistics store exists and before any step
     if budget is not None and run_record is None:
@@ -2921,7 +3028,7 @@ def _run_single_realization(
         # a checkpoint written before the guard carries approximate anchors;
         # re-anchor once so the first unfused step starts exact too (the
         # fused kernels re-anchor in-kernel anyway) — idempotent otherwise
-        alive0 = np.flatnonzero(state.alive_mask)
+        alive0 = np.flatnonzero(in_set(state.status, MOBILE_STATUSES))
         if alive0.size:
             nn0 = state.nearest_node.copy()
             nn0[alive0] = find_nearest_nodes(mesh, state.lon[alive0], state.lat[alive0])
@@ -3086,6 +3193,9 @@ def _run_single_realization(
             # trajectory checkpoints carry the step count for a resume
             writer.declare_expired_status()
             writer.set_global_attr("max_age_steps", int(max_age_steps))
+        if module_statuses:
+            # only with module statuses: the flags list exactly the run's declared codes
+            writer.declare_statuses(declared_codes(max_age_steps is not None, module_statuses).statuses)
 
     record = TrajectoryRecord()
     if not no_records:      # none: the record stays empty, release included
@@ -3484,8 +3594,11 @@ def _run_single_realization(
             _sig_kw["sigma_eta_start"] = sigma_eta_start
         if sigma_eta_end is not None:
             _sig_kw["sigma_eta_end"] = sigma_eta_end
-        state = step_fn(
-            state, vel, mesh, step_len, time_dir, layer=0, **_sig_kw,
+        # SURFACED particles drift with the flow at z = 0 (_step_mobile); the
+        # step function is wrapped only when the modules declare SURFACED
+        _step_call = _step_mobile if wrap_mobile else _step_direct
+        state = _step_call(
+            step_fn, state, vel, mesh, step_len, time_dir, layer=0, **_sig_kw,
             Dmin=numerics.Dmin, z0b_min=numerics.z0b_min,
             w_interp=numerics.w_interp,
             uv_interp=uv_interp_resolved,
@@ -3655,9 +3768,12 @@ def _run_single_realization(
                 rec_state, sampled,
                 hidden=expired_hidden(rec_state, global_step_i,
                                       max_age_steps, output_freq))
-            # A velocity is defined only where the particle was ALIVE through
-            # the whole step (output format 2): NaN in the record of a death
-            # or stranding, after it, and for a particle resuspended this step.
+            # A velocity is defined only where the particle moved with it
+            # through the whole step (output format 2): u and v where it was
+            # in the mobile set (ALIVE or SURFACED) before and after the step,
+            # w where it was ALIVE before and after.  NaN in the record of a
+            # death or stranding, after it, and for a particle resuspended
+            # this step; w also NaN for a SURFACED particle.
             rec_state = mask_inactive_velocity(rec_state, prev_status)
             # The integrators carry time_dir·velocity (the tracking
             # velocity); the output holds the FLOW velocity in both
@@ -3748,6 +3864,9 @@ def _run_single_realization(
                         if "not_released" in counts else "")
             if "expired" in counts:
                 nr_label += f"  expired={counts['expired']}"
+            for _name in ("surfaced", "settled", "retired"):
+                if _name in counts:
+                    nr_label += f"  {_name}={counts[_name]}"
             bt = f" beach={_ph_beach*1e3:.1f}" if beach_enabled else ""
             st = (f" stat={_ph_stat*1e3:.1f}"
                   if stats is not None else "")
@@ -4633,7 +4752,11 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 "(a store of zero trajectories), a larger sample, or trajectories: none")
     # the refusals of the configuration alone come before any input file is
     # opened, so a reference bound to depth bins in a 2-D run (or not bound in
-    # a 3-D one) gets the configuration's message, not a dims message of its file
+    # a 3-D one) gets the configuration's message, not a dims message of its file;
+    # the statuses the run's modules declare are checked first
+    _stats_config.check_statuses(
+        stats, declared=_stats_config.declared_of(config),
+        expiry=getattr(config.time, "max_age_days", None) is not None)
     _stats_collection._config_refusals(stats, config.mode, config.numerics, ds, mesh=mesh)
     cap = float(stats.max_memory_gb) * 2 ** 30
     stage1 = _stats_config.inputs_estimate(stats)
@@ -4924,6 +5047,13 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     if config.modules:
         from .engine.registry import resolve_config
         run_modules = resolve_config(config)
+        if getattr(config, "statistics", None) is not None:
+            # the statistics check of the declared statuses, before the mesh, the
+            # dataset, the seeds or any statistics input is read (load_config makes
+            # it for a YAML file; this covers a config built or changed in Python)
+            from .statistics.config import check_statuses
+            check_statuses(config.statistics, declared=run_modules.declared,
+                           expiry=getattr(config.time, "max_age_days", None) is not None)
 
     # -- Resume mode (kelp.resume): one realization, a destination, the
     # budget clock from here, and a complete run found before the mesh --
@@ -5322,10 +5452,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         print("  Release dates:     " + ", ".join(
             f"{d} (step {row[2]})" for d, row in zip(release_dates, rows)))
     init_state = _maybe_rotate_seeds(init_state, mesh)
-    # Opt-in failure_reason tracking (mode.track_failure_reason): allocate
-    # the int8 array on the seed state — every integrator path stamps it,
-    # the writer lazily creates the output variable, checkpoints carry it.
-    if getattr(config.mode, "track_failure_reason", False):
+    # failure_reason: under mode.track_failure_reason, or when the run's modules need reasons
+    # (allocate the int8 array on the seed state — every integrator path stamps it,
+    # the writer lazily creates the output variable, checkpoints carry it)
+    if _resume.effective_track_failure_reason(config, run_modules):
         init_state = init_state.replace(
             failure_reason=np.zeros(init_state.n_particles, dtype=np.int8))
     if init_state.release_step is not None:
@@ -5769,7 +5899,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 restart_path=(resume_dests.restart if resume_on else
                               stat_dests[ire].restart if stat_dests is not None else None),
                 max_age_steps=max_age_steps,
-                properties=(run_modules.properties if run_modules is not None else ()),
+                modules=run_modules,
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
                 **({"run_record": run_rec, "budget": budget,

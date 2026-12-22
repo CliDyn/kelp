@@ -15,10 +15,11 @@ import kelp.api as api
 from kelp.api import BackwardPolicy, FieldRequirement, KernelSpec, Resources
 
 EXPECTED_NAMES = sorted([
-    "BUILTIN_MODULE_IDS", "BackwardPolicy", "FIELD_ROLES", "FailureReason", "FieldRequirement",
-    "KNOWN_HOOKS", "KernelSpec", "MODULE_ID_MIN", "Module", "Observer", "ParticleStatus",
-    "PropertySpec", "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources", "StatusReason",
-    "comp_code",
+    "BUILTIN_MODULE_IDS", "BackwardPolicy", "Boundaries", "COASTAL_STATUSES", "COLUMN_STATUSES",
+    "FIELD_ROLES", "FailureReason", "FieldRequirement", "IMMOBILE_STATUSES", "KNOWN_HOOKS",
+    "KernelSpec", "MOBILE_STATUSES", "MODULE_ID_MIN", "Module", "Observer", "Outcome",
+    "ParticleStatus", "PropertySpec", "REQUIRED_ATTRIBUTES", "REQUIRED_METHODS", "Resources",
+    "StatusReason", "TERMINAL_STATUSES", "comp_code", "in_set",
 ])
 
 
@@ -38,6 +39,13 @@ def test_public_names():
     assert api.ParticleStatus is particles.ParticleStatus
     assert api.StatusReason is particles.StatusReason
     assert api.FailureReason is particles.FailureReason
+    from kelp.api import preflight
+    assert api.Outcome is preflight.Outcome
+    assert api.Boundaries is preflight.Boundaries
+    for name in ("MOBILE_STATUSES", "COLUMN_STATUSES", "COASTAL_STATUSES", "IMMOBILE_STATUSES",
+                 "TERMINAL_STATUSES", "in_set"):
+        assert getattr(api, name) is getattr(particles, name), name
+    assert not hasattr(api, "MODULE_STATUSES")
 
 
 def test_known_hooks_and_roles():

@@ -1,4 +1,5 @@
-"""Physics modules for tests: they declare properties and resources only (no hook)."""
+"""Physics modules for tests: they declare properties, resources, boundary outcomes and
+proposals only (no hook)."""
 from __future__ import annotations
 
 from kelp.api import BackwardPolicy, PropertySpec, Resources
@@ -68,6 +69,166 @@ class Echo(Probe):
 
     def backward_policy(self):
         return BackwardPolicy.ALLOW
+
+
+class Outcomes:
+    """States boundary outcomes and proposals, and nothing else (no property, no kernel).
+
+    Settings: ``surface`` and ``bottom`` (the lower-case name of any
+    ``kelp.api.Outcome`` member, default ``clamp_alive``; the registry decides
+    which ones a side accepts), ``proposals`` (a list of ``[status name, reason
+    name]``, e.g. ``[["alive", "none"]]``, default empty; returned as
+    ``ParticleStatus`` / ``StatusReason`` members) and ``writes`` (an explicit
+    resource list; default ``boundary.surface`` / ``boundary.bottom`` /
+    ``status.proposal`` exactly when the matching setting is not its default)."""
+    name = "outcomes"
+    version = "1.0"
+    module_id = 42
+    _KEYS = ("bottom", "proposals", "surface", "writes")
+
+    def __init__(self, surface, bottom, proposals, writes):
+        self.surface, self.bottom, self.proposal_names, self.writes = surface, bottom, proposals, writes
+
+    @classmethod
+    def parse_config(cls, raw):
+        from kelp.api import Outcome, ParticleStatus, StatusReason
+        unknown = sorted(set(raw) - set(cls._KEYS))
+        if unknown:
+            raise ValueError(f"unknown keys {unknown}; valid: {', '.join(cls._KEYS)}")
+        names = [m.name.lower() for m in Outcome]
+        surface = raw.get("surface", "clamp_alive")
+        bottom = raw.get("bottom", "clamp_alive")
+        for key, value in (("surface", surface), ("bottom", bottom)):
+            if value not in names:
+                raise ValueError(f"{key} {value!r}; valid: {', '.join(names)}")
+        proposals = [list(p) for p in (raw.get("proposals") or [])]
+        for p in proposals:
+            if (len(p) != 2 or p[0].upper() not in ParticleStatus.__members__
+                    or p[1].upper() not in StatusReason.__members__):
+                raise ValueError(f"proposal {p!r}; give [status name, reason name]")
+        writes = raw.get("writes")
+        return cls(surface, bottom, proposals, None if writes is None else sorted(writes))
+
+    def canonical_config(self):
+        return {"bottom": self.bottom, "proposals": self.proposal_names, "surface": self.surface,
+                "writes": self.writes}
+
+    def properties(self):
+        return ()
+
+    def required_fields(self):
+        return ()
+
+    def resources(self):
+        if self.writes is not None:
+            return Resources(writes=tuple(self.writes))
+        writes = []
+        if self.surface != "clamp_alive":
+            writes.append("boundary.surface")
+        if self.bottom != "clamp_alive":
+            writes.append("boundary.bottom")
+        if self.proposal_names:
+            writes.append("status.proposal")
+        return Resources(writes=tuple(writes))
+
+    def backward_policy(self):
+        return BackwardPolicy.ALLOW
+
+    def rng_streams(self):
+        return {}
+
+    def kernels(self):
+        return ()
+
+    def boundaries(self):
+        from kelp.api import Boundaries, Outcome
+        return Boundaries(surface=Outcome[self.surface.upper()], bottom=Outcome[self.bottom.upper()])
+
+    def proposals(self):
+        from kelp.api import ParticleStatus, StatusReason
+        return tuple((ParticleStatus[s.upper()], StatusReason[r.upper()])
+                     for s, r in self.proposal_names)
+
+
+def outcomes_resolved(*, surface="clamp_alive", bottom="clamp_alive", proposals=(), writes=None,
+                      max_age=False, facts=None):
+    """The ``ResolvedModules`` of a run with the one module :class:`Outcomes` and these settings.
+
+    Registers :class:`Outcomes` when no module of its name is registered, so call it inside a
+    registry sandbox (``monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})``).  ``facts``
+    default: a forward 2-D FESOM2 Euler run without diffusion, with ``max_age``."""
+    from kelp.engine import registry
+    from kelp.engine.capabilities import RunFacts
+    if Outcomes.name not in registry._RUNTIME_MODULES:
+        registry.register_module(Outcomes)
+    if facts is None:
+        facts = RunFacts(backend="numba", mesh="fesom2", vertical="2d", integrator="euler",
+                         diffusion="off", composition=None, time_dir=1.0, max_age=bool(max_age))
+    settings = {"surface": surface, "bottom": bottom, "proposals": [list(p) for p in proposals]}
+    if writes is not None:
+        settings["writes"] = list(writes)
+    return registry.resolve_modules({Outcomes.name: settings}, facts)
+
+
+def inject_statuses(monkeypatch, rule):
+    """Give particles a module status after every step of a run, in place of
+    the module code that sets one in a later version of KELP.
+
+    Wraps ``kelp.tracking.resolve_state`` (the loop's status resolver): after
+    the real resolver, every ``ALIVE`` particle that a rule selects gets the
+    rule's status.  ``rule`` is a pair ``(status, select)`` or a list of such
+    pairs (the first rule that selects a particle wins): ``status`` a
+    ``ParticleStatus`` member, its code or its lower-case name;
+    ``select(lon, lat, z)`` a boolean array of the particles' positions (mesh
+    frame) after the step.  A particle made ``SURFACED`` is put on ``z = 0``.
+    When the state tracks failure reasons, the reason is set too:
+    ``SURFACE_HIT`` for ``SURFACED`` and ``RETIRED``, ``BOTTOM_HIT`` for
+    ``SETTLED`` (other statuses keep theirs).  A rule of the positions alone
+    gives the same statuses in every shard and leg of a run.  The run must
+    declare the statuses (its ``modules``), as a run of a later version does.
+    """
+    import numpy as np
+
+    import kelp.tracking
+    from kelp.api import ParticleStatus, StatusReason
+
+    pairs = [rule] if (len(rule) == 2 and callable(rule[1])) else list(rule)
+    codes = []
+    for status, select in pairs:
+        code = (ParticleStatus[status.upper()] if isinstance(status, str)
+                else ParticleStatus(int(status)))
+        codes.append((int(code), select))
+    reasons = {int(ParticleStatus.SURFACED): int(StatusReason.SURFACE_HIT),
+               int(ParticleStatus.RETIRED): int(StatusReason.SURFACE_HIT),
+               int(ParticleStatus.SETTLED): int(StatusReason.BOTTOM_HIT)}
+    real = kelp.tracking.resolve_state
+
+    def injected(*args, **kwargs):
+        out = real(*args, **kwargs)
+        free = out.status == ParticleStatus.ALIVE
+        hits = []
+        for code, select in codes:
+            hit = free & np.asarray(select(out.lon, out.lat, out.z), dtype=bool)
+            if hit.any():
+                hits.append((code, hit))
+                free = free & ~hit
+        if not hits:
+            return out
+        status = out.status.copy()
+        z = out.z.copy()
+        reason = None if out.failure_reason is None else out.failure_reason.copy()
+        for code, hit in hits:
+            status[hit] = code
+            if code == int(ParticleStatus.SURFACED):
+                z[hit] = 0.0
+            if reason is not None and code in reasons:
+                reason[hit] = reasons[code]
+        kw = dict(status=status, z=z)
+        if reason is not None:
+            kw["failure_reason"] = reason
+        return out.replace(**kw)
+
+    monkeypatch.setattr(kelp.tracking, "resolve_state", injected)
 
 
 def make_module(name, module_id, *, props=(), writes=(), reads=(), kernels=(), fields=(), streams=None,

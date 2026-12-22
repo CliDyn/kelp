@@ -296,8 +296,9 @@ exit through an open boundary, whatever the code.
 
 **Phase 2 — criteria and resuspension.** The hook then calls `evaluate_beaching` on
 the (possibly remapped) state. That function applies the four stranding criteria of
-§2 to the ALIVE particles and the resuspension policy of §3 to the BEACHED ones, and
-returns two boolean arrays — `to_beach` (ALIVE particles to strand) and `to_release`
+§2 to the ALIVE particles (the coastal set `COASTAL_STATUSES`: also SURFACED ones in a
+run whose modules declare that status) and the resuspension policy of §3 to the BEACHED
+ones, and returns two boolean arrays — `to_beach` (particles to strand) and `to_release`
 (BEACHED particles to re-float) — together with the updated `wet_streak` counter.
 
 A clean division of labour runs through both phases: **`evaluate_beaching` only

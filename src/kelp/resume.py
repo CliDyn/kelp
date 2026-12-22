@@ -71,8 +71,8 @@ _RUN_SECTIONS = ("mode", "numerics", "mesh", "data", "time")
 _DATA_PATHS = ("ncinput", "ncinput_u", "ncinput_v", "ncinput_w", "ncinput_eta",
                "ncinput_scalars")
 #: The order :func:`first_difference` compares the sections of a run record
-#: in: a changed setting is named in ``run`` before its resolved value.
-_RECORD_ORDER = ("run", "resolved", "data_stat", "selection", "outputs")
+#: in: a changed setting is named in ``run`` or ``modules`` before its resolved value.
+_RECORD_ORDER = ("run", "modules", "resolved", "data_stat", "selection", "outputs")
 #: What :func:`first_difference` reports for a key present on one side only.
 ABSENT = "<absent>"
 
@@ -200,7 +200,8 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           diffusion composition, the time averaging, ``uv_interp``,
           ``w_interp``, ``sample_interp``, ``temporal_reconstruction``, the
           rotation angles, the grid-hash cell, ``exact_nearest``,
-          ``track_failure_reason`` and the kelp version;
+          ``track_failure_reason`` (the effective value,
+          :func:`effective_track_failure_reason`) and the kelp version;
         - ``data_stat``: :func:`path_fingerprint` of the mesh path and of
           every set ``data.ncinput*`` path.
     """
@@ -216,7 +217,7 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             if d.get(key) is None:
                 d.pop(key, None)
         run[name] = d
-    num, mode_cfg, mesh_cfg = config.numerics, config.mode, config.mesh
+    num, mesh_cfg = config.numerics, config.mesh
     out: Dict[str, dict] = {"run": run}
     if mesh is not None:
         angles = getattr(mesh, "rotation_angles", None)
@@ -234,7 +235,7 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             "rotation_angles": None if angles is None else [float(a) for a in angles],
             "grid_hash_cell": None if cell is None else float(cell),
             "exact_nearest": bool(getattr(mesh_cfg, "exact_nearest", False)),
-            "track_failure_reason": bool(getattr(mode_cfg, "track_failure_reason", False)),
+            "track_failure_reason": effective_track_failure_reason(config),
             "kelp_version": __version__,
         }
     data_stat = {"mesh.meshpath": path_fingerprint(getattr(mesh_cfg, "meshpath", "") or "")}
@@ -328,6 +329,23 @@ def modules_section(config) -> Optional[Dict[str, Any]]:
         return None
     from .engine.registry import resolve_config
     return resolve_config(config).record
+
+
+_RESOLVE = object()
+
+
+def effective_track_failure_reason(config, run_modules=_RESOLVE) -> bool:
+    """mode.track_failure_reason, or True when the run's modules need reasons (ResolvedModules.needs_reasons).
+    run_modules: the run's ResolvedModules or None; omitted: resolved from config, the registry imported only
+    when config.modules is non-empty."""
+    if bool(getattr(config.mode, "track_failure_reason", False)):
+        return True
+    if run_modules is _RESOLVE:
+        if not getattr(config, "modules", None):
+            return False
+        from .engine.registry import resolve_config
+        run_modules = resolve_config(config)
+    return bool(run_modules is not None and run_modules.needs_reasons)
 
 
 def run_record(config, mesh, *, temporal_interp: Optional[bool] = None,

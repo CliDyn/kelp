@@ -42,8 +42,9 @@ from .base import (ITEM_TYPES, LOCAL_QUANTITIES, Accumulator, DenseArray, Resolv
 from .clock import AgeBins, StatsClock
 from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      _check_along_path_extrema_names, _pair_item_body, added_read_vars,
-                     band_label_definition, derived_label_lines, derived_line, format_bytes,
-                     item_bins, memory_estimate, resolve_destination, store_format)
+                     band_label_definition, check_statuses, declared_of, derived_label_lines,
+                     derived_line, format_bytes, item_bins, memory_estimate, resolve_destination,
+                     store_format)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
@@ -2550,7 +2551,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         written without ``--keep-pairs``, and the refusals of
         ``resolve_pairs`` and of the member check (single-member or
         oversized clusters, members with different release steps, cohorts or
-        groups).
+        groups); a run whose modules declare a module status (6-8)
+        (:func:`~kelp.statistics.config.check_statuses`).
     """
     stats: StatisticsConfig = config.statistics
     if stats is None:
@@ -2561,6 +2563,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
             "it continues from (restart=load_restart(path)['statistics']); a fresh set "
             "creates its store")
     mode, numerics = config.mode, config.numerics
+    check_statuses(stats, declared=declared_of(config),
+                   expiry=getattr(config.time, "max_age_days", None) is not None)
     _config_refusals(stats, mode, numerics, ds, mesh=mesh)
     derived = _resolve_derived(stats, ds) if stats.derived else {}
     expected = _expected_particles(config, particle_offset, n_particles)

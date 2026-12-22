@@ -211,8 +211,8 @@ The first matching row decides.
 `run_single_realization` advances the particle state one tracking step at a
 time. Every step does the same things in order: release the particles whose
 delayed-release step has come (`activate_released`: NOT_RELEASED → ALIVE),
-retire the particles whose maximum age is reached (`expire_aged`: ALIVE, or
-BEACHED when resuspension is possible, → EXPIRED; only with
+retire the particles whose maximum age is reached (`expire_aged`: ALIVE or
+SURFACED, or BEACHED when resuspension is possible, → EXPIRED; only with
 `time.max_age_days`, after the pre-step state is kept and before the
 integrator, so an expired particle does not move in that step), get
 the velocity for this moment, move the particles, fold them back into the
@@ -221,7 +221,7 @@ the step to the in-run statistics (when configured), and — on output steps —
 sample any requested scalar fields and append the snapshot to the writer
 (still-dormant particles, and expired particles after their last record,
 written as NaN positions, `mask_dormant_for_record` with `expired_hidden`;
-velocities of particles not alive through the whole
+velocities of particles that did not move with them through the whole
 step written as NaN, `mask_inactive_velocity`; the record labelled with the time
 at the end of the step — output format 2, `io_and_time.md` §5).
 
@@ -269,11 +269,11 @@ integration schemes in `time_integration.md`, the vertical motion in
 
 **Periodic fold.** With `numerics.periodic_lon`/`periodic_lat` set
 (idealized channel domains), a post-step fold (`_apply_periodic_wrap`) maps
-ALIVE particles that stepped past the window back into it — BEFORE the
-beaching hook and recording, so both see in-window positions. The mesh must
-carry a ghost band past the window (the fold adds no seam connectivity);
-in-window particles are bitwise untouched, and the feature off is
-byte-identical. See `configuration.md`.
+drifting particles (the mobile set: ALIVE and SURFACED) that stepped past the
+window back into it — BEFORE the beaching hook and recording, so both see
+in-window positions. The mesh must carry a ghost band past the window (the fold
+adds no seam connectivity); in-window particles are bitwise untouched, and the
+feature off is byte-identical. See `configuration.md`.
 
 **Beaching hook.** If beaching is enabled, a post-step hook
 (`_apply_beaching_hook`) runs after the integrator and before the time clock
@@ -345,6 +345,53 @@ sequenceDiagram
         end
     end
 ```
+
+### Status sets
+
+Which particles each part of a step treats is defined by named sets of
+`ParticleStatus` codes (`src/kelp/core/particles.py`, tested with `in_set`):
+
+- **Mobile** (`MOBILE_STATUSES`: `ALIVE`, `SURFACED`) — particles that drift
+  with the horizontal flow.
+- **Column** (`COLUMN_STATUSES`: `ALIVE`) — particles that move in the vertical
+  (`SURFACED` particles stay at `z = 0`).
+- **Coastal** (`COASTAL_STATUSES`: `ALIVE`, `SURFACED`) — particles eligible to
+  beach (same codes as mobile, kept as a separate set).
+- **Immobile** (`IMMOBILE_STATUSES`: `BEACHED`, `SETTLED`) — stay where they
+  are and may become mobile again.
+- **Terminal** (`TERMINAL_STATUSES`: `OUTSIDE`, `EXPIRED`, `RETIRED`) — never
+  move again.
+
+(`MODULE_STATUSES = (6, 7, 8)` groups the three codes only a run with modules
+declares.)
+
+**The mobile-set step wrapper.** The integrators and Numba kernels move `ALIVE`
+particles only and skip every other status. In `run_single_realization`, the
+loop selects `_step_mobile` (`src/kelp/tracking.py:_step_mobile`) when the run's
+modules declare `SURFACED`, and `_step_direct` (a direct `step_fn` call)
+otherwise. When any particle is `SURFACED`, `_step_mobile` presents `SURFACED`
+particles to `step_fn` as `ALIVE`, then restores `SURFACED` (preserving the
+status dtype) and resets `z = 0` for those that remain `ALIVE` (any particle
+that fails in the step stays `OUTSIDE` with its reverted position and reason).
+Without a `SURFACED` particle, `_step_mobile` calls `step_fn(state, ...)`
+directly.
+
+**Which part of the step reads which set:**
+
+- `step_fn` (via `_step_mobile` when `SURFACED` is declared): **mobile**
+  (restoring `z = 0` on `SURFACED`).
+- `_apply_periodic_wrap` (plus `NOT_RELEASED` on the initial fold), exact-nearest
+  re-anchor on resume, and `_sample_record_fields`: **mobile**.
+- `_apply_beaching_hook` (`on_failure` remap, containment subset, and
+  `evaluate_beaching` criteria): **coastal** (`SETTLED` and `RETIRED` never
+  beach; a `SURFACED` particle that beaches clears its reason to `0`, and
+  resuspension always returns to `ALIVE`).
+- `expire_aged`: **mobile** (`ALIVE`, `SURFACED`), plus `BEACHED` when
+  resuspension is enabled (`SETTLED` and `RETIRED` never expire in this
+  version).
+- `mask_inactive_velocity` (record output): **mobile** for `vel_u`/`vel_v`,
+  **column** for `vel_w`.
+- Presence maps (`visualization/stats.py`): **mobile**.
 
 
 ## 3. Core data structures
@@ -436,14 +483,14 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 |---|---|---|
 | `lon`, `lat` | `(P,)` | particle positions, degrees |
 | `z` | `(P,)` | depth, metres positive-down (zero in 2D) |
-| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap); SURFACED (6), SETTLED (7) and RETIRED (8) are reserved and never set in this version (output flag tables and statistics see only 1–5) |
+| `status` | `(P,)` int32 | `ParticleStatus`: ALIVE (1) / BEACHED (2) / OUTSIDE (3) / NOT_RELEASED (4, delayed release — frozen until its step, written as a gap) / EXPIRED (5, only with `time.max_age_days` — maximum age reached, irreversible; its final position is written once, then a gap) / SURFACED (6), SETTLED (7) and RETIRED (8) (declared only in a run whose modules state a boundary outcome or status proposal producing them; no part of this version emits them; output flag tables list them only when declared) |
 | `nearest_node` | `(P,)` int | cached nearest mesh node (-1 = unknown) |
-| `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle was not alive through the step; no `w` in 2-D) |
-| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle died (0–4 declared; 5–10 reserved and never set in this version; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and 0–4 flag table) |
+| `u`, `v`, `w` | `(P,)` or `None` | last interpolated velocity at the particle (flows to output as `vel_*`, NaN where the particle did not move with that component through the step: mobile set for `u`/`v`, column set for `w`; no `w` in 2-D) |
+| `failure_reason` | `(P,)` int8 or `None` | per-particle `StatusReason` (also named `FailureReason`) code explaining why a particle died (0–4 declared; 5–10 reserved and never set in this version; allocated under `mode.track_failure_reason` or when the run's modules need reasons; populated by all integrator paths — fused kernels included since 2026-08; output variable keeps its name `failure_reason` and 0–4 flag table) |
 | `elem` | `(P,)` int32 or `None` | carried containing element (`elem_search: walk`); `None` otherwise |
 | `release_step` | `(P,)` int32 or `None` | delayed-release activation step; `None` without a delayed release |
 | `release_lon`, `release_lat`, `release_z` | `(P,)` float64 or `None` | release position in the mesh frame, set when the run starts at global step 0, checkpointed; written (geographic) as the output's `release_*` variables. `None` only for a state resumed from a restart older than output format 2 |
-| `extras` | read-only `Extras` mapping of `str` to `(P,)` array | per-particle properties (`src/kelp/core/properties.py:PropertySpec`), empty by default; carried by `replace`, `subset` and `snapshot` (added under `"extras"` only when non-empty) and updated only via `with_extras` (returns a new state). Holds `wet_streak` (`int32`) when beaching is enabled and any properties declared through `run_single_realization(..., properties=...)`; checkpointed in restarts, not written as trajectory variables |
+| `extras` | read-only `Extras` mapping of `str` to `(P,)` array | per-particle properties (`src/kelp/core/properties.py:PropertySpec`), empty by default; carried by `replace`, `subset` and `snapshot` (added under `"extras"` only when non-empty) and updated only via `with_extras` (returns a new state). Holds `wet_streak` (`int32`) when beaching is enabled and any properties declared through `run_single_realization(..., properties=...)` or `run_single_realization(..., modules=...)`; checkpointed in restarts, not written as trajectory variables |
 
 A `ParticleState` is seeded from the initial-position file at the start of the
 run and is the object passed into, and returned from, every integrator step.

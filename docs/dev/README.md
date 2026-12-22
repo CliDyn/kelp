@@ -24,7 +24,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `module.py`) |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`) |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
@@ -42,10 +42,13 @@ Paths are below `src/kelp/`.
 - **`api/__init__.py`** — public surface a physics module is written against:
   re-exports `Module`, `Observer`, `REQUIRED_ATTRIBUTES`, `REQUIRED_METHODS`,
   `BUILTIN_MODULE_IDS`, `KNOWN_HOOKS`, `FIELD_ROLES`, `FieldRequirement`,
-  `KernelSpec`, `BackwardPolicy`, `Resources`, `PropertySpec`, `ParticleStatus`,
-  `StatusReason`, `FailureReason`, `MODULE_ID_MIN`, and `comp_code`. Imports
-  only the standard library, NumPy, and those core/rng sources (`numerics.rng`
-  loads Numba when installed). Notes: [engine.md](engine.md).
+  `KernelSpec`, `BackwardPolicy`, `Resources`, `Boundaries`, `Outcome`,
+  `PropertySpec`, `ParticleStatus`, `StatusReason`, `FailureReason`, the five
+  public status sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`, `COASTAL_STATUSES`,
+  `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`), `in_set`, `MODULE_ID_MIN`, and
+  `comp_code`. Imports only the standard library, NumPy, and those core/rng
+  sources (`numerics.rng` loads Numba when installed). Notes:
+  [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
   names to permanent 16-bit module ids (empty in this version); standard library
   only. Notes: [engine.md](engine.md).
@@ -53,6 +56,10 @@ Paths are below `src/kelp/`.
   `KernelSpec`, `Resources`), `BackwardPolicy` enum (`allow`, `freeze_state`,
   `refuse`), and vocabularies `KNOWN_HOOKS` / `FIELD_ROLES`; standard library
   only. Notes: [engine.md](engine.md).
+- **`api/preflight.py`** — `Outcome` (`CLAMP_ALIVE`, `TO_SURFACED`,
+  `TO_SETTLED`, `TO_RETIRED`) and frozen `Boundaries(surface, bottom)` returned
+  by a module's optional `boundaries()` method; standard library only. Notes:
+  [engine.md](engine.md).
 - **`api/module.py`** — `Module` and `Observer` structural protocols, plus
   `REQUIRED_ATTRIBUTES` and `REQUIRED_METHODS`. Notes: [engine.md](engine.md).
 
@@ -85,20 +92,24 @@ Paths are below `src/kelp/`.
   [numerics.md](numerics.md).
 - **`core/particles.py`** — `ParticleState` (immutable: `.replace()` and
   `.with_extras()` return a new state), `ParticleStatus` (ALIVE, BEACHED,
-  OUTSIDE, NOT_RELEASED, EXPIRED from `time.max_age_days`, plus reserved codes
-  6–8: SURFACED, SETTLED, RETIRED), `StatusReason` (0–4 plus reserved codes
-  5–10; `FailureReason` kept as an alias for the same class). A new optional
-  per-particle array goes into `_OPTIONAL_ARRAYS`; per-particle properties live
-  in `extras` (`Extras` mapping, carried by `replace`/`subset`/`snapshot`);
-  split a state with `.subset()`, never field by field. Notes: [core.md](core.md);
-  declared codes and the status resolver in [engine.md](engine.md).
+  OUTSIDE, NOT_RELEASED, EXPIRED from `time.max_age_days`, plus SURFACED=6,
+  SETTLED=7, RETIRED=8 declared only in a run whose modules state an outcome or
+  a proposal that produces them; no part of this version emits them), status
+  sets (`MOBILE_STATUSES`, `COLUMN_STATUSES`, `COASTAL_STATUSES`,
+  `IMMOBILE_STATUSES`, `TERMINAL_STATUSES`, `MODULE_STATUSES`) and `in_set`,
+  `StatusReason` (0–4 plus reserved codes 5–10; `FailureReason` kept as an
+  alias for the same class). A new optional per-particle array goes into
+  `_OPTIONAL_ARRAYS`; per-particle properties live in `extras` (`Extras`
+  mapping, carried by `replace`/`subset`/`snapshot`); split a state with
+  `.subset()`, never field by field. Notes: [core.md](core.md); declared codes
+  and the status resolver in [engine.md](engine.md).
 - **`core/properties.py`** — per-particle properties: `PropertySpec`, `Extras`
   (read-only sorted mapping of property name to `(P,)` array), `WET_STREAK`,
   `check_property_specs`, `build_extras`, `restart_variable`. Imports only the
   standard library and NumPy; vector properties (`shape_tail != ()`) are not
   supported yet. Notes: [core.md](core.md); restart persistence in
-  [writers.md](writers.md); `run_single_realization(..., properties=...)` and
-  `wet_streak` carry in [tracking.md](tracking.md).
+  [writers.md](writers.md); `run_single_realization(..., properties=...,
+  modules=...)` and `wet_streak` carry in [tracking.md](tracking.md).
 - **`core/particles_gen.py`** — seeding: a regular grid over the mesh, or a
   metric-scaled circle around a point; raises when no candidate lies inside the
   mesh. Notes: [core.md](core.md); the grid-hash cell pin that survives search
@@ -136,7 +147,7 @@ Paths are below `src/kelp/`.
 
 - **`engine/status.py`** — the declared status and reason codes of a run
   (`DeclaredCodes`, `declared_codes`: statuses 1–4 plus 5 with
-  `time.max_age_days`, reasons 0–4; no extras declared in this version) and the
+  `time.max_age_days`, reasons 0–4, plus extras from a run's modules) and the
   per-step status resolver (`NO_CHANGE`, `RANK`, `IGNORE_PROPOSALS`,
   `StatusProposal`, `resolve`, `resolve_state`), called once per step after the
   beaching hook with the hook's outcome as its base and no proposals. Imports
@@ -152,20 +163,22 @@ Paths are below `src/kelp/`.
   `PAIR_RULES`, `check_pair_rules`). Standard library only. Notes:
   [engine.md](engine.md).
 - **`engine/capabilities.py`** — capability matrix of physics modules:
-  `RunFacts`, `run_facts` (maps unsupported diffusion compositions to `None`),
-  `CapabilityRow`, `ROWS` (first match decides), `verdict`,
-  `check_capabilities`, and `render_markdown` (generates the table in
+  `RunFacts` (incl. `max_age`), `run_facts` (maps unsupported diffusion
+  compositions to `None`), `CapabilityRow`, `ROWS` (first match decides),
+  `verdict`, `check_capabilities`, and `render_markdown` (generates the table in
   [../architecture.md](../architecture.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`, empty
   in this version, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`), full section resolution
   (`resolve_modules`, `resolve_config` → `ResolvedModules` with run order,
-  properties, canonical JSON record, and trajectory attribute), optional
-  method defaults (`OPTIONAL_METHODS`), and `info_lines` for `kelp info`.
-  Imports only the standard library, `api/`, `core/properties.py`,
-  `engine/resources.py`, and `engine/capabilities.py`. Notes:
-  [engine.md](engine.md); run setup in [tracking.md](tracking.md).
+  properties, canonical JSON record, trajectory attribute, `declared` codes,
+  and `needs_reasons`), optional method defaults (`OPTIONAL_METHODS`:
+  `boundaries`, `proposals`) with validation and resource coupling, and
+  `info_lines` for `kelp info`. Imports only the standard library, NumPy,
+  `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
+  `engine/capabilities.py`, and `engine/status.py`. Notes: [engine.md](engine.md);
+  run setup in [tracking.md](tracking.md).
 
 ### numerics/
 
@@ -464,13 +477,14 @@ core/particles_gen.py     ← geometry, mesh, particles
 core/release.py           ← particles
 api/ids.py                ← standalone
 api/specs.py              ← standalone
+api/preflight.py          ← standalone
 api/module.py             ← core.properties, api.specs
-api/__init__.py           ← core.particles, core.properties, numerics.rng, api.{ids,module,specs}
+api/__init__.py           ← core.particles, core.properties, numerics.rng, api.{ids,module,preflight,specs}
 engine/status.py          ← particles
 engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition)
-engine/registry.py        ← api, core.properties, engine.resources, engine.capabilities
-resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section when modules is non-empty)
+engine/registry.py        ← api, core.properties, core.particles, engine.resources, engine.capabilities, engine.status
+resume.py                 ← standalone (lazy: netCDF4, zarr, statistics.*, engine.registry via modules_section and effective_track_failure_reason when modules is non-empty)
 writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional

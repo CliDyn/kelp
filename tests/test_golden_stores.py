@@ -12,12 +12,15 @@ environment every byte is compared; elsewhere float arrays are compared to
 
 The ``golden_stores`` set runs with the JIT on (skipped under
 ``NUMBA_DISABLE_JIT=1``); the ``golden_stores_nojit`` set only under
-``NUMBA_DISABLE_JIT=1`` (skipped otherwise).
+``NUMBA_DISABLE_JIT=1`` (skipped otherwise).  The same holds for the 3-D
+sets ``golden_stores_3d`` and ``golden_stores_3d_nojit``, frozen on 1.3.1
+(:func:`test_golden_store_3d`).
 
 Also here: the raw checks of the generator fire on tampered files
 (:func:`test_raw_checks_fire`), the two restart files written by 1.3.0 still
 load (:func:`test_old_restarts_load`), and the committed reference stays
-within its size caps (:func:`test_committed_sizes`).
+within its size caps (:func:`test_committed_sizes`,
+:func:`test_committed_sizes_3d`).
 """
 import json
 import shutil
@@ -28,12 +31,15 @@ import pytest
 
 from tests._bitwise import _numba_disable_jit, golden_env_matches
 from tests._gen_golden_stores import (
-    CASES, NOJIT_CASES, check_raw, compare, load_golden, run_case)
+    CASES, CASES_3D, NOJIT_CASES, NOJIT_CASES_3D, check_raw, compare,
+    load_golden, run_case)
 
 _DATA = Path(__file__).resolve().parent / "data"
 GOLDEN_DIR = _DATA / "golden_stores"
 GOLDEN_NOJIT_DIR = _DATA / "golden_stores_nojit"
 RESTART_DIR = _DATA / "restart_1_3_0"
+GOLDEN_3D_DIR = _DATA / "golden_stores_3d"
+GOLDEN_3D_NOJIT_DIR = _DATA / "golden_stores_3d_nojit"
 NOJIT = _numba_disable_jit()
 
 #: size caps of the committed reference (bytes)
@@ -41,6 +47,9 @@ CAP_CASE = 20_000
 CAP_STANDALONE = 64_000
 CAP_EMBEDDED = 80_000
 CAP_TOTAL = 400_000
+#: size caps of the 3-D reference: per case, and both directories together
+CAP_CASE_3D = 40_000
+CAP_TOTAL_3D = 400_000
 
 
 @pytest.mark.skipif(NOJIT, reason="the JIT set; NUMBA_DISABLE_JIT is set")
@@ -74,6 +83,36 @@ def test_golden_store_nojit(name, tmp_path):
     compare(run_case(name, tmp_path / name),
             load_golden(GOLDEN_NOJIT_DIR / f"{name}.npz"),
             golden_env_matches(GOLDEN_NOJIT_DIR))
+
+
+@pytest.mark.skipif(NOJIT, reason="the JIT set; NUMBA_DISABLE_JIT is set")
+@pytest.mark.parametrize("name", sorted(CASES_3D))
+def test_golden_store_3d(name, tmp_path):
+    """The 3-D cases: vertical diffusion through configured runs, each run
+    also with ``modules: {}`` (the builder asserts that the two write the
+    same), and a run with a module that declares only properties.
+
+    Mutants that turn this red (each checked once on the source the set was
+    generated on): another component id of the vertical draws (every
+    ``az_*`` case); the Ito drift of the Az field dropped
+    (``az_var_field_rk4_bwd``); the particle offset left out of the key of
+    the vertical draws (``az_shard_concat``); the sigma kick taken in the
+    column at the step start (``az_sigma_fesomc``); a resumed leg that
+    restarts the draw counter (``az_healpix_resume``); stranded particles
+    never expiring (``az_zlevel_beach_maxage``); the run record without its
+    ``modules`` section (``probe_module_zlevel``); an empty ``modules``
+    attribute written for an empty section (every twin case)."""
+    compare(run_case(name, tmp_path / name),
+            load_golden(GOLDEN_3D_DIR / f"{name}.npz"),
+            golden_env_matches(GOLDEN_3D_DIR))
+
+
+@pytest.mark.skipif(not NOJIT, reason="the numba-off set; run with NUMBA_DISABLE_JIT=1")
+@pytest.mark.parametrize("name", NOJIT_CASES_3D)
+def test_golden_store_3d_nojit(name, tmp_path):
+    compare(run_case(name, tmp_path / name),
+            load_golden(GOLDEN_3D_NOJIT_DIR / f"{name}.npz"),
+            golden_env_matches(GOLDEN_3D_NOJIT_DIR))
 
 
 # ---------------------------------------------------------------------------
@@ -217,3 +256,18 @@ def test_committed_sizes():
     assert total <= CAP_TOTAL, total
     assert sorted(p.stem for p in GOLDEN_DIR.glob("*.npz")) == sorted(CASES)
     assert sorted(p.stem for p in GOLDEN_NOJIT_DIR.glob("*.npz")) == sorted(NOJIT_CASES)
+
+
+def test_committed_sizes_3d():
+    """The committed 3-D reference stays small, and each directory holds
+    exactly its cases."""
+    total = 0
+    for d in (GOLDEN_3D_DIR, GOLDEN_3D_NOJIT_DIR):
+        for p in sorted(d.iterdir()):
+            size = p.stat().st_size
+            total += size
+            if p.suffix == ".npz":
+                assert size <= CAP_CASE_3D, (p.name, size)
+    assert total <= CAP_TOTAL_3D, total
+    assert sorted(p.stem for p in GOLDEN_3D_DIR.glob("*.npz")) == sorted(CASES_3D)
+    assert sorted(p.stem for p in GOLDEN_3D_NOJIT_DIR.glob("*.npz")) == sorted(NOJIT_CASES_3D)

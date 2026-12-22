@@ -7,7 +7,8 @@ ORed into the decisions of the other criteria.
 
 Status transitions are applied by the TRACKING layer; this module only
 computes boolean decisions:
-  to_beach   — ALIVE particles that strand this step
+  to_beach   — particles of the coastal set (``COASTAL_STATUSES``: ALIVE
+               and SURFACED) that strand this step
   to_release — BEACHED particles that resuspend this step
 
 Counter-RNG: same counter hash as diffusion (a keyed SplitMix64,
@@ -45,7 +46,7 @@ from typing import Any, NamedTuple, Optional
 
 import numpy as np
 
-from ..core.particles import ParticleStatus, StatusReason
+from ..core.particles import COASTAL_STATUSES, ParticleStatus, StatusReason, in_set
 from .diffusion import _philox_uint64, njit, prange
 
 COMP_BEACH = 10
@@ -157,12 +158,16 @@ def evaluate_beaching(state, mesh, vel, args: BeachingStepArgs, *,
     """Evaluate beaching + resuspension decisions for one step.
 
     Returns ``(to_beach, to_release, wet_streak_updated)``; the caller
-    applies status transitions.  ``wet_streak`` counts consecutive wet
-    steps for BEACHED particles (int32, carried by the tracking loop;
-    zeros when None).
+    applies status transitions.  The criteria (depth, coastal element,
+    stochastic) apply to the coastal set (``COASTAL_STATUSES``: ALIVE and
+    SURFACED, the stochastic draw of each keyed by its own index), so
+    ``to_beach`` holds only particles of that set; SETTLED and RETIRED
+    particles never beach.  ``wet_streak`` counts consecutive wet steps for
+    BEACHED particles (int32, carried by the tracking loop; zeros when
+    None).
     """
     P = state.lon.shape[0]
-    alive = state.status == ParticleStatus.ALIVE
+    alive = in_set(state.status, COASTAL_STATUSES)       # the coastal set: ALIVE and SURFACED
     beached = state.status == ParticleStatus.BEACHED
     nn = state.nearest_node
     valid_nn = nn >= 0

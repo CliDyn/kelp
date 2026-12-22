@@ -53,12 +53,26 @@ process (own ``NUMBA_CACHE_DIR``)::
     NUMBA_DISABLE_JIT=1 python tests/_gen_golden_stores.py --write tests/data/golden_stores_nojit --set nojit
     python tests/_gen_golden_stores.py --write-restarts tests/data/restart_1_3_0
 
+The 3-D cases (:data:`CASES_3D`, frozen on 1.3.1 in their own directories
+``tests/data/golden_stores_3d`` and ``tests/data/golden_stores_3d_nojit``)
+pin configured 3-D runs with the vertical Az kick: a z-level run with
+beaching, two pulses, a maximum age and statistics; the Az field with its
+Ito drift, RK4 backward; FESOM-C sigma with Euler and RK2; a cut and resumed
+HEALPix run; two particle shards merged; and the first of them with a
+module that declares only properties.  Every case but the last runs twice,
+without a ``modules`` key and with ``modules: {}``, and its builder asserts
+that the two runs write the same files bit for bit (:func:`_twin`)::
+
+    python tests/_gen_golden_stores.py --write tests/data/golden_stores_3d --set jit3d
+    NUMBA_DISABLE_JIT=1 python tests/_gen_golden_stores.py --write tests/data/golden_stores_3d_nojit --set nojit3d
+
 ``--check <dir> --set <set>`` builds every case of the set again in a fresh
 directory and compares it with ``<dir>``.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import hashlib
 import json
@@ -97,6 +111,14 @@ CASES: Dict[str, Callable[[Path], Dict[str, Path]]] = {}
 NOJIT_CASES: Tuple[str, ...] = (
     "beach_auto_nc", "beach_aos_zarr_bwd", "beach_stochastic_shard",
     "beach_on_failure_flicker", "pulsed_maxage_beach")
+#: The 3-D cases, generated on the source before the live module statuses
+#: (their own directories, ``tests/data/golden_stores_3d`` and
+#: ``tests/data/golden_stores_3d_nojit``).
+CASES_3D: Dict[str, Callable[[Path], Dict[str, Path]]] = {}
+#: The 3-D cases also stored for ``NUMBA_DISABLE_JIT=1`` (all of them).
+NOJIT_CASES_3D: Tuple[str, ...] = (
+    "az_healpix_resume", "az_shard_concat", "az_sigma_fesomc",
+    "az_var_field_rk4_bwd", "az_zlevel_beach_maxage", "probe_module_zlevel")
 
 
 def _case(name: str):
@@ -751,7 +773,8 @@ def run_case(name: str, workdir: Path) -> Dict[str, np.ndarray]:
     """Build case ``name`` in ``workdir`` (created) and describe it."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
-    paths = CASES[name](workdir)
+    build = CASES[name] if name in CASES else CASES_3D[name]
+    paths = build(workdir)
     return describe(paths, workdir)
 
 
@@ -889,18 +912,507 @@ def _restart_fixtures(outdir: Path, scratch: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# the 3-D cases: vertical diffusion through configured runs
+# ---------------------------------------------------------------------------
+
+def _case3d(name: str):
+    """Register a builder ``fn(workdir) -> {role: path}`` into
+    :data:`CASES_3D`; the names are unique across both case tables."""
+    def deco(fn):
+        if name in CASES or name in CASES_3D:
+            raise ValueError(f"golden case {name!r} is registered twice")
+        CASES_3D[name] = fn
+        return fn
+    return deco
+
+
+def _twin(build, workdir: Path) -> Dict[str, Path]:
+    """``build(subdir, modules)`` twice, in ``workdir/"none"`` and
+    ``workdir/"empty"``: ``modules`` None (no key) and ``{}`` (an empty
+    section).  Each run is described against its own subdirectory (so the
+    normaliser removes the two prefixes) and the two descriptions must agree
+    bit for bit; returns the paths of the run without the key."""
+    workdir = Path(workdir)
+    none_dir, empty_dir = workdir / "none", workdir / "empty"
+    none_dir.mkdir(parents=True, exist_ok=True)
+    empty_dir.mkdir(parents=True, exist_ok=True)
+    paths = build(none_dir, None)
+    twin = build(empty_dir, {})
+    try:
+        compare(describe(twin, empty_dir), describe(paths, none_dir), bitwise=True)
+    except AssertionError as exc:
+        raise AssertionError(f"modules: {{}} writes what no modules key writes: "
+                             f"the two runs differ: {exc}") from None
+    return paths
+
+
+@contextlib.contextmanager
+def _registered(cls):
+    """``register_module(cls)`` for the duration of a case; the module is
+    removed from the registry's runtime table afterwards."""
+    from kelp.engine import registry
+    registry.register_module(cls)
+    try:
+        yield cls
+    finally:
+        registry._RUNTIME_MODULES.pop(cls.name, None)
+
+
+def _cf_time(n_time: int) -> Tuple[str, np.ndarray, Dict[str, str]]:
+    """The hourly CF time coordinate of the z-level cases, from
+    ``tests/_stats_synth.T0``."""
+    from tests._stats_synth import FILE_DT, T0
+    times = np.arange(int(n_time), dtype=np.float64) * FILE_DT
+    units = "seconds since " + T0.replace("T", " ") + ":00"
+    return ("time", times, {"units": units, "calendar": "proleptic_gregorian"})
+
+
+def _zlevel_files(workdir: Path, *, depth, eta, n_time: int,
+                  with_av: bool = False) -> Tuple[Path, Path]:
+    """The 3-D z-level node case on disk: a UGRID FESOM2 mesh diagnostic with
+    the geometry of ``tests/_gen_golden_3d._run_mesh`` and a data file with
+    the fields of ``tests/_gen_golden_3d._fesom2_node_ds`` (``unod``,
+    ``vnod``, ``w``, ``ssh``; with ``with_av`` also ``Av`` on ``(time, nz,
+    nod2)``, growing with depth) on a CF time axis.  Asserts that the loaded
+    mesh has the nodes, depth and levels of ``_run_mesh(depth)``.  Returns
+    ``(mesh path, data path)``."""
+    from types import SimpleNamespace
+    from kelp.readers import get_reader
+    from tests._fesom2_synth import write_meshdiag
+    from tests._gen_golden_3d import RUN_LEVELS, _fesom2_node_ds, _run_mesh
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    mesh = _run_mesh(depth)
+    levels = np.asarray(RUN_LEVELS, dtype=np.float64)
+    mesh_path = write_meshdiag(
+        workdir / "fesom.mesh.diag.nc", "ugrid",
+        geometry=(np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat),
+                  np.asarray(mesh.elem_nodes) + 1),
+        zbar=-levels, zbar_n_bottom=-np.asarray(mesh.depth, dtype=np.float64))
+    ds = _fesom2_node_ds(mesh, int(n_time), np.asarray(eta, dtype=np.float64))
+    if with_av:
+        av = 1.0e-4 + 4.0e-5 * levels[None, :, None] + np.zeros(
+            (int(n_time), levels.size, mesh.n_nodes))
+        ds["Av"] = (("time", "nz", "nod2"), np.ascontiguousarray(av))
+    ds = ds.assign_coords(time=_cf_time(n_time))
+    data_path = workdir / "data.nc"
+    ds.to_netcdf(data_path)
+    loaded = get_reader("fesom2").load_mesh(
+        SimpleNamespace(type="fesom2", meshpath=str(mesh_path)))
+    np.testing.assert_array_equal(loaded.nodes_lon, mesh.nodes_lon)
+    np.testing.assert_array_equal(loaded.nodes_lat, mesh.nodes_lat)
+    np.testing.assert_array_equal(loaded.depth, mesh.depth)
+    np.testing.assert_array_equal(loaded.sigma, mesh.sigma)
+    return mesh_path, data_path
+
+
+def _seed_text(seeds) -> str:
+    return "".join(" ".join(repr(float(x)) for x in row) + "\n" for row in seeds)
+
+
+def _yaml3d(workdir: Path, *, mesh: Dict[str, Any], data: Path, seeds,
+            mode: Dict[str, Any], numerics: Dict[str, Any],
+            time_: Dict[str, Any], statistics=None, modules=None,
+            output: str = "out.zarr") -> Path:
+    """The YAML of a 3-D run in ``workdir``: ``mesh`` the mesh section,
+    ``data`` the data file, ``seeds`` rows ``(lon, lat, z)`` (written to
+    ``seeds.dat``) or the path of a seed file; ``modules`` None writes no
+    key, ``{}`` an empty section."""
+    import yaml
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    if isinstance(seeds, (str, Path)):
+        seed_file = Path(seeds)
+    else:
+        seed_file = workdir / "seeds.dat"
+        seed_file.write_text(_seed_text(seeds))
+    doc: Dict[str, Any] = {
+        "mode": {"Fdrift2D": False, "Fdrift3D": True, "time_dir": 1.0, **mode},
+        "numerics": {"output_freq": 1, **numerics},
+        "mesh": dict(mesh),
+        "data": {"ncinput": str(data), "inicloud": str(seed_file),
+                 "output_path": str(workdir / output),
+                 "time_averaging": "instant"},
+        "time": dict(time_),
+    }
+    if statistics is not None:
+        doc["statistics"] = statistics
+    if modules is not None:
+        doc["modules"] = modules
+    cfg = workdir / "config.yaml"
+    cfg.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    return cfg
+
+
+def _outputs(workdir: Path) -> Dict[str, Path]:
+    """``traj``, ``restart`` and ``stats`` of a resume-mode run in
+    ``workdir`` (``tests/_resume_helpers._discover_outputs``), the ones
+    present."""
+    from tests import _resume_helpers as rh
+    traj, stats, restart = rh._discover_outputs(Path(workdir))
+    out = {"traj": traj, "restart": restart, "stats": stats}
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def _assert_kicked(traj, label: str) -> None:
+    """The vertical kick moved the particles: across the particles with a
+    finite first and last depth, the spread of the last minus the first
+    depth exceeds 0.5 m."""
+    z = np.asarray(traj["z"], dtype=np.float64)
+    first = z[:, 0]
+    last = np.array([row[np.isfinite(row)][-1] if np.isfinite(row).any()
+                     else np.nan for row in z])
+    d = (last - first)[np.isfinite(last - first)]
+    assert d.size >= 2 and float(np.std(d)) > 0.5, (label, d)
+
+
+#: The z-level node layout of the 3-D cases (``tests/_gen_golden_3d``).
+_ZMODE = {"var_u": "unod", "var_v": "vnod", "var_w": "w", "var_eta": "ssh"}
+_ZNUM = {"dt": DT, "uv_interp": "barycentric", "w_interp": "barycentric",
+         "temporal_interp": True}
+
+
+def _strip_depth(lon, lat):
+    """The strip of ``tests/_gen_golden_3d._beaching_resuspension_rk2``:
+    1 m at lon 5.5 between lat 4.5 and 5.5, 90 m elsewhere."""
+    d = np.full(np.shape(lon), 90.0)
+    d[(lon == 5.5) & (lat >= 4.5) & (lat <= 5.5)] = 1.0
+    return d
+
+
+def _deep(lon, lat):
+    return np.full(np.shape(lon), 90.0)
+
+
+#: The ssh series of ``az_zlevel_beach_maxage`` (one record per step): the
+#: strip dries on the falling tide (records 2-4 and 8-10) and rewets.
+_BEACH_ETA = [0.0, -0.45, -0.85, -0.85, -0.85, 0.0, 0.3, 0.0, -0.85, -0.85,
+              -0.85, 0.0, 0.0, 0.0]
+#: Eight seed rows, released in two pulses (16 particles): six around the
+#: strip, one in a coastal element, one deep.
+_BEACH_SEEDS = [(5.3, 4.6, 0.3), (5.45, 5.0, 0.5), (5.6, 5.4, 0.8),
+                (5.3, 5.3, 0.4), (5.45, 4.7, 0.6), (5.6, 4.9, 0.2),
+                (4.1, 4.2, 20.0), (4.6, 4.8, 40.0)]
+#: The statistics section of ``az_zlevel_beach_maxage``.
+_STATS_3D = {
+    "grids": {"g": {"lonlat": {"lon": [4.0, 6.0, 0.5], "lat": [4.0, 6.0, 0.5]}}},
+    "windows": {"q": {"every_days": 0.125, "origin": "2001-01-31T00:00"}},
+    "end_record": True,
+    "items": [
+        {"name": "bgt", "type": "budget", "window": "q", "by": ["window"]},
+        {"name": "presence", "type": "counts", "grid": "g", "by": ["cell"]},
+        {"name": "lost", "type": "failures", "grid": "g", "by": ["cell"]},
+        {"name": "at_age", "type": "snapshots", "grid": "g", "by": ["cell"],
+         "ages_days": [0.125, 0.25]},
+        {"name": "sec", "type": "crossings", "by": ["line", "direction"],
+         "lines": {"inline": [{"name": "m538",
+                               "coords": [[5.38, 4.4], [5.38, 5.6]]}]}},
+    ],
+}
+#: Steps of ``az_zlevel_beach_maxage``.
+_BEACH_STEPS = 12
+
+
+def _beach_maxage_run(subdir: Path, modules) -> Dict[str, Path]:
+    """The run of ``az_zlevel_beach_maxage`` in ``subdir`` (resume mode, a
+    standalone restart beside the statistics store)."""
+    from tests import _resume_helpers as rh
+    mesh, data = _zlevel_files(subdir, depth=_strip_depth, eta=_BEACH_ETA,
+                               n_time=len(_BEACH_ETA))
+    cfg = _yaml3d(
+        subdir, mesh={"type": "fesom2", "meshpath": str(mesh)}, data=data,
+        seeds=_BEACH_SEEDS, mode=_ZMODE,
+        numerics={**_ZNUM, "integrator": "rk2",
+                  "diffusion": {"enabled": True, "az_enabled": True,
+                                "az_const": 5.0e-3, "seed": 7},
+                  "beaching": {"enabled": True,
+                               "criteria": ["depth", "coastal_element"],
+                               "depth_min": 0.3, "use_eta": True,
+                               "resuspension": "auto", "min_wet_steps": 1}},
+        time_={"start_time_idx": 0, "n_steps": _BEACH_STEPS, "n_pulses": 2,
+               "pulse_interval": 4 * DT, "max_age_days": 6 * DT / 86400.0},
+        statistics=_STATS_3D, modules=modules, output="out.nc")
+    rh.uncut(cfg)
+    return _outputs(subdir)
+
+
+def _check_beach_maxage(paths: Dict[str, Path]) -> None:
+    """The run exercises what the case pins: the kick, a stranding, a
+    release, an expiry from BEACHED and one from ALIVE, the budget's row
+    sum."""
+    from kelp.core.particles import ParticleStatus as S
+    from kelp.statistics.read import open_statistics
+    traj = _traj(paths["traj"])
+    _assert_kicked(traj, "az_zlevel_beach_maxage")
+    st = _statuses(traj)
+    A, B, E = int(S.ALIVE), int(S.BEACHED), int(S.EXPIRED)
+    assert (st == B).any(), st
+    released = [(row[:-1] == B) & (row[1:] == A) for row in st]
+    assert any(r.any() for r in released), st
+    before = []
+    for row in st:
+        k = np.flatnonzero(row == E)
+        if k.size:
+            assert k[0] >= 1, row
+            before.append(int(row[k[0] - 1]))
+    assert B in before and A in before, (before, st)
+    bgt = open_statistics(str(paths["stats"])).items["bgt"]
+    n_p = st.shape[0]
+    total = int(bgt["count"].values.sum())
+    assert total == n_p * _BEACH_STEPS, (total, n_p, _BEACH_STEPS)
+
+
+@_case3d("az_zlevel_beach_maxage")
+def _az_zlevel_beach_maxage(workdir: Path) -> Dict[str, Path]:
+    """A 3-D z-level run with the constant vertical Az kick, RK2, depth and
+    coastal-element beaching on a falling and rising tide with
+    ``resuspension: auto``, two pulses and ``time.max_age_days`` of six
+    steps (stranded particles expire too), and a statistics section of
+    ``budget``, ``counts``, ``failures``, ``snapshots``, ``crossings`` and
+    the end record; resume mode through the CLI, NetCDF."""
+    paths = _twin(_beach_maxage_run, workdir)
+    _check_beach_maxage(paths)
+    return paths
+
+
+@_case3d("az_var_field_rk4_bwd")
+def _az_var_field_rk4_bwd(workdir: Path) -> Dict[str, Path]:
+    """The vertical Az kick from the field ``Av`` (with its Ito drift), RK4,
+    backward from the last record, a checkpoint every four steps; resume
+    mode through the CLI, Zarr."""
+    from tests import _resume_helpers as rh
+    n_time = 12
+
+    def build(subdir: Path, modules) -> Dict[str, Path]:
+        mesh, data = _zlevel_files(subdir, depth=_deep, eta=np.zeros(n_time),
+                                   n_time=n_time, with_av=True)
+        seeds = [(4.3 + 0.2 * i, 4.3 + 0.13 * i, 5.0 + 9.0 * i) for i in range(8)]
+        cfg = _yaml3d(
+            subdir, mesh={"type": "fesom2", "meshpath": str(mesh)}, data=data,
+            seeds=seeds, mode={**_ZMODE, "time_dir": -1.0},
+            numerics={**_ZNUM, "integrator": "rk4", "checkpoint_freq": 4,
+                      "diffusion": {"enabled": True, "az_enabled": True,
+                                    "var_az": "Av", "seed": 11}},
+            time_={"start_time_idx": n_time - 1, "n_steps": 10},
+            modules=modules, output="out.zarr")
+        rh.uncut(cfg)
+        out = _outputs(subdir)
+        return {"traj": out["traj"], "restart": out["restart"]}
+
+    paths = _twin(build, workdir)
+    assert _global_attrs(paths["traj"]).get("diffusion_var_az") == "Av"
+    _assert_kicked(_traj(paths["traj"]), "az_var_field_rk4_bwd")
+    return paths
+
+
+def _fesomc_file(path: Path) -> Path:
+    """The FESOM-C sigma file of ``tests/_gen_golden_3d._fesomc_sigma_rk2``
+    (stretched sigma, a sloping bed, a tide, a dia-sigma flux, layered
+    element u/v)."""
+    from tests._gen_golden_3d import _c
+    from tests.test_fesomc_w_contract import SIG_S, _grid, _write
+    lon_n, lat_n, tris, _nv = _grid()
+    sig = SIG_S
+    K, E = sig.size, tris.shape[0]
+    n_time = 7
+    times = np.arange(n_time) * 900.0
+    tide = 0.8 * np.sin(2.0 * np.pi * times / 5400.0)
+    eta = tide[:, None] * (1.0 + 0.1 * (lon_n - 5.0))[None, :]
+    depth = 12.0 + 6.0 * (lat_n + 1.0) + 2.0 * (lon_n - 4.0)
+    H = depth[None, :] + eta
+    wvel = 2e-5 * H[:, None, :] * np.sin(np.pi * (1.0 - sig))[None, :, None]
+    wvel[:, 0, :] = 0.0
+    wvel[:, -1, :] = 0.0
+    kk = ((np.arange(K - 1) + 0.5) / (K - 1))[None, None, :]
+    lonc = lon_n[tris].mean(1)[None, :, None]
+    latc = lat_n[tris].mean(1)[None, :, None]
+    ph = 2.0 * np.pi * times[:, None, None] / 5400.0
+    u_e = 0.25 * (1.0 - 0.5 * kk) * (1.0 + 0.3 * (lonc - 5.0)) + 0.05 * np.cos(ph)
+    v_e = 0.15 * (1.0 + 0.4 * kk) * (1.0 + 0.2 * latc) - 0.04 * np.sin(ph)
+    shp = (n_time, E, K - 1)
+    return _write(path, times, eta, _c(wvel), sig=sig,
+                  u_elem=_c(np.broadcast_to(u_e, shp)),
+                  v_elem=_c(np.broadcast_to(v_e, shp)), depth=depth)
+
+
+@_case3d("az_sigma_fesomc")
+def _az_sigma_fesomc(workdir: Path) -> Dict[str, Path]:
+    """FESOM-C sigma coordinates with the constant vertical Az kick: an
+    Euler and an RK2 run (linear time blend) on the file of
+    ``_fesomc_sigma_rk2``; resume mode through the CLI."""
+    from tests import _resume_helpers as rh
+    lon = np.concatenate([np.repeat([4.6, 5.0, 5.4], 3), [5.996, 5.998]])
+    lat = np.concatenate([np.tile([-0.4, 0.0, 0.4], 3), [0.3, -0.4]])
+    frac = np.concatenate([np.tile([0.1, 0.4, 0.8], 3), [0.5, 0.95]])
+    h0 = 12.0 + 6.0 * (lat + 1.0) + 2.0 * (lon - 4.0)
+    seeds = list(zip(lon, lat, frac * h0))
+
+    def build(subdir: Path, modules) -> Dict[str, Path]:
+        out = {}
+        for integ in ("euler", "rk2"):
+            d = Path(subdir) / integ
+            d.mkdir(parents=True, exist_ok=True)
+            data = _fesomc_file(d / "fesomc.nc")
+            cfg = _yaml3d(
+                d, mesh={"type": "fesomc", "meshpath": str(data)}, data=data,
+                seeds=seeds, mode={},
+                numerics={"dt": 450.0, "integrator": integ,
+                          "temporal_interp": True,
+                          "temporal_reconstruction": "linear",
+                          "w_interp": "leastsq",
+                          "diffusion": {"enabled": True, "az_enabled": True,
+                                        "az_const": 1.0e-3, "seed": 3}},
+                time_={"start_time_idx": 0, "n_steps": 12},
+                modules=modules, output="out.nc")
+            rh.uncut(cfg)
+            out[f"traj_{integ}"] = _outputs(d)["traj"]
+        return out
+
+    paths = _twin(build, workdir)
+    te, tr = _traj(paths["traj_euler"]), _traj(paths["traj_rk2"])
+    assert not np.array_equal(np.asarray(te["z"]), np.asarray(tr["z"]),
+                              equal_nan=True)
+    _assert_kicked(te, "az_sigma_fesomc euler")
+    _assert_kicked(tr, "az_sigma_fesomc rk2")
+    return paths
+
+
+@_case3d("az_healpix_resume")
+def _az_healpix_resume(workdir: Path) -> Dict[str, Path]:
+    """The synthetic 3-D HEALPix run of ``tests/test_resume_bitwise.py``
+    with the constant vertical Az kick, cut after global step 4 and
+    resumed (Zarr, statistics); the run without the modules key is also
+    checked bit for bit against the uncut run."""
+    import pytest
+    import yaml
+    pytest.importorskip("healpy")
+    from tests import _resume_helpers as rh
+    from tests.test_resume_bitwise import _build_healpix_3d_yaml
+
+    def build(subdir: Path, modules) -> Dict[str, Path]:
+        cfg = _build_healpix_3d_yaml(Path(subdir))
+        doc = yaml.safe_load(cfg.read_text(encoding="utf-8"))
+        doc["numerics"]["diffusion"] = {"enabled": True, "az_enabled": True,
+                                        "az_const": 2.0e-3, "seed": 5}
+        if modules is not None:
+            doc["modules"] = modules
+        cfg.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+        if modules is None:
+            rh.uncut(cfg)
+            rh.move_outputs(Path(subdir), Path(subdir) / "ref")
+        rcs = rh.jobs(cfg, (4,))
+        assert rcs == [75, 0], rcs
+        if modules is None:
+            rh.assert_runs_equal(Path(subdir), Path(subdir) / "ref",
+                                 label="az_healpix_resume")
+        return _outputs(Path(subdir))
+
+    paths = _twin(build, workdir)
+    _assert_kicked(_traj(paths["traj"]), "az_healpix_resume")
+    return paths
+
+
+@_case3d("az_shard_concat")
+def _az_shard_concat(workdir: Path) -> Dict[str, Path]:
+    """Two particle shards (``utils/split_seeds.py``) of a z-level run with
+    the vertical Az kick and horizontal diffusion, each through the CLI,
+    merged by ``utils/concat_trajectories.py``; the run without the modules
+    key is also checked bit for bit against the unsharded run."""
+    import copy as _copy
+    import yaml
+    from tests import _resume_helpers as rh
+    utils_dir = str(Path(__file__).resolve().parents[1] / "utils")
+    if utils_dir not in sys.path:
+        sys.path.insert(0, utils_dir)
+    import concat_trajectories
+    import split_seeds
+    n_time = 10
+    seeds = [(4.25 + 0.12 * i, 4.3 + 0.11 * ((7 * i) % 12), 6.0 + 6.5 * i)
+             for i in range(12)]
+
+    def config(d: Path, modules) -> Path:
+        mesh, data = _zlevel_files(d, depth=_deep, eta=np.zeros(n_time),
+                                   n_time=n_time)
+        return _yaml3d(
+            d, mesh={"type": "fesom2", "meshpath": str(mesh)}, data=data,
+            seeds=seeds, mode=_ZMODE,
+            numerics={**_ZNUM, "integrator": "rk2",
+                      "diffusion": {"enabled": True, "kh_zonal": 25.0,
+                                    "kh_meridional": 25.0, "az_enabled": True,
+                                    "az_const": 5.0e-3, "seed": 23}},
+            time_={"start_time_idx": 0, "n_steps": 8},
+            modules=modules, output="out.zarr")
+
+    def build(subdir: Path, modules) -> Dict[str, Path]:
+        subdir = Path(subdir)
+        base = config(subdir / "base", modules)
+        shards_dir = subdir / "shards"
+        shards_dir.mkdir()
+        split_seeds.main([str(subdir / "base" / "seeds.dat"), "--shards", "2",
+                          "--outdir", str(shards_dir)])
+        files = sorted(shards_dir.glob("seeds_shard*.dat"))
+        assert len(files) == 2, files
+        offsets = [f.read_text().splitlines()[0] for f in files]
+        assert offsets == ["# kelp particle_offset 0",
+                           "# kelp particle_offset 6"], offsets
+        doc = yaml.safe_load(base.read_text(encoding="utf-8"))
+        trajs = []
+        for k, sfile in enumerate(files):
+            sdir = subdir / f"shard_{k}"
+            sdir.mkdir()
+            sdoc = _copy.deepcopy(doc)
+            sdoc["data"]["inicloud"] = str(sfile)
+            sdoc["data"]["output_path"] = str(sdir / f"out_s{k}.zarr")
+            scfg = sdir / "config.yaml"
+            scfg.write_text(yaml.safe_dump(sdoc, sort_keys=False), encoding="utf-8")
+            rh.uncut(scfg)
+            trajs.append(sdir / f"out_s{k}.zarr")
+        merged = subdir / "merged.zarr"
+        concat_trajectories.main([str(merged), *(str(p) for p in trajs)])
+        if modules is None:
+            rh.uncut(base)
+            rh.assert_stores_bitwise(merged, subdir / "base" / "out.zarr",
+                                     skip_attrs=("kelp_run_record", "sharded_from"),
+                                     label="az_shard_concat")
+        return {"traj_merged": merged}
+
+    paths = _twin(build, workdir)
+    _assert_kicked(_traj(paths["traj_merged"]), "az_shard_concat")
+    return paths
+
+
+@_case3d("probe_module_zlevel")
+def _probe_module_zlevel(workdir: Path) -> Dict[str, Path]:
+    """``az_zlevel_beach_maxage`` with a module that declares properties
+    only (``tests/_module_probe.Probe``, ``modules: {probe: {level: 0.5}}``):
+    the trajectories equal those of the run without modules bit for bit,
+    and the run record holds the ``modules`` section."""
+    from tests._module_probe import Probe
+    workdir = Path(workdir)
+    base = _beach_maxage_run(workdir / "base", None)
+    with _registered(Probe):
+        paths = _beach_maxage_run(workdir / "probe", {"probe": {"level": 0.5}})
+    a, b = _traj(paths["traj"]), _traj(base["traj"])
+    for name in ("lon", "lat", "z", "status", "vel_u", "vel_v", "vel_w"):
+        assert_bitwise(np.asarray(a[name]), np.asarray(b[name]), name)
+    rec = json.loads(str(_global_attrs(paths["traj"])["kelp_run_record"]))
+    assert rec.get("modules", {}).get("probe", {}).get("id") == Probe.module_id, rec
+    return paths
+
+
+# ---------------------------------------------------------------------------
 # entry point
 # ---------------------------------------------------------------------------
 
 def _case_names(which: str):
-    if which == "jit":
+    if which in ("jit", "jit3d"):
         if _numba_disable_jit():
-            raise SystemExit("--set jit: NUMBA_DISABLE_JIT is set; the JIT set "
-                             "is generated with the JIT on")
-        return sorted(CASES)
+            raise SystemExit(f"--set {which}: NUMBA_DISABLE_JIT is set; the JIT "
+                             "set is generated with the JIT on")
+        return sorted(CASES) if which == "jit" else sorted(CASES_3D)
     if not _numba_disable_jit():
-        raise SystemExit("--set nojit: run with NUMBA_DISABLE_JIT=1")
-    return list(NOJIT_CASES)
+        raise SystemExit(f"--set {which}: run with NUMBA_DISABLE_JIT=1")
+    return list(NOJIT_CASES) if which == "nojit" else list(NOJIT_CASES_3D)
 
 
 def main(argv=None) -> int:
@@ -911,7 +1423,7 @@ def main(argv=None) -> int:
     g.add_argument("--check", metavar="DIR", help="compare every case with DIR")
     g.add_argument("--write-restarts", metavar="DIR",
                    help="write the restart fixtures and expected.json")
-    ap.add_argument("--set", choices=("jit", "nojit"))
+    ap.add_argument("--set", choices=("jit", "nojit", "jit3d", "nojit3d"))
     ap.add_argument("--workdir", metavar="DIR", default=None,
                     help="parent of the scratch directories (default: $TMPDIR)")
     args = ap.parse_args(argv)
