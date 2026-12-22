@@ -2092,7 +2092,7 @@ on `outside` and `ended` so every age's row sum holds per group (§6.1).
    trajectories bit for bit.
 
 **What the trajectory key holds and what pass 2 checks.** `write_groups` writes
-four global attributes to the NetCDF file:
+five global attributes to the NetCDF file:
 
 - `group_values`: sorted distinct int32 group values of the whole file (checked
   against the group variable at start; read by `kelp info` without scanning all
@@ -2112,17 +2112,37 @@ four global attributes to the NetCDF file:
 - `jobs`: JSON list of per-job entries `{job, n_particles, t_g0_hex}` plus
   `release_fingerprint` (on format-2 stores: SHA-256 of the job's geographic
   release `lon`, `lat`, `z` and `release_time` as little-endian float64 arrays
-  in global particle order). A legs merge keeps the job's fingerprint, a jobs
-  merge keeps each job's own in its entry, and a shards merge carries none (a
-  shard's fingerprint covers its own particles only), so a second pass over the
-  whole job is checked against the fingerprint only where one is recorded.
+  in global particle order; when the run's physics modules read seed-file
+  columns at release, such as buoyancy's `w_sink: {source: seed_column,
+  column: 7}`, the values of those columns follow, each with its column
+  number, so a second pass with other values in them is refused; a run that
+  reads none keeps the fingerprint of the release alone). A legs merge keeps
+  the job's fingerprint, a jobs merge keeps each job's own in its entry, and a
+  shards merge carries none (a shard's fingerprint covers its own particles
+  only), so a second pass over the whole job is checked against the
+  fingerprint only where one is recorded.
+- `realization`: the realization of the first pass the groups come from (the
+  store's root attribute `realization`; written for every store, format 1 and
+  2, whether the run draws random numbers or not). A second pass that draws
+  random numbers keyed by the realization (diffusion, stochastic beaching or a
+  module's random draws) checks it: each realization draws other numbers, so
+  its particles have other fates; every realization of a second pass reads the
+  one groups file, and one whose id differs is refused. A two-pass split of
+  such a run therefore runs one realization in both passes (`time.num_runs:
+  1`), or an ensemble as separate runs with their own seeds
+  (`numerics.diffusion.seed`, a module's `seed`), each second pass with the
+  groups file of its own first pass. A deterministic second pass does not
+  check it, and the groups of one realization serve every realization of the
+  second pass as before.
 
 At start, pass 2 checks every attribute before opening any output: a differing
 `trajectory_key`, a missing `job` entry, a differing `n_particles`, a differing
-`t_g0_hex` or a differing `release_fingerprint` is refused; a differing
-`kelp_version` emits one `RuntimeWarning` naming both versions and continues.
-A hand-built groups file without `trajectory_key` is accepted with one
-`RuntimeWarning`.
+`t_g0_hex`, a differing `release_fingerprint` or, in a run that draws random
+numbers, a differing `realization` is refused; a differing `kelp_version` emits
+one `RuntimeWarning` naming both versions and continues. A hand-built groups
+file without `trajectory_key` is accepted with one `RuntimeWarning`, and so is
+a file without `realization` for a run that draws random numbers (the
+realization is then not checked).
 
 **State and provenance.** The per-particle group index (`4·P` bytes, int32) is
 read on every leg and shared read-only across realizations — never written to
@@ -3388,7 +3408,8 @@ including `fields`, `references` and `groups` files), the clock (`t_g0`,
 `realization`, `particle_offset`, `n_particles`, `particle_range`,
 `leg_first_step`, `planned_steps`, `headroom_scope`, `expected_particles`,
 `kelp_version`, `release_fingerprint` (on format-2 stores: SHA-256 of the
-release `lon`, `lat`, `z` and `release_time` arrays in particle order),
+release `lon`, `lat`, `z` and `release_time` arrays in particle order, then of
+the seed columns the run's modules read, §6.8),
 `seed_grid` (the lattice shape, when it is set, §6.11),
 `compat` (the compatibility record, §7.3) and `resumed_from` (the store and
 generation a resumed leg continues). A store with a format this version does
@@ -3992,7 +4013,7 @@ censoring, denominators and exact fixed-point quanta:
   file from a first-pass store (`particle`, `job`, `var` aligned with
   `result.table("_set")`) with `group_values`, `trajectory_key`,
   `kelp_version` and per-job `jobs` metadata (including `release_fingerprint`
-  when present) for a two-pass run (§6.8).
+  when present) and the store's `realization` for a two-pass run (§6.8).
 - `face_divergence(result, item, *, weighted=None)`,
   `barotropic_streamfunction(result, item, *, weighted=None)` and
   `overturning_streamfunction(result, item, *, weighted=None)` — the divergence of

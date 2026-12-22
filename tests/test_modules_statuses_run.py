@@ -365,7 +365,7 @@ def test_no_module_status_byte_identical_without_modules(tmp_path, sandbox):
     the statistics store equal that run bit for bit, except these named
     entries, each compared on its own:
 
-    * every module run: the ``modules`` attribute and the ``modules`` section
+    * every module run: the ``modules`` and ``modules_record`` attributes and the ``modules`` section
       of the run record (store and restart) and of the statistics
       compatibility record (store root and restart statistics), and the
       ``store_uuid`` of the restart statistics (new in every store);
@@ -403,6 +403,9 @@ def test_no_module_status_byte_identical_without_modules(tmp_path, sandbox):
 
         # every module run
         assert diff.pop("traj:attrs.modules") == (None, f"{module}:1.0")
+        # the module settings the sharding concat compares (no random draw:
+        # no modules_seeds, no modules_realization_id)
+        assert diff.pop("traj:attrs.modules_record") == (None, text), name
         for key in ("traj:attrs.kelp_run_record<json>.modules",
                     "restart:attrs.restart_run_record<json>.modules"):
             assert diff.pop(key) == (None, record), (name, key)

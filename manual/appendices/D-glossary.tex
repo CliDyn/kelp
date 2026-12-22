@@ -109,8 +109,9 @@
   that a deterministic second pass can split any dense item by \code{by: group} using fates determined in pass~1
   (\cref{sec:stats-groups}).
 \item[Trajectory key] The SHA-256 digest of the trajectory-determining compatibility fields stored in a groups
-  file (together with per-job particle counts, clock origins and release fingerprints) so a second pass verifies
-  it replays the exact trajectories of the first pass (\cref{sec:stats-groups}).
+  file (together with per-job particle counts, clock origins, release fingerprints and, for runs that draw random
+  numbers, the realization) so a second pass verifies it replays the exact trajectories of the first pass
+  (\cref{sec:stats-groups}).
 \item[Censoring] The reading of per-particle state that is still open at the end of a store --- a crossing
   summary, a \code{field\_events} pending pass, an open \code{regions} stay, the end record or an
   \code{along\_path} table --- as the state at the store's

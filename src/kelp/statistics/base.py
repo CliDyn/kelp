@@ -194,7 +194,8 @@ class ResolvedInputs:
     groups : mapping
         Resolved metadata of ``statistics.groups`` (empty without the key):
         ``values`` (sorted distinct int32 array), ``var``, ``path``,
-        ``n_rows``, ``trajectory_key``, ``kelp_version`` and ``jobs``.
+        ``n_rows``, ``trajectory_key``, ``kelp_version``, ``jobs`` and
+        ``realization`` (None unless the file records it).
     n_classes : int
         Number of hash classes (``statistics.classes.count``), or ``0``
         without ``statistics.classes``.

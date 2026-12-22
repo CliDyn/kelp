@@ -180,7 +180,7 @@ start\_date & str & --- & Start as an ISO date in the axis calendar; between sna
 duration\_days & float & --- & With \conf{start\_date}: run length in days, $\lfloor\text{days}\cdot86400/\dt\rfloor$ steps. \\
 on\_exhausted & str & \code{stop} & At the end of the forcing: \code{stop} or \code{cycle} (wrap). The period of a cycle is the span of the records plus the last interval; for means over calendar months or years with known windows (the stamp keys, or the FESOM~1.4 reader) it is the sum of the windows, 365~days for twelve months, and, when the windows differ in length, needs \conf{temporal\_interp} (refused in the discrete mode). Refused for snapshots on a calendar-month or calendar-year cadence; irregular records without known windows draw a warning (\cref{sec:input-timeavg}). \\
 num\_runs & int & \code{1} & Independent realizations (ensemble; \cref{ch:diffusion}). \\
-run\_interval & int & \code{0} & Snapshot-index offset between successive realizations. \\
+run\_interval & int & \code{0} & Snapshot-index offset between successive realizations; under \conf{on\_exhausted: stop}, a start outside the forcing records is refused by the run and by \code{kelp info}. \\
 n\_pulses & int & \code{1} & Re-release the seed set this many times (\cref{sec:life-release}). \\
 pulse\_interval & float (s) & \code{0.0} & Interval between pulses (required when \conf{n\_pulses} $>1$; 0 with \conf{release\_dates}). \\
 release\_dates & list of str & --- & ISO dates on the forcing calendar, one pulse each, in place of the interval; each a whole number of steps from the start of the run and inside it; sets \conf{n\_pulses}; refused beside \conf{n\_pulses} $>1$, \conf{pulse\_interval} and \conf{num\_runs} $>1$ (\cref{sec:life-release}). \\
@@ -344,8 +344,9 @@ steps, cohorts or groups, a particle count that is not a multiple of \conf{time.
 with another cluster column; with \conf{weights}, a seed row without the fifth column, a weight that is not finite, a
 weight of $2^{53}$ quanta or more, non-zero weights that round to zero, and a resume with another weight column;
 with \conf{groups}, a missing or duplicate \code{(job, particle)} row, negative or non-int32 group values, a
-differing \code{trajectory\_key}, missing job entry, mismatched particle count, differing \code{t\_g0\_hex} or
-differing \code{release\_fingerprint}; a resume from a restart lacking a required state array (crossing \code{net}, a first-line column,
+differing \code{trajectory\_key}, missing job entry, mismatched particle count, differing \code{t\_g0\_hex},
+differing \code{release\_fingerprint} (which covers the seed columns the run's modules read) or, in a run that
+draws random numbers, a differing \code{realization}; a resume from a restart lacking a required state array (crossing \code{net}, a first-line column,
 \code{field\_events} bands, \code{done}, \code{pending\_*}, interval-state (\code{x\_*}) or \code{home} arrays,
 a \code{field\_excursions} state array, \code{regions} open-stay, \code{visited} or
 \conf{per\_particle} arrays, \code{age\_moments} \code{turns}, \code{u\_release} or \code{v\_release}, an

@@ -219,7 +219,7 @@ def test_no_allocation_for_probe(tmp_path, sandbox):
     """The Probe module (no outcome, no proposal) with the default mode: no
     ``failure_reason`` variable, and the trajectory store equals the store of
     the same configuration without ``modules`` bit for bit, except the
-    ``modules`` attribute.
+    ``modules`` and ``modules_record`` attributes.
 
     Mutant: the allocation for every run with modules (``failure_reason``
     present): red."""
@@ -237,6 +237,7 @@ def test_no_allocation_for_probe(tmp_path, sandbox):
     ga, va = rh.read_store(got)
     gb, vb = rh.read_store(ref)
     assert ga.pop("modules") == "probe:1.0" and "modules" not in gb
+    assert json.loads(ga.pop("modules_record"))["probe"]["id"] == 40
     assert ga == gb
     assert sorted(va) == sorted(vb)
     for name in va:

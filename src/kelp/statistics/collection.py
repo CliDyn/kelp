@@ -524,6 +524,11 @@ class StatisticsSet:
         :meth:`commit` folds G with the call's own counts, :meth:`retire_base`
         removes G after the call's last restart); False (the default) for a
         set that creates its store.
+    seed_columns : mapping of int to float64 array, optional
+        The seed-file columns the run's physics modules read at release (one
+        value per particle of the set, tiled for pulses): they enter the
+        release fingerprint of a whole job (store format 2).  None or empty:
+        the fingerprint of the release record alone.
     """
 
     def __init__(self, cfg: StatisticsConfig, inputs: ResolvedInputs,
@@ -543,7 +548,10 @@ class StatisticsSet:
                  declared: Tuple[int, ...] = (),
                  continue_store: bool = False,
                  derived: Optional[Mapping[str, Tuple[str, str, float]]] = None,
-                 ts_convention: str = "eos80") -> None:
+                 ts_convention: str = "eos80",
+                 seed_columns: Optional[Mapping[int, np.ndarray]] = None) -> None:
+        self.seed_columns: Mapping[int, np.ndarray] = MappingProxyType(
+            {int(k): v for k, v in (seed_columns or {}).items()})
         if ts_convention not in _VALID_TS_CONVENTIONS:
             raise ValueError(ts_convention_refusal(ts_convention))
         self.ts_convention = str(ts_convention)
@@ -896,7 +904,8 @@ class StatisticsSet:
                 from . import groups as _groups
                 rlon, rlat, rz = _release_positions(state, mesh, numerics)
                 rtime = clock.time(_release_steps(state), 0.0)
-                rfp = _groups.release_fingerprint(rlon, rlat, rz, rtime)
+                rfp = _groups.release_fingerprint(rlon, rlat, rz, rtime,
+                                                  seed_columns=self.seed_columns)
         if cfg.groups is not None and inputs.groups.get("trajectory_key") is not None:
             jobs_map = inputs.groups.get("jobs") or {}
             job_id = int(cfg.job)
@@ -911,10 +920,20 @@ class StatisticsSet:
                         "groups file of a first pass with the same start time")
                 want_rfp = entry.get("release_fingerprint")
                 if want_rfp is not None and rfp is not None and str(want_rfp) != rfp:
+                    cols = ", ".join(str(k) for k in sorted(self.seed_columns))
+                    if cols:
+                        what = (f"release positions and times and the same seed "
+                                f"column{'s' if len(self.seed_columns) > 1 else ''} {cols} "
+                                "the modules read")
+                        covers = (f"; it covers the release positions and times and the "
+                                  f"seed column{'s' if len(self.seed_columns) > 1 else ''} "
+                                  f"{cols} the modules read")
+                    else:
+                        what, covers = "release positions and times", ""
                     raise ValueError(
                         f"statistics.groups: the release fingerprint of job {job_id} differs "
-                        f"from the groups file (file: {want_rfp}, this run: {rfp}); valid: the "
-                        "groups file of a first pass with the same release positions and times")
+                        f"from the groups file (file: {want_rfp}, this run: {rfp}){covers}; "
+                        f"valid: the groups file of a first pass with the same {what}")
         # 4. the cohort table (a resumed call: the restart's)
         if self.restart is not None:
             _cohort, table = self._restart_cohorts()
@@ -2372,8 +2391,14 @@ def _variable_units(stats: StatisticsConfig, ds) -> Dict[str, str]:
 def _particle_groups(stats: StatisticsConfig, inputs: ResolvedInputs, compat: dict,
                      expected: Optional[Tuple[int, int]], particle_groups: Optional[Any], *,
                      particle_offset: int, n_particles: int,
-                     realization_id: int) -> Optional[Any]:
-    """Validate and load per-particle groups for ``build_statistics_set``."""
+                     realization_id: int, random_draws: bool = False) -> Optional[Any]:
+    """Validate and load per-particle groups for ``build_statistics_set``.
+
+    ``random_draws``: the run draws random numbers keyed by the realization;
+    a groups file whose recorded ``realization`` (``write_groups`` records it
+    for every first pass) differs from ``realization_id`` is then refused (a
+    file without the record is accepted with one warning).  A run without
+    random draws does not check the realization."""
     spec = stats.groups
     if spec is None:
         if particle_groups is not None:
@@ -2411,6 +2436,24 @@ def _particle_groups(stats: StatisticsConfig, inputs: ResolvedInputs, compat: di
                     f"statistics.groups: job {job_id} has {entry_n} particles in {spec.file}, "
                     f"this run expects {exp_n} particles; valid: a groups file written for "
                     "the same particle release")
+        file_real = ginfo.get("realization")
+        if random_draws and file_real is not None and int(file_real) != int(realization_id):
+            raise ValueError(
+                f"statistics.groups: realization {int(realization_id)} of this run draws other "
+                "random numbers (diffusion, stochastic beaching or a module's random draws) "
+                f"than realization {int(file_real)} of the first pass the groups file "
+                f"{spec.file} was written from, so its particles have other fates; valid: one "
+                "realization in both passes (time.num_runs: 1; every realization of a run "
+                "reads the one groups file), or an ensemble as separate runs with their own "
+                "seeds (numerics.diffusion.seed, a module's seed), each second pass with the "
+                "groups file of its own first pass")
+        if random_draws and file_real is None and realization_id == 0:
+            warnings.warn(
+                f"statistics.groups: {spec.file} does not record the realization of its first "
+                "pass (written by an older KELP); this "
+                "run draws random numbers per realization, and the realization is not checked",
+                RuntimeWarning, stacklevel=3,
+            )
         file_ver = ginfo.get("kelp_version")
         if file_ver is not None and str(file_ver) != str(__version__) and realization_id == 0:
             warnings.warn(
@@ -2458,7 +2501,9 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          variable_bytes: Optional[Mapping[str, int]] = None,
                          resident_records: int = 2,
                          sample_dump: Optional[list] = None,
-                         continue_store: bool = False
+                         continue_store: bool = False,
+                         seed_columns: Optional[Mapping[int, np.ndarray]] = None,
+                         random_draws: bool = False
                          ) -> StatisticsSet:
     """The statistics set of one realization.
 
@@ -2523,6 +2568,15 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
         call's counts) instead of creating a store; needs ``restart`` and a
         store path.  Default False: a fresh set creates its store, a resumed
         one writes a new store (a leg) with ``resumed_from``.
+    seed_columns : mapping of int to float64 array, optional
+        The seed-file columns the run's physics modules read at release
+        (``run_tracking`` passes the ones its module preflight read): their
+        values enter the release fingerprint (``StatisticsSet.seed_columns``).
+    random_draws : bool
+        The run draws random numbers keyed by the realization
+        (``run_tracking`` passes ``tracking._draws_random_numbers`` of the
+        run): a groups file that records another realization is refused.
+        Nothing of it is written to the store.  Default False.
 
     The set carries the store's compatibility record (:func:`compat_record`,
     with the resolved diffusion composition and time averaging of the run,
@@ -2633,7 +2687,7 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                            weights=weights, pairs=pairs)
     pg = _particle_groups(stats, inputs, compat, expected, particle_groups,
                           particle_offset=particle_offset, n_particles=n_particles,
-                          realization_id=realization_id)
+                          realization_id=realization_id, random_draws=random_draws)
     return StatisticsSet(stats, inputs, items, store_path=store_path, n_particles=n_particles,
                          particle_offset=particle_offset, planned_steps=planned_steps,
                          start_step_i=start_step_i, realization_id=realization_id,
@@ -2645,7 +2699,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
                          resident_records=resident_records,
                          sample_dump=sample_dump, expiry=expiry, declared=declared,
                          continue_store=continue_store, derived=derived,
-                         ts_convention=getattr(config.data, "ts_convention", "eos80"))
+                         ts_convention=getattr(config.data, "ts_convention", "eos80"),
+                         seed_columns=seed_columns)
 
 
 # The concrete item types register themselves on import; a configured run reaches them through this module.

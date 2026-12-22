@@ -902,7 +902,11 @@ only as `teos10` when derived scalars are configured).
 The sharding concatenator
 (`utils/concat_trajectories.py`) compares every attribute and refuses shards
 that differ (until 2026-09-23 two shards run with linear and PCHIP temporal
-reconstruction merged without complaint). It also refuses shards that differ in
+reconstruction merged without complaint). Shards of runs with physics modules carry
+`modules_record` and, when a module draws random numbers, `modules_seeds` and
+`modules_realization_id` (`configuration.md`, the `modules:` section), so
+shards of other module settings, module seeds or realizations are refused too;
+runs without modules write none of them. It also refuses shards that differ in
 `kelp_output_format`, in the name of the record dimension (`obs` or `time`), or
 in the `units` or `calendar` of `time`; it merges format-1 shards as before.
 

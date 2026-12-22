@@ -34,10 +34,14 @@ Safety rules (2026-08 review):
   NaN-backfilled, matching what the unsharded run records for dormant
   particles; any other set difference means the shard configs differed;
 - run-defining attrs (integrator, dt, uv_interp, time_dir, mesh_type,
-  start_time_idx, n_steps, diffusion_*/beaching_*) must agree across
-  shards — except ``diffusion_seed``/``beaching_seed`` under
+  start_time_idx, n_steps, diffusion_*/beaching_*, and of runs with
+  physics modules ``modules_record`` — each module's canonical settings —
+  with, when a module draws random numbers, ``modules_seeds`` and
+  ``modules_realization_id``) must agree across shards — except
+  ``diffusion_seed``/``beaching_seed``/``modules_seeds`` under
   ``independent_shards``, where shards drawing random numbers must instead
-  NOT share seeds over overlapping particle indices;
+  NOT share seeds over overlapping particle indices (one module seed shared
+  is enough to repeat that module's draws);
 - stores stamped ``n_pulses > 1`` are refused (per-shard seed-set
   replication reorders particles relative to the unsharded run) unless
   ``independent_shards`` (then merged shard-major, with a warning);
@@ -130,15 +134,23 @@ def _says_random(attrs):
 
 
 def _used_seeds(attrs):
-    """``[diffusion_seed, beaching_seed]`` with None for a feature that draws
-    no random numbers in this shard."""
+    """``[diffusion_seed, beaching_seed, modules_seeds]`` with None for a
+    feature that draws no random numbers in this shard; ``modules_seeds`` is
+    the frozenset of ``name:seed`` entries of :func:`_module_seeds`."""
     diff = (attrs.get("diffusion_seed")
             if int(attrs.get("diffusion_enabled", 0) or 0) else None)
     beach_random = (int(attrs.get("beaching_enabled", 0) or 0) and (
         "stochastic" in str(attrs.get("beaching_criteria", "")).split(",")
         or "stochastic" in str(attrs.get("beaching_resuspension", ""))))
     beach = attrs.get("beaching_seed") if beach_random else None
-    return [diff, beach]
+    return [diff, beach, _module_seeds(attrs)]
+
+
+def _module_seeds(attrs):
+    """The ``name:seed`` entries of ``modules_seeds`` (the modules that draw
+    random numbers and the seed each draws with), None without them."""
+    text = attrs.get("modules_seeds")
+    return frozenset(str(text).split()) if text else None
 
 
 def _seeds_known(attrs):
@@ -151,7 +163,8 @@ def _seeds_known(attrs):
         or "stochastic" in str(attrs.get("beaching_resuspension", ""))))
     if beach_random and "beaching_seed" not in attrs:
         return False
-    return ("diffusion_enabled" in attrs) or ("beaching_enabled" in attrs)
+    return (("diffusion_enabled" in attrs) or ("beaching_enabled" in attrs)
+            or "modules_seeds" in attrs)
 
 
 def _require_zarr_dir(p):
@@ -185,7 +198,7 @@ def _check_order(paths):
 
 #: run attributes allowed to differ between shards merged with
 #: ``independent_shards=True`` (each such shard draws its own noise)
-_SEED_ATTRS = ("diffusion_seed", "beaching_seed")
+_SEED_ATTRS = ("diffusion_seed", "beaching_seed", "modules_seeds")
 
 
 def concat_trajectories(shard_paths, out_path, *, force=False,
@@ -289,7 +302,7 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
             for k in _SEED_ATTRS:
                 ra.pop(k, None)
                 r0.pop(k, None)
-        for k in set(ra) | set(r0):
+        for k in sorted(set(ra) | set(r0)):
             if ra.get(k) != r0.get(k):
                 raise ValueError(
                     f"shard {p}: attr {k!r} = {ra.get(k)!r} differs from "
@@ -390,7 +403,11 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
             else:
                 warnings.warn(msg + "; harmless here (the shards draw no random "
                               "numbers)", RuntimeWarning, stacklevel=2)
-    shard_seeds = [[g.attrs.get(k) for k in _SEED_ATTRS] for g in groups]
+    # modules_seeds listed only when a shard carries it (runs without
+    # modules keep the two-entry rows)
+    seed_keys = [k for k in _SEED_ATTRS if k != "modules_seeds"
+                 or any("modules_seeds" in g.attrs for g in groups)]
+    shard_seeds = [[g.attrs.get(k) for k in seed_keys] for g in groups]
     # the seeds that actually key random draws in each shard (a beaching seed
     # of a deterministic beaching setup keys nothing)
     used_seeds = [_used_seeds(dict(g.attrs)) for g in groups]
@@ -409,16 +426,22 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
                 # each random feature has its own stream: ONE shared seed
                 # repeats that stream, whatever the other seed is
                 for name, sa, sb in zip(_SEED_ATTRS, used_seeds[a], used_seeds[b]):
-                    if sa is not None and sa == sb:
+                    if name == "modules_seeds":
+                        # one module drawing with one seed in both shards
+                        shared = " ".join(sorted((sa or frozenset())
+                                                 & (sb or frozenset()))) or None
+                    else:
+                        shared = sa if sa is not None and sa == sb else None
+                    if shared is not None:
                         raise ValueError(
                             f"shards {shard_paths[a]} and {shard_paths[b]} use the "
-                            f"same {name} {sa} for overlapping particle indices: "
+                            f"same {name} {shared} for overlapping particle indices: "
                             "their random draws repeat particle by particle — "
                             "give each independent shard its own seeds")
         if not all(known):
             warnings.warn(
                 "independent shards: some shard stores do not record their "
-                "seeds (diffusion_seed / beaching_seed), so distinct noise per "
+                "seeds (diffusion_seed / beaching_seed / modules_seeds), so distinct noise per "
                 "shard cannot be checked — make sure each shard had its own seed",
                 RuntimeWarning, stacklevel=2)
     n_total = int(sum(counts))

@@ -336,6 +336,37 @@ def _module_lines(config, reader, mesh, ds):
         folder_line=True)
 
 
+def _check_realization_starts(config, ds) -> None:
+    """The run's refusal of a realization that starts outside the records under
+    ``on_exhausted: stop`` (:func:`kelp.readers.refuse_realization_starts`, the
+    function the run calls), on the start :func:`kelp.readers.run_clock_start`
+    resolves.  Nothing is checked when the step or the step count is unknown or
+    the start does not resolve (the run reports those).
+
+    Raises
+    ------
+    ValueError
+        The run's message.
+    """
+    if config.time.on_exhausted != "stop":
+        return
+    from ..readers import refuse_realization_starts, run_clock_start
+    from ..statistics.config import _info_steps
+
+    n_steps, dt = _info_steps(config, ds)
+    if n_steps is None or not dt:
+        return
+    try:
+        times, start_idx, sim_time_start, _n = run_clock_start(config, ds, dt=abs(float(dt)))
+    except ValueError:
+        return
+    n_time = int(ds.sizes["time"]) if "time" in ds.dims else 0
+    refuse_realization_starts(
+        config, start_idx=start_idx, sim_time_start=sim_time_start, file_times=times,
+        n_time_total=n_time, on_exhausted="stop",
+        temporal_interp=bool(config.numerics.temporal_interp), dt=abs(float(dt)), cyc=None)
+
+
 def _seed_release_column(config) -> bool:
     """Whether the seed file's fourth column delays any seed (``False`` when the
     file is missing or unreadable: the summary only)."""
@@ -632,6 +663,13 @@ def _cmd_info(args: argparse.Namespace) -> int:
             return 1
         for line in lines:
             print(line)
+        # every realization's start on the records under on_exhausted: stop,
+        # refused as the run refuses it (one function with the run)
+        try:
+            _check_realization_starts(config, ds)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         # the physics modules of the run (only with a modules: section; the
         # registry, never the tracking loop): the resolution, then the
         # preflight (sub-steps, guards, attributes, the driver folder) as the

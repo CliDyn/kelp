@@ -5066,7 +5066,10 @@ def write_groups(
     store's trajectory key, KELP version, sorted distinct ``group_values`` and
     per-job metadata (``job``, ``n_particles``, ``t_g0_hex``, and
     ``release_fingerprint`` when present) so a second pass with
-    ``statistics.groups`` can verify it runs the same trajectories.
+    ``statistics.groups`` can verify it runs the same trajectories, and the
+    store's ``realization`` (global attribute ``realization``, every store),
+    so a second pass that draws random numbers per realization refuses
+    another realization.
 
     **Denominator.**  Every row of ``result.table("_set")`` (one row per
     ``particle``, or per ``(job, particle)`` in a jobs-merged store).
@@ -5161,18 +5164,22 @@ def write_groups(
         jobs_meta.append(entry)
 
     group_values = np.unique(vals_i32).astype(np.int32)
+    file_attrs: Dict[str, Any] = {
+        "group_values": group_values,
+        "trajectory_key": tkey,
+        "kelp_version": kelp_ver,
+        "jobs": json.dumps(jobs_meta, sort_keys=True, separators=(",", ":")),
+    }
+    if result.attrs.get("realization") is not None:
+        # random draws are keyed by the realization: the groups hold its fates
+        file_attrs["realization"] = np.int32(result.attrs["realization"])
     ds = xr.Dataset(
         {
             "particle": (("row",), particles),
             "job": (("row",), jobs_col),
             var: (("row",), vals_i32),
         },
-        attrs={
-            "group_values": group_values,
-            "trajectory_key": tkey,
-            "kelp_version": kelp_ver,
-            "jobs": json.dumps(jobs_meta, sort_keys=True, separators=(",", ":")),
-        },
+        attrs=file_attrs,
     )
     ds.to_netcdf(str(path))
 

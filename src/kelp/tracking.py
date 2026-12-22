@@ -54,7 +54,7 @@ from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       resolved_time_averaging, run_auto_dt, run_record_axis)
 # the start of each realization on the forcing clock: shared with the
 # preflight of the physics modules and `kelp info`
-from .readers import _index_to_sim_time, _realization_starts
+from .readers import _index_to_sim_time, _realization_starts, refuse_realization_starts
 
 
 # ---------------------------------------------------------------------------
@@ -1542,59 +1542,16 @@ def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
                        n_steps) -> None:
     """The refusals of the realizations' starts a run makes before any
     output exists: under ``on_exhausted: stop`` every start on the records,
-    and in a time-interpolated RK run every start on the step grid
-    (``_check_step_grid``).  ``run_tracking`` and
+    (:func:`kelp.readers.refuse_realization_starts`, which ``kelp info``
+    calls too), and in a time-interpolated RK run every start on the step
+    grid (``_check_step_grid``).  ``run_tracking`` and
     ``kelp.statistics.FlowSampler`` call it."""
-    # Under "stop" every realization must start on a record (cycle wraps):
-    # refuse before the probes and before any output exists (an interpolated
-    # run failed in a later realization, a discrete one ran zero steps).
-    if on_exhausted == "stop":
-        for ire in range(config.time.num_runs):
-            idx = start_idx + ire * config.time.run_interval
-            if not 0 <= idx < n_time_total and ire == 0:
-                raise ValueError(
-                    f"the run starts at time index {idx} (time.start_time_idx, "
-                    f"or time.end_time_idx for a backward run), outside the "
-                    f"records [0, {n_time_total}) of the forcing "
-                    f"(on_exhausted: stop); move the start onto the records")
-            if not 0 <= idx < n_time_total:
-                raise ValueError(
-                    f"realization {ire} of time.num_runs = "
-                    f"{config.time.num_runs} (time.run_interval = "
-                    f"{config.time.run_interval}) starts at time index {idx}, "
-                    f"outside the records [0, {n_time_total}) of the forcing "
-                    f"(on_exhausted: stop); lower num_runs or run_interval, "
-                    f"move the start, or set on_exhausted: cycle")
-        # A start_date between records shifts every realization's start by
-        # the record times between the start indices (the shift at the end
-        # of the realization loop, repeated operation for operation): an
-        # index on the records can still start past them, and that
-        # realization would write no record.  Bound as _resolve_time_bracket's.
-        if temporal_interp and sim_time_start is not None and n_time_total > 0:
-            t_run = sim_time_start
-            idx = start_idx
-            for ire in range(config.time.num_runs):
-                if ire > 0:
-                    t_run += (
-                        _index_to_sim_time(idx + config.time.run_interval,
-                                           file_times, n_time_total,
-                                           on_exhausted, dt=dt, cycle=cyc)
-                        - _index_to_sim_time(idx, file_times, n_time_total,
-                                             on_exhausted, dt=dt, cycle=cyc))
-                    idx += config.time.run_interval
-                if not (file_times[0] - 1e-6 <= t_run
-                        <= file_times[-1] + 1e-6):
-                    raise ValueError(
-                        f"realization {ire} of time.num_runs = "
-                        f"{config.time.num_runs} (time.run_interval = "
-                        f"{config.time.run_interval}) starts {t_run:g} s "
-                        f"after the first time stamp (time.start_date "
-                        f"{config.time.start_date!r} plus {ire} x "
-                        f"run_interval records), outside the record times "
-                        f"[{file_times[0]:g}, {file_times[-1]:g}] s of the "
-                        f"forcing (on_exhausted: stop); lower num_runs or "
-                        f"run_interval, move time.start_date, or set "
-                        f"on_exhausted: cycle")
+    # Under "stop" every realization must start on a record (cycle wraps);
+    # one function with `kelp info`
+    refuse_realization_starts(config, start_idx=start_idx, sim_time_start=sim_time_start,
+                              file_times=file_times, n_time_total=n_time_total,
+                              on_exhausted=on_exhausted, temporal_interp=temporal_interp,
+                              dt=dt, cyc=cyc)
 
     # A time-interpolated RK run takes steps that land on every record they
     # reach (_check_step_grid): refused here, before any output exists, for
@@ -4721,6 +4678,48 @@ def _az_records(vel, bracket, file_idx):
     return ((int(idx_a), vel),)
 
 
+def _drawing_modules(modules, *, column_runs: bool = False) -> list:
+    """The resolved modules (``modules.modules``, run order) that draw random
+    numbers in this run: random streams and an ``init_particles`` or
+    ``post_step`` kernel, or a ``vertical_velocity`` kernel when the column
+    step runs (``column_runs``); empty without modules."""
+    if modules is None:
+        return []
+    return [m for m in modules.modules
+            if m.rng_streams and any(spec.hook in ("init_particles", "post_step")
+                                     or (column_runs and spec.hook == "vertical_velocity")
+                                     for spec in m.kernels)]
+
+
+def _module_metadata(plan_modules, run_modules, *, default_seed: int,
+                     realization_id: int) -> dict:
+    """The module attributes of a trajectory store that the sharding concat
+    compares: ``modules_record`` (the canonical JSON of
+    ``ResolvedModules.record``: each module's canonical config, id and
+    version; a config's ``seed`` is left out, so that independent shards may
+    differ in it), and only when a module draws random numbers ``modules_seeds``
+    (``"name:seed ..."`` of those modules, the seed each keys its draws by:
+    its own ``seed``, else ``numerics.diffusion.seed``) and
+    ``modules_realization_id`` (the realization the draws are keyed by).
+    ``plan_modules`` is the preflighted realization (its plan says whether
+    the column step runs)."""
+    from .engine.column import _module_seed
+    from .resume import _canonical_json
+    record = {name: {**entry, "config": {k: v for k, v in entry["config"].items()
+                                         if k != "seed"}}
+              if isinstance(entry.get("config"), dict) else entry
+              for name, entry in run_modules.record.items()}
+    meta = {"modules_record": _canonical_json(record)}
+    plan = getattr(plan_modules, "plan", None)
+    drawing = _drawing_modules(
+        plan_modules, column_runs=plan is not None and plan.column is not None)
+    if drawing:
+        meta["modules_seeds"] = " ".join(
+            f"{m.name}:{_module_seed(m, default_seed)}" for m in drawing)
+        meta["modules_realization_id"] = int(realization_id)
+    return meta
+
+
 def _draws_random_numbers(numerics, modules=None, *, column_runs: bool = False) -> bool:
     """True when a run keys random draws by the particle index: diffusion
     (horizontal or vertical), stochastic stranding / resuspension, or a
@@ -4729,11 +4728,7 @@ def _draws_random_numbers(numerics, modules=None, *, column_runs: bool = False) 
     ``post_step`` kernel (it runs in every step of the 3-D runs it is
     allowed in), or a ``vertical_velocity`` kernel when the column step runs
     (``column_runs``).  A module that only declares streams draws nothing."""
-    if modules is not None and any(
-            m.rng_streams and any(spec.hook in ("init_particles", "post_step")
-                                  or (column_runs and spec.hook == "vertical_velocity")
-                                  for spec in m.kernels)
-            for m in modules.modules):
+    if _drawing_modules(modules, column_runs=column_runs):
         return True
     diff = getattr(numerics, "diffusion", None)
     if diff is not None and getattr(diff, "enabled", False):
@@ -4839,7 +4834,8 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                           particle_offset, n_steps, starts, file_times, n_time_total,
                           on_exhausted, temporal_interp, dt, particle_weights=None,
                           particle_pairs=None, variable_bytes=None, resident_records=2,
-                          resume_from: Optional[dict] = None, shared_cache=None):
+                          resume_from: Optional[dict] = None, shared_cache=None,
+                          seed_columns=None, random_draws: bool = False):
     """The statistics sets of every realization of a configured run.
 
     Before the first writer of any realization exists: the destinations of
@@ -4860,6 +4856,10 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
     the read set, from the startup probe) goes to every set.  ``shared_cache``
     (``numerics.shared_fields_dir``): the inputs are decoded once per node
     and mapped read-only by every process (``collection.resolve_inputs``).
+    ``seed_columns`` (the seed columns the modules' init kernels read) and
+    ``random_draws`` (``_draws_random_numbers`` of the run) go to every set:
+    the first enters the release fingerprint, the second checks the
+    realization of a groups file (nothing of it enters the store).
 
     The destinations are checked with a standalone restart when
     ``checkpoint_freq > 0`` or the run is in resume mode
@@ -4974,6 +4974,7 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
                 inputs=inputs, particle_weights=weights, particle_pairs=pairs,
                 particle_groups=particle_groups, variable_bytes=variable_bytes,
                 resident_records=resident_records,
+                seed_columns=seed_columns, random_draws=random_draws,
                 **({"start_step_i": start_step, "restart": restart_stats,
                     "continue_store": True} if resume_from is not None else {}))
             if particle_groups is None and s.groups is not None:
@@ -5851,7 +5852,12 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             on_exhausted=on_exhausted, temporal_interp=temporal_interp, dt=dt,
             particle_weights=seed_weights, particle_pairs=seed_pairs,
             variable_bytes=variable_bytes, resume_from=resume_from,
-            shared_cache=shared_cache, resident_records=resident_records)
+            shared_cache=shared_cache, resident_records=resident_records,
+            seed_columns=module_seed_columns,
+            random_draws=_draws_random_numbers(
+                config.numerics, module_plans[0] if module_plans else None,
+                column_runs=bool(module_plans) and module_plans[0].plan is not None
+                and module_plans[0].plan.column is not None))
 
     # -- The generated drivers of the physics modules: written after every
     # refusal and the resume check (a refused run and a completed --resume
@@ -5953,6 +5959,12 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
             # (runs without one carry no new attribute)
             if run_modules is not None:
                 meta["modules"] = run_modules.attribute
+                # what the sharding concat compares: the canonical settings,
+                # and the seeds and realization of the modules' random draws
+                meta.update(_module_metadata(
+                    module_plans[ire], run_modules,
+                    default_seed=int(config.numerics.diffusion.seed),
+                    realization_id=ire))
                 # the column step's and the modules' own attributes of this
                 # realization (their names never collide with the core's:
                 # refused in preflight)

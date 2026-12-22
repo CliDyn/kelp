@@ -6,8 +6,9 @@ integer ``job`` (without it, every row belongs to the reading run's job),
 and the configured integer group variable (values >= 0).  Optional global
 attributes record ``group_values`` (the sorted distinct group values of the
 whole file), ``trajectory_key`` (SHA-256 of the trajectory-determining
-settings), ``kelp_version`` and ``jobs`` (JSON list of per-job entries with
-``job``, ``n_particles``, ``t_g0_hex`` and optional ``release_fingerprint``).
+settings), ``kelp_version``, ``jobs`` (JSON list of per-job entries with
+``job``, ``n_particles``, ``t_g0_hex`` and optional ``release_fingerprint``)
+and ``realization`` (the realization of the first pass the groups come from).
 
 The module is import-light: ``xarray`` and ``kelp.statistics.merge`` are
 imported at call time, never at module import time.
@@ -142,7 +143,8 @@ def _read_common_attrs(attrs: Mapping[str, Any], path: str) -> Dict[str, Any]:
     tkey = None if "trajectory_key" not in attrs else str(attrs["trajectory_key"])
     kver = None if "kelp_version" not in attrs else str(attrs["kelp_version"])
     jobs = None if "jobs" not in attrs else _parse_jobs_attr(attrs["jobs"], path)
-    return {"trajectory_key": tkey, "kelp_version": kver, "jobs": jobs}
+    real = None if "realization" not in attrs else int(np.asarray(attrs["realization"]).item())
+    return {"trajectory_key": tkey, "kelp_version": kver, "jobs": jobs, "realization": real}
 
 
 def groups_meta(spec: GroupsSpec) -> Dict[str, Any]:
@@ -159,7 +161,7 @@ def groups_meta(spec: GroupsSpec) -> Dict[str, Any]:
     -------
     dict
         ``{"values", "var", "path", "n_rows", "trajectory_key",
-        "kelp_version", "jobs"}``.
+        "kelp_version", "jobs", "realization"}``.
     """
     import xarray as xr
 
@@ -192,7 +194,8 @@ def read_group_values(spec: GroupsSpec) -> Dict[str, Any]:
     dict
         ``{"values": int32 (K,) read-only, "var": str, "path": str,
         "n_rows": int, "trajectory_key": str or None,
-        "kelp_version": str or None, "jobs": dict or None}``.
+        "kelp_version": str or None, "jobs": dict or None,
+        "realization": int or None}``.
     """
     import xarray as xr
 
@@ -388,17 +391,30 @@ def trajectory_key(compat: Mapping[str, Any]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+#: The tag between the release record and the seed columns of a fingerprint.
+_SEED_COLUMNS_TAG = b"kelp seed columns\0"
+
+
 def release_fingerprint(lon: np.ndarray, lat: np.ndarray, z: np.ndarray,
-                        release_time: np.ndarray) -> str:
+                        release_time: np.ndarray, *,
+                        seed_columns: Optional[Mapping[int, np.ndarray]] = None) -> str:
     """SHA-256 hex digest of a job's release record in particle order.
 
     Hashes ``lon``, ``lat``, ``z`` and ``release_time`` as contiguous
-    little-endian float64 arrays.
+    little-endian float64 arrays.  With ``seed_columns`` (the columns of the
+    seed file that the run's physics modules read at release), the tag
+    ``b"kelp seed columns\\0"`` follows, then for each column in ascending
+    number its number as a little-endian int64 and its values as a
+    little-endian float64 array; without them (``None`` or empty) the digest
+    is the one of the release record alone.
 
     Parameters
     ----------
     lon, lat, z, release_time : array_like
         1-D float64 arrays of equal length in global particle order.
+    seed_columns : mapping of int to array_like, optional
+        Seed-file column number -> 1-D float64 values of equal length, in the
+        same particle order.
 
     Returns
     -------
@@ -407,7 +423,9 @@ def release_fingerprint(lon: np.ndarray, lat: np.ndarray, z: np.ndarray,
     """
     h = hashlib.sha256()
     n: Optional[int] = None
-    for arr in (lon, lat, z, release_time):
+
+    def add(arr) -> None:
+        nonlocal n
         a = np.ascontiguousarray(arr, dtype="<f8")
         if a.ndim != 1:
             raise ValueError(f"release_fingerprint: expected 1-D array, got shape {a.shape}")
@@ -418,4 +436,12 @@ def release_fingerprint(lon: np.ndarray, lat: np.ndarray, z: np.ndarray,
                 f"release_fingerprint: mismatched lengths ({n} vs {a.shape[0]})"
             )
         h.update(a.tobytes())
+
+    for arr in (lon, lat, z, release_time):
+        add(arr)
+    if seed_columns:
+        h.update(_SEED_COLUMNS_TAG)
+        for k in sorted(int(c) for c in seed_columns):
+            h.update(np.array(k, dtype="<i8").tobytes())
+            add(seed_columns[k])
     return h.hexdigest()

@@ -205,10 +205,13 @@ stamp options writes each of \conf{data.time\_stamp}, \conf{data.time\_window} a
 \conf{data.time\_offset} that is set as a string attribute without the \code{data.} prefix
 (\code{time\_stamp}, \code{time\_window}, \code{time\_offset}), and for a reader other than
 FESOM~1.4 its time averaging reads \code{"resolved\_from\_options"}. A run with a \conf{modules} section stamps \code{modules = "<name>:<version> ..."} in module run order,
-together with the vertical column step's shard-invariant \code{column\_*} attributes (when the column step
-runs) and each module's \code{<module>\_*} attributes (\cref{sec:mod-output}), and sets \code{random\_draws = 1}
-whenever a configured module declares random streams and has a kernel that runs; runs without modules write
-none of these attributes.
+\code{modules\_record} (the canonical JSON of each module's settings, identifier and version, with any
+\conf{seed} key removed), the vertical column step's shard-invariant \code{column\_*} attributes (when the
+column step runs) and each module's \code{<module>\_*} attributes (\cref{sec:mod-output}); whenever a
+configured module declares random streams and has a kernel that runs, it also stamps
+\code{modules\_seeds = "<name>:<seed> ..."} (each such module's effective seed: its own \conf{seed}, else
+\conf{numerics.diffusion.seed}) and \code{modules\_realization\_id}, and sets \code{random\_draws = 1}. Runs
+without modules write none of the module attributes.
 
 \section{Checkpoints and restart}\label{sec:out-restart}
 
@@ -411,10 +414,12 @@ warns for a deterministic run). A pulsed release is refused here, and already by
 a shard header or particle offset next to more than one pulse, the first shard included. Shards that are independent by design --- a
 pulsed run split through its restart, one seed per shard --- merge on an explicit option that lifts the offset
 order, the pulsed refusal and the seed equality, refuses shards that share any seed of a random feature they
-use over the same particle indices, and records each shard's particle count, offset and seeds in the merged store. Checkpoint
+use (a physics module's seed included) over the same particle indices, and records each shard's particle count, offset and seeds in the merged store. Checkpoint
 arrays (including \code{restart\_extra\_*}) are not merged; written module properties are concatenated across
 shards like sampled fields, and the merge refuses shards whose \code{modules}, \code{column\_*} or
-\code{<module>\_*} global attributes differ. The merge keeps the time attributes and the release variables, and refuses shards that
+\code{<module>\_*} global attributes differ, and shards of other module settings (\code{modules\_record}) or,
+when a module draws random numbers, of another module seed or realization (\code{modules\_seeds},
+\code{modules\_realization\_id}); runs without modules carry none of them. The merge keeps the time attributes and the release variables, and refuses shards that
 differ in the output format, in the name of the record dimension, in the units or calendar of the time, or in
 the precision of a record variable (\conf{numerics.output\_float32}; the refusal names the variable);
 shards of the earlier format merge as before. Shards thinned by \conf{statistics.trajectories} merge in the same

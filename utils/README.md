@@ -224,7 +224,14 @@ trajectory output formats (`docs/io_and_time.md` §5):
   record dimension (`obs` against `time`), or in the `units` or `calendar` of
   `time` — the merge compares the time values, and equal numbers on different
   epochs are not the same instants. Every other run-defining attribute must
-  agree as well.
+  agree as well, among them the module attributes of a run with physics
+  modules: `modules_record` (each module's settings), and when a module draws
+  random numbers `modules_seeds` and `modules_realization_id` — so two
+  buoyancy shards with other `seed` values, two DVM shards with other bands, or
+  two realizations of one run are refused, naming the attribute and both
+  values, before the merged store is created. With `--independent-shards`
+  `modules_seeds` may differ, like `diffusion_seed` and `beaching_seed`; one
+  module seed shared over overlapping particle indices is refused.
 - **Thinned shards** (`statistics.trajectories: {every_nth: N}` or `{sample: p,
   seed: s}`, attribute `n_particles_run`): each shard holds only its selected
   particles, under their global ids. The order and overlap checks use each

@@ -2360,7 +2360,7 @@ record (\cref{sec:stats-end-record}).
 \fn{kelp.statistics.analysis.}\allowbreak\fn{write\_groups}\code{(path,} \code{result,} \code{values,}
 \code{var="group")} pairs each row of \code{result.table("\_set")} (one row per particle, or per
 \code{(job, particle)} in a jobs-merged store) with its caller-supplied non-negative integer group value and
-writes four verification attributes into the NetCDF file:
+writes five verification attributes into the NetCDF file:
 \begin{itemize}[nosep]
   \item \code{group\_values}: the sorted distinct \code{int32} group values of the whole file (read back with
     \fn{np.atleast\_1d} so a single-group file is preserved); \code{kelp info} reads this attribute without loading
@@ -2381,14 +2381,26 @@ writes four verification attributes into the NetCDF file:
     For every full format-2 job, the engine computes a \emph{release fingerprint} (\fn{release\_fingerprint}) at
     preflight as the SHA-256 over the contiguous little-endian \code{float64} arrays
     \code{(release\_lon,} \code{release\_lat,} \code{release\_z,} \code{release\_time)} in global particle order
-    and records it in the store root attributes (and per-job entries of a jobs merge); \fn{write\_groups} copies it
+    --- followed, when the run's physics modules read seed-file columns at release, by a fixed tag and each such
+    column's number (\code{int64}) and values (\code{float64}) in ascending column order (without such columns,
+    the digest is that of the release alone) --- and records it in the store root attributes (and per-job entries
+    of a jobs merge); \fn{write\_groups} copies it
     into \code{jobs}. A legs merge keeps the job's fingerprint; a shards merge carries none, because a shard's
     fingerprint covers its own particles only, and a second pass over the whole job is then not checked against it.
+  \item \code{realization}: the realization of the first pass the groups come from, written for every store. A
+    second pass checks it only when it draws random numbers keyed by the realization (diffusion, stochastic
+    beaching or a physics module's random draws); in a deterministic run the groups of one realization serve
+    every realization of a second pass as before.
 \end{itemize}
 At build and preflight of pass~2, before any output exists, the engine checks the groups file: a differing
 \code{trajectory\_key}, a missing entry for the run's \conf{statistics.job}, a differing \code{n\_particles}
-(when the full particle range is known), a differing \code{t\_g0\_hex} or a differing \code{release\_fingerprint}
-are all refused. A differing \code{kelp\_version} is \emph{not} refused: it emits one \code{RuntimeWarning} naming
+(when the full particle range is known), a differing \code{t\_g0\_hex}, a differing \code{release\_fingerprint}
+or, in a run that draws random numbers (diffusion, stochastic beaching or a physics module's random draws), a
+differing \code{realization} are all refused; a file without \code{realization} is then accepted with one
+\code{RuntimeWarning} (and the realization is not checked). Every realization of a second pass reads the one
+groups file, so a random-drawing two-pass split runs \conf{time.num\_runs: 1} in both passes, or an ensemble as
+separate runs with their own seeds (\conf{numerics.diffusion.seed} or a module's \conf{seed}), each second pass
+reading the groups file of its own first pass. A differing \code{kelp\_version} is \emph{not} refused: it emits one \code{RuntimeWarning} naming
 both versions so a rerun after an engine upgrade remains possible. A hand-written groups file lacking
 \code{trajectory\_key} is accepted with one \code{RuntimeWarning}.
 
@@ -3744,7 +3756,8 @@ missing or out of range; an \code{age\_moments} item whose \conf{along} and \con
 count, or whose ages are not whole, distinct steps of $\dt$; an \code{int32} reference or \code{age\_moments}
 release-velocity quantity with $I_{\max} \ge 2^{31}-1$; grid, label, field or reference files that do not fit their
 grid or bounds; and a \conf{groups} file whose \code{trajectory\_key}, job entry, particle count, clock origin
-\code{t\_g0\_hex}, \code{release\_fingerprint} or per-particle rows do not match the run.
+\code{t\_g0\_hex}, \code{release\_fingerprint} (covering the seed columns the run's modules read),
+\code{realization} (in a run that draws random numbers) or per-particle rows do not match the run.
 
 A calendar window is refused on such an axis even when no item uses it (\fn{\_config\_refusals}), in
 \code{kelp run} and in \code{kelp info} alike.

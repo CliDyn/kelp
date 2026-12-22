@@ -157,7 +157,9 @@ the end of the available forcing it either stops or wraps to the beginning, acco
 \conf{on\_exhausted}, the latter permitting a periodic forcing to be cycled. Multiple independent realizations
 may be requested (\conf{num\_runs}), each offset in start time by \conf{run\_interval} snapshots, which is the
 basis for ensembles with the stochastic schemes of \cref{ch:diffusion}; each realization writes its own output
-file.
+file. Under \conf{on\_exhausted: stop}, every realization must start within the available forcing records --- a
+start outside them (or a \conf{start\_date} shifted past them in the interpolated mode) is refused before any
+output exists and by \code{kelp info}; under \conf{cycle}, starts wrap by whole forcing periods.
 
 \section{Time-averaged forcing}\label{sec:input-timeavg}
 
