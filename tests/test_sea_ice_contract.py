@@ -137,14 +137,21 @@ def test_masked_requirement_records_primary_mask(sandbox):
 ], ids=["stream", "role", "no_evaluator", "evaluator", "no_params", "floor_0", "floor_1",
         "floor_negative", "other_key", "extra_key", "passive", "two", "two_equal"])
 def test_other_field_requirements_refused(sandbox, fields):
-    """Every requirement but one ``masked_uv`` on the primary stream with
+    """Every requirement on the primary stream but one ``masked_uv`` with
     ``{"floor": f}``, ``0 < f < 1``, arrives later; so does a second one of a
-    module.  Mutants: the stream, role, evaluator or key checks dropped; ``<=``
-    for ``<`` at either end of the floor; only the first requirement checked."""
+    module; a requirement on another stream needs that stream in
+    ``data.aux_streams``, which these facts do not have.  Mutants: the stream,
+    role, evaluator or key checks dropped; ``<=`` for ``<`` at either end of
+    the floor; only the first requirement checked."""
     registry.register_module(make_module("f", 50, fields=fields))
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"f": {}}, _good())
     bad = fields[-1]
+    if bad.stream != "primary":
+        assert str(exc.value) == (f"modules.f: field requirement {bad!r} requires "
+                                  f"data.aux_streams.{bad.stream}, which the configuration "
+                                  "does not have")
+        return
     assert str(exc.value) == (f"modules.f: field requirement {bad!r} arrives in a later "
                               "version of KELP")
 

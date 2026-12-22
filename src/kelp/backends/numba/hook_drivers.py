@@ -1,7 +1,7 @@
 """The generated drivers of the driven hooks: ``init_particles``, the vertical
-column step and ``post_step``.
+column step, ``post_step``, ``update_state`` and ``velocity_add``.
 
-All three are written as Python source, built and compiled like the
+All five are written as Python source, built and compiled like the
 summed-scalar driver of :mod:`kelp.backends.numba.driver_gen` (the same
 binding, call rendering, code walk, file folder and compile check), with their
 own templates:
@@ -35,7 +35,24 @@ own templates:
   ``np.float64(x)``), into one in/out array per written property
   (``w_<j>``, after the output arrays) where its mask is non-zero, or
   always when it has no mask; elsewhere, and outside the particle mask, the
-  array keeps its value.
+  array keeps its value;
+- :func:`render_update_driver` / :class:`UpdateDriver`: one parallel loop
+  over the particles; each ``update_state`` kernel, in the given order (the
+  modules' run order), runs for the particles whose status is one of its
+  ``KernelSpec.statuses`` (the codes are written into the source) and
+  returns values of its module's properties and write masks ``mask.<name>``;
+  each value is stored, cast to the property's dtype, into the property's
+  in/out array ``w_<j>`` where its mask is non-zero (always without a mask),
+  and, for a property of ``layout.stored``, the uint8 flag ``s_<j>[i] = 1``
+  marks the store (the flags are never cleared by the driver: the caller
+  passes zeros);
+- :func:`render_add_driver` / :class:`AddDriver`: the driver of ONE
+  ``velocity_add`` kernel (one per module kernel; the generic RK driver sums
+  their terms in module order): one parallel loop; where the mask is set the
+  kernel's ``(du, dv)`` or ``(du, dv, fail)`` is stored, elsewhere ``du = dv
+  = 0`` and ``fail = 0``.  The fixed inputs are signature arguments; the
+  ``field.<role>`` / ``field_ok.<role>`` inputs of the kernel's module are
+  layout arrays named :func:`field_key` / :func:`field_ok_key`.
 
 The column template calls three compiled functions of
 :mod:`kelp.numerics.diffusion` (:data:`TEMPLATE_ROOTS`), which enter the
@@ -46,7 +63,11 @@ of its hook, a float64 per-particle array named in the layout (a property;
 ``z``, ``lon``, ``lat`` and ``seed_column_<k>`` of the init hook; ``lon``,
 ``lat``, ``lon_geo`` and ``lat_geo`` of the column hook; ``z``, ``lon``,
 ``lat``, ``lon_geo``, ``lat_geo``, the pure-ice arrays ``ice_*`` and
-``coastal``, and ``depth_nn`` of the post_step hook) and
+``coastal``, and ``depth_nn`` of the post_step hook; ``z``, ``lon``, ``lat``,
+``lon_geo``, ``lat_geo``, ``layer`` and ``layer_dz`` of the update_state
+hook; a field sample ``field.<v>`` / ``field_ok.<v>`` of the kernel's own
+module, under :func:`field_key` / :func:`field_ok_key`, in every hook but
+``init_particles``) and
 a run constant ``const.<name>`` of its own
 module (the layout's key ``constant_key(module_id, name)``; the values are
 passed at call time, so a new value reuses the compiled driver).  A column
@@ -73,25 +94,33 @@ from kelp.backends.numba.driver_gen import BoundKernel
 from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
 from kelp.numerics.diffusion import _standard_normal, az_column_value_gradient, reflect_depth
 
-__all__ = ["TEMPLATE_ROOTS", "ColumnDriver", "HookLayout", "InitDriver", "PostDriver",
-           "constant_key", "layout_of", "render_column_driver", "render_init_driver",
-           "render_post_driver"]
+__all__ = ["TEMPLATE_ROOTS", "AddDriver", "ColumnDriver", "HookLayout", "InitDriver", "PostDriver",
+           "UpdateDriver", "constant_key", "field_key", "field_ok_key", "layout_of",
+           "render_add_driver", "render_column_driver", "render_init_driver",
+           "render_post_driver", "render_update_driver"]
 
 #: The compiled functions each driver template calls: roots of its fingerprint walk
 TEMPLATE_ROOTS: Mapping[str, Tuple[object, ...]] = MappingProxyType({
     "column": (_standard_normal, reflect_depth, az_column_value_gradient),
     "init": (),
     "post": (),
+    "add": (),
+    "update": (),
 })
 
 _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
 _POST = "post_step"
+_ADD = "velocity_add"
+_UPDATE = "update_state"
 #: fixed inputs that are per-particle arrays of the layout
 _ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat", "lon_geo", "lat_geo"),
                  _POST: ("z", "lon", "lat", "lon_geo", "lat_geo", "ice_conc", "ice_conc_ok",
                         "ice_conc0", "ice_conc0_ok", "ice_speed", "ice_all_masked",
-                        "ice_outside", "coastal", "depth_nn")}
+                        "ice_outside", "coastal", "depth_nn"),
+                 # every fixed input of velocity_add is an argument of the driver's signature
+                 _ADD: (),
+                 _UPDATE: ("z", "lon", "lat", "lon_geo", "lat_geo", "layer", "layer_dz")}
 #: the heads of the outputs a post_step kernel may have, in this order (the property writes
 #: and the write masks follow the head)
 _POST_OUTPUTS = (("status", "reason", "z"), ("status", "reason"))
@@ -104,6 +133,10 @@ _STORE_CAST = MappingProxyType({"float64": "np.float64", "float32": "np.float32"
                                 "int32": "np.int32", "int8": "np.int8", "uint8": "np.uint8"})
 _SEED_COLUMN_RE = re.compile(r"seed_column_([0-9]+)\Z")
 _CONST_PREFIX = "const."
+_FIELD_PREFIX = "field."
+_FIELD_OK_PREFIX = "field_ok."
+#: the outputs a velocity_add kernel may have
+_ADD_OUTPUTS = (("du", "dv"), ("du", "dv", "fail"))
 _GENERATOR = "kelp.backends.numba.hook_drivers"
 _INT8 = (-128, 127)
 
@@ -112,6 +145,27 @@ def constant_key(module_id: int, name: str) -> str:
     """The layout key of the run constant ``name`` of the module ``module_id``:
     ``"<module_id>:<name>"`` (two modules may each have a constant of one name)."""
     return f"{int(module_id)}:{name}"
+
+
+def field_key(module_id: int, role: str) -> str:
+    """The layout key of the sample of the field ``role`` that the module
+    ``module_id`` reads (its kernels' ``field.<role>``): ``"field:<module_id>:<role>"``."""
+    return f"field:{int(module_id)}:{role}"
+
+
+def field_ok_key(module_id: int, role: str) -> str:
+    """The layout key of the validity (0/1) of that sample (``field_ok.<role>``):
+    ``"field_ok:<module_id>:<role>"``."""
+    return f"field_ok:{int(module_id)}:{role}"
+
+
+def _field_name(kernel: BoundKernel, name: str) -> Optional[str]:
+    """The layout key of a kernel input ``field.<v>`` / ``field_ok.<v>``, else None."""
+    if name.startswith(_FIELD_OK_PREFIX):
+        return field_ok_key(kernel.module_id, name[len(_FIELD_OK_PREFIX):])
+    if name.startswith(_FIELD_PREFIX):
+        return field_key(kernel.module_id, name[len(_FIELD_PREFIX):])
+    return None
 
 
 @dataclass(frozen=True)
@@ -131,13 +185,18 @@ class HookLayout:
         The run constants read, as :func:`constant_key` keys, in the order of
         the call's constant array.
     written : tuple of (str, str)
-        The properties the ``post_step`` kernels write, ``(name, dtype)`` in
-        output order (first written first); empty for the other hooks and for
-        kernels that write none.
+        The properties the ``post_step`` or ``update_state`` kernels write,
+        ``(name, dtype)`` in output order (first written first); empty for
+        the other hooks and for kernels that write none.
+    stored : tuple of str
+        The written properties (``update_state`` only) whose per-particle
+        "stored this step" flag the driver keeps (the ``restart=False``
+        properties), in the order of ``written``; empty elsewhere.
     """
     particle: Tuple[str, ...]
     constants: Tuple[str, ...]
     written: Tuple[Tuple[str, str], ...] = ()
+    stored: Tuple[str, ...] = ()
 
 
 def _const_name(kernel: BoundKernel, name: str) -> Optional[str]:
@@ -158,15 +217,17 @@ def _post_head(outputs: Sequence[str]) -> int:
 
 
 def _post_writes(kernel: BoundKernel) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
-    """The property outputs and the mask outputs of a post_step kernel, in output order."""
+    """The property outputs and the mask outputs of a post_step kernel (an update_state
+    kernel: every output), in output order."""
     outputs = tuple(kernel.spec.outputs)
-    writes = outputs[_post_head(outputs):]
+    writes = outputs if kernel.spec.hook == _UPDATE else outputs[_post_head(outputs):]
     return (tuple(o for o in writes if not o.startswith(_MASK_PREFIX)),
             tuple(o for o in writes if o.startswith(_MASK_PREFIX)))
 
 
 def _written_names(kernels: Sequence[BoundKernel]) -> Tuple[str, ...]:
-    """The properties the post_step ``kernels`` write, in output order, each once."""
+    """The properties the post_step or update_state ``kernels`` write, in output order, each
+    once."""
     names: List[str] = []
     for kernel in kernels:
         for name in _post_writes(kernel)[0]:
@@ -183,8 +244,10 @@ def layout_of(kernels: Sequence[BoundKernel], hook: str, *,
     the hook nor a constant (nor, for the init hook, the output of an init
     kernel), in the order first read; ``constants``: each ``const.<name>``
     read, as :func:`constant_key`, in the order first read; ``written`` (the
-    post_step hook): each property a kernel writes with its dtype, taken from
-    ``properties`` (the run's ``PropertySpec`` objects), in output order.
+    post_step and update_state hooks): each property a kernel writes with its
+    dtype, taken from ``properties`` (the run's ``PropertySpec`` objects), in
+    output order; ``stored`` (update_state): the written properties whose
+    spec has ``restart=False``, in that order.
 
     Raises
     ------
@@ -194,7 +257,7 @@ def layout_of(kernels: Sequence[BoundKernel], hook: str, *,
     """
     if hook not in _ARRAY_INPUTS:
         raise ValueError(f"kelp: no driver for the hook {hook!r}; valid: {_INIT}, {_COLUMN}, "
-                         f"{_POST}")
+                         f"{_POST}, {_UPDATE}, {_ADD}")
     fixed = set(HOOK_INPUTS[hook]) - set(_ARRAY_INPUTS[hook])
     outputs = set(_outputs(kernels, hook))
     particle: List[str] = []
@@ -202,24 +265,32 @@ def layout_of(kernels: Sequence[BoundKernel], hook: str, *,
     for kernel in kernels:
         for name in kernel.spec.inputs:
             key = _const_name(kernel, name)
+            field = _field_name(kernel, name)
             if key is not None:
                 if key not in constants:
                     constants.append(key)
+            elif field is not None:
+                if field not in particle:
+                    particle.append(field)
             elif name not in fixed and name not in outputs and name not in particle:
                 particle.append(name)
     written: List[Tuple[str, str]] = []
-    if hook == _POST:
-        dtypes = {getattr(p, "name", None): getattr(p, "dtype", None) for p in properties}
+    stored: List[str] = []
+    if hook in (_POST, _UPDATE):
+        specs = {getattr(p, "name", None): p for p in properties}
         for kernel in kernels:
             for name in _post_writes(kernel)[0]:
-                if name not in dtypes:
+                if name not in specs:
                     raise ValueError(f"kelp: kernel {_dg._kernel_name(kernel.spec.function)} "
                                      f"writes the property {name!r}, which properties does not "
                                      "give; valid: the run's property specs")
-                if (name, str(dtypes[name])) not in written:
-                    written.append((name, str(dtypes[name])))
+                entry = (name, str(getattr(specs[name], "dtype", None)))
+                if entry not in written:
+                    written.append(entry)
+                    if hook == _UPDATE and not getattr(specs[name], "restart", True):
+                        stored.append(name)
     return HookLayout(particle=tuple(particle), constants=tuple(constants),
-                      written=tuple(written))
+                      written=tuple(written), stored=tuple(stored))
 
 
 def _check_layout(layout: HookLayout, hook: str, outputs: Sequence[str]) -> Tuple[Tuple[str, ...],
@@ -250,14 +321,21 @@ def _check_layout(layout: HookLayout, hook: str, outputs: Sequence[str]) -> Tupl
     if len(set(constants)) != len(constants):
         raise ValueError(f"kelp: the constant keys {constants} are not unique")
     written = tuple(layout.written)
-    if hook != _POST and written:
+    if hook not in (_POST, _UPDATE) and written:
         raise ValueError(f"kelp: the layout writes the properties {written}; only post_step "
-                         "kernels write properties: written=()")
+                         "and update_state kernels write properties: written=()")
     for entry in written:
         if not (isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[0], str)
                 and entry[1] in _STORE_CAST):
             raise ValueError(f"kelp: the written property {entry!r} is not (name, dtype) with "
                              f"a dtype of {', '.join(_STORE_CAST)}")
+    stored = tuple(getattr(layout, "stored", ()) or ())
+    if stored:
+        names = [name for name, _dtype in written]
+        if hook != _UPDATE or [n for n in names if n in stored] != list(stored) \
+                or len(set(stored)) != len(stored):
+            raise ValueError(f"kelp: the stored flags {stored} are not written properties of "
+                             "update_state kernels, in the order of written")
     return particle, constants
 
 
@@ -281,6 +359,15 @@ def _check_terms(kernels, hook: str) -> Tuple[BoundKernel, ...]:
     if hook == _POST:
         for kernel in kernels:
             _check_post_outputs(kernel)
+    elif hook == _UPDATE:
+        for kernel in kernels:
+            _check_update_outputs(kernel)
+    elif hook == _ADD:
+        for kernel in kernels:
+            if tuple(kernel.spec.outputs) not in _ADD_OUTPUTS:
+                raise ValueError(f"kelp: kernel {_dg._kernel_name(kernel.spec.function)}: a "
+                                 "velocity_add kernel has the outputs (du, dv) or (du, dv, fail), "
+                                 f"got {tuple(kernel.spec.outputs)!r}")
     else:
         what = "an init kernel" if hook == _INIT else "a vertical velocity term"
         _dg._check_one_output(kernels, what)
@@ -316,10 +403,43 @@ def _check_post_outputs(kernel: BoundKernel) -> None:
         seen.add(prop)
 
 
+def _check_update_outputs(kernel: BoundKernel) -> None:
+    """The outputs of an update_state kernel: property and ``mask.<name>`` outputs, at least
+    one, each once; ``write_when`` pairs a property output with a mask output, one mask per
+    property."""
+    name = _dg._kernel_name(kernel.spec.function)
+    outputs = tuple(kernel.spec.outputs)
+    if (not outputs or any(not isinstance(o, str) for o in outputs)
+            or len(set(outputs)) != len(outputs)):
+        raise ValueError(f"kelp: kernel {name}: an update_state kernel has the outputs "
+                         f"(<writes>...), at least one, each once, got {outputs!r}")
+    props, masks = _post_writes(kernel)
+    if not props:
+        raise ValueError(f"kelp: kernel {name}: an update_state kernel writes at least one "
+                         f"property, got {outputs!r}")
+    seen = set()
+    for entry in tuple(getattr(kernel.spec, "write_when", ()) or ()):
+        prop, mask = entry
+        if prop not in props or mask not in masks or prop in seen:
+            raise ValueError(f"kelp: kernel {name}: write_when entry {tuple(entry)!r}: a "
+                             "property output of the kernel with one of its mask outputs, one "
+                             "mask per property")
+        seen.add(prop)
+
+
 def _vocabulary(kernel: BoundKernel, k: int, particle: Sequence[str], constants: Sequence[str],
                 scalars: Mapping[str, str], outputs: Sequence[str] = ()) -> Dict[str, str]:
     """The expression of every name ``kernel`` may read in the driver."""
-    args = {name: f"p_{j}[i]" for j, name in enumerate(particle)}
+    args = {}
+    for j, name in enumerate(particle):
+        kind, _, rest = name.partition(":")
+        mid, _, role = rest.partition(":")
+        if kind in ("field", "field_ok") and role and mid.isdigit():
+            # a field sample of the kernel's own module (field_key, field_ok_key)
+            if int(mid) == kernel.module_id:
+                args[f"{kind}.{role}"] = f"p_{j}[i]"
+        else:
+            args[name] = f"p_{j}[i]"
     args.update({name: f"o_{j}[i]" for j, name in enumerate(outputs)})
     args.update(scalars)
     for j, key in enumerate(constants):
@@ -611,6 +731,193 @@ def render_post_driver(kernels: Sequence[BoundKernel], layout: HookLayout) -> st
     written = _check_written(kernels, layout)
     closure = _dg.kernel_closure([kernel.spec.function for kernel in kernels])
     return _render_post(kernels, particle, constants, closure, written)
+
+
+# ---------------------------------------------------------------------------
+# The update_state driver
+# ---------------------------------------------------------------------------
+
+_UPDATE_SIGNATURE = ("status", "release_g", "pid_offset", "kernel_seed", "g", "real_id", "t",
+                     "dt", "time_dir", "consts")
+
+
+def _status_codes(kernel: BoundKernel) -> Tuple[int, ...]:
+    """The status codes an update_state kernel runs on (``KernelSpec.statuses``, names)."""
+    from kelp.api import ParticleStatus
+    names = tuple(getattr(kernel.spec, "statuses", ("ALIVE",)) or ("ALIVE",))
+    codes = []
+    for name in names:
+        try:
+            codes.append(int(ParticleStatus[str(name)]))
+        except KeyError:
+            raise ValueError(f"kelp: kernel {_dg._kernel_name(kernel.spec.function)}: status "
+                             f"{name!r} is not a ParticleStatus name") from None
+    return tuple(codes)
+
+
+def _render_update(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
+                   constants: Tuple[str, ...], closure: Sequence[str],
+                   written: Tuple[Tuple[str, str], ...] = (),
+                   stored: Tuple[str, ...] = ()) -> str:
+    lines = _dg._render_header(kernels, closure, generator=_GENERATOR)
+    solar = ["n_j"] if _reads(kernels, "n_j2000") else []
+    store = {name: (f"w_{j}", _STORE_CAST[dtype]) for j, (name, dtype) in enumerate(written)}
+    flag = {name: f"s_{j}" for j, name in enumerate(stored)}
+    signature = (list(_UPDATE_SIGNATURE) + solar + [f"p_{j}" for j in range(len(particle))]
+                 + [f"w_{j}" for j in range(len(written))]
+                 + [f"s_{j}" for j in range(len(stored))])
+    lines += [
+        "",
+        "@njit(parallel=True, cache=True)",
+        f"def drive({', '.join(signature)}):",
+        "    for i in prange(status.shape[0]):",
+        "        st = status[i]",
+        "        pid = np.uint64(pid_offset) + np.uint64(i)",
+    ]
+    if _reads(kernels, "age"):
+        lines.append("        age = (np.float64(g) - np.float64(release_g[i])) * dt")
+    for k, kernel in enumerate(kernels):
+        scalars = {"t": "t", "age": "age", "dt": "dt", "time_dir": "time_dir", "pid": "pid",
+                   "release_g": "release_g[i]", "g": "g", "seed": f"kernel_seed[{k}]",
+                   "real_id": "real_id", "module_id": f"np.uint64({kernel.module_id})",
+                   "status": "st", "n_j2000": "n_j"}
+        call = _dg.render_call(kernel, k, _vocabulary(kernel, k, particle, constants, scalars))
+        outs = tuple(kernel.spec.outputs)
+        values = {o: f"x_{k}_{j}" for j, o in enumerate(outs)}
+        condition = " or ".join(f"st == {c}" for c in _status_codes(kernel))
+        lines += [f"        if {condition}:",
+                  f"            {', '.join(values.values())} = {call}"]
+        masks = dict(tuple(e) for e in (getattr(kernel.spec, "write_when", ()) or ()))
+        for o in outs:
+            if o.startswith(_MASK_PREFIX):
+                continue
+            array, cast = store[o]
+            body = [f"{array}[i] = {cast}({values[o]})"]
+            if o in flag:
+                body.append(f"{flag[o]}[i] = 1")
+            if o in masks:
+                lines.append(f"            if {values[masks[o]]} != 0:")
+                lines += [f"                {b}" for b in body]
+            else:
+                lines += [f"            {b}" for b in body]
+    lines += ["    return 0", ""]
+    return "\n".join(lines)
+
+
+def render_update_driver(kernels: Sequence[BoundKernel], layout: HookLayout) -> str:
+    """The Python source of the update_state driver of ``kernels``.
+
+    ``drive(status, release_g, pid_offset, kernel_seed, g, real_id, t, dt,
+    time_dir, consts, [n_j,] <particle arrays>, w_0, ..., s_0, ...)`` (the
+    solar time argument ``n_j`` only when a kernel reads ``n_j2000``; one
+    in/out array ``w_j`` per written property of ``layout.written`` and one
+    uint8 flag array ``s_j`` per property of ``layout.stored``): for each
+    ``i``, kernel ``k`` (in the given order) runs when ``status[i]`` is one of
+    its statuses; each property value it returns is cast to the property's
+    dtype and stored where its write mask is non-zero (always without a
+    mask), with ``s_j[i] = 1`` for a stored-flag property.  Inputs: ``t``,
+    ``dt``, ``time_dir``, ``g``, ``real_id`` (scalars), ``n_j2000``
+    (``n_j``), ``status`` (``status[i]``), ``age = (g - release_g[i])·dt``,
+    ``pid = pid_offset + i``, ``release_g[i]``, ``seed`` (``kernel_seed[k]``),
+    ``module_id`` (the bound id), the layout's arrays and the kernel's module
+    constants (``consts[j]``).  The text is deterministic.
+
+    Raises
+    ------
+    ValueError
+        No kernel, a kernel without a property output or with an output
+        given twice, an unknown input (the message lists the valid ones), a
+        layout name that is reserved or repeated, written properties that
+        are not those the kernels write, or a value the code walk refuses.
+    """
+    kernels = _check_terms(kernels, _UPDATE)
+    if not kernels:
+        raise ValueError("kelp: no update_state kernel: the update_state driver needs at least "
+                         "one")
+    particle, constants = _check_layout(layout, _UPDATE, ())
+    written = _check_written(kernels, layout)
+    closure = _dg.kernel_closure([kernel.spec.function for kernel in kernels])
+    return _render_update(kernels, particle, constants, closure, written,
+                          tuple(layout.stored))
+
+
+# ---------------------------------------------------------------------------
+# The velocity_add driver
+# ---------------------------------------------------------------------------
+
+_ADD_SIGNATURE = ("mask", "t", "dt", "time_dir", "stage", "c_stage", "age", "lon", "lat", "z",
+                  "lon_geo", "lat_geo", "u_base", "v_base", "status", "consts")
+
+
+def _render_add(kernels: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
+                constants: Tuple[str, ...], closure: Sequence[str]) -> str:
+    kernel = kernels[0]
+    lines = _dg._render_header(kernels, closure, generator=_GENERATOR)
+    signature = (list(_ADD_SIGNATURE) + [f"p_{j}" for j in range(len(particle))]
+                 + ["du_out", "dv_out", "fail_out"])
+    scalars = {"t": "t", "dt": "dt", "time_dir": "time_dir", "stage": "stage",
+               "c_stage": "c_stage", "age": "age[i]", "lon": "lon[i]", "lat": "lat[i]",
+               "z": "z[i]", "lon_geo": "lon_geo[i]", "lat_geo": "lat_geo[i]",
+               "u_base": "u_base[i]", "v_base": "v_base[i]", "status": "status[i]"}
+    call = _dg.render_call(kernel, 0, _vocabulary(kernel, 0, particle, constants, scalars))
+    fail = len(kernel.spec.outputs) == 3
+    lines += [
+        "",
+        "@njit(parallel=True, cache=True)",
+        f"def drive({', '.join(signature)}):",
+        "    for i in prange(mask.shape[0]):",
+        "        du_out[i] = 0.0",
+        "        dv_out[i] = 0.0",
+        "        fail_out[i] = 0",
+        "        if mask[i]:",
+    ]
+    if fail:
+        lines += [f"            du, dv, f = {call}",
+                  "            if f != 0:",
+                  "                fail_out[i] = 1"]
+    else:
+        lines.append(f"            du, dv = {call}")
+    lines += ["            du_out[i] = du",
+              "            dv_out[i] = dv",
+              "    return 0", ""]
+    return "\n".join(lines)
+
+
+def render_add_driver(kernels: Sequence[BoundKernel], layout: HookLayout) -> str:
+    """The Python source of the driver of one ``velocity_add`` kernel.
+
+    ``drive(mask, t, dt, time_dir, stage, c_stage, age, lon, lat, z, lon_geo,
+    lat_geo, u_base, v_base, status, consts, <particle arrays>, du_out,
+    dv_out, fail_out)``: for each ``i``, ``du_out[i] = dv_out[i] = 0.0`` and
+    ``fail_out[i] = 0``; with ``mask[i]`` the kernel's ``(du, dv[, fail])``
+    is stored, ``fail_out[i] = 1`` where the kernel's ``fail`` is not 0.
+    Inputs: ``t``, ``dt``, ``time_dir``, ``stage``, ``c_stage`` (scalars),
+    ``age``, ``lon``, ``lat``, ``z``, ``lon_geo``, ``lat_geo``, ``u_base``,
+    ``v_base``, ``status`` (float64 arrays, element ``i``), the layout's
+    arrays (properties, ``field.<v>`` / ``field_ok.<v>`` of the kernel's own
+    module under :func:`field_key` / :func:`field_ok_key`) and the kernel's
+    module constants (``consts[j]``).  One kernel per driver; the text is
+    deterministic.
+
+    Raises
+    ------
+    ValueError
+        Not exactly one kernel, outputs other than ``(du, dv)`` or ``(du, dv,
+        fail)``, an unknown input (the message lists the valid ones), a
+        reserved or repeated layout name, or a value the code walk refuses.
+    """
+    kernels = _check_add_kernels(kernels)
+    particle, constants = _check_layout(layout, _ADD, ())
+    closure = _dg.kernel_closure([kernel.spec.function for kernel in kernels])
+    return _render_add(kernels, particle, constants, closure)
+
+
+def _check_add_kernels(kernels) -> Tuple[BoundKernel, ...]:
+    kernels = _check_terms(kernels, _ADD)
+    if len(kernels) != 1:
+        raise ValueError(f"kelp: a velocity_add driver has one kernel (one driver per module "
+                         f"kernel), got {len(kernels)}")
+    return kernels
 
 
 # ---------------------------------------------------------------------------
@@ -1089,3 +1396,223 @@ class PostDriver(_HookDriver):
             arrays.append(_dg._check_array(f"written[{name!r}]", written[name], np.dtype(dtype),
                                            n))
         return arrays
+
+
+class UpdateDriver(_HookDriver):
+    """The generated driver of the ``update_state`` kernels of a run.
+
+    ``kernels`` are the bound ``update_state`` kernels in run order (one per
+    module at most).  Construction renders the source, walks the kernels and
+    :data:`TEMPLATE_ROOTS` ``["update"]`` once and builds the file in
+    ``folder`` (as :class:`InitDriver`).  The compiled code is made at the
+    first call, after :func:`~kelp.backends.numba.driver_gen.before_compile`.
+
+    Attributes: ``source``, ``closure``, ``fingerprint``, ``path``,
+    ``created``, ``drive`` (as :class:`~kelp.backends.numba.driver_gen.SumDriver`),
+    ``written`` (``(name, dtype)`` of each written property), ``stored`` (the
+    properties with a stored flag), ``reads_n_j2000``.
+    """
+    _kind = "update"
+
+    def __init__(self, kernels: Sequence[BoundKernel], layout: HookLayout, *,
+                 folder=None) -> None:
+        kernels = tuple(kernels)
+        if not kernels:
+            raise ValueError("kelp: no update_state kernel: the update_state driver needs at "
+                             "least one")
+        written = _check_written(_check_terms(kernels, _UPDATE), layout)
+        stored = tuple(layout.stored)
+
+        def render(kernels, particle, constants, closure):
+            return _render_update(kernels, particle, constants, closure, written, stored)
+
+        self._build(kernels, layout, render, _UPDATE, folder)
+        self._reads_seed = _dg._reads_seed(self.kernels)
+        #: ``(name, dtype)`` of each written property, in the order of the in/out arrays
+        self.written = written
+        #: the written properties whose stored flag the driver sets, in the order of the flags
+        self.stored = stored
+        #: a kernel reads the solar time argument: the call needs ``n_j2000``
+        self.reads_n_j2000 = _reads(self.kernels, "n_j2000")
+
+    def __call__(self, status: np.ndarray, *, release_g: np.ndarray, pid_offset: int,
+                 seeds: Optional[Sequence[int]], g: int, real_id: int, t: float, dt: float,
+                 time_dir: float, consts: Optional[np.ndarray] = None,
+                 particle: Optional[Mapping[str, np.ndarray]] = None,
+                 written: Optional[Mapping[str, np.ndarray]] = None,
+                 stored: Optional[Mapping[str, np.ndarray]] = None,
+                 n_j2000: Optional[float] = None) -> None:
+        """Run the kernels for the particles of their statuses, in place.
+
+        Parameters
+        ----------
+        status : int8 array of length ``P``
+            Each particle's status at the step start.
+        release_g : uint64 array of length ``P``
+        pid_offset : int
+            The id of particle 0 (``pid = pid_offset + i``), in ``[0, 2**64)``.
+        seeds : sequence of int, one per kernel (``None`` when none reads ``seed``)
+        g, real_id : int
+            The global step and the realization, in ``[0, 2**64)``.
+        t, dt, time_dir : float
+            The step's start time, ``|dt|`` and the direction (``+1`` or ``-1``).
+        consts : float64 array of the layout's constants (``None`` when there are none)
+        particle : mapping of every layout array to a float64 array of length ``P``
+        written : mapping of str to array
+            One C-contiguous array of length ``P`` per written property, in
+            its own dtype, updated in place where a kernel stores a value.
+        stored : mapping of str to uint8 array, or None
+            One C-contiguous uint8 array of length ``P`` per property of
+            :attr:`stored`, set to 1 where a kernel stores a value (never
+            cleared here); required exactly when :attr:`stored` is not empty.
+        n_j2000 : float or None
+            The solar time argument at ``t``; required exactly when a kernel
+            reads it (:attr:`reads_n_j2000`), refused otherwise.
+
+        Raises
+        ------
+        ValueError
+            Naming the argument: a wrong dtype, length or memory order, a
+            missing or unknown name, a value outside its range; at a call that
+            compiles, physics changed in memory since the build.
+        """
+        status = _dg._check_array("status", status, np.int8, None)
+        n = status.shape[0]
+        release_g = _dg._check_array("release_g", release_g, np.uint64, n)
+        arrays = self._particle_arrays(particle, n)
+        kernel_seed = self._kernel_seed(seeds)
+        stores = _named_arrays("written", written, [(nm, np.dtype(dt)) for nm, dt in self.written],
+                               n)
+        flags = _named_arrays("stored", stored, [(nm, np.dtype(np.uint8)) for nm in self.stored],
+                              n)
+        solar: Tuple[np.float64, ...] = ()
+        if self.reads_n_j2000:
+            if n_j2000 is None:
+                raise ValueError("kelp: n_j2000: missing; a kernel reads n_j2000")
+            solar = (_dg._as_float64("n_j2000", n_j2000),)
+        elif n_j2000 is not None:
+            raise ValueError("kelp: n_j2000: no kernel of this driver reads n_j2000; valid: None")
+        args = (status, release_g, _dg._as_uint64("pid_offset", pid_offset), kernel_seed,
+                _dg._as_uint64("g", g), _dg._as_uint64("real_id", real_id),
+                _dg._as_float64("t", t), _dg._as_float64("dt", dt), _as_direction(time_dir),
+                self._consts(consts), *solar, *arrays, *stores, *flags)
+        self._call(args)
+
+
+def _named_arrays(argument: str, given, wanted, n: int) -> List[np.ndarray]:
+    """The arrays of ``wanted`` (``(name, dtype)`` pairs) from the mapping ``given``, checked;
+    ``given`` must be None exactly when ``wanted`` is empty."""
+    if not wanted:
+        if given:
+            raise ValueError(f"kelp: {argument}: this driver takes none; valid: None")
+        return []
+    if given is None:
+        raise ValueError(f"kelp: {argument}: missing; give one array per property "
+                         f"({', '.join(name for name, _ in wanted)})")
+    names = [name for name, _ in wanted]
+    for name in given:
+        if name not in names:
+            raise ValueError(f"kelp: {argument}: unknown array {name!r}; valid: "
+                             f"{', '.join(names)}")
+    out = []
+    for name, dtype in wanted:
+        if name not in given:
+            raise ValueError(f"kelp: {argument}: the array {name!r} is missing")
+        out.append(_dg._check_array(f"{argument}[{name!r}]", given[name], dtype, n))
+    return out
+
+
+class AddDriver(_HookDriver):
+    """The generated driver of one ``velocity_add`` kernel of a run (one
+    driver per module kernel; the generic RK driver sums their outputs in
+    module order).
+
+    Construction renders the source, walks the kernel and
+    :data:`TEMPLATE_ROOTS` ``["add"]`` once and builds the file in ``folder``
+    (as :class:`InitDriver`).  The compiled code is made at the first call,
+    after :func:`~kelp.backends.numba.driver_gen.before_compile`.
+
+    Attributes: ``source``, ``closure``, ``fingerprint``, ``path``,
+    ``created``, ``drive`` (as :class:`~kelp.backends.numba.driver_gen.SumDriver`),
+    ``module_id`` (the kernel's module), ``reads_fail`` (the kernel returns ``fail``).
+    """
+    _kind = "add"
+
+    def __init__(self, kernels: Sequence[BoundKernel], layout: HookLayout, *,
+                 folder=None) -> None:
+        kernels = _check_add_kernels(tuple(kernels))
+        self._build(kernels, layout, _render_add, _ADD, folder)
+        self.module_id = int(self.kernels[0].module_id)
+        self.reads_fail = len(self.kernels[0].spec.outputs) == 3
+
+    @property
+    def particle(self) -> Tuple[str, ...]:
+        """The layout's per-particle arrays (properties and field keys), in argument order."""
+        return self._particle
+
+    def __call__(self, mask: np.ndarray, *, t: float, age: np.ndarray, dt: float,
+                 time_dir: float, stage: int, c_stage: float, lon: np.ndarray, lat: np.ndarray,
+                 z: np.ndarray, lon_geo: np.ndarray, lat_geo: np.ndarray, u_base: np.ndarray,
+                 v_base: np.ndarray, status: np.ndarray,
+                 fields: Optional[Mapping[str, np.ndarray]] = None,
+                 properties: Optional[Mapping[str, np.ndarray]] = None,
+                 consts: Optional[np.ndarray] = None
+                 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The kernel's term at one integrator stage, for the particles of ``mask``.
+
+        Parameters
+        ----------
+        mask : bool array of length ``P``
+            The particles the kernel runs for (the others get ``du = dv = 0``,
+            ``fail = 0``).
+        t, dt, time_dir, stage, c_stage : scalars
+            The stage time, the step length (> 0), the direction (``+1`` or
+            ``-1``), the stage index ``k`` and its fraction ``c_k``.
+        age, lon, lat, z, lon_geo, lat_geo, u_base, v_base, status : float64 arrays of length ``P``
+            The stage age, position (tracking frame), depth, geographic
+            position, the PHYSICAL ocean velocity of the stage and the status.
+        fields : mapping of str to float64 arrays of length ``P``
+            The field samples under :func:`field_key` / :func:`field_ok_key`;
+            entries the layout does not read are ignored.
+        properties : mapping of str to float64 arrays of length ``P``
+            The properties the layout reads; entries it does not read are ignored.
+        consts : float64 array of the layout's constants (``None`` when there are none)
+
+        Returns
+        -------
+        (du, dv, fail) : float64, float64, uint8 arrays of length ``P``
+
+        Raises
+        ------
+        ValueError
+            Naming the argument: a wrong dtype, length or memory order, a
+            missing array, a value outside its range; at a call that compiles,
+            physics changed in memory since the build.
+        """
+        mask = _dg._check_array("mask", mask, np.bool_, None)
+        n = mask.shape[0]
+        arrays = [_dg._check_array(name, value, np.float64, n)
+                  for name, value in (("age", age), ("lon", lon), ("lat", lat), ("z", z),
+                                      ("lon_geo", lon_geo), ("lat_geo", lat_geo),
+                                      ("u_base", u_base), ("v_base", v_base),
+                                      ("status", status))]
+        given: Dict[str, np.ndarray] = {}
+        given.update(properties or {})
+        given.update(fields or {})
+        particle = {}
+        for name in self._particle:
+            if name not in given:
+                raise ValueError(f"kelp: the array {name!r} is missing (fields or properties)")
+            particle[name] = given[name]
+        layout_arrays = self._particle_arrays(particle, n)
+        du = np.empty(n, dtype=np.float64)
+        dv = np.empty(n, dtype=np.float64)
+        fail = np.empty(n, dtype=np.uint8)
+        stage = int(stage)
+        if stage < 0:
+            raise ValueError(f"kelp: stage must be >= 0, got {stage}")
+        args = (mask, _dg._as_float64("t", t), _dg._as_float64("dt", dt),
+                _as_direction(time_dir), np.float64(stage), _dg._as_float64("c_stage", c_stage),
+                *arrays, self._consts(consts), *layout_arrays, du, dv, fail)
+        self._call(args)
+        return du, dv, fail

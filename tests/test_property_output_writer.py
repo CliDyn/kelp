@@ -318,21 +318,21 @@ def test_reopen_with_the_property_names_refuses_before_truncating(tmp_path, back
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("bad, exc, text", [
-    (PropertySpec("n_hits", "int32", initial=0), ValueError,
-     "declare_properties: property 'n_hits' has the dtype int32; only float64 "
-     "and float32 properties are written to the trajectory output"),
+    (PropertySpec("n_hits", "int16", initial=0), ValueError,
+     "declare_properties: property 'n_hits' has the dtype int16; valid: float64, "
+     "float32, int8, uint8, int32, int64"),
     (PropertySpec("vel_u", "float64"), ValueError,
      "'vel_u' is reserved in trajectory output"),
     (PropertySpec("restart_x", "float64"), ValueError,
      "'restart_x' is reserved in trajectory output"),
     ("w_drop", TypeError, "PropertySpec"),
-], ids=["int32", "vel_u", "restart_x", "not_a_spec"])
+], ids=["int16", "vel_u", "restart_x", "not_a_spec"])
 def test_declare_properties_refusals(tmp_path, backend, bad, exc, text):
     """A spec the trajectory output cannot hold is refused before any
     variable is created (a valid spec before it in the list included); a
     writer that is not open raises ``RuntimeError``; a fresh writer that
     already holds a record is refused as a store without the variable.  Red
-    when the dtype check is dropped (an integer variable created)."""
+    when the dtype check is dropped (an int16 variable created)."""
     path = _path(tmp_path, backend)
     w = _writer(path, backend).open()
     names = _var_names(path)

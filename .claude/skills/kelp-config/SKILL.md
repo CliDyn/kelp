@@ -259,6 +259,7 @@ data:
   inicloud:   particles.dat                # lon lat [depth] [release_sec] [weight] [cluster] [extra >= 7 for modules]   (weight: statistics.weights; cluster: statistics.pairs; extra: e.g. modules.buoyancy seed_column)
   output_path: trajectories.zarr           # .zarr or .nc; empty = in-memory
   time_averaging: mean    # ALWAYS set: mean (averages stamped at the window END) / instant (snapshots) — stamps at the window START: time_stamp: start + time_window: calendar_day instead; fesom14: leave unset (refused)
+  # aux_streams: ...      # optional auxiliary forcing streams (cf_latlon / fesom2 / healpix) for physics modules; docs/aux_streams.md
   # ts_convention: eos80  # eos80 (default: potential T + practical S: FESOM2, FESOM 1.4, FESOM-C, NEMO ln_eos80) or teos10 (CT + SA: NEMO ln_teos10); read by statistics.derived; set from the model run's namelist
 
 time:
@@ -417,10 +418,11 @@ modules:
     day_band: [100.0, 150.0]      # solar_switch: [z_t, z_b] in m, 0 <= z_t <= z_b (shallower day_band = reverse migration)
     night_band: [0.0, 30.0]       # solar_switch
     h_c: 0.0                      # solar_switch: switch elevation in [-18.0, 10.0] deg (default 0.0; -6/-12 for polar twilight)
+    # write_phase: false          # solar_switch only: write uint8 dvm_phase per record (0 night, 1 day; restart=False)
     # band: [50.0, 80.0]          # fixed_band only (no dt_switch, no h_c)
-    # i_pref: 5.0e-3              # isolume: > 0, same units as light.i_zen
-    # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}   # isolume: source solar only (swr/par0 refused)
-    # attenuation: {kind: constant, k_c: 0.04}                            # isolume: kind constant only (chl refused), k_c in [0.02, 2.0]
+    # i_pref: 5.0e-3              # isolume: > 0, same units as light.i_zen (solar) or light.units (swr/par0)
+    # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}   # isolume: solar | swr {stream, units: W m-2, f_par} | par0 {stream, units}
+    # attenuation: {kind: constant, k_c: 0.04}                            # isolume: constant {k_c in [0.02, 2.0]} | chl {stream, k_w, a_chl}
     # deadband: 0.0               # isolume: >= 0 m
     # z_min: 0.0                  # isolume: >= 0 m
     # z_max: null                 # isolume: null (local bed) or >= z_min m
@@ -467,16 +469,25 @@ modules:
   (`seconds since ...`) in a supported calendar (`standard`/`gregorian`/
   `proleptic_gregorian`, `noleap`/`365_day`, `360_day`/`all_leap`/`366_day`;
   `julian`, `none`, or epochless axes are refused unless `rule: fixed_band`).
-  Field light sources (`swr`, `par0`) and chlorophyll attenuation (`chl`) are
-  not in this version and are refused. Preflight automatically raises `N_sub`
+  Field light sources (`light.source: swr` in `W m-2` with optional `f_par` in
+  `[0.4, 0.5]`, or `par0` in `W m-2` / `umol m-2 s-1`, top level of 3-D fields)
+  and chlorophyll attenuation (`attenuation.kind: chl`, `mg m-3`, 2-D or 3-D)
+  read auxiliary streams declared under `data.aux_streams` (`docs/aux_streams.md`,
+  `examples/config_dvm_field_light.yaml`): KELP converts no units, requires
+  light stream cadence `<= 3 h` (warns `> 1 h`), holds field cues over the
+  outer step (emitting an outer-step `dt_switch` warning when `|dt| > dt_switch`
+  instead of a sub-step guard), and checks calendar epochs through the streams
+  rather than solar calendar mapping. Preflight automatically raises `N_sub`
   via `"set"` guards (`0.5 * dz_min / max(w_down, w_up)` over the whole wet
   column so shards get equal `N_sub`; on sigma meshes `dz_min` is the smallest
   `|Δσ|` times the median wet depth, so columns much shallower than the median
   can cross more than half a sigma layer per sub-step; plus `dt_switch` for
   solar rules) even
   with `A_z` off, and emits an outer-step warning when `max(w_down, w_up) *
-  |dt| > 0.5 * dz_min`. Stateless: writes no per-particle property (0 extra
-  bytes per trajectory record) and no extra restart arrays. When paired with
+  |dt| > 0.5 * dz_min`. Stateless except for optional `write_phase: true`
+  (`solar_switch` only: writes `dvm_phase`, `uint8`, 1 B per particle-record,
+  `restart=False` so omitted from restarts, unaffected by `output_float32`).
+  When paired with
   `buoyancy`, the two speeds sum in each sub-step (`buoyancy`'s boundary
   outcomes still fire on clipped bands if `w_sink` pushes into the boundary;
   use `clamp_alive` if resting swimmers should remain `ALIVE`). Check `kelp
@@ -534,10 +545,12 @@ Counting strandings (which criterion can fire on this mesh, the default block, c
    assert gb < QUOTA_GB, f"{gb:.0f} GB of trajectory output vs quota {QUOTA_GB} GB — raise output_freq only if the brief leaves the cadence free, else ask the owner"`
    (`c.time.n_pulses` is the number of dates under `time.release_dates`, and expired
    particles keep their output rows, so the formula holds with both keys; add 8 B per
-   record and particle for each written module property such as `w_sink` from
-   `modules.buoyancy`, or 4 B with `numerics.output_float32: true`; with
+   record and particle for each written float module property such as `w_sink` from
+   `modules.buoyancy` — or 4 B with `numerics.output_float32: true` — and the dtype
+   size for each written record-scope integer property such as `dvm_phase` (`uint8`,
+   1 B, unaffected by `output_float32`); with
    `numerics.output_float32: true` subtract 4 B per float record variable — `lon`, `lat`,
-   `z`, `vel_u`, `vel_v`, `vel_w`, every sampled field and every written module property — from the float64 total, and say so).
+   `z`, `vel_u`, `vel_v`, `vel_w`, every sampled field and every written float module property — from the float64 total, and say so).
    With `time.max_age_days`, assert the whole-step rule in `validate.py`
    (`from kelp.core.release import resolve_max_age_steps;
    N = resolve_max_age_steps(c.time.max_age_days, c.numerics.dt)`, which raises off

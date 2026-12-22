@@ -646,7 +646,7 @@ _INTEGER_WRITE_DTYPES = ("int32", "int8", "uint8")
 def integer_output_positions(spec, properties) -> Dict[int, str]:
     """``{index in the returned tuple: dtype}`` of each output of the ``post_step`` kernel
     ``spec`` that is an integer property of ``properties`` (the module's ``PropertySpec``s)."""
-    if spec.hook != "post_step":
+    if spec.hook not in ("post_step", "update_state"):
         return {}
     dtypes = {p.name: p.dtype for p in properties}
     return {i: dtypes[o] for i, o in enumerate(spec.outputs)
@@ -770,6 +770,63 @@ def _dvm_isolume_rows() -> List[Tuple[Any, ...]]:
     return [row + b for row in _dvm_column_rows() for b in light]
 
 
+def _chl_rows() -> List[Tuple[float, float]]:
+    """(chl, chl_ok): a valid Chl of 2, 0, -1 (negative) and 1e4 mg m-3, and the value the
+    driver passes for a missing sample (0 with ``chl_ok`` 0)."""
+    return [(2.0, 1.0), (0.0, 1.0), (-1.0, 1.0), (1.0e4, 1.0), (0.0, 0.0)]
+
+
+def _light_rows() -> List[Tuple[float, float]]:
+    """(light, light_ok): no light (``I0`` below the floor), negative, ordinary and very large
+    light, and the value the driver passes for a missing sample (0 with ``light_ok`` 0)."""
+    return [(0.0, 1.0), (-5.0, 1.0), (100.0, 1.0), (1.0e6, 1.0), (0.0, 0.0)]
+
+
+def _dvm_head_rows() -> List[Tuple[Any, ...]]:
+    """(z_refl, dt_sub, z_top, z_bot): the depths, sub-steps and columns of the column rows."""
+    return sorted({row[:4] for row in _dvm_column_rows()})
+
+
+def _dvm_field_rows(chl: bool) -> List[Tuple[Any, ...]]:
+    """The column head rows with every light row (and with ``chl`` every Chl row) at the
+    default constants (f_par 0.43) and at extreme ones (par0, the largest attenuation, a
+    deadband, limits below the column)."""
+    rows = []
+    for head in _dvm_head_rows():
+        for light in _light_rows():
+            for c in (_chl_rows() if chl else [()]):
+                if chl:
+                    consts = ((0.01, 0.01, 1e-3, 0.43, 0.04, 0.03, 0.0, 0.0,
+                               1.7976931348623157e308),
+                              (0.3, 1e-5, 5.0, 1.0, 2.0, 0.0, 5.0, 350.0, 400.0))
+                else:
+                    consts = ((0.01, 0.01, 1e-3, 0.43, 0.04, 0.0, 0.0, 1.7976931348623157e308),
+                              (0.3, 1e-5, 5.0, 1.0, 2.0, 5.0, 350.0, 400.0))
+                for k in consts:
+                    rows.append(head + light + tuple(c) + k)
+    return rows
+
+
+def _dvm_solar_chl_rows() -> List[Tuple[Any, ...]]:
+    """The column rows with every Chl row, the default light and the extreme one."""
+    light = ((0.01, 0.01, 5e-3, 1.0, 1e-6, 1e-3, 0.04, 0.03, 0.0, 0.0, 1.7976931348623157e308),
+             (0.3, 1e-5, 1e-3, 1500.0, 0.0, 1e-9, 2.0, 0.0, 5.0, 350.0, 400.0))
+    return [row + c + b for row in _dvm_column_rows() for c in _chl_rows() for b in light]
+
+
+def _dvm_phase_rows() -> List[Tuple[Any, ...]]:
+    """(lon_geo, lat_geo, n_j2000, sin_h_c): the positions and times of the column rows with
+    ``h_c`` at -18, 0 and 10 degrees (the ends of its range) and, per position and time,
+    ``sin h_c`` exactly the sun's ``sin h`` (the boundary: night)."""
+    from kelp.modules.dvm import sin_solar_elevation
+    rows = []
+    for lon, lat, n in sorted({row[4:] for row in _dvm_column_rows()}):
+        for h_c in (-18.0, 0.0, 10.0):
+            rows.append((lon, lat, n, math.sin(h_c * math.pi / 180.0)))
+        rows.append((lon, lat, n, sin_solar_elevation(n, lon, lat)))
+    return rows
+
+
 def _reentrain_rows() -> List[Tuple[Any, ...]]:
     """(status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pid, g, module_id): the
     step-start codes at the edges; a column with ``z_top == z_bot`` (0 and 2 m), shallower than
@@ -885,6 +942,12 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
     "kelp.modules.dvm.w_fixed_band": [row[:4] + b for row in _dvm_column_rows()[::4]
                                       for b in ((0.01, 0.005, 50.0, 80.0),
                                                 (1e-5, 0.3, 400.0, 400.0))],
+    "kelp.modules.dvm.chl_attenuation": [c + k for c in _chl_rows()
+                                         for k in ((0.04, 0.03), (1e-6, 0.0), (2.0, 1.0))],
+    "kelp.modules.dvm.w_isolume_field": _dvm_field_rows(chl=False),
+    "kelp.modules.dvm.w_isolume_field_chl": _dvm_field_rows(chl=True),
+    "kelp.modules.dvm.w_isolume_solar_chl": _dvm_solar_chl_rows(),
+    "kelp.modules.dvm.dvm_phase_of": _dvm_phase_rows(),
 }
 
 #: the kernels whose rows carry the edge cases of a particle's size and density
@@ -1312,6 +1375,22 @@ def _configured_modules():
                 {"landfast": True, "landfast_gate": "none", "year_class": True},
                 {"landfast": True, "landfast_gate": "depth", "depth_max": 10.0, "n_fast": 3}):
         out.append((sea_ice, sea_ice.SeaIce.parse_config(dict({"conc_var": "a_ice"}, **raw))))
+    from kelp.modules import dvm
+    switch = {"rule": "solar_switch", "w_down": 0.01, "day_band": [100.0, 150.0],
+              "night_band": [0.0, 30.0]}
+    out.append((dvm, dvm.DielMigration.parse_config(switch)))
+    out.append((dvm, dvm.DielMigration.parse_config({**switch, "write_phase": True})))
+    out.append((dvm, dvm.DielMigration.parse_config({"rule": "fixed_band", "w_down": 0.01,
+                                                     "band": [50.0, 80.0]})))
+    lights = ({"source": "solar", "i_zen": 1.0},
+              {"source": "swr", "stream": "atmos", "units": "W m-2"},
+              {"source": "par0", "stream": "atmos", "units": "umol m-2 s-1"})
+    attenuations = ({"kind": "constant"}, {"kind": "chl", "stream": "bgc"})
+    for light in lights:
+        for attenuation in attenuations:
+            out.append((dvm, dvm.DielMigration.parse_config(
+                {"rule": "isolume", "w_down": 0.01, "i_pref": 1e-3, "light": light,
+                 "attenuation": attenuation})))
     return out
 
 
@@ -1328,8 +1407,11 @@ def test_kernels_name_only_kernel_functions():
         for spec in module.kernels():
             assert any(spec.function is fn for fn in allowed), (physics.__name__, spec)
             reached.setdefault(physics.__name__, set()).add(spec.function.__name__)
-    from kelp.modules import buoyancy, sea_ice
+    from kelp.modules import buoyancy, dvm, sea_ice
     assert reached["kelp.modules.buoyancy"] == {fn.__name__ for fn in buoyancy.KERNEL_FUNCTIONS}
+    # chl_attenuation is a helper of the chlorophyll kernels, listed for the rules
+    assert reached["kelp.modules.dvm"] == ({fn.__name__ for fn in dvm.KERNEL_FUNCTIONS}
+                                           - {"chl_attenuation"})
     assert reached["kelp.modules.sea_ice"] == {fn.__name__ for fn in sea_ice.KERNEL_FUNCTIONS}
 
 

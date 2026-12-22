@@ -763,7 +763,9 @@ maximum age counts it at its position) and treats `expired` as an end state of i
   `v_eddy` and their `delta_`/`change_` forms in `sums.quantities`,
   `log_properties`, and `along_path.extrema`; `age_moments` with `velocity` or
   `davis`; `statistics.references`; and `kelp.statistics.FlowSampler` /
-  `sample_velocity`). Listing `conc_var` in `statistics.variables` keeps it in
+  `sample_velocity`). The same horizontal-velocity refusals apply whenever a
+  run has a `velocity_add` module (`docs/aux_streams.md` §9; `w` keeps its
+  normal rules). Listing `conc_var` in `statistics.variables` keeps it in
   the physics payload without writing it to trajectory output.
 
 ## Row properties, weights, trajectories and store format

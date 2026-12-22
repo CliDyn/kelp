@@ -43,6 +43,10 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
 _FLAG_MEANING = re.compile(r"[a-z0-9_]+")
 #: the scopes a property may have
 PROPERTY_SCOPES = ("record", "trajectory")
+#: the fill value of each integer dtype in a record variable: the netCDF default fill
+#: (netcdf.h NC_FILL_BYTE, NC_FILL_UBYTE, NC_FILL_INT, NC_FILL_INT64), the value of a record
+#: where the property has none
+NC_FILL = {"int8": -127, "uint8": 255, "int32": -2147483647, "int64": -9223372036854775806}
 
 
 @dataclass(frozen=True)
@@ -75,10 +79,16 @@ class PropertySpec:
         :data:`PROPERTY_DTYPES`; needs ``to_write=True``).
     flags : tuple of (int, str) pairs or None
         CF ``flag_values`` and ``flag_meanings`` of an integer property of
-        scope ``"trajectory"``.
+        scope ``"trajectory"``, or of scope ``"record"`` written per record
+        (no flag value equal to the dtype's fill, :data:`NC_FILL`).
     comment : str or None
         The ``comment`` attribute of a trajectory-scope variable; ``None``
         gives the default comment.
+    restart : bool
+        ``True`` (default): checkpointed and continued after a restart.
+        ``False``: not in the embedded checkpoint or the standalone restart;
+        the property starts at ``initial`` after a restart.  Needs
+        ``scope="record"`` and ``to_write=True``.
     """
     name: str
     dtype: str
@@ -91,6 +101,7 @@ class PropertySpec:
     scope: str = "record"
     flags: Optional[Tuple[Tuple[int, str], ...]] = None
     comment: Optional[str] = None
+    restart: bool = True
 
 
 #: the core property of the beaching model, carried exactly when beaching is on
@@ -182,10 +193,23 @@ def _is_int(x) -> bool:
     return isinstance(x, (int, np.integer)) and not isinstance(x, (bool, np.bool_))
 
 
+def fill_value(spec: PropertySpec) -> Optional[int]:
+    """The fill of ``spec``'s dtype in a record variable (:data:`NC_FILL`); None for a float
+    dtype (whose records hold NaN where the property has none)."""
+    return NC_FILL.get(str(spec.dtype))
+
+
+def _record_integer(spec: PropertySpec) -> bool:
+    """An integer property written per record (``to_write`` with scope ``"record"``)."""
+    return (np.dtype(spec.dtype).kind in "iu" and spec.scope == "record"
+            and bool(spec.to_write))
+
+
 def _check_flags(spec: PropertySpec, where: str) -> None:
     """The rules of ``spec.flags`` (not None); ``ValueError`` naming the rule."""
     dt = np.dtype(spec.dtype)
-    if dt.kind not in "iu" or spec.scope != "trajectory":
+    if dt.kind not in "iu" or not (spec.scope == "trajectory" or _record_integer(spec)):
+        # an integer written per record takes flags too (PropertySpec.flags)
         raise ValueError(f"{where}: flags are allowed only on an integer property of scope "
                          "'trajectory'")
     flags = spec.flags
@@ -207,6 +231,10 @@ def _check_flags(spec: PropertySpec, where: str) -> None:
                              f"{int(info.max)}] of {spec.dtype}")
         if not _FLAG_MEANING.fullmatch(meaning):
             raise ValueError(f"{where}: flag meaning {meaning!r} must match [a-z0-9_]+")
+        fill = fill_value(spec)
+        if _record_integer(spec) and v == fill:
+            raise ValueError(f"{where}: flag value {v} equals the fill {fill} of a {spec.dtype} "
+                             "record; valid: another flag value")
 
 
 def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, ...]:
@@ -225,10 +253,15 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
     ``scope="trajectory"``), infinity never; a ``to_write`` that is not a bool
     (``int`` 0 and 1 included; ``numpy.bool_`` passes); a ``scope`` not in
     :data:`PROPERTY_SCOPES`; scope ``"trajectory"`` without ``to_write``;
-    ``flags`` on anything but an integer property of scope ``"trajectory"``,
+    ``flags`` on anything but an integer property of scope ``"trajectory"`` or
+    written per record (scope ``"record"``, ``to_write``),
     ``flags`` that are not a non-empty tuple of ``(int, str)`` pairs, a flag
     value given twice or outside the dtype's range, a flag meaning not
-    matching ``[a-z0-9_]+``; a ``comment`` that is not a str or None.
+    matching ``[a-z0-9_]+``; a ``comment`` that is not a str or None; a
+    ``restart`` that is not a bool; ``restart=False`` without scope
+    ``"record"`` and ``to_write``; on an integer property written per record,
+    an ``initial`` value or a flag value equal to the dtype's fill
+    (:data:`NC_FILL`).
     """
     out = []
     seen = set()
@@ -265,6 +298,15 @@ def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, .
         if spec.scope == "trajectory" and not spec.to_write:
             raise ValueError(f"{where}: scope 'trajectory' needs to_write=True (one value "
                              "per trajectory written to the output)")
+        if not isinstance(spec.restart, (bool, np.bool_)):
+            raise ValueError(f"{where}: restart {spec.restart!r}; valid: True or False")
+        if not spec.restart and (spec.scope != "record" or not spec.to_write):
+            raise ValueError(f"{where}: restart=False needs scope 'record' and to_write=True (a "
+                             "value per record, not continued after a restart)")
+        if _record_integer(spec) and int(spec.initial) == fill_value(spec):
+            raise ValueError(f"{where}: initial equals the fill {fill_value(spec)} of a "
+                             f"{spec.dtype} record (the value where a record has none); valid: "
+                             "another initial value")
         if spec.flags is not None:
             _check_flags(spec, where)
         if spec.comment is not None and not isinstance(spec.comment, str):
@@ -299,7 +341,8 @@ def build_extras(specs: Sequence[PropertySpec], n: int, *,
     length ``n``); else it is filled with ``spec.initial``.  Refused
     (``ValueError`` naming the property): a key of ``given`` no spec
     declares; and, when ``resumed`` (the run continues from a restart), a
-    declared property absent from ``given``.
+    declared property absent from ``given`` — except a ``restart=False``
+    property, which no restart holds: it starts at ``spec.initial``.
     """
     declared = {s.name for s in specs}
     for key in given:
@@ -319,7 +362,7 @@ def build_extras(specs: Sequence[PropertySpec], n: int, *,
                                  f"{a.shape}; the length must be {int(n)} (one value "
                                  "per particle)")
             out[spec.name] = a.copy()
-        elif resumed:
+        elif resumed and spec.restart:
             raise ValueError(f"property {spec.name!r} is declared but missing from the "
                              "restart the run continues from")
         else:
@@ -328,6 +371,6 @@ def build_extras(specs: Sequence[PropertySpec], n: int, *,
 
 
 __all__ = ["PROPERTY_DTYPES", "PROPERTY_SCOPES", "RESTART_EXTRA_PREFIX", "RESERVED_NAMES",
-           "CORE_RESTART_NAMES", "PropertySpec", "WET_STREAK", "Extras",
-           "check_property_specs", "written_properties", "trajectory_properties",
+           "CORE_RESTART_NAMES", "NC_FILL", "PropertySpec", "WET_STREAK", "Extras",
+           "check_property_specs", "fill_value", "written_properties", "trajectory_properties",
            "restart_variable", "build_extras"]

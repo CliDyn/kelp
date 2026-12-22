@@ -1245,10 +1245,11 @@ def test_core_attributes_complete():
     """:data:`CORE_ATTRIBUTES` holds every global attribute name the run and the
     writer set as a literal: the keys of ``meta`` in ``run_tracking``, the names
     of ``set_global_attr`` in ``tracking.py``, and the names the two writer backends set on
-    the store (``restart_*`` names are refused by their prefix)."""
+    the store (``restart_*`` and ``aux_stream_*`` names are refused by their prefix,
+    ``engine.preflight.RESERVED_ATTRIBUTE_PREFIXES``)."""
     import ast
     import kelp
-    from kelp.engine.preflight import CORE_ATTRIBUTES
+    from kelp.engine.preflight import CORE_ATTRIBUTES, RESERVED_ATTRIBUTE_PREFIXES
     src = Path(kelp.__file__).resolve().parent
     found = set()
     tree = ast.parse((src / "tracking.py").read_text())
@@ -1284,8 +1285,9 @@ def test_core_attributes_complete():
             found.add(node.slice.value)
     found.update(("statistics_trajectories", "n_particles_run", "time_stamp", "time_window",
                   "time_offset", "time_averaging"))
-    missing = sorted(n for n in found if n not in CORE_ATTRIBUTES and not n.startswith("restart_")
-                     and n not in ("comment",))
+    assert {"velocity_add_modules", "backward_frozen_modules"} <= found
+    missing = sorted(n for n in found if n not in CORE_ATTRIBUTES
+                     and not n.startswith(RESERVED_ATTRIBUTE_PREFIXES) and n not in ("comment",))
     assert not missing, missing
     assert len(found) > 40
 

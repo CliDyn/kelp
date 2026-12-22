@@ -24,11 +24,11 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py` |
-| [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `engine/streams.py`, `engine/units.py`, `engine/velocity_terms.py`, `engine/primary_ice.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py`, `modules/sea_ice.py` |
+| [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py`, `backends/numba/rk_driver.py` |
 | [writers.md](writers.md) | `writers.py` |
-| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
-| [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py`; the ice step of `numerics/ice_drift.py` |
+| [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/stream_sampling.py`, `numerics/nemo_cgrid.py`, `numerics/ice_drift.py` (masked interpolation, end-of-step evaluation), `w_reconstruct.py`, `w_reconstruct_healpix.py` |
+| [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`, `backends/numba/rk_driver.py`; the 3-D step of `numerics/nemo_cgrid.py`; the ice step of `numerics/ice_drift.py` |
 | [tracking.md](tracking.md) | `tracking.py`, `resume.py`, `cli/main.py` |
 | [readers.md](readers.md) | `readers/` |
 | [visualization.md](visualization.md) | `visualization/` |
@@ -98,17 +98,30 @@ Paths are below `src/kelp/`.
   `Generated`, `RUN_FOLDER_NAME`); beside-the-run folder chain (never the home
   folder), atomic create-if-absent, separate `.used` stamp, pre-compile
   re-walk/reset, explicit cleanup only. Notes: [backends.md](backends.md).
-- **`backends/numba/hook_drivers.py`** — generated drivers for the three driven
-  hooks (`TEMPLATE_ROOTS`, `HookLayout`, `constant_key`, `layout_of`,
-  `render_init_driver`, `render_column_driver`, `render_post_driver`,
-  `InitDriver`, `ColumnDriver`, `PostDriver`): per-particle `init_particles`
-  passes, the sub-stepped vertical column step (`A_z` kick +
-  `vertical_velocity` terms + strict boundary outcomes, with conditional
-  `n_j` solar time and `lon_geo`/`lat_geo` geographic arrays rendered only
-  when read), and `post_step` status proposals with property writes (cast to
-  the property dtype, under a `mask.<name>` output when `write_when` gives one;
+- **`backends/numba/hook_drivers.py`** — generated drivers for the five driven
+  hooks (`TEMPLATE_ROOTS`, `HookLayout`, `constant_key`, `field_key`,
+  `field_ok_key`, `layout_of`, `render_init_driver`, `render_column_driver`,
+  `render_post_driver`, `render_update_driver`, `render_add_driver`,
+  `InitDriver`, `ColumnDriver`, `PostDriver`, `UpdateDriver`, `AddDriver`):
+  per-particle `init_particles` passes, Stage-2 `update_state` passes (with
+  `statuses` masks, `write_when` masks, and per-step `stored` flags for
+  `restart=False` properties), the sub-stepped vertical column step (`A_z` kick
+  + `vertical_velocity` terms + strict boundary outcomes, with conditional
+  `n_j` solar time and `lon_geo`/`lat_geo` geographic arrays rendered only when
+  read), `post_step` status proposals with property writes (cast to the
+  property dtype, under a `mask.<name>` output when `write_when` gives one;
   calendar scalars and write arrays rendered only when used, so the older
-  drivers keep their text). Notes: [backends.md](backends.md).
+  drivers keep their text), and one `velocity_add` driver per module kernel.
+  Notes: [backends.md](backends.md).
+- **`backends/numba/rk_driver.py`** — the generic RK driver (`generic_step`,
+  `DEFAULT_BLOCK`, `FAMILIES`): one integrator step with the `velocity_add`
+  terms of a `VelocityTerms` object (read by attribute, `kelp.engine` never
+  imported): the fused twin of each family of `FUSED_TWIN_FAMILIES` in blocks
+  of particle slots (ocean, terms, combine and final passes repeating the
+  reference kernel's expressions, bit for bit with zero terms), the unfused
+  function with the terms as its stage hook, refusals for the other families.
+  Imported only by `numerics/integrators.py:_run_generic`. Notes:
+  [integrators.md](integrators.md), [backends.md](backends.md).
 
 ### core/
 
@@ -225,14 +238,17 @@ Paths are below `src/kelp/`.
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
   `buoyancy`, `dvm`, `sea_ice`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
-  driven hooks (`DRIVEN_HOOKS = {"init_particles", "vertical_velocity",
-  "post_step"}`), `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
+  driven hooks (`DRIVEN_HOOKS = {"init_particles", "update_state",
+  "velocity_add", "vertical_velocity", "post_step"}`), `VELOCITY_WRITER_HOOKS`,
+  `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
   full section resolution (`resolve_modules`, `resolve_config` →
   `ResolvedModules` with run order, kernels, properties, canonical JSON record,
-  trajectory attribute, `declared` codes, `needs_reasons`, and `primary_mask`),
-  written-property rules (record-scope float dtypes only, trajectory-scope
-  summaries in any property dtype, no clash with `mode.sample_vars`), kernel
-  input/output and `needs_geo_pos` checks (property inputs of the kernel dtypes, `post_step` writes
+  trajectory attribute, `declared` codes, `needs_reasons`, `primary_mask`,
+  `stream_fields`, `velocity_writers`, `frozen_backward`),
+  written-property rules (record-scope float or integer dtypes with netCDF
+  fills, trajectory-scope summaries in any property dtype, `restart=False`
+  diagnostic rules, no clash with `mode.sample_vars`), kernel
+  input/output, `field.<v>`/`field_ok.<v>`, `statuses`, and `needs_geo_pos` checks (property inputs of the kernel dtypes, `post_step` writes
   under `KernelSpec.write_when` masks, the pure-ice inputs), backward absorbing-outcome and
   status-proposal refusals (`backward_proposals()` exempts pairs), the 2-D `post_step` rule (no
   `z_top`, `z_bot`, `z`), reasons 0-10 on proposals, optional method defaults (`OPTIONAL_METHODS`:
@@ -266,22 +282,53 @@ Paths are below `src/kelp/`.
   `kelp.backends` lazily inside functions only. Notes: [engine.md](engine.md);
   run and `kelp info` integration in [tracking.md](tracking.md).
 - **`engine/column.py`** — runtime execution of the `init_particles` passes,
-  the vertical column step, and the `post_step` hook (`build_drivers`,
-  `InitStep`, `ColumnStep`, `PostStep`, `hand_over_kick`, `make_steps`,
-  `make_post_step`, `run_constants`, `kernel_seeds`, `run_outcomes`): writes
-  driver files after all refusals, hands the `A_z` kick out of the integrator
-  step functions when active, forms per-sub-step `n_j2000` (from `epoch`) and
-  un-rotated `lon_geo`/`lat_geo` only when a column term reads them, updates
-  `ALIVE` depths (and `SETTLED` depths on sigma meshes) with boundary outcomes,
-  monitors reached `A_z` records against
-  the curvature bound, and runs `post_step` kernels after the periodic fold and
-  beaching hook, in 2-D and 3-D (checking declared proposal pairs; forming
-  `lon_geo`/`lat_geo`, `depth_nn`, the pure-ice arrays and the calendar inputs
-  when read; returning the written properties, which the loop puts into the
-  state before the resolver). Imports `kelp.backends` and
-  `kelp.numerics.integrators` lazily inside functions/classes. Notes:
+  Stage 2 (`UpdateStep`, `make_update_step`), the vertical column step, and the
+  `post_step` hook (`build_drivers`, `InitStep`, `UpdateStep`, `ColumnStep`,
+  `PostStep`, `hand_over_kick`, `make_steps`, `make_update_step`,
+  `make_post_step`, `make_add_drivers`, `run_constants`, `kernel_seeds`,
+  `run_outcomes`): writes driver files after all refusals, hands the `A_z` kick
+  out of the integrator step functions when active, passes held passive stream
+  samples into Stage-2 `update_state`, `vertical_velocity`, and `post_step`,
+  forms per-sub-step `n_j2000` (from `epoch`) and un-rotated
+  `lon_geo`/`lat_geo` only when a term reads them, updates `ALIVE` depths (and
+  `SETTLED` depths on sigma meshes) with boundary outcomes, monitors reached
+  `A_z` records against the curvature bound, and runs `post_step` kernels after
+  the periodic fold and beaching hook, in 2-D and 3-D (checking declared
+  proposal pairs; forming `lon_geo`/`lat_geo`, `depth_nn`, the pure-ice arrays
+  and the calendar inputs when read; returning the written properties, which
+  the loop puts into the state before the resolver). Imports `kelp.backends`
+  and `kelp.numerics.integrators` lazily inside functions/classes. Notes:
   [engine.md](engine.md), [integrators.md](integrators.md),
   [tracking.md](tracking.md).
+- **`engine/streams.py`** — auxiliary streams on the run clock (`PlacedAxis`,
+  `StreamClock`, `StreamPlan`, `STAGE_C`, `calendar_class`, `place_stream`,
+  `stream_records`, `stage_times`, `stage_ages`, `planned_steps`,
+  `planned_sample_times`, `check_coverage`, `check_mean_stamps`,
+  `check_cadence`, `records_bound`, `resolve_streams`, `stream_field_infos`,
+  `stream_attributes`, `info_lines`): places every configured stream's decoded
+  instants on the primary clock, enforces CF calendar classes, closed-span
+  coverage, mean regularity, and cadence limits on unshifted source stamps,
+  plans resident records and read-ahead bounds, and builds `kelp info` lines
+  and `aux_stream_*` trajectory attributes. Trap: `planned_steps` imports
+  `kelp.tracking` lazily (one `EXCEPTIONS` entry of
+  `tests/test_import_boundaries.py`), so runs without streams never import
+  `engine/streams.py`. Notes: [engine.md](engine.md); user guide
+  [../aux_streams.md](../aux_streams.md).
+- **`engine/units.py`** — auxiliary-stream units table and check
+  (`UNIT_CLASSES` for `W m-2`, `umol m-2 s-1`, `mg m-3`, `m s-1`, `m`, `s`;
+  `ACCUMULATED_SPELLINGS`, `units_class`, `check_units`): enforces matching
+  units across summed list roles, handles `units:` overrides with warnings,
+  refuses accumulated energies (`J m-2` etc.) and unit mismatches (no unit
+  conversions). Standard library only. Notes: [engine.md](engine.md); user
+  guide [../aux_streams.md](../aux_streams.md) §5.
+- **`engine/velocity_terms.py`** — passive Stage-2 stream sampling and the
+  velocity terms of a step (`PASSIVE_STATUSES`, `passive_mask`,
+  `sample_passive`, `ActiveSource`, `VelocityTerms`, `stage_terms`): samples
+  passive roles once at `t_start`, and per RK stage evaluates active stream
+  samples at the stage position and time (rotated into the tracking frame),
+  held passive samples, `AddDriver`s in module order with physical `u_base`,
+  and the guard `select(S == 0, U, U + S)` and failure rule. Notes:
+  [engine.md](engine.md).
 - **`engine/primary_ice.py`** — the clock of a pure-ice run, decided from the
   data before any output (`clock_text`, `SourceAxis`, `source_axis`,
   `records_read`, `cadence_decision`, `bounds_check`, `check_discrete_clock`):
@@ -325,19 +372,22 @@ Paths are below `src/kelp/`.
 - **`modules/dvm.py`** — built-in physics module (`DielMigration`, id `33`,
   version `"1"`): moves active particles towards a target depth band using the
   capped band velocity with `GAMMA = 1 - 2^-51` inside the vertical column step
-  (`solar_switch`, `isolume` with clear-sky solar light and constant
-  attenuation, or `fixed_band`) on 3-D z-level and FESOM-C sigma meshes;
-  stateless, no per-particle property or random stream, sums with `buoyancy` in
+  (`solar_switch`, `isolume` with clear-sky `solar` light or auxiliary-stream
+  `swr`/`par0` light and `constant` or chlorophyll `chl` attenuation, or
+  `fixed_band`) on 3-D z-level and FESOM-C sigma meshes; stateless except for
+  the optional `solar_switch` diagnostic `dvm_phase` (`write_phase: true`,
+  `uint8`, `restart=False`, set via `update_state`), sums with `buoyancy` in
   each sub-step, imports only `kelp.api`, NumPy, and the standard library, and
   kernels are enrolled in `tests/test_physics_ast.py`. Trap: refused in 2-D and
   backward runs; solar rules refuse axes without a calendar epoch or with an
-  unmapped calendar; `light.source: swr | par0` and `attenuation.kind: chl` are
-  refused in this version; `N_sub` layer-crossing `"set"` guards use the
-  thinnest full wet layer across the whole column (shard-invariant, so thin
+  unmapped calendar; light streams require cadence `<= 3 h` (warning `> 1 h`)
+  and matching units (no conversion); `N_sub` layer-crossing `"set"` guards use
+  the thinnest full wet layer across the whole column (shard-invariant, so thin
   surface layers raise `N_sub` even for deep bands; on sigma meshes the smallest
   `|Δσ|` times the median wet depth, so columns much shallower than the median
   can cross more than half a sigma layer per sub-step). Notes:
-  [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.2.
+  [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.2,
+  [../aux_streams.md](../aux_streams.md).
 - **`modules/sea_ice.py`** — built-in physics module (`SeaIce`, id `34`,
   version `"2"`): particles carried by pure sea ice in a 2-D run; one
   `post_step` kernel `sea_ice_post` ends a particle `RETIRED` / `ICE_ABSENT`
@@ -421,6 +471,13 @@ Paths are below `src/kelp/`.
 - **`numerics/sampling.py`** — scalar fields (temperature, salinity, …) sampled at
   particle positions for the output; direction-free (backward equals forward).
   Notes: [numerics.md](numerics.md); when samples are taken: [tracking.md](tracking.md).
+- **`numerics/stream_sampling.py`** — the locator and bilinear value of a CF
+  latitude-longitude auxiliary stream (`latlon_locate`, `latlon_value`,
+  `sample_latlon`): search, wrap cell, closed ends, no value at a non-finite
+  corner; the vector frames of streams (`sample_latlon_vector` rotates in the
+  sampler, `rotate_record_vectors` rotates mesh-stream records once at load).
+  Trap: a mesh-stream record must be rotated exactly once, with the factors of
+  the nodes' geographic coordinates. Notes: [numerics.md](numerics.md).
 - **`numerics/integrators.py`** — Euler, RK2, RK4, RK45: fused Numba kernels and
   unfused paths, failure handling (`OUTSIDE` + `failure_reason`), diffusion
   composition, time-aware stages. `step(...)` returns a new state. Notes:
@@ -522,6 +579,12 @@ Paths are below `src/kelp/`.
   `healpix_zoom`, `ncinput_eta` and the rotation in [config.md](config.md)
   (`MeshConfig.rotation` and the healpix-only keys bullet); topic doc
   [../healpix.md](../healpix.md).
+- **`readers/streams.py`**, **`readers/cf_latlon.py`** — auxiliary streams
+  (`data.aux_streams`): the stream protocol, the file combine (per-file
+  `cftime` decoding, one calendar, concatenation by position, one axis per
+  stream), `SourceVar`, `MeshGrid`, `LatLonGrid`; the CF latitude-longitude
+  stream reader (`stream_only`: refused as `mesh.type`). Notes:
+  [readers.md](readers.md).
 - **`readers/structured.py`** — maps a logically rectangular grid onto a quad
   `Mesh` (a quad of four neighbouring cell centres is kept only when all four are
   wet; the nodes are the wet cell centres that belong to at least one such quad).
@@ -672,6 +735,7 @@ backends/numba/ops_numba.py ← api.ops, numerics.diffusion (numpy, numba, llvml
 backends/numba/fingerprint.py ← backends.numba.ops_numba (numpy, numba, llvmlite)
 backends/numba/driver_gen.py ← api, backends.numba.{ops_numba,fingerprint} (numpy)
 backends/numba/hook_drivers.py ← api, backends.numba.{driver_gen,fingerprint}, numerics.diffusion (numpy)
+backends/numba/rk_driver.py ← numerics.{integrators,interpolate,vertical} (numpy, numba; named exceptions of the backends boundary; imported only by numerics.integrators._run_generic)
 engine/status.py          ← particles
 engine/resources.py       ← standalone
 engine/capabilities.py    ← core.config (resolve_composition)
@@ -680,6 +744,9 @@ engine/registry.py        ← api, core.properties, core.particles, engine.resou
 engine/preflight.py       ← api, engine.registry (lazy: engine.capabilities, engine.solar_time, core.release, backends.numba.{driver_gen,fingerprint,hook_drivers})
 engine/column.py          ← api, core.particles, engine.preflight, engine.status (lazy: engine.solar_time, core.rotation, numerics.integrators, backends.numba.{driver_gen,hook_drivers})
 engine/primary_ice.py     ← standalone (numpy; lazy: cftime, core.geometry, core.mesh, engine.preflight, numerics.ice_drift, readers, readers.fesom2, readers.healpix)
+engine/streams.py         ← standalone (numpy; lazy: api.preflight, cftime, engine.units, readers, readers.fesom14._timeaxis, readers.streams, tracking in planned_steps)
+engine/units.py           ← standalone (stdlib only)
+engine/velocity_terms.py  ← core.rotation, engine.streams (lazy: numerics.{sampling,stream_sampling})
 modules/buoyancy.py       ← api (numpy; imported lazily by engine.registry when modules.buoyancy is configured)
 modules/dvm.py            ← api (numpy; imported lazily by engine.registry when modules.dvm is configured)
 modules/sea_ice.py        ← api (numpy; imported lazily by engine.registry when modules.sea_ice is configured)
@@ -696,12 +763,15 @@ numerics/rng.py           ← standalone (numba optional)
 numerics/diffusion.py     ← geometry, mesh, interpolate
 numerics/beaching.py      ← particles, diffusion
 numerics/sampling.py      ← mesh, vertical, vertical_sigma
+numerics/stream_sampling.py ← core.rotation (numpy, numba)
 numerics/integrators.py   ← geometry, io, mesh, particles, diffusion, interpolate, vertical,
-                            vertical_uv (lazy: temporal_reconstruct, vertical_sigma, nemo_cgrid)
+                            vertical_uv (lazy: temporal_reconstruct, vertical_sigma, nemo_cgrid, backends.numba.rk_driver in _run_generic)
 numerics/nemo_cgrid.py    ← geometry, mesh, particles (lazy: integrators)
 numerics/ice_drift.py     ← geometry, mesh, particles, integrators
 readers/__init__.py       ← standalone (registry + shared helpers)
-readers/fesom2.py, fesomc.py ← config, io, mesh, readers helpers (fesom2 lazy: rotation)
+readers/streams.py        ← readers.fesom14._timeaxis (numpy, xarray)
+readers/cf_latlon.py      ← readers helpers, readers.streams (numpy, xarray; lazy: fsspec for kerchunk)
+readers/fesom2.py, fesomc.py ← config, io, mesh, readers helpers (fesom2 lazy: rotation, readers.streams)
 readers/fesom14/          ← reader.py: io, mesh, rotation, readers helpers, fesom2 (mesh helpers), _ascii_mesh,
                             _layout, _polygons (geometry; scipy), _timeaxis (cftime)
 readers/healpix.py        ← geometry, mesh, readers helpers (lazy: io, rotation, Kh name helpers,

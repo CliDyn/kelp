@@ -86,7 +86,8 @@ from ..core.mesh import (apply_grid_hash_cell_rule, find_containing_elements,
 from ..core.particles import make_state
 from ..readers import (_open_run_dataset, _prepare_dataset, _record_time_mode,
                        _resolve_start_date, _shift_to_midpoints, _time_option_kwargs,
-                       default_time_averaging, exact_cycle, extract_time_info, get_reader)
+                       default_time_averaging, exact_cycle, extract_time_info, get_reader,
+                       refuse_stream_only)
 # The private names below are this module's contract with tracking.py (and the
 # integrators): the seed rotation and the periodic fold of a run's release; its
 # step clock (time bracket, snapshot band, the step that ends on a record); the
@@ -146,7 +147,8 @@ class FlowSampler:
     ------
     ValueError
         A configuration whose modules mask the primary velocity (pure ice,
-        ``ResolvedModules.primary_mask``); ``numerics.dt`` missing; ``time.start_date`` missing; the time
+        ``ResolvedModules.primary_mask``) or add velocity terms
+        (``ResolvedModules.velocity_writers``); ``numerics.dt`` missing; ``time.start_date`` missing; the time
         coordinate cannot be decoded; every refusal a run makes before its
         first step, with the run's functions and messages (the stamp options,
         ``time.start_date`` off the records, the discrete cycle and ``dt``, the
@@ -171,13 +173,20 @@ class FlowSampler:
         # 1. what the configuration alone decides
         if getattr(cfg, "modules", None):
             from ..engine.registry import resolve_config
-            mask = resolve_config(cfg).primary_mask
+            resolved = resolve_config(cfg)
+            mask = resolved.primary_mask
             if mask is not None:
                 raise ValueError(
                     f"FlowSampler: modules.{mask[0]} masks the primary velocity with the "
                     f"concentration {mask[1]!r} (pure ice); this sampler interpolates the "
                     "unmasked primary velocity, not the velocity the run moves with; not "
                     "available with pure ice in this version")
+            writers = tuple(resolved.velocity_writers)
+            if writers:
+                raise ValueError(
+                    "FlowSampler: u and v are the primary velocity sample, not the particle's "
+                    "velocity, in a run with velocity terms (modules: "
+                    f"{', '.join(writers)}); not available with velocity terms in this version")
         if num.dt is None:
             raise ValueError(
                 "numerics.dt: missing: the release instants are whole steps of dt; "
@@ -210,6 +219,7 @@ class FlowSampler:
 
         # 2. the mesh and the dataset, as a run opens them
         reader = get_reader(cfg.mesh.type)
+        refuse_stream_only(reader, cfg.mesh.type)
         if "mode_cfg" in inspect.signature(reader.load_mesh).parameters:
             mesh = reader.load_mesh(cfg.mesh, mode_cfg=mode)
         else:

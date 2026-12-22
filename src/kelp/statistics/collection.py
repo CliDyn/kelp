@@ -44,7 +44,8 @@ from .config import (ItemSpec, StatisticsConfig, TrajectorySelection,
                      _check_along_path_extrema_names, _pair_item_body, added_read_vars,
                      band_label_definition, check_statuses, declared_of, derived_label_lines,
                      derived_line, format_bytes, item_bins, memory_estimate, module_statuses,
-                     primary_mask_of, resolve_destination, run_reasons, store_format)
+                     primary_mask_of, resolve_destination, run_reasons, store_format,
+                     velocity_writers_of)
 from .fields import _check_int32, load_field, load_reference
 from .grids import (DepthBins, DerivedLabels, build_grid, geographic_positions, input_sha256,
                     label_layer, load_labels)
@@ -1895,7 +1896,8 @@ _COMPAT_SKIP = {
 #: Keys dropped from the compatibility record while at their ``None`` default
 #: so stores written without them stay byte-identical.
 _COMPAT_DROP_IF_NONE = {"time": ("max_age_days", "release_dates"),
-                        "mesh": ("wet_mask_vars",)}
+                        "mesh": ("wet_mask_vars",),
+                        "data": ("aux_streams",)}
 
 
 def _canonical_json(obj: Any) -> str:
@@ -1925,14 +1927,16 @@ def compat_record(config, mesh, *, temporal_interp: bool, composition: Optional[
       ``numerics.output_freq``,
       ``output_flush_every``, ``checkpoint_freq``, ``prefetch_size``,
       ``prefetch_background``, ``shared_fields_dir``, ``shared_fields_generation``,
-      ``resume``, ``max_wall_minutes``, ``stop_every`` and ``output_float32``;
+      ``resume``, ``max_wall_minutes``, ``stop_every`` and ``output_float32``
+      (``data.aux_streams`` only when set, in its canonical form);
     - ``resolved``: what the run resolved — ``dt``, ``integrator``,
       ``temporal_interp``, the diffusion composition, the time averaging,
       ``uv_interp``, ``w_interp``, ``sample_interp``,
       ``temporal_reconstruction``, the rotation angles, the grid-hash cell,
       ``exact_nearest``, ``track_failure_reason`` and the kelp version;
-    - ``data_stat``: ``(name, size, mtime)`` of the mesh path and of every
-      set ``data.ncinput*`` path (``resume.path_fingerprint``);
+    - ``data_stat``: ``(name, size, mtime)`` of the mesh path, of every
+      set ``data.ncinput*`` path and of every path of each auxiliary stream
+      (``aux_streams.<name>``) (``resume.path_fingerprint``);
     - ``statistics``: ``StatisticsConfig.compat_dict(ts_convention=
       config.data.ts_convention)`` (the convention enters each ``derived``
       entry, and only as ``teos10``);
@@ -2104,7 +2108,7 @@ def _check_seed_grid(seed_grid: Optional[Tuple[int, ...]],
 
 def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
                      mesh_type=None, declared=None, expiry: bool = False,
-                     primary_mask=None) -> None:
+                     primary_mask=None, velocity_writers=()) -> None:
     """The refusals that need the configuration alone (no input is read).
 
     ``mesh`` (the run) or ``mesh_type`` (``kelp info``, which has no mesh)
@@ -2117,11 +2121,15 @@ def _config_refusals(stats: StatisticsConfig, mode, numerics, ds, *, mesh=None,
     ``primary_mask`` (``ResolvedModules.primary_mask`` of the run, None
     without a masked primary velocity): its statistics that read the
     unmasked primary velocity are refused there
-    (:func:`~kelp.statistics.config.check_pure_ice`).
+    (:func:`~kelp.statistics.config.check_pure_ice`), and with
+    ``velocity_writers`` (``ResolvedModules.velocity_writers``, empty without
+    velocity terms) every consumer of the horizontal velocity sample
+    (:func:`~kelp.statistics.config.horizontal_velocity_uses`).
     """
     from ..readers import time_axis_epoch
 
-    check_statuses(stats, declared=declared, expiry=expiry, primary_mask=primary_mask)
+    check_statuses(stats, declared=declared, expiry=expiry, primary_mask=primary_mask,
+                   velocity_writers=velocity_writers)
 
     three_d = bool(getattr(mode, "Fdrift3D", False))
     if mesh is not None:
@@ -2640,7 +2648,8 @@ def build_statistics_set(config, mesh, ds, *, n_particles: int, particle_offset:
     run_declared = declared_of(config)
     expiry = getattr(config.time, "max_age_days", None) is not None
     _config_refusals(stats, mode, numerics, ds, mesh=mesh, declared=run_declared,
-                     expiry=expiry, primary_mask=primary_mask_of(config))
+                     expiry=expiry, primary_mask=primary_mask_of(config),
+                     velocity_writers=velocity_writers_of(config))
     derived = _resolve_derived(stats, ds) if stats.derived else {}
     expected = _expected_particles(config, particle_offset, n_particles)
     _check_seed_grid(stats.seed_grid, expected, int(config.time.n_pulses))

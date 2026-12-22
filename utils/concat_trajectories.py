@@ -61,6 +61,12 @@ Safety rules (2026-08 review):
   (float32 and float64 records) are refused, naming the variable — never
   converted; the merged store keeps the shards' dtype (and their
   ``output_float32`` attribute);
+- an integer record variable (a module property of dtype int8, uint8,
+  int32 or int64 written per record) is joined along ``trajectory`` in its
+  own dtype with its fill value, its CF ``_FillValue`` attribute (Zarr) and
+  its ``flag_values`` / ``flag_meanings``; a shard whose dtype, fill value,
+  ``_FillValue`` or flags differ is refused, naming the variable and the
+  shard;
 - every ``(trajectory,)`` variable (``release_*`` and the per-trajectory
   module properties of any dtype, ``PropertySpec(scope="trajectory")``) is
   joined along ``trajectory`` in its own dtype, thinned shards included; its
@@ -281,12 +287,38 @@ def concat_trajectories(shard_paths, out_path, *, force=False,
             dt = np.dtype(g[name].dtype)
             if name not in first_dtype:
                 first_dtype[name] = dt
+            elif dt != first_dtype[name] and (dt.kind in "iu"
+                                              or first_dtype[name].kind in "iu"):
+                raise ValueError(
+                    f"shard {p}: variable {name!r} is {dt.name}, the first "
+                    f"shard's {first_dtype[name].name} — shards must come from "
+                    "identical configurations")
             elif dt != first_dtype[name]:
                 raise ValueError(
                     f"shard {p}: variable {name} is {dt.name}, the first "
                     f"shard's {first_dtype[name].name} — the shards were "
                     "written with different numerics.output_float32; merge "
                     "shards of one configuration")
+
+    # integer record variables: one fill value and one set of flags
+    first_int = {}
+    for p, g in zip(shard_paths, groups):
+        for name in sorted(g.array_keys()):
+            if (name.startswith("restart_") or g[name].ndim != 2
+                    or np.dtype(g[name].dtype).kind not in "iu"
+                    or name in ("status", "failure_reason")):
+                continue
+            arr = g[name]
+            at = dict(arr.attrs)
+            key = (np.asarray(arr.fill_value).item(), at.get("_FillValue"),
+                   at.get("flag_values"), at.get("flag_meanings"))
+            if name not in first_int:
+                first_int[name] = key
+            elif key != first_int[name]:
+                raise ValueError(
+                    f"shard {p}: the fill value or the flags of variable "
+                    f"{name!r} differ from the first shard's — shards must "
+                    "come from identical configurations")
 
     attrs0 = dict(groups[0].attrs)
     for p, g in zip(shard_paths, groups):

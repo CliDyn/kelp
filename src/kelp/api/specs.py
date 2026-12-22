@@ -23,9 +23,16 @@ __all__ = ["FIELD_ROLES", "HOOK_INPUTS", "KNOWN_HOOKS", "BackwardPolicy", "Field
 KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock",
                "base_velocity", "vertical_velocity", "post_step", "post_resolve")
 #: fixed input names of each driven hook; besides them: "<property>" (a property of the run of the
-#: dtype float64, float32, int32, int8 or uint8 with a finite initial value, passed as float64),
-#: "const.<identifier>" (a run constant from the module's Preflight.constants) and, for init_particles only,
-#: "seed_column_<k>" (k >= 7, 1-based column of the seed file).  post_step: "z_top", "z_bot" bound
+#: dtype float64, float32, int32, int8 or uint8 with a finite initial value, passed as float64; a
+#: restart=False property is no input in this version), "const.<identifier>" (a run constant from
+#: the module's Preflight.constants), for init_particles only "seed_column_<k>" (k >= 7, 1-based
+#: column of the seed file), and, for update_state, velocity_add, vertical_velocity and post_step,
+#: "field.<v>" and "field_ok.<v>": the sample of a field the module requests (<v> its role, or the
+#: north role of a vector) and its validity (0/1); the driver gives field.<v> = 0 where the sample
+#: is not finite, and a kernel that reads field.<v> also reads field_ok.<v>.  vertical_velocity,
+#: post_step and update_state read passive_step fields (the step-start sample, held over the
+#: step); velocity_add reads the stage sample of an active_stage field, else the held passive one.
+#: post_step: "z_top", "z_bot" bound
 #: the end-of-step column (3-D runs only); "status0", "reason0" are a particle's status and reason at
 #: the step start (after release and expiry), "status", "reason" those after the step and the
 #: beaching hook; "ice_conc", "ice_conc_ok" the concentration and its validity (0/1) at the step end,
@@ -40,7 +47,26 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: the step (the position un-rotated from the frame of mesh.rotation; a kernel that reads them
 #: declares KernelSpec(..., needs_geo_pos=True)).  vertical_velocity: "n_j2000" is the solar time
 #: argument of the sub-step, the days since 2000-01-01 12:00 UT (JD(UT) - 2451545.0) on the calendar
-#: of the forcing time axis
+#: of the forcing time axis.
+#: update_state (once per step, before the integrator, at the step start): "t", "age", "lon", "lat",
+#: "z", "status" the step-start values ("status" the particle's status, one of the kernel's
+#: KernelSpec.statuses); "dt" the configured step |numerics.dt|; "g" the global index of the step;
+#: "lon_geo", "lat_geo" the geographic step-start position (with needs_geo_pos); "n_j2000" the solar
+#: time argument at "t"; "layer", "layer_dz" the step-start layer index of the run's 3-D step and the
+#: full thickness of that layer (3-D z-level runs only); "pid", "release_g", "seed", "real_id",
+#: "module_id" the keys of the random draws, as in post_step.  Outputs: properties of the module
+#: and write masks (KernelSpec.write_when).
+#: velocity_add (at every integrator stage k, for the particles the integrator moves): "t" the
+#: stage time, "age" the stage age, "dt" the length of the step being integrated (positive),
+#: "stage" k (0-based), "c_stage" the stage's fraction of the step, "lon", "lat" the stage
+#: position (tracking frame), "z" the stage depth (3-D; the state's z in 2-D), "lon_geo",
+#: "lat_geo" the geographic stage position (with needs_geo_pos), "u_base", "v_base" the ocean
+#: velocity of the stage, PHYSICAL (as in forward time) and in the tracking frame, "status" the
+#: particle's status.  Outputs "du", "dv" (m/s, tracking frame) and optionally "fail" (0/1).
+#: The two velocity conventions differ: a vertical_velocity kernel returns a physical w, which
+#: the core multiplies by time_dir; a velocity_add kernel gets physical inputs and returns
+#: du = time_dir * (its physical velocity), because only the module knows which part of its
+#: term reverses with time.
 HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "init_particles": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g",
                        "seed", "real_id", "module_id"),
@@ -51,6 +77,11 @@ HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                   "reason", "ice_conc", "ice_conc_ok", "ice_conc0", "ice_conc0_ok", "ice_speed",
                   "ice_all_masked", "ice_outside", "coastal", "depth_nn", "lon_geo", "lat_geo",
                   "cal_md0", "cal_md", "cal_dyear"),
+    "update_state": ("t", "age", "dt", "time_dir", "g", "z", "lon", "lat", "lon_geo", "lat_geo",
+                     "n_j2000", "status", "layer", "layer_dz", "pid", "release_g", "seed",
+                     "real_id", "module_id"),
+    "velocity_add": ("t", "age", "dt", "time_dir", "stage", "c_stage", "lon", "lat", "z",
+                     "lon_geo", "lat_geo", "u_base", "v_base", "status"),
 })
 #: the roles of a field a module reads: at every integrator stage, or once per step
 FIELD_ROLES = ("active_stage", "passive_step")
@@ -77,14 +108,41 @@ class FieldRequirement:
         (``bool`` included) are refused (``TypeError``), a value that is not
         finite too (``ValueError``); each message names the key.  Not part of
         the hash (equal requirements still hash alike).
+    north : str or None
+        The role of the north component: the requirement is then a vector,
+        ``var`` its east component (both rotated into the tracking frame by
+        the core).  Not ``var`` itself.
+    level : str or None
+        ``None`` or ``"top"``: the field is read at the top level of a 3-D
+        source (index 0).
+    units : str or None
+        The units class the field must have (``None``: not checked).
+    max_interval_s, warn_interval_s : float or None
+        The largest interval between the source records the run accepts,
+        and the interval above which it warns, in seconds: positive finite
+        numbers (stored as ``float``; a ``bool`` refused), ``warn <= max``
+        when both are set.
+
+    Refused at construction: ``level`` other than None or ``"top"``, a limit
+    that is not a positive finite number, ``warn_interval_s >
+    max_interval_s``, ``north == var``, a ``north`` or ``units`` that is not a
+    str or None.  The module registry checks the rest against the run (the
+    stream must be configured, the roles must exist, a kernel must read the
+    field).
     """
     stream: str
     var: str
     role: str
     evaluator: Optional[str] = None
     params: Optional[Mapping[str, float]] = field(default=None, hash=False)
+    north: Optional[str] = None
+    level: Optional[str] = None
+    units: Optional[str] = None
+    max_interval_s: Optional[float] = None
+    warn_interval_s: Optional[float] = None
 
     def __post_init__(self) -> None:
+        self._check_new_fields()
         if self.params is None:
             return
         if not isinstance(self.params, Mapping):
@@ -107,6 +165,35 @@ class FieldRequirement:
             copy[key] = number
         object.__setattr__(self, "params", MappingProxyType(copy))
 
+    def _check_new_fields(self) -> None:
+        for name in ("north", "units"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(f"FieldRequirement.{name}: {value!r} ({type(value).__name__}); "
+                                "valid: a str or None")
+        if self.level not in (None, "top"):
+            raise ValueError(f"FieldRequirement.level: {self.level!r}; valid: None or 'top'")
+        if self.north is not None and self.north == self.var:
+            raise ValueError(f"FieldRequirement.north: {self.north!r} is the requirement's var; "
+                             "valid: the north component's role")
+        for name in ("max_interval_s", "warn_interval_s"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            valid = "valid: a positive finite number of seconds"
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                raise TypeError(f"FieldRequirement.{name}: {value!r} ({type(value).__name__}); "
+                                f"{valid}")
+            number = float(value)
+            if not (math.isfinite(number) and number > 0.0):
+                raise ValueError(f"FieldRequirement.{name}: {number!r}; {valid}")
+            object.__setattr__(self, name, number)
+        if (self.max_interval_s is not None and self.warn_interval_s is not None
+                and self.warn_interval_s > self.max_interval_s):
+            raise ValueError(f"FieldRequirement.warn_interval_s: {self.warn_interval_s!r} is above "
+                             f"max_interval_s {self.max_interval_s!r}; valid: warn_interval_s <= "
+                             "max_interval_s")
+
 
 @dataclass(frozen=True)
 class KernelSpec:
@@ -123,17 +210,22 @@ class KernelSpec:
         The names the kernel reads and writes.
     needs_geo_pos : bool
         The kernel reads the geographic position ``lon_geo``, ``lat_geo``
-        (``vertical_velocity`` and ``post_step`` kernels in this version of
-        KELP); the registry refuses either input without it, and the flag on
+        (``vertical_velocity``, ``post_step``, ``update_state`` and
+        ``velocity_add`` kernels); the registry refuses either input without it, and the flag on
         a kernel that reads neither.
     write_when : tuple of (str, str) pairs
-        ``post_step`` kernels only: ``(property, mask)`` maps a property
+        ``post_step`` and ``update_state`` kernels only: ``(property, mask)`` maps a property
         output of the kernel to one of its write-mask outputs
         (``mask.<name>``).  The driver stores the property for a particle
         where the mask output is non-zero and keeps the stored value
         elsewhere; a property output without an entry is stored wherever the
         kernel runs.  Each property is in at most one entry; every mask
         output is in at least one.
+    statuses : tuple of str
+        ``update_state`` kernels only: the statuses (names) of the particles
+        the kernel runs on at the step start, from ``ALIVE``, ``SURFACED``,
+        ``SETTLED``, ``BEACHED``; non-empty, each once; default
+        ``("ALIVE",)``, the only value accepted on another hook.
     """
     hook: str
     function: Callable[..., Any]
@@ -141,6 +233,7 @@ class KernelSpec:
     outputs: Tuple[str, ...] = ()
     needs_geo_pos: bool = False
     write_when: Tuple[Tuple[str, str], ...] = ()
+    statuses: Tuple[str, ...] = ("ALIVE",)
 
 
 class BackwardPolicy(enum.Enum):

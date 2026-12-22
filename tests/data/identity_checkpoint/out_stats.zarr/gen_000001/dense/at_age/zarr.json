@@ -1,0 +1,12 @@
+{
+  "attributes": {
+    "measure": "particles at age",
+    "status": "alive",
+    "snapshot_steps": [
+      3,
+      6
+    ]
+  },
+  "zarr_format": 3,
+  "node_type": "group"
+}

@@ -65,9 +65,18 @@ class RunFacts:
     wet_mask_vars_set : bool
         ``mesh.wet_mask_vars`` is set.
 
-    The fields after ``sample_vars`` are read only by the checks of a masked
-    primary field (``ResolvedModules.primary_mask``); none is part of
-    :meth:`describe`.
+    uv_vertical : str
+        ``mode.uv_vertical`` (default ``"layer"``).
+    aux_streams : tuple of (str, str, tuple of str)
+        The auxiliary streams of ``data.aux_streams``, in configuration
+        order: the stream name, its reader and its role names (in the order
+        of its ``variables``); ``()`` without streams.  The module registry
+        checks the field requirements against them.
+
+    The fields from ``uv_interp`` to ``wet_mask_vars_set`` are read only by
+    the checks of a masked primary field (``ResolvedModules.primary_mask``);
+    none of the fields after ``time_dir`` is part of :meth:`describe` or of
+    any record.
     """
     backend: str
     mesh: str
@@ -87,6 +96,8 @@ class RunFacts:
     var_uv_set: bool = False
     clock_declared: bool = False
     wet_mask_vars_set: bool = False
+    uv_vertical: str = "layer"
+    aux_streams: Tuple[Tuple[str, str, Tuple[str, ...]], ...] = ()
 
     def describe(self) -> str:
         """``"backend numba, mesh fesom2, vertical 2d, integrator rk2, diffusion off"``."""
@@ -100,7 +111,8 @@ def run_facts(config) -> RunFacts:
     attribute ``max_age`` is False; ``sample_vars`` from ``mode.sample_vars``).
     The facts of a masked primary field are read with their defaults where
     the object lacks the section or the key (``time``, ``data``,
-    ``mesh.wet_mask_vars``, ...).
+    ``mesh.wet_mask_vars``, ...); ``aux_streams`` from ``data.aux_streams``
+    (each stream's ``reader`` and the ``role`` of each of its ``variables``).
 
     A combination of diffusion scheme and integrator that the run refuses
     (``NotImplementedError`` of :func:`kelp.core.config.resolve_composition`)
@@ -147,7 +159,17 @@ def run_facts(config) -> RunFacts:
                     and bool(getattr(mode, "var_v", None)),
                     clock_declared=(getattr(data_cfg, "time_averaging", None) is not None
                                     or getattr(data_cfg, "time_stamp", None) is not None),
-                    wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)))
+                    wet_mask_vars_set=bool(getattr(mesh, "wet_mask_vars", None)),
+                    uv_vertical=str(getattr(mode, "uv_vertical", "layer")),
+                    aux_streams=_stream_facts(getattr(data_cfg, "aux_streams", None)))
+
+
+def _stream_facts(streams) -> Tuple[Tuple[str, str, Tuple[str, ...]], ...]:
+    """``(name, reader, role names)`` of each configured stream, in configuration order."""
+    if not streams:
+        return ()
+    return tuple((str(name), str(spec.reader), tuple(str(v.role) for v in spec.variables))
+                 for name, spec in streams.items())
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,8 @@
+{
+  "attributes": {
+    "direction_convention": "0: from the - side to the + side (the + side is on the left of the line's vertex order); 1: the reverse; in physical time, also in a backward run",
+    "first_last_order": "the run's order of steps"
+  },
+  "zarr_format": 3,
+  "node_type": "group"
+}

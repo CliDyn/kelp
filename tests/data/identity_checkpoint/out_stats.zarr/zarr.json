@@ -1,0 +1,64 @@
+{
+  "attributes": {
+    "statistics_config": "{\"age_bins\":{},\"cohorts\":null,\"depth_bins\":{},\"end_record\":true,\"grids\":{\"g\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null}},\"headroom\":null,\"items\":[{\"age_bins\":null,\"by\":[\"window\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"bgt\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"weighted\":false},\"type\":\"budget\",\"window\":\"q\"},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"g\",\"labels\":null,\"name\":\"presence\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"status\":\"alive\",\"weighted\":false},\"type\":\"counts\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"g\",\"labels\":null,\"name\":\"lost\",\"options\":{\"weighted\":false},\"type\":\"failures\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"g\",\"labels\":null,\"name\":\"at_age\",\"options\":{\"ages_days\":[0.125,0.25],\"status\":\"alive\",\"weighted\":false},\"type\":\"snapshots\",\"window\":null},{\"age_bins\":null,\"by\":[\"line\",\"direction\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"sec\",\"options\":{\"lines\":{\"inline\":[{\"coords\":[[5.38,4.4],[5.38,5.6]],\"depth_range\":null,\"name\":\"m538\",\"segment_ids\":null}]},\"log\":false,\"max_piece_km\":5.0,\"per_particle\":false,\"weighted\":false},\"type\":\"crossings\",\"window\":null}],\"job\":0,\"labels\":{},\"max_memory_gb\":8.0,\"output_path\":null,\"trajectories\":\"all\",\"weights\":null,\"windows\":{\"q\":{\"every\":null,\"every_days\":0.125,\"origin\":\"2001-01-31T00:00:00\"}}}",
+    "input_provenance": "{\"lines.sec\":{\"grid\":null,\"path\":null,\"sha256\":\"9fa1166af673594d6660b1c6356bc0b836369c4d09154450912bd9a955f8c7b7\"}}",
+    "t_g0": 0.0,
+    "t_g0_hex": "0x0.0p+0",
+    "dt": 3600.0,
+    "direction": 1,
+    "time_units": "seconds since 2001-01-31 00:00:00",
+    "time_calendar": "proleptic_gregorian",
+    "job": 0,
+    "realization": 0,
+    "particle_offset": 0,
+    "n_particles": 16,
+    "particle_range": [
+      0,
+      16
+    ],
+    "leg_first_step": 0,
+    "planned_steps": 12,
+    "headroom_scope": [
+      16,
+      12
+    ],
+    "kelp_version": "1.3.1",
+    "expected_particles": [
+      0,
+      16
+    ],
+    "release_fingerprint": "e572543d595c52c890c9f81c066c80a22ddd3085a55bbad1e587988c24477409",
+    "end_status_codes": [
+      "none",
+      "beached",
+      "outside",
+      "expired"
+    ],
+    "compat": {
+      "run": {
+        "text": "{\"data\":{\"ncinput\":\"<work>/data.nc\",\"ncinput_eta\":\"\",\"ncinput_scalars\":\"\",\"ncinput_u\":\"\",\"ncinput_v\":\"\",\"ncinput_w\":\"\",\"time_averaging\":\"instant\",\"time_offset\":null,\"time_stamp\":null,\"time_window\":null},\"mesh\":{\"crop_bbox\":null,\"exact_nearest\":true,\"grid_hash_cell_rule\":\"occupancy\",\"grid_hash_cell_size\":null,\"healpix_geometry\":\"dual\",\"healpix_zoom\":null,\"input_rotation\":null,\"levels\":null,\"meshpath\":\"<work>/fesom.mesh.diag.nc\",\"nemo_grid\":\"tpoint\",\"nemo_partial_cells\":\"shrunk\",\"r_earth\":null,\"rotation\":null,\"type\":\"fesom2\"},\"mode\":{\"Fdrift2D\":false,\"Fdrift3D\":true,\"Vpuls\":false,\"max_levels\":null,\"sample_vars\":[],\"sigma_layer\":null,\"sigma_mean\":false,\"time_dir\":1.0,\"track_failure_reason\":false,\"uv_vertical\":\"layer\",\"var_eta\":\"ssh\",\"var_u\":\"unod\",\"var_v\":\"vnod\",\"var_w\":\"w\",\"w_positive\":\"auto\"},\"numerics\":{\"Dch\":1.0,\"Dmin\":0.5,\"beaching\":{\"criteria\":[\"depth\",\"coastal_element\"],\"depth_min\":0.3,\"dry_mask_var\":null,\"enabled\":true,\"min_wet_steps\":1,\"resuspension\":\"auto\",\"rewet_hysteresis\":0.1,\"seed\":null,\"t_beach\":86400.0,\"t_resuspend\":null,\"use_eta\":true,\"zone_depth\":null},\"diffusion\":{\"az_const\":0.005,\"az_enabled\":true,\"composition\":\"split\",\"dres_m\":null,\"enabled\":true,\"kh_eval_position\":\"end\",\"kh_meridional\":0.0,\"kh_zonal\":0.0,\"scheme\":\"uniform\",\"seed\":7,\"var_az\":null,\"var_kh_meridional\":null,\"var_kh_zonal\":null},\"dt\":3600.0,\"edge_leastsq_bc\":\"freeslip\",\"elem_search\":\"local\",\"file_dt\":null,\"integrator\":\"rk4\",\"periodic_lat\":null,\"periodic_lon\":null,\"rk45_h_min\":null,\"rk45_tol_m\":1.0,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"uv_interp\":\"barycentric\",\"velocity_float32\":false,\"w_interp\":\"barycentric\",\"z0b_min\":0.1},\"time\":{\"duration_days\":null,\"end_time_idx\":null,\"max_age_days\":0.25,\"n_pulses\":2,\"n_steps\":12,\"num_runs\":1,\"on_exhausted\":\"stop\",\"pulse_interval\":14400.0,\"run_interval\":0,\"start_date\":null,\"start_time_idx\":0}}",
+        "sha256": "d6e307b3d6ed9fed8fb08cbbe6b2f1cf334b303bc3e9d626085792f81bdec3af"
+      },
+      "resolved": {
+        "text": "{\"diffusion_composition\":\"split\",\"dt\":3600.0,\"exact_nearest\":true,\"grid_hash_cell\":0.8,\"integrator\":\"rk4\",\"kelp_version\":\"1.3.1\",\"rotation_angles\":null,\"sample_interp\":\"leastsq\",\"temporal_interp\":true,\"temporal_reconstruction\":\"linear\",\"time_averaging\":\"instant\",\"track_failure_reason\":false,\"uv_interp\":\"barycentric\",\"w_interp\":\"barycentric\"}",
+        "sha256": "ad2490a39a8e8467b10a96d9805261720d226ad79cb65ef2e59bae04a293cbc0"
+      },
+      "data_stat": {
+        "text": "{\"data.ncinput\":[[\"data.nc\",48505,1700000000000000000]],\"mesh.meshpath\":[[\"fesom.mesh.diag.nc\",14323,1700000000000000000]]}",
+        "sha256": "c3fe057153f153504a6f651dc3da9d4fe5a8bf56220115b6e652f65a2b5b27b4"
+      },
+      "statistics": {
+        "text": "{\"age_bins\":{},\"cohorts\":null,\"depth_bins\":{},\"end_record\":true,\"grids\":{\"g\":{\"box\":null,\"file\":null,\"kind\":\"lonlat\",\"lat\":[4.0,6.0,0.5],\"lon\":[4.0,6.0,0.5],\"nside\":null}},\"headroom\":null,\"items\":[{\"age_bins\":null,\"by\":[\"window\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"bgt\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"weighted\":false},\"type\":\"budget\",\"window\":\"q\"},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"g\",\"labels\":null,\"name\":\"presence\",\"options\":{\"every_steps\":1,\"every_steps_origin\":null,\"min_follow_up_days\":null,\"status\":\"alive\",\"weighted\":false},\"type\":\"counts\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"g\",\"labels\":null,\"name\":\"lost\",\"options\":{\"weighted\":false},\"type\":\"failures\",\"window\":null},{\"age_bins\":null,\"by\":[\"cell\"],\"depth_bins\":null,\"grid\":\"g\",\"labels\":null,\"name\":\"at_age\",\"options\":{\"ages_days\":[0.125,0.25],\"status\":\"alive\",\"weighted\":false},\"type\":\"snapshots\",\"window\":null},{\"age_bins\":null,\"by\":[\"line\",\"direction\"],\"depth_bins\":null,\"grid\":null,\"labels\":null,\"name\":\"sec\",\"options\":{\"lines\":{\"inline\":[{\"coords\":[[5.38,4.4],[5.38,5.6]],\"depth_range\":null,\"name\":\"m538\",\"segment_ids\":null}]},\"log\":false,\"max_piece_km\":5.0,\"per_particle\":false,\"weighted\":false},\"type\":\"crossings\",\"window\":null}],\"labels\":{},\"weights\":null,\"windows\":{\"q\":{\"every\":null,\"every_days\":0.125,\"origin\":\"2001-01-31T00:00:00\"}}}",
+        "sha256": "8baf4e6eb8427f91a965f2d3988cf9ad30db5dbc2636ca5ca7701ce7b3008e2e"
+      },
+      "provenance": {
+        "text": "{\"lines.sec\":\"9fa1166af673594d6660b1c6356bc0b836369c4d09154450912bd9a955f8c7b7\"}",
+        "sha256": "d7fa5f404a6ad9dc031803af16cb63b2b127b9cff9c28d15c468f62950259cc0"
+      }
+    },
+    "kelp_statistics_format": 2,
+    "store_uuid": "48b662ab-74ef-4422-ac91-9a7c440889f3"
+  },
+  "zarr_format": 3,
+  "node_type": "group"
+}

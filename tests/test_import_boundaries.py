@@ -259,6 +259,18 @@ EXCEPTIONS: Dict[Tuple[str, str, str], str] = {
         "core/config.py, DataConfig.__post_init__ (the record-time options)",
     ("kelp.core.config", "load_config", "kelp.engine.registry"):
         "core/config.py, load_config (the modules section)",
+    ("kelp.core.config", "parse_aux_streams", "kelp.readers"):
+        "core/config.py, parse_aux_streams (the reader name of a stream)",
+    ("kelp.engine.streams", "planned_steps", "kelp.tracking"):
+        "engine/streams.py, planned_steps (the loop's step clock, replayed for the streams)",
+    ("kelp.numerics.integrators", "_run_generic", "kelp.backends.numba.rk_driver"):
+        "numerics/integrators.py, _run_generic (a step with velocity terms: the generic RK driver)",
+    ("kelp.backends.numba.rk_driver", "<module>", "kelp.numerics.integrators"):
+        "backends/numba/rk_driver.py (the reference kernels' anchor, containment and runner checks)",
+    ("kelp.backends.numba.rk_driver", "<module>", "kelp.numerics.interpolate"):
+        "backends/numba/rk_driver.py (the interpolation cores of the twins)",
+    ("kelp.backends.numba.rk_driver", "<module>", "kelp.numerics.vertical"):
+        "backends/numba/rk_driver.py (the layer and w helpers of the 3-D twins)",
 }
 
 
@@ -710,3 +722,55 @@ def test_import_kelp_loads_no_backend():
     out = _fresh_python(code)
     assert out.returncode == 0, out.stderr
     assert "BACKENDS []" in out.stdout, (out.stdout, out.stderr)
+
+
+# ---------------------------------------------------------------------------
+# The stream files: what each may import
+# ---------------------------------------------------------------------------
+
+#: module -> (allowed kelp prefixes, allowed third-party names, {(scope, target)} allowed beyond them)
+STREAM_FILES: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[Tuple[str, str], ...]]] = {
+    "kelp.numerics.stream_sampling": (("kelp.core.rotation",), ("numpy", "numba"), ()),
+    "kelp.readers.cf_latlon": (("kelp.readers",), ("numpy", "xarray"),
+                               (("_open_raw", "fsspec"),)),
+    "kelp.readers.streams": (("kelp.readers.fesom14._timeaxis",), ("cftime", "numpy", "xarray"),
+                             (("<TYPE_CHECKING>", "kelp.core.config"),)),
+}
+
+
+def _stream_file_violations(root: Path) -> List[str]:
+    out = []
+    for e in edges(root):
+        if e.module not in STREAM_FILES:
+            continue
+        kelp_ok, third_ok, extra = STREAM_FILES[e.module]
+        if (e.scope, e.target) in extra:
+            continue
+        if _under(e.target, "kelp"):
+            ok = any(_under(e.target, p) for p in kelp_ok)
+        else:
+            top = e.target.split(".")[0]
+            ok = top in sys.stdlib_module_names or top in third_ok
+        if not ok:
+            out.append(f"{e.path}:{e.lineno} ({e.scope}) imports {e.target}")
+    return out
+
+
+def test_stream_files_import_only_their_sources():
+    """The stream sampler imports NumPy, Numba and the rotation primitives
+    only; the latitude-longitude reader NumPy, xarray and the reader package
+    (fsspec lazily, for a kerchunk reference); the stream combine the record-time
+    resolver, cftime, NumPy and xarray.
+
+    Mutant: ``import scipy`` (or ``from kelp.tracking import ...``) in one of
+    the three files -> red.
+    """
+    assert set(STREAM_FILES) <= {e.module for e in edges(SRC)}
+    assert _stream_file_violations(SRC) == []
+
+
+def test_stream_files_rule_mutant(tree_copy):
+    """A forbidden import added to the stream sampler is reported."""
+    line = _append(tree_copy / "numerics" / "stream_sampling.py", "import scipy")
+    assert _stream_file_violations(tree_copy) == [
+        f"kelp/numerics/stream_sampling.py:{line} (<module>) imports scipy"]

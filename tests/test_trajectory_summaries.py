@@ -224,8 +224,8 @@ def test_written_properties_record_scope_only(monkeypatch):
     record property with the message of before; a trajectory property named like a
     ``mode.sample_vars`` field is refused as a record property is.
 
-    Mutants: ``written_properties`` keeping trajectory scope -> red (the int32 summary is
-    refused as a written integer); the sample-vars check over record scope only -> red."""
+    Mutants: ``written_properties`` keeping trajectory scope -> red (the first assertion:
+    the int32 summary among the record properties); the sample-vars check over record scope only -> red."""
     from kelp.core.properties import trajectory_properties
     monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
     r1 = PropertySpec("r1", "float64")
@@ -252,14 +252,11 @@ def test_written_properties_record_scope_only(monkeypatch):
     lines = registry.info_lines(registry.resolve_modules({"plain": {}}, _facts()))
     assert not any("per trajectory" in line for line in lines)
 
+    # a written integer record property resolves and is listed on the output line
     registry.register_module(make_module("counts", 63, props=(
         PropertySpec("n_hits", "int32", initial=0),)))
-    with pytest.raises(ValueError) as exc:
-        registry.resolve_modules({"counts": {}}, _facts())
-    assert str(exc.value) == (
-        "modules.counts: property 'n_hits' (int32) is written to the trajectory output, "
-        "which this version of KELP does for float properties only; valid: "
-        "PropertySpec(..., to_write=False), or the dtype float64 or float32")
+    lines = registry.info_lines(registry.resolve_modules({"counts": {}}, _facts()))
+    assert "      output:        n_hits" in lines
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"ends": {}}, _facts(sample_vars=("t2",)))
     assert str(exc.value) == (

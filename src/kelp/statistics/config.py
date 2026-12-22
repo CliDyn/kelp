@@ -3641,7 +3641,8 @@ def _quoted_names(names: Sequence[str]) -> str:
     return ", ".join(repr(n) for n in names) + (" is" if len(names) == 1 else " are")
 
 
-def check_statuses(stats, *, declared, expiry, primary_mask=None) -> None:
+def check_statuses(stats, *, declared, expiry, primary_mask=None,
+                   velocity_writers: Sequence[str] = ()) -> None:
     """Refuse what the statistics section cannot hold next to the run's statuses.
 
     One pass over ``stats.items`` in order; the first offending item is
@@ -3654,7 +3655,10 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None) -> None:
        cannot hold: ``expired`` without ``time.max_age_days``, ``surfaced``,
        ``settled`` or ``retired`` when the modules do not declare it.
 
-    Then, with ``primary_mask`` (pure ice), :func:`check_pure_ice`.
+    Then, with ``primary_mask`` (pure ice), :func:`check_pure_ice`; then, with
+    ``velocity_writers`` (``ResolvedModules.velocity_writers``: the modules
+    whose kernels add to the particle's horizontal velocity), every
+    consumer of the horizontal velocity sample (:func:`horizontal_velocity_uses`).
 
     Every section of a run without modules and without these names passes.
     The check is pure: nothing is read and ``kelp.engine`` is not imported.
@@ -3671,6 +3675,9 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None) -> None:
     primary_mask : tuple or None
         ``ResolvedModules.primary_mask`` of the run (None: no masked primary
         velocity).
+    velocity_writers : sequence of str
+        ``ResolvedModules.velocity_writers`` of the run (empty: no velocity
+        terms).
 
     Raises
     ------
@@ -3703,6 +3710,8 @@ def check_statuses(stats, *, declared, expiry, primary_mask=None) -> None:
             f"valid: {', '.join(allowed)} " + " ".join(why))
     if primary_mask is not None:
         check_pure_ice(stats, primary_mask)
+    if velocity_writers:
+        check_velocity_terms(stats, velocity_writers)
 
 
 #: The quantities that interpolate the primary velocity without a concentration mask.
@@ -3759,6 +3768,96 @@ def check_pure_ice(stats, primary_mask) -> None:
                     raise ValueError(f"{p}.{key}: {_PURE_ICE_TEXT}; {valid}")
     for name in sorted(stats.references):
         raise ValueError(f"statistics.references.{name}: {_PURE_ICE_TEXT}; {valid}")
+
+
+def _velocity_uses(stats) -> List[Tuple[str, str]]:
+    """``(key path, name)`` of every consumer of the horizontal velocity sample, in
+    configuration order (:func:`horizontal_velocity_uses`)."""
+    out: List[Tuple[str, str]] = []
+    for i, it in enumerate(stats.items):
+        p = f"statistics.items[{i}]"
+        keys = (("quantities",) if it.type == "sums" else ()) + ("log_properties",)
+        for key in keys:
+            bad = [n for n in (it.options.get(key) or ()) if _primary_velocity_name(n)]
+            if bad:
+                out.append((f"{p}.{key}", bad[0]))
+        if it.type == "field_events" and it.options.get("change_sums"):
+            bad = [n for n in (it.options.get("log_properties") or ())
+                   if _primary_velocity_name(n)]
+            if bad:
+                out.append((f"{p}.change_sums", bad[0]))
+        if it.type == "along_path":
+            bad = [n for n in (it.options.get("extrema") or ()) if _primary_velocity_name(n)]
+            if bad:
+                out.append((f"{p}.extrema", bad[0]))
+        if it.type == "age_moments":
+            for key in ("velocity", "davis"):
+                if it.options.get(key, False):
+                    out.append((f"{p}.{key}", "u and v"))
+    for name in stats.references:
+        out.append((f"statistics.references.{name}", "u and v"))
+    for name in ("change_u", "change_v"):
+        if name in stats.quantities:
+            out.append((f"statistics.quantities.{name}", name[len("change_"):]))
+    return out
+
+
+def horizontal_velocity_uses(stats) -> Tuple[str, ...]:
+    """Every key path of ``stats`` that consumes the horizontal velocity sample, in
+    configuration order (the items in order, then ``statistics.references``, then the
+    bounds ``statistics.quantities.change_u`` / ``change_v``).
+
+    The statistics sampler interpolates the primary velocity, not the velocity
+    that moved the particle, so in a run with velocity terms these are refused
+    (:func:`check_velocity_terms`): a ``sums`` item's quantities ``u``, ``v``,
+    ``u_eddy``, ``v_eddy`` (and their ``delta_`` forms), ``log_properties``
+    naming ``u`` or ``v`` (``crossings``, ``horizon_crossings``,
+    ``field_events``, ``regions``), a ``field_events`` item's ``change_sums``
+    of ``u`` or ``v``, ``along_path`` ``extrema`` naming ``u`` or ``v``,
+    ``age_moments`` with ``velocity`` or ``davis``, every
+    ``statistics.references`` entry, and the bounds ``change_u``,
+    ``change_v``.  ``w`` is not among them (velocity terms are horizontal).
+    Pure: nothing is read, nothing of ``kelp.engine`` imported."""
+    return tuple(path for path, _name in _velocity_uses(stats))
+
+
+def check_velocity_terms(stats, velocity_writers: Sequence[str]) -> None:
+    """Refuse the statistics of :func:`horizontal_velocity_uses` in a run with velocity
+    terms (``velocity_writers``, the modules that write them; nothing is refused when
+    empty).
+
+    Raises
+    ------
+    ValueError
+        ``<path>: <u|v> is the primary velocity sample, not the particle's velocity,
+        in a run with velocity terms (modules: <writers>); remove u and v here[; <n> more
+        uses: <paths>]`` naming the first use and the count and paths of the others.
+    """
+    if not velocity_writers:
+        return
+    uses = _velocity_uses(stats)
+    if not uses:
+        return
+    path, name = uses[0]
+    verb = "are" if " and " in name else "is"
+    text = (f"{path}: {name} {verb} the primary velocity sample, not the particle's velocity, "
+            f"in a run with velocity terms (modules: {', '.join(velocity_writers)}); remove u "
+            "and v here")
+    rest = [p for p, _n in uses[1:]]
+    if rest:
+        text += (f"; {len(rest)} more use{'s' if len(rest) > 1 else ''}: "
+                 + ", ".join(rest))
+    raise ValueError(text)
+
+
+def velocity_writers_of(config) -> Tuple[str, ...]:
+    """``ResolvedModules.velocity_writers`` of the config's modules; ``()`` without a
+    modules section (the registry not imported)."""
+    if not getattr(config, "modules", None):
+        return ()
+    from ..engine.registry import resolve_config
+    resolved = resolve_config(config)
+    return tuple(resolved.velocity_writers) if resolved is not None else ()
 
 
 def info_lines(config, ds) -> List[str]:
@@ -3850,7 +3949,8 @@ def info_lines(config, ds) -> List[str]:
     _config_refusals(stats, config.mode, config.numerics, ds,
                      mesh_type=getattr(config.mesh, "type", None),
                      declared=run_declared, expiry=run_expiry,
-                     primary_mask=primary_mask_of(config))
+                     primary_mask=primary_mask_of(config),
+                     velocity_writers=velocity_writers_of(config))
     declared_codes = module_statuses(run_declared)
     # the reasons the run declares: the reason dim of failures as in the run
     reason_codes = run_reasons(run_declared)
@@ -4362,4 +4462,6 @@ __all__ = [
     "inputs_estimate",
     "format_bytes",
     "info_lines",
+    "horizontal_velocity_uses",
+    "check_velocity_terms",
 ]

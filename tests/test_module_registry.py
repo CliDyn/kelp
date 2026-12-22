@@ -272,16 +272,27 @@ def test_properties_checked_per_module_and_together(sandbox):
 
 
 def test_required_fields_refused(sandbox):
-    """A field requirement other than the masked primary field arrives later
-    (the accepted form: ``tests/test_sea_ice_contract.py``). Mutant: the check
-    of the requirement's form dropped."""
+    """A sample of a primary field arrives later, and a requirement on a stream the run does
+    not configure is refused (the accepted forms: ``tests/test_sea_ice_contract.py`` and
+    ``tests/test_update_state_contract.py``). Mutant: the check of the requirement's form
+    dropped."""
     registry.register_module(make_module(
-        "f", 50, fields=(FieldRequirement("ocean", "temp", "passive_step"),)))
+        "f", 50, fields=(FieldRequirement("primary", "temp", "passive_step"),)))
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"f": {}}, _facts())
-    assert str(exc.value) == ("modules.f: field requirement FieldRequirement(stream='ocean', "
-                              "var='temp', role='passive_step', evaluator=None, params=None) "
-                              "arrives in a later version of KELP")
+    assert str(exc.value) == ("modules.f: field requirement FieldRequirement(stream='primary', "
+                              "var='temp', role='passive_step', evaluator=None, params=None, "
+                              "north=None, level=None, units=None, max_interval_s=None, "
+                              "warn_interval_s=None) arrives in a later version of KELP")
+    registry.register_module(make_module(
+        "g", 51, fields=(FieldRequirement("ocean", "temp", "passive_step"),)))
+    with pytest.raises(ValueError) as exc:
+        registry.resolve_modules({"g": {}}, _facts())
+    assert str(exc.value) == ("modules.g: field requirement FieldRequirement(stream='ocean', "
+                              "var='temp', role='passive_step', evaluator=None, params=None, "
+                              "north=None, level=None, units=None, max_interval_s=None, "
+                              "warn_interval_s=None) requires data.aux_streams.ocean, which the "
+                              "configuration does not have")
 
 
 @pytest.mark.parametrize("hook", sorted(set(KNOWN_HOOKS) - registry.DRIVEN_HOOKS))
@@ -489,7 +500,7 @@ def test_info_lines(sandbox):
     got = registry.resolve_modules({"probe": {}}, _facts())
     assert registry.info_lines(got) == PROBE_BLOCK
     registry.register_module(make_module("aaa", 50, reads=("extras.probe_flag", "velocity.add"),
-                                         writes=("velocity.add",)))
+                                         writes=("velocity.vertical",)))
     got = registry.resolve_modules({"aaa": {}, "probe": {}}, _facts())
     lines = registry.info_lines(got)
     assert lines[0] == "  Modules:           probe, aaa"
@@ -497,7 +508,7 @@ def test_info_lines(sandbox):
     assert lines[7:] == [
         "    aaa 1.0 (id 50)",
         "      properties:    none",
-        "      writes:        velocity.add",
+        "      writes:        velocity.vertical",
         "      reads:         extras.probe_flag, velocity.add",
         "      backward:      allow",
         "      capability:    allowed (row default)",

@@ -1,0 +1,71 @@
+# =========================================================================
+# Example: 3-D diel vertical migration (isolume rule) driven by auxiliary
+# forcing streams — hourly shortwave radiation on a regular lat-lon grid
+# (cf_latlon) and monthly chlorophyll on the run's FESOM2 mesh (fesom2).
+#
+# Paths below are placeholders -- edit them for your machine.
+# Full reference: docs/aux_streams.md and docs/configuration.md (§5.2, §8.2)
+# =========================================================================
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0                 # dvm is forward only
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+
+numerics:
+  dt: 3600.0                    # 1 h step (light field is held over the outer step)
+  integrator: rk2
+  uv_interp: barycentric        # required for node-layout unod/vnod
+  w_interp: barycentric         # engages the fused 3-D RK2 kernel
+  temporal_interp: true
+  temporal_reconstruction: linear
+  output_freq: 1
+  checkpoint_freq: 24
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom2_mesh/fesom.mesh.diag.nc
+  rotation: fesom2
+
+data:
+  ncinput: path/to/fesom2_output          # directory of <var>.fesom.<YYYY>.nc files
+  inicloud: path/to/seeds_3d.dat          # geographic "lon lat depth" per row
+  output_path: tracks_dvm_field_light.zarr
+  time_averaging: mean                    # end-stamped daily means
+  aux_streams:
+    atmos:                                # hourly mean shortwave flux on a lat-lon grid
+      reader: cf_latlon
+      path: path/to/forcing/ssr_2005_*.nc
+      variables:
+        swr: {name: avg_snswrf, units: W m-2}
+      time_stamp: end                     # each hourly mean is stamped at the end of its hour
+      time_window: 1 h
+    bgc:                                  # monthly chlorophyll on the run's FESOM2 mesh
+      reader: fesom2
+      path: path/to/bgc_output
+      variables:
+        chl: [PhyChl, DiaChl]             # summed elementwise at load
+      time_stamp: end                     # monthly means stamped at the end of their month:
+      time_window: calendar_month         # each record gets its exact calendar month
+      # time_offset: '+45 min'            # only if the files stamp the last model step of the month
+
+time:
+  start_time_idx: 0
+  n_steps: 240
+  on_exhausted: stop                      # cycle is refused in runs with auxiliary streams
+  num_runs: 1
+
+modules:
+  dvm:
+    rule: isolume
+    w_down: 0.02
+    w_up: 0.02
+    i_pref: 1.0e-3                        # W m-2, matching light.units
+    light: {source: swr, stream: atmos, units: W m-2}      # f_par defaults to 0.43
+    attenuation: {kind: chl, stream: bgc}                  # k_w 0.04, a_chl 0.03 by default
+    deadband: 5.0
+    z_max: 600.0
+    dt_switch: 600.0                      # outer-step warning when |dt| > dt_switch

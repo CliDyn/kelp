@@ -65,6 +65,7 @@ RUN_RECORD_SKIP: Dict[str, Tuple[str, ...]] = {
 RUN_RECORD_DROP_IF_NONE: Dict[str, Tuple[str, ...]] = {
     "time": ("max_age_days", "release_dates"),
     "mesh": ("wet_mask_vars",),
+    "data": ("aux_streams",),
 }
 #: Keys of ``numerics.diffusion`` that :func:`run_sections` leaves out of the
 #: run section of both records when the vertical column step is not active
@@ -212,7 +213,11 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
           ``track_failure_reason`` (the effective value,
           :func:`effective_track_failure_reason`) and the kelp version;
         - ``data_stat``: :func:`path_fingerprint` of the mesh path and of
-          every set ``data.ncinput*`` path.
+          every set ``data.ncinput*`` path, and ``aux_streams.<name>``, the
+          fingerprint of every path of each configured auxiliary stream.
+
+        ``run.data.aux_streams`` (present when set) holds
+        ``AuxStreamConfig.canonical()`` of each stream.
     """
     from . import __version__
 
@@ -226,6 +231,11 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
             if d.get(key) is None:
                 d.pop(key, None)
         run[name] = d
+    # the auxiliary streams in their canonical form (asdict would give the
+    # variables as a list of dicts)
+    streams = getattr(config.data, "aux_streams", None)
+    if streams is not None and "aux_streams" in run["data"]:
+        run["data"]["aux_streams"] = {name: spec.canonical() for name, spec in streams.items()}
     # The keys of the vertical column step: only while it is active, and then
     # only the set ones; a run without modules never loads the registry.
     diffusion = run.get("numerics", {}).get("diffusion")
@@ -263,6 +273,8 @@ def run_sections(config, mesh=None, *, temporal_interp: Optional[bool] = None,
         value = getattr(config.data, key, "")
         if value:
             data_stat[f"data.{key}"] = path_fingerprint(value)
+    for name, spec in (streams or {}).items():   # only the configured streams
+        data_stat[f"aux_streams.{name}"] = path_fingerprint(list(spec.path))
     out["data_stat"] = data_stat
     return out
 

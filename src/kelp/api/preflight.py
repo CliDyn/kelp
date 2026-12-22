@@ -22,12 +22,12 @@ import enum
 import numbers
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Callable, Mapping, Optional, Tuple
+from typing import Any, Callable, Mapping, Optional, Tuple, Union
 
 import numpy as np
 
 __all__ = ["Boundaries", "OuterGuard", "Outcome", "Preflight", "PreflightContext", "RunSubsteps",
-           "SubstepGuard"]
+           "StreamFieldInfo", "SubstepGuard"]
 
 #: the actions of a sub-step guard
 SUBSTEP_ACTIONS = ("set", "warn")
@@ -171,11 +171,20 @@ class Preflight:
     constants : mapping of str to float
         The run constants the module's kernels read as ``const.<name>``;
         stored as a read-only copy.
+    notes : tuple of str
+        Lines the module prints in the run summary and ``kelp info``, each as
+        ``  modules.<name>:  <note>`` after the module's guard lines.
+    metadata : mapping of str to str, int or float
+        Facts of the preflight the module reads back in its
+        ``attributes(preflight, run)`` (a read-only copy; never a kernel
+        constant, never in a run record).
     """
     n_sub: int = 1
     substep_guards: Tuple[SubstepGuard, ...] = ()
     outer_guards: Tuple[OuterGuard, ...] = ()
     constants: Mapping[str, float] = field(default_factory=dict)
+    notes: Tuple[str, ...] = ()
+    metadata: Mapping[str, Union[str, int, float]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "n_sub", _count(self.n_sub))
@@ -186,6 +195,40 @@ class Preflight:
             raise TypeError(f"Preflight.constants: {type(self.constants).__name__}; valid: a "
                             "mapping of name to number")
         object.__setattr__(self, "constants", MappingProxyType(dict(self.constants)))
+        notes = self.notes
+        if isinstance(notes, str) or not all(isinstance(n, str) for n in tuple(notes)):
+            raise TypeError(f"Preflight.notes: {notes!r}; valid: a tuple of str")
+        object.__setattr__(self, "notes", tuple(notes))
+        if not isinstance(self.metadata, Mapping):
+            raise TypeError(f"Preflight.metadata: {type(self.metadata).__name__}; valid: a "
+                            "mapping of name to str, int or float")
+        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
+
+
+@dataclass(frozen=True)
+class StreamFieldInfo:
+    """One role of an auxiliary stream a module reads, as resolved before the
+    modules' preflight (``PreflightContext.stream_fields``).
+
+    Attributes
+    ----------
+    stream : str
+        The stream (``data.aux_streams.<stream>``).
+    role : str
+        The role in that stream.
+    source_names : tuple of str
+        The file variables of the role, list members in order (summed at load).
+    units : str or None
+        The units in effect: the role's ``units:`` entry, else the variables'
+        common ``units`` attribute; None when neither exists.
+    has_depth : bool
+        The source variable has a vertical dimension.
+    """
+    stream: str
+    role: str
+    source_names: Tuple[str, ...]
+    units: Optional[str]
+    has_depth: bool
 
 
 def _read_only(array):
@@ -232,6 +275,9 @@ class PreflightContext:
         Every module's canonical config.
     diffusion_seed : int
         ``numerics.diffusion.seed``: the seed of a module without its own.
+    stream_fields : mapping
+        ``{(stream, role): StreamFieldInfo}`` of every auxiliary stream role
+        the run's modules read (empty without ``data.aux_streams``).
 
     The three methods call what the engine supplied: :meth:`seed_column`
     (column ``k`` of the seed file, tiled to the particles), :meth:`first_record`
@@ -263,11 +309,19 @@ class PreflightContext:
     _seed_column: Callable[[int], np.ndarray] = field(repr=False)
     _first_record: Callable[[], Any] = field(repr=False)
     _dz_min: Callable[[float, float], float] = field(repr=False)
+    stream_fields: Mapping[Tuple[str, str], StreamFieldInfo] = field(
+        default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         for name in ("z_levels", "depth", "release_step"):
             object.__setattr__(self, name, _read_only(getattr(self, name)))
         object.__setattr__(self, "modules", MappingProxyType(dict(self.modules)))
+        object.__setattr__(self, "stream_fields", MappingProxyType(dict(self.stream_fields)))
+
+    def stream_field(self, stream: str, role: str) -> Optional[StreamFieldInfo]:
+        """The role ``role`` of the stream ``stream`` as resolved for this run,
+        or None when the run reads no such role."""
+        return self.stream_fields.get((stream, role))
 
     def seed_column(self, k: int) -> np.ndarray:
         """Column ``k`` (1-based) of the seed file, one value per particle."""

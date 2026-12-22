@@ -707,17 +707,32 @@ def test_mode_rows_refused(tmp_path, row, case, text):
     assert text in _refused(_patch_case(tmp_path, **case))
 
 
-@pytest.mark.parametrize("hook", ["velocity_add", "base_velocity", "velocity_lock"])
+@pytest.mark.parametrize("hook", ["base_velocity", "velocity_lock"])
 def test_mode_rows_velocity_hooks_refused(tmp_path, monkeypatch, hook):
-    """A module with a ``velocity_add`` (windage), ``base_velocity``
-    (icebergs) or ``velocity_lock`` (two-state ice) kernel next to
-    ``sea_ice`` is refused before any output: the hook is not driven by this
-    version."""
+    """A module with a ``base_velocity`` (icebergs) or ``velocity_lock``
+    (two-state ice) kernel next to ``sea_ice`` is refused before any output:
+    the hook is not driven by this version (``velocity_add`` is driven)."""
     monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
     registry.register_module(_hook_module(hook))
     cfg = _patch_case(tmp_path, modules={"sea_ice": {"conc_var": "a_ice"}, "hooked": {}})
     assert _refused(cfg) == (f"modules.hooked: hook {hook!r} is not driven by this version "
                              "of KELP")
+
+
+def test_mode_rows_velocity_add_refused(tmp_path, monkeypatch):
+    """A module with a ``velocity_add`` kernel (windage) next to ``sea_ice``
+    is refused before any output by the pair rule ``masked_primary_add``:
+    velocity terms are not added to a masked ice velocity in this version.
+
+    Mutant: the rule dropped from ``PAIR_RULES`` -> red (the run starts)."""
+    from tests._velocity_add_bare import BareAdd
+    monkeypatch.setattr(registry, "_RUNTIME_MODULES", {})
+    registry.register_module(BareAdd)
+    cfg = _patch_case(tmp_path, modules={"sea_ice": {"conc_var": "a_ice"}, "bare_add": {}})
+    assert _refused(cfg) == ("modules: rule 'masked_primary_add': the module holding the "
+                             "masked primary field (sea_ice) and module 'bare_add' writes "
+                             "velocity.add: velocity terms would be added to a masked ice "
+                             "velocity, a combination this version does not define")
 
 
 def test_mode_rows_accepted(tmp_path):

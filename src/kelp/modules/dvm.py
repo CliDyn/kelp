@@ -48,13 +48,17 @@ Configuration (``modules.dvm``)::
     # fixed_band:
     # band: [50.0, 80.0]          # m, [z_t, z_b], required for fixed_band, 0 <= z_t <= z_b
     # isolume:
-    # i_pref: 5.0e-3              # in the irradiance unit of i_zen
+    # i_pref: 5.0e-3              # in the irradiance unit of i_zen (solar) or light.units
     # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}   # source required
+    # light: {source: swr, stream: atmos, units: W m-2, f_par: 0.43}     # light from a field
+    # light: {source: par0, stream: atmos, units: umol m-2 s-1}          # surface PAR
     # attenuation: {kind: constant, k_c: 0.04}
+    # attenuation: {kind: chl, stream: bgc, k_w: 0.04, a_chl: 0.03}      # from chlorophyll
     # deadband: 0.0               # m
     # z_min: 0.0
     # z_max: null                 # null = the local bed
     dt_switch: 600.0              # s, the largest dt_sub for switch timing
+    # write_phase: false          # solar_switch only: the uint8 dvm_phase per record
 
 Valid ranges: ``w_down``, ``w_up`` in ``[1e-5, 0.3]`` m/s; each band ``0 <=
 z_t <= z_b`` (the two bands are not compared); ``h_c`` in ``[-18, 10]``
@@ -62,18 +66,39 @@ degrees (0 the geometric horizon, -6 and -12 the starts of nautical and
 astronomical twilight); ``i_pref > 0``, ``i_zen > 0``, ``i_s`` in ``[0,
 1)``, ``epsilon > 0``; ``k_c`` in ``[0.02, 2]`` 1/m; ``deadband >= 0``;
 ``0 <= z_min <= z_max``; ``dt_switch >= 1`` s (``solar_switch`` and
-``isolume`` only).  ``light.source: swr | par0`` and ``attenuation.kind:
-chl`` are not in this version.
+``isolume`` only).
 
-Before any output the module checks the run (its ``preflight``): the solar
-rules need a time axis with a calendar epoch in a calendar of
+Light from a field (``isolume``): ``light.source: swr`` takes the surface
+light ``I0 = f_par·swr`` from the role ``swr`` of the auxiliary stream
+``light.stream`` (net shortwave, W m-2; ``f_par`` in ``[0.4, 0.5]``, default
+0.43), ``light.source: par0`` takes ``I0`` from the role ``par`` (surface
+PAR: a 2-D field, or the top level of a 3-D one) in ``light.units``;
+``light.units`` (``W m-2`` or ``umol m-2 s-1``) is the unit of ``i_pref``
+and of ``I0`` (``swr`` is in W m-2: no conversion).  The field is sampled
+once per step at the step start and held over the step's sub-steps; where
+the sample is missing the particle does not swim for that step.  The
+attenuation ``attenuation.kind: chl`` is ``k = k_w + a_chl·max(Chl, 0)``
+from the role ``chl`` of the stream ``attenuation.stream`` (mg m-3, at the
+particle's depth; a 2-D field is used at every depth), ``k_w`` where Chl is
+missing (``k_w > 0``, default 0.04 1/m; ``a_chl >= 0``, default 0.03 m2 per
+mg Chl).  The light records may be at most 3 h apart (a warning above 1 h).
+
+The diagnostic ``write_phase: true`` (``solar_switch`` only) writes the
+``uint8`` record property ``dvm_phase`` (0 night, 1 day: the switch's day
+test at the step start and the step-start position; the record after step
+``g`` holds the phase of step ``g``'s start; never in a restart).
+
+Before any output the module checks the run (its ``preflight``): a rule that
+reads the solar time (``solar_switch``, ``isolume`` with ``light.source:
+solar``) needs a time axis with a calendar epoch in a calendar of
 :data:`CALENDAR_MAPPINGS`; the sub-steps of the column step are set by
 ``dt_sub <= 0.5·Δz_min / max(w_down, w_up)`` (``Δz_min`` the thinnest full
-wet layer of the whole column, so every shard gets the same number) and, for
-the solar rules, ``dt_sub <= dt_switch``; a warning names an outer step with
-``max(w_down, w_up)·|dt| > 0.5·Δz_min``.  The module has no property, no
-random stream and no state.  The kernels are pure scalar functions of
-:mod:`kelp.api.ops` (:data:`KERNEL_FUNCTIONS`).
+wet layer of the whole column, so every shard gets the same number) and, with
+the solar time, ``dt_sub <= dt_switch``; with light from a field a warning
+names an outer step with ``|dt| > dt_switch`` (the held light is not refined
+by sub-steps); a warning names an outer step with ``max(w_down, w_up)·|dt| >
+0.5·Δz_min``.  The module has no random stream and no state.  The kernels
+are pure scalar functions of :mod:`kelp.api.ops` (:data:`KERNEL_FUNCTIONS`).
 
 This module imports only :mod:`kelp.api`, NumPy and the standard library.
 """
@@ -88,11 +113,13 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 import numpy as np
 
 from kelp.api import ops
-from kelp.api import BackwardPolicy, KernelSpec, OuterGuard, Preflight, Resources, SubstepGuard
+from kelp.api import (BackwardPolicy, FieldRequirement, KernelSpec, OuterGuard, Preflight,
+                      PropertySpec, Resources, SubstepGuard)
 
 __all__ = ["CALENDAR_MAPPINGS", "D2R", "DielMigration", "GAMMA", "KERNEL_FUNCTIONS",
-           "MODULE_ID", "TWO_PI", "band_velocity", "isolume_band", "richards_tau",
-           "sin_solar_elevation", "w_fixed_band", "w_isolume", "w_solar_switch"]
+           "MODULE_ID", "TWO_PI", "band_velocity", "chl_attenuation", "dvm_phase_of",
+           "isolume_band", "richards_tau", "sin_solar_elevation", "w_fixed_band", "w_isolume",
+           "w_isolume_field", "w_isolume_field_chl", "w_isolume_solar_chl", "w_solar_switch"]
 
 #: the module id (kelp.api.ids.BUILTIN_MODULE_IDS["dvm"]); the module draws nothing
 MODULE_ID = 33
@@ -180,8 +207,51 @@ def w_fixed_band(z_refl, dt_sub, z_top, z_bot, w_down, w_up, band_t, band_b):
     return band_velocity(z_refl, zt, zb, w_down, w_up, dt_sub)
 
 
-#: every function a KernelSpec of this module may hold
-KERNEL_FUNCTIONS = (w_solar_switch, w_isolume, w_fixed_band)
+def chl_attenuation(chl, chl_ok, k_w, a_chl):
+    """The attenuation from chlorophyll, 1/m: ``k_w + a_chl·max(chl, 0)`` where the sample
+    is valid (``chl_ok``), else the clear-water ``k_w``."""
+    return ops.select(chl_ok > 0.5, k_w + a_chl * ops.maximum(chl, 0.0), k_w)
+
+
+def w_isolume_field(z_refl, dt_sub, z_top, z_bot, light, light_ok, w_down, w_up, i_pref,
+                    f_light, k_c, deadband, z_min, z_max):
+    """The term of ``isolume`` with light from a field: towards the band around the depth
+    where the surface light ``f_light·light`` (the step-start sample, held over the step)
+    attenuated by ``k_c`` equals ``i_pref``; zero where the sample is missing."""
+    zt, zb = isolume_band(f_light * light, i_pref, k_c, deadband, z_min, z_max, z_top, z_bot)
+    return ops.select(light_ok > 0.5, band_velocity(z_refl, zt, zb, w_down, w_up, dt_sub), 0.0)
+
+
+def w_isolume_field_chl(z_refl, dt_sub, z_top, z_bot, light, light_ok, chl, chl_ok, w_down,
+                        w_up, i_pref, f_light, k_w, a_chl, deadband, z_min, z_max):
+    """:func:`w_isolume_field` with the attenuation :func:`chl_attenuation` of the
+    step-start chlorophyll sample."""
+    k = chl_attenuation(chl, chl_ok, k_w, a_chl)
+    zt, zb = isolume_band(f_light * light, i_pref, k, deadband, z_min, z_max, z_top, z_bot)
+    return ops.select(light_ok > 0.5, band_velocity(z_refl, zt, zb, w_down, w_up, dt_sub), 0.0)
+
+
+def w_isolume_solar_chl(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000, chl, chl_ok,
+                        w_down, w_up, i_pref, i_zen, i_s, eps, k_w, a_chl, deadband, z_min,
+                        z_max):
+    """:func:`w_isolume` (the clear-sky solar light of each sub-step) with the attenuation
+    :func:`chl_attenuation` of the step-start chlorophyll sample."""
+    s = sin_solar_elevation(n_j2000, lon_geo, lat_geo)
+    i0 = i_zen * richards_tau(s, i_s, eps)
+    k = chl_attenuation(chl, chl_ok, k_w, a_chl)
+    zt, zb = isolume_band(i0, i_pref, k, deadband, z_min, z_max, z_top, z_bot)
+    return band_velocity(z_refl, zt, zb, w_down, w_up, dt_sub)
+
+
+def dvm_phase_of(lon_geo, lat_geo, n_j2000, sin_h_c):
+    """The diel phase of ``solar_switch`` (``update_state``, at the step start and the
+    step-start position): 1 (day) while ``sin h > sin h_c``, else 0 (night)."""
+    return ops.select(sin_solar_elevation(n_j2000, lon_geo, lat_geo) > sin_h_c, 1.0, 0.0)
+
+
+#: every function a KernelSpec of this module may hold (and the helper chl_attenuation)
+KERNEL_FUNCTIONS = (w_solar_switch, w_isolume, w_fixed_band, chl_attenuation, w_isolume_field,
+                    w_isolume_field_chl, w_isolume_solar_chl, dvm_phase_of)
 
 
 # ---------------------------------------------------------------------------
@@ -196,7 +266,7 @@ RULE_KEYS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
                 "z_min", "z_max", "dt_switch"),
     "fixed_band": ("rule", "w_down", "w_up", "band"),
 })
-#: the solar rules: they read the time argument and the geographic position
+#: the rules that may read the solar time (solar_switch always, isolume with light.source: solar)
 SOLAR_RULES = ("solar_switch", "isolume")
 #: calendar name (lower case) -> how its dates map to a Gregorian instant; the table of the
 #: core's solar time (kelp.engine.solar_time.CALENDAR_MAPPINGS), which this module may not import
@@ -222,12 +292,37 @@ DEFAULT_EPSILON = 1.0e-3
 DEFAULT_K_C = 0.04
 #: the fraction of the thinnest layer a particle may swim in one sub-step
 LAYER_FRACTION = 0.5
-LIGHT_SOURCES = ("solar",)
-#: the light sources and attenuations of a later version (refused with their own message)
-_LATER_SOURCES = ("swr", "par0")
-_LATER_ATTENUATIONS = ("chl",)
-_LIGHT_KEYS = ("source", "i_zen", "i_s", "epsilon")
-_ATTENUATION_KEYS = ("kind", "k_c")
+LIGHT_SOURCES = ("solar", "swr", "par0")
+#: the light sources read from an auxiliary stream (held over the outer step)
+FIELD_SOURCES = ("swr", "par0")
+ATTENUATIONS = ("constant", "chl")
+#: the keys of each light source and of each attenuation kind, in canonical order
+_LIGHT_KEYS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
+    "solar": ("source", "i_zen", "i_s", "epsilon"),
+    "swr": ("source", "stream", "units", "f_par"),
+    "par0": ("source", "stream", "units"),
+})
+_ATTENUATION_KEYS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
+    "constant": ("kind", "k_c"),
+    "chl": ("kind", "stream", "k_w", "a_chl"),
+})
+#: the units of i_pref and of the surface light of a field source
+LIGHT_UNITS = ("W m-2", "umol m-2 s-1")
+#: the units of the net shortwave flux (light.source: swr)
+SWR_UNITS = "W m-2"
+#: the units class of the chlorophyll field
+CHL_UNITS = "mg m-3"
+#: the role names the module requests from its streams
+LIGHT_ROLES: Mapping[str, str] = MappingProxyType({"swr": "swr", "par0": "par"})
+CHL_ROLE = "chl"
+#: the largest interval between the records of a light field the run accepts, and the interval
+#: above which it warns, s (a field cue needs the diel cycle)
+LIGHT_MAX_INTERVAL_S = 10800.0
+LIGHT_WARN_INTERVAL_S = 3600.0
+DEFAULT_F_PAR = 0.43
+F_PAR_RANGE = (0.4, 0.5)
+DEFAULT_K_W = 0.04
+DEFAULT_A_CHL = 0.03
 _SPEED_VALID = "valid: a finite number of m/s in [1e-05, 0.3]"
 _BAND_VALID = "valid: [z_t, z_b] in m with 0 <= z_t <= z_b"
 _POSITIVE = "valid: a finite number > 0"
@@ -262,17 +357,22 @@ def _unknown(where: str, raw: Mapping, valid) -> None:
                          f"{', '.join(unknown)}; valid: {', '.join(valid)}")
 
 
+#: a key of every rule outside RULE_KEYS (checked by _write_phase; appended to the canonical
+#: config only when true, so a configuration without it keeps its canonical form)
+_EXTRA_KEYS = ("write_phase",)
+
+
 def _check_keys(rule: str, raw: Mapping) -> None:
     """Refuses a key of another rule (naming the rules it belongs to) and an unknown key."""
     valid = RULE_KEYS[rule]
     for key in raw:
-        if key in valid:
+        if key in valid or key in _EXTRA_KEYS:
             continue
         owners = [r for r in RULES if key in RULE_KEYS[r]]
         if owners:
             raise ValueError(f"{key}: a key of rule {', '.join(owners)}, not of rule {rule}; "
                              f"valid: {', '.join(valid)}")
-    _unknown("", raw, valid)
+    _unknown("", {k: v for k, v in raw.items() if k not in _EXTRA_KEYS}, valid)
 
 
 def _speed(key: str, value) -> float:
@@ -323,52 +423,106 @@ def _dt_switch(raw: Mapping) -> float:
     return value
 
 
+def _stream_name(key: str, value) -> str:
+    valid = "valid: the name of an entry of data.aux_streams"
+    if value is None:
+        raise ValueError(f"{key} is required; {valid}")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key}: {value!r}; {valid}")
+    return value
+
+
+_LIGHT_VALID = "valid: a mapping with source (solar, swr or par0) and its keys"
+
+
 def _parse_light(raw) -> Dict[str, Any]:
     if raw is None:
-        raise ValueError("light is required with rule isolume; valid: a mapping with source "
-                         "(solar) and i_zen")
-    raw = _mapping("light", raw, "valid: a mapping with source (solar) and i_zen")
+        raise ValueError(f"light is required with rule isolume; {_LIGHT_VALID}")
+    raw = _mapping("light", raw, _LIGHT_VALID)
     if "source" not in raw:
         raise ValueError("light.source is required with rule isolume; valid: "
                          + ", ".join(LIGHT_SOURCES))
     source = raw["source"]
-    if isinstance(source, str) and source in _LATER_SOURCES:
-        # before the key check: a later source comes with keys of its own
-        raise ValueError(f"light.source {source!r}: not in this version; use light.source: solar")
-    _unknown("light: ", raw, _LIGHT_KEYS)
     if not isinstance(source, str) or source not in LIGHT_SOURCES:
         raise ValueError(f"light.source: {source!r}; valid: {', '.join(LIGHT_SOURCES)}")
-    if raw.get("i_zen") is None:
-        raise ValueError(f"light.i_zen is required; {_POSITIVE}")
-    i_zen = _positive("light.i_zen", raw["i_zen"])
-    i_s = DEFAULT_I_S
-    if raw.get("i_s") is not None:
-        valid = "valid: a finite number in [0, 1)"
-        i_s = _real("light.i_s", raw["i_s"], valid)
-        if not 0.0 <= i_s < 1.0:
-            raise ValueError(f"light.i_s: {i_s!r}; {valid}")
-    epsilon = DEFAULT_EPSILON
-    if raw.get("epsilon") is not None:
-        epsilon = _positive("light.epsilon", raw["epsilon"])
-    return {"source": source, "i_zen": i_zen, "i_s": i_s, "epsilon": epsilon}
+    _unknown("light: ", raw, _LIGHT_KEYS[source])
+    if source == "solar":
+        if raw.get("i_zen") is None:
+            raise ValueError(f"light.i_zen is required; {_POSITIVE}")
+        i_zen = _positive("light.i_zen", raw["i_zen"])
+        i_s = DEFAULT_I_S
+        if raw.get("i_s") is not None:
+            valid = "valid: a finite number in [0, 1)"
+            i_s = _real("light.i_s", raw["i_s"], valid)
+            if not 0.0 <= i_s < 1.0:
+                raise ValueError(f"light.i_s: {i_s!r}; {valid}")
+        epsilon = DEFAULT_EPSILON
+        if raw.get("epsilon") is not None:
+            epsilon = _positive("light.epsilon", raw["epsilon"])
+        return {"source": source, "i_zen": i_zen, "i_s": i_s, "epsilon": epsilon}
+    stream = _stream_name("light.stream", raw.get("stream"))
+    units_valid = f"valid: {', '.join(LIGHT_UNITS)} (the units of i_pref and of the light)"
+    units = raw.get("units")
+    if units is None:
+        raise ValueError(f"light.units is required with light.source {source}; {units_valid}")
+    if not isinstance(units, str) or units not in LIGHT_UNITS:
+        raise ValueError(f"light.units: {units!r}; {units_valid}")
+    if source == "swr" and units != SWR_UNITS:
+        raise ValueError(f"light.units: {units!r}: swr is in W m-2, so i_pref must be in "
+                         "W m-2; there is no conversion")
+    out: Dict[str, Any] = {"source": source, "stream": stream, "units": units}
+    if source == "swr":
+        f_par = DEFAULT_F_PAR
+        if raw.get("f_par") is not None:
+            f_par = _ranged("light.f_par", raw["f_par"], *F_PAR_RANGE,
+                            "valid: a finite number in [0.4, 0.5]")
+        out["f_par"] = f_par
+    return out
 
 
 def _parse_attenuation(raw) -> Dict[str, Any]:
     if raw is None:
         return {"kind": "constant", "k_c": DEFAULT_K_C}
-    raw = _mapping("attenuation", raw, "valid: a mapping with kind (constant) and k_c")
+    raw = _mapping("attenuation", raw, "valid: a mapping with kind (constant or chl) and its "
+                   "keys")
     kind = raw.get("kind", "constant")
-    if isinstance(kind, str) and kind in _LATER_ATTENUATIONS:
-        raise ValueError(f"attenuation.kind {kind!r}: not in this version; use attenuation.kind: "
-                         "constant")
-    _unknown("attenuation: ", raw, _ATTENUATION_KEYS)
-    if kind != "constant":
-        raise ValueError(f"attenuation.kind: {kind!r}; valid: constant")
-    k_c = DEFAULT_K_C
-    if raw.get("k_c") is not None:
-        k_c = _ranged("attenuation.k_c", raw["k_c"], *K_C_RANGE,
-                      "valid: a finite number of 1/m in [0.02, 2]")
-    return {"kind": "constant", "k_c": k_c}
+    if not isinstance(kind, str) or kind not in ATTENUATIONS:
+        raise ValueError(f"attenuation.kind: {kind!r}; valid: {', '.join(ATTENUATIONS)}")
+    _unknown("attenuation: ", raw, _ATTENUATION_KEYS[kind])
+    if kind == "constant":
+        k_c = DEFAULT_K_C
+        if raw.get("k_c") is not None:
+            k_c = _ranged("attenuation.k_c", raw["k_c"], *K_C_RANGE,
+                          "valid: a finite number of 1/m in [0.02, 2]")
+        return {"kind": "constant", "k_c": k_c}
+    stream = _stream_name("attenuation.stream", raw.get("stream"))
+    k_w = DEFAULT_K_W
+    if raw.get("k_w") is not None:
+        k_w = _real("attenuation.k_w", raw["k_w"], "valid: a finite number of 1/m > 0")
+        if not k_w > 0.0:
+            raise ValueError(f"attenuation.k_w: {k_w!r}; valid: a finite number of 1/m > 0")
+    a_chl = DEFAULT_A_CHL
+    if raw.get("a_chl") is not None:
+        valid = "valid: a finite number of m2 per mg Chl >= 0"
+        a_chl = _real("attenuation.a_chl", raw["a_chl"], valid)
+        if not a_chl >= 0.0:
+            raise ValueError(f"attenuation.a_chl: {a_chl!r}; {valid}")
+    return {"kind": "chl", "stream": stream, "k_w": k_w, "a_chl": a_chl}
+
+
+def _write_phase(rule: str, raw: Mapping) -> bool:
+    """``write_phase`` (default false): true only with ``solar_switch``."""
+    value = raw.get("write_phase")
+    if value is None:
+        return False
+    if not _is_bool(value):
+        raise ValueError(f"write_phase: {value!r}; valid: true or false")
+    value = bool(value)
+    if value and rule != "solar_switch":
+        raise ValueError(f"write_phase: true is a diagnostic of rule solar_switch (its day/night "
+                         f"test), not of rule {rule}; valid: write_phase: false, or rule: "
+                         "solar_switch")
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -382,12 +536,15 @@ class DielMigration:
     version = "1"
     module_id = MODULE_ID
 
-    def __init__(self, rule: str, w_down: float, w_up: float, params: Mapping[str, Any]) -> None:
+    def __init__(self, rule: str, w_down: float, w_up: float, params: Mapping[str, Any],
+                 write_phase: bool = False) -> None:
         self.rule = rule
         self.w_down = float(w_down)
         self.w_up = float(w_up)
         #: the rule's own settings, as in the canonical config
         self.params = dict(params)
+        #: the dvm_phase diagnostic (solar_switch only)
+        self.write_phase = bool(write_phase)
 
     # --- the configuration ---------------------------------------------------------------------
 
@@ -435,7 +592,7 @@ class DielMigration:
             if raw.get("band") is None:
                 raise ValueError(f"band is required with rule fixed_band; {_BAND_VALID}")
             params["band"] = list(_band("band", raw["band"]))
-        return cls(rule, w_down, w_up, params)
+        return cls(rule, w_down, w_up, params, write_phase=_write_phase(rule, raw))
 
     def canonical_config(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {"rule": self.rule, "w_down": self.w_down, "w_up": self.w_up}
@@ -443,15 +600,62 @@ class DielMigration:
             value = self.params[key]
             out[key] = dict(value) if isinstance(value, dict) else (
                 list(value) if isinstance(value, list) else value)
+        if self.write_phase:
+            out["write_phase"] = True
         return out
+
+    # --- the settings ------------------------------------------------------------------------
+
+    def _light(self) -> Optional[Mapping[str, Any]]:
+        return self.params["light"] if self.rule == "isolume" else None
+
+    def _attenuation(self) -> Optional[Mapping[str, Any]]:
+        return self.params["attenuation"] if self.rule == "isolume" else None
+
+    def _field_light(self) -> bool:
+        """The light comes from a field (``swr`` or ``par0``)."""
+        light = self._light()
+        return light is not None and light["source"] in FIELD_SOURCES
+
+    def _chl(self) -> bool:
+        """The attenuation comes from chlorophyll."""
+        att = self._attenuation()
+        return att is not None and att["kind"] == "chl"
+
+    def _solar_time(self) -> bool:
+        """The rule reads the solar time (``solar_switch``; ``isolume`` with ``solar``)."""
+        return self.rule == "solar_switch" or (self.rule == "isolume"
+                                               and not self._field_light())
 
     # --- the declaration -----------------------------------------------------------------------
 
     def properties(self):
-        return ()
+        """``dvm_phase`` with ``write_phase: true``, else none."""
+        if not self.write_phase:
+            return ()
+        return (PropertySpec("dvm_phase", "uint8", initial=0, to_write=True, restart=False,
+                             flags=((0, "night"), (1, "day")),
+                             long_name="diel phase at the step start"),)
 
     def required_fields(self):
-        return ()
+        """The light field (``swr``: the role ``swr`` in W m-2; ``par0``: the top level of the
+        role ``par`` in ``light.units``; each at most 3 h between records, a warning above
+        1 h) and the chlorophyll field (the role ``chl`` in mg m-3), all ``passive_step``."""
+        out = []
+        light = self._light()
+        if light is not None and light["source"] == "swr":
+            out.append(FieldRequirement(light["stream"], LIGHT_ROLES["swr"], "passive_step",
+                                        units=SWR_UNITS, max_interval_s=LIGHT_MAX_INTERVAL_S,
+                                        warn_interval_s=LIGHT_WARN_INTERVAL_S))
+        elif light is not None and light["source"] == "par0":
+            out.append(FieldRequirement(light["stream"], LIGHT_ROLES["par0"], "passive_step",
+                                        level="top", units=light["units"],
+                                        max_interval_s=LIGHT_MAX_INTERVAL_S,
+                                        warn_interval_s=LIGHT_WARN_INTERVAL_S))
+        if self._chl():
+            out.append(FieldRequirement(self.params["attenuation"]["stream"], CHL_ROLE,
+                                        "passive_step", units=CHL_UNITS))
+        return tuple(out)
 
     def resources(self) -> Resources:
         return Resources(writes=["velocity.vertical"])
@@ -464,17 +668,34 @@ class DielMigration:
         return {}
 
     def kernels(self):
-        """One ``vertical_velocity`` kernel of the rule; the solar rules read the geographic
-        position and the time argument ``n_j2000``."""
+        """One ``vertical_velocity`` kernel of the rule (a rule reading the solar time reads
+        the geographic position and the time argument ``n_j2000``; light and chlorophyll from
+        a field are the inputs ``field.<role>``, ``field_ok.<role>``) and, with
+        ``write_phase``, the ``update_state`` kernel :func:`dvm_phase_of`."""
         head = ("z_refl", "dt_sub", "z_top", "z_bot")
         geo = ("lon_geo", "lat_geo", "n_j2000")
-        fn = {"solar_switch": w_solar_switch, "isolume": w_isolume,
-              "fixed_band": w_fixed_band}[self.rule]
+        solar = self._solar_time()
+        fields: Tuple[str, ...] = ()
+        if self._field_light():
+            role = LIGHT_ROLES[self.params["light"]["source"]]
+            fields += (f"field.{role}", f"field_ok.{role}")
+        if self._chl():
+            fields += (f"field.{CHL_ROLE}", f"field_ok.{CHL_ROLE}")
+        if self.rule == "isolume":
+            fn = {(False, False): w_isolume, (False, True): w_isolume_solar_chl,
+                  (True, False): w_isolume_field,
+                  (True, True): w_isolume_field_chl}[(self._field_light(), self._chl())]
+        else:
+            fn = {"solar_switch": w_solar_switch, "fixed_band": w_fixed_band}[self.rule]
         names = fn.__code__.co_varnames[:fn.__code__.co_argcount]
-        solar = self.rule in SOLAR_RULES
-        fixed = head + geo if solar else head
+        fixed = head + (geo if solar else ()) + fields
         inputs = fixed + tuple(f"const.{p}" for p in names[len(fixed):])
-        return (KernelSpec("vertical_velocity", fn, inputs, ("dw",), needs_geo_pos=solar),)
+        out = [KernelSpec("vertical_velocity", fn, inputs, ("dw",), needs_geo_pos=solar)]
+        if self.write_phase:
+            out.append(KernelSpec("update_state", dvm_phase_of,
+                                  ("lon_geo", "lat_geo", "n_j2000", "const.sin_h_c"),
+                                  ("dvm_phase",), needs_geo_pos=True, statuses=("ALIVE",)))
+        return tuple(out)
 
     # --- before the run --------------------------------------------------------------------------
 
@@ -487,9 +708,17 @@ class DielMigration:
                        night_t=p["night_band"][0], night_b=p["night_band"][1],
                        sin_h_c=math.sin(p["h_c"] * D2R))
         elif self.rule == "isolume":
-            out.update(i_pref=p["i_pref"], i_zen=p["light"]["i_zen"], i_s=p["light"]["i_s"],
-                       eps=p["light"]["epsilon"], k_c=p["attenuation"]["k_c"],
-                       deadband=p["deadband"], z_min=p["z_min"],
+            light, att = p["light"], p["attenuation"]
+            out.update(i_pref=p["i_pref"])
+            if light["source"] == "solar":
+                out.update(i_zen=light["i_zen"], i_s=light["i_s"], eps=light["epsilon"])
+            else:
+                out.update(f_light=light["f_par"] if light["source"] == "swr" else 1.0)
+            if att["kind"] == "chl":
+                out.update(k_w=att["k_w"], a_chl=att["a_chl"])
+            else:
+                out.update(k_c=att["k_c"])
+            out.update(deadband=p["deadband"], z_min=p["z_min"],
                        z_max=sys.float_info.max if p["z_max"] is None else p["z_max"])
         else:
             out.update(band_t=p["band"][0], band_b=p["band"][1])
@@ -509,13 +738,25 @@ class DielMigration:
                              f"{', '.join(CALENDAR_MAPPINGS)}, or rule: fixed_band")
         return _MAPPING_CODES[mapping]
 
+    def _stream_info(self, context, stream: str, role: str, key: str):
+        """The resolved stream role (``context.stream_field``); refuses a run that resolved
+        none (the stream is resolved before the modules' preflight)."""
+        info = context.stream_field(stream, role)
+        if info is None:
+            raise ValueError(f"{key} {stream!r}: the run resolved no role {role!r} of "
+                             f"data.aux_streams.{stream} before the preflight; valid: a run "
+                             "that resolves its auxiliary streams (run_tracking, kelp run, "
+                             "kelp info)")
+        return info
+
     def preflight(self, context) -> Preflight:
-        """The checks before any output, the sub-step guards and the run constants."""
+        """The checks before any output, the sub-step guards, the run constants and, with
+        fields, the ``kelp info`` line and the source names of the fields."""
         if float(context.time_dir) < 0.0:
             raise ValueError("backward tracking: a band attracts, so the swimming is not "
                              "time-reversible; valid: mode.time_dir: 1")
         constants: Dict[str, float] = self._constants()
-        if self.rule in SOLAR_RULES:
+        if self._solar_time():
             constants["calendar_mapping"] = float(self._calendar_code(context.calendar))
         z_levels = context.z_levels
         z_top = (float(z_levels[0]) if z_levels is not None and np.asarray(z_levels).size
@@ -530,25 +771,68 @@ class DielMigration:
                       f"{dz:g} m / {w_max:g} m/s")
             substep.append(SubstepGuard("layer crossing", bound, "set", detail))
             outer.append(OuterGuard("layer crossing per step", bound, detail))
-        if self.rule in SOLAR_RULES:
+        if self._solar_time():
             dt_switch = float(self.params["dt_switch"])
             substep.append(SubstepGuard("switch timing", dt_switch, "set",
                                         f"dt_switch = {dt_switch:g} s"))
+        elif self._field_light():
+            # the field light is held over the outer step: sub-steps do not refine it
+            dt_switch = float(self.params["dt_switch"])
+            outer.append(OuterGuard("switch timing", dt_switch,
+                                    f"dt_switch = {dt_switch:g} s; the light field is held "
+                                    "over the step"))
+        parts, metadata, notes = [], {}, []
+        if self._field_light():
+            light = self.params["light"]
+            role = LIGHT_ROLES[light["source"]]
+            info = self._stream_info(context, light["stream"], role, "light.stream")
+            names = " + ".join(info.source_names)
+            parts.append(f"light {light['source']} from stream {light['stream']} ({names}, "
+                         f"{light['units']})")
+            metadata["light_variable"] = names
+            metadata["light_units"] = str(light["units"])
+        if self._chl():
+            stream = self.params["attenuation"]["stream"]
+            info = self._stream_info(context, stream, CHL_ROLE, "attenuation.stream")
+            names = " + ".join(info.source_names)
+            parts.append(f"attenuation chl from stream {stream} ({names}, {CHL_UNITS})")
+            metadata["chl_variable"] = names
+            if not info.has_depth:
+                notes.append("chl: 2-D field, used at every depth")
+        if parts:
+            notes.insert(0, "; ".join(parts))
         return Preflight(n_sub=1, substep_guards=tuple(substep), outer_guards=tuple(outer),
-                         constants=constants)
+                         constants=constants, notes=tuple(notes), metadata=metadata)
 
     def attributes(self, preflight, run) -> Dict[str, Any]:
-        """The global attributes: the rule, the run's sub-steps and, for the solar rules, the
-        calendar mapping of the time argument and ``h_c`` (``solar_switch``) or the light
-        source and the attenuation (``isolume``); the same in every shard, leg and
-        realization."""
+        """The global attributes: the rule, the run's sub-steps and, with the solar time, the
+        calendar mapping of the time argument; ``h_c`` (``solar_switch``) or the light
+        source and the attenuation (``isolume``); with light or chlorophyll from a field their
+        streams, source variables and settings, with ``write_phase`` ``dvm_phase_written``;
+        the same in every shard, leg and realization."""
         out: Dict[str, Any] = {"dvm_rule": self.rule, "dvm_n_sub": int(run.n_sub)}
         if self.rule == "solar_switch":
             out["dvm_h_c_deg"] = float(self.params["h_c"])
         if self.rule == "isolume":
             out["dvm_light_source"] = str(self.params["light"]["source"])
             out["dvm_attenuation"] = str(self.params["attenuation"]["kind"])
-        if self.rule in SOLAR_RULES:
+        if self._solar_time():
             code = int(preflight.constants["calendar_mapping"])
             out["dvm_calendar_mapping"] = next(m for m, c in _MAPPING_CODES.items() if c == code)
+        meta = preflight.metadata
+        if self._field_light():
+            light = self.params["light"]
+            out["dvm_light_stream"] = str(light["stream"])
+            out["dvm_light_variable"] = str(meta["light_variable"])
+            out["dvm_light_units"] = str(meta["light_units"])
+            if light["source"] == "swr":
+                out["dvm_f_par"] = float(light["f_par"])
+        if self._chl():
+            att = self.params["attenuation"]
+            out["dvm_chl_stream"] = str(att["stream"])
+            out["dvm_chl_variable"] = str(meta["chl_variable"])
+            out["dvm_k_w"] = float(att["k_w"])
+            out["dvm_a_chl"] = float(att["a_chl"])
+        if self.write_phase:
+            out["dvm_phase_written"] = 1
         return out

@@ -56,7 +56,8 @@ from ..api import Preflight, PreflightContext, RunSubsteps
 from ..core.config import var_az_refusal
 from .registry import ResolvedModules, column_active
 
-__all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "az_curvature_bound", "build_context",
+__all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "RESERVED_ATTRIBUTE_PREFIXES",
+           "az_curvature_bound", "build_context",
            "check_preflighted", "dz_min", "preflight_clock", "preflight_lines",
            "preflight_modules", "preflight_realizations", "realization_lines",
            "resolve_generated_dir", "run_folder_of"]
@@ -77,16 +78,19 @@ _CORE_PREFIX = "column_"
 _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
 _POST = "post_step"
+_ADD = "velocity_add"
+_UPDATE = "update_state"
 _CONST = "const."
 _SEED_COLUMN = "seed_column_"
 #: constants are exact in float64 up to this magnitude when they are integers
 _INT_LIMIT = 2 ** 53
 #: The global attributes of a trajectory store that the core writes (the run's metadata,
 #: the writer's own and the provenance stamps): a module attribute may not take one of these
-#: names, nor a name that starts with ``restart_`` (the restart block's).
+#: names, nor a name that starts with one of :data:`RESERVED_ATTRIBUTE_PREFIXES` (the restart
+#: block's ``restart_*`` and the auxiliary streams' ``aux_stream_*``).
 CORE_ATTRIBUTES = frozenset({
-    "Conventions", "beaching_criteria", "beaching_depth_min", "beaching_enabled",
-    "beaching_realization_id", "beaching_resuspension", "beaching_seed", "beaching_use_eta",
+    "Conventions", "backward_frozen_modules", "beaching_criteria", "beaching_depth_min",
+    "beaching_enabled", "beaching_realization_id", "beaching_resuspension", "beaching_seed", "beaching_use_eta",
     "diffusion_az_const", "diffusion_az_enabled", "diffusion_composition", "diffusion_enabled",
     "diffusion_kh_meridional", "diffusion_kh_zonal", "diffusion_realization_id",
     "diffusion_scheme", "diffusion_seed", "diffusion_var_az", "dt", "edge_leastsq_bc",
@@ -101,9 +105,11 @@ CORE_ATTRIBUTES = frozenset({
     "release_dates", "rk45_h_min", "rk45_tol_m", "rotation_angles", "sample_interp",
     "start_time_idx", "statistics_trajectories", "temporal_interp", "temporal_reconstruction",
     "time_averaging", "time_dir", "time_offset", "time_stamp", "time_window", "uv_interp",
-    "uv_vertical", "velocity_float32", "w_contract", "w_interp", "w_positive",
+    "uv_vertical", "velocity_add_modules", "velocity_float32", "w_contract", "w_interp",
+    "w_positive",
 })
-_RESTART_PREFIX = "restart_"
+#: the prefixes of the global attributes the core writes under a variable name
+RESERVED_ATTRIBUTE_PREFIXES = ("restart_", "aux_stream_")
 _UNPREFLIGHTED = ("modules that need a preflight: call kelp.engine.preflight.preflight_modules "
                   "first; valid: modules=preflight_modules(...)")
 
@@ -143,6 +149,15 @@ class ColumnPlan:
     post : tuple or None
         ``(source, fingerprint, layout, kernels)`` of the post-step driver (a
         module has a ``post_step`` kernel); None otherwise.
+    add : tuple or None
+        One ``(source, fingerprint, layout, kernels)`` per ``velocity_add``
+        kernel, in module order (one driver per kernel; the generic RK driver
+        sums their terms in this order); None without such a kernel.
+    update : tuple or None
+        ``(source, fingerprint, layout, kernels)`` of the ``update_state``
+        driver (Stage 2 of the step: the kernels in module order, the
+        modules of ``ResolvedModules.frozen_backward`` left out); None when
+        no module runs an ``update_state`` kernel in this run.
     """
     active: bool
     runs: bool
@@ -156,6 +171,8 @@ class ColumnPlan:
     column: Optional[Tuple[str, str, Any, Tuple[Any, ...]]]
     constants: Mapping[str, Mapping[str, float]]
     post: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
+    add: Optional[Tuple[Tuple[str, str, Any, Tuple[Any, ...]], ...]] = None
+    update: Optional[Tuple[str, str, Any, Tuple[Any, ...]]] = None
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +373,7 @@ def preflight_clock(*, temporal_interp: bool, sim_time_start: Optional[float], s
 
 def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calendar, t_first,
                   t_last, n_particles, particle_offset, release_step, seed_path,
-                  first_record) -> PreflightContext:
+                  first_record, stream_fields=None) -> PreflightContext:
     """The :class:`kelp.api.PreflightContext` of a run, from the values its caller has.
 
     Parameters
@@ -376,6 +393,9 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
     first_record : callable or None
         Returns the payload of the record the run's global step 0 starts
         in; called once, on the first ``context.first_record()``.
+    stream_fields : mapping or None
+        ``{(stream, role): StreamFieldInfo}`` of the run's auxiliary streams
+        (:func:`kelp.engine.streams.stream_field_infos`); None: empty.
 
     The context's ``modules`` is empty here; :func:`preflight_modules` fills
     it with the canonical configs of the resolved modules before a module
@@ -429,7 +449,7 @@ def build_context(config, mesh, *, dt, time_dir, integrator, time_units, calenda
         n_particles=n_particles, particle_offset=int(particle_offset),
         release_step=np.asarray(release_step, dtype=np.int64), modules={},
         diffusion_seed=int(diffusion.seed), _seed_column=seed_column, _first_record=record,
-        _dz_min=layer)
+        _dz_min=layer, stream_fields=dict(stream_fields or {}))
 
 
 # ---------------------------------------------------------------------------
@@ -552,13 +572,15 @@ def _bound(resolved: ResolvedModules, hook: str):
 def _render(kernels, hook: str, kind: str, properties=()):
     """``(source, fingerprint, layout, kernels)`` of a driver: rendered and walked, no file.
     ``properties`` (the run's ``PropertySpec`` objects) give the dtypes of the properties a
-    ``post_step`` kernel writes."""
+    ``post_step`` or ``update_state`` kernel writes."""
     from kelp.backends.numba import hook_drivers
     from kelp.backends.numba.fingerprint import fingerprint_from_walk, walk_for_driver
     layout = hook_drivers.layout_of(kernels, hook, properties=properties)
     render = {"init": hook_drivers.render_init_driver,
               "column": hook_drivers.render_column_driver,
-              "post": hook_drivers.render_post_driver}[kind]
+              "post": hook_drivers.render_post_driver,
+              "add": hook_drivers.render_add_driver,
+              "update": hook_drivers.render_update_driver}[kind]
     source = render(kernels, layout)
     walked = walk_for_driver([k.spec.function for k in kernels], hook_drivers.TEMPLATE_ROOTS[kind])
     return source, fingerprint_from_walk(source, walked), layout, tuple(kernels)
@@ -722,6 +744,24 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
 
     # the calendar inputs: a post_step kernel that reads cal_md0, cal_md or cal_dyear needs the
     # calendar epoch of the forcing axis and a calendar calendar_md handles
+    # an update_state kernel that reads n_j2000 needs the same (it runs in every run with it,
+    # not only with column terms)
+    frozen = set(getattr(resolved, "frozen_backward", ()) or ())
+    for m in resolved.modules:
+        if m.name in frozen:
+            continue
+        for spec in m.kernels:
+            if spec.hook != _UPDATE or "n_j2000" not in spec.inputs:
+                continue
+            fn = getattr(spec.function, "__name__", repr(spec.function))
+            if context.calendar is None:
+                raise ValueError(f"modules.{m.name}: kernel {fn}: {NO_EPOCH_TEXT}")
+            from .solar_time import calendar_mapping
+            try:
+                solar_mapping = calendar_mapping(context.calendar)
+            except ValueError as exc:
+                raise ValueError(f"modules.{m.name}: kernel {fn}: {exc}") from exc
+
     for m in resolved.modules:
         for spec in m.kernels:
             if spec.hook != _POST or not set(_CALENDAR_INPUTS) & set(spec.inputs):
@@ -780,6 +820,9 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                       f"|dt| <= {float(g.dt_max):g} s; the run's dt is {dt:g} s; "
                       f"dt = {float(g.dt_max):g} s satisfies it (more sub-steps do not)"
                       + _beyond(g.particle_bounds, dt, "dt"), lines)
+        # the module's own lines (Preflight.notes), after its guard lines
+        for note in pf.notes:
+            lines.append(f"  {'modules.' + m.name + ':':<19}{note}")
     # the per-particle bounds served the lines only: the stored results keep none
     results = {name: _without_particle_bounds(pf) for name, pf in results.items()}
 
@@ -821,7 +864,7 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         except ValueError as exc:
             raise _module_error(m.name, exc) from exc
         for key, value in _check_attributes(m.name, got).items():
-            if key in CORE_ATTRIBUTES or key.startswith(_RESTART_PREFIX):
+            if key in CORE_ATTRIBUTES or key.startswith(RESERVED_ATTRIBUTE_PREFIXES):
                 raise ValueError(f"modules.{m.name}: attribute {key!r} is a global attribute "
                                  "the core writes; valid: another name <module>_<name>")
             if key in attributes:
@@ -841,20 +884,39 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
     post = None
     if any(spec.hook == _POST for m in resolved.modules for spec in m.kernels):
         post = _render(_bound(resolved, _POST), _POST, "post", resolved.properties)
+    # one velocity_add driver per kernel, in module order
+    add = None
+    if any(spec.hook == _ADD for m in resolved.modules for spec in m.kernels):
+        add = tuple(_render((kernel,), _ADD, "add") for kernel in _bound(resolved, _ADD))
+    # the update_state driver of Stage 2: the kernels in module order, a module frozen in this
+    # backward run left out (its kernel is skipped and draws nothing)
+    update = None
+    updating = ()
+    if any(spec.hook == _UPDATE for m in resolved.modules if m.name not in frozen
+           for spec in m.kernels):
+        updating = tuple(k for k in _bound(resolved, _UPDATE)
+                         if not any(m.module_id == k.module_id and m.name in frozen
+                                    for m in resolved.modules))
+    if updating:
+        update = _render(updating, _UPDATE, "update", resolved.properties)
 
     plan = ColumnPlan(
         active=active, runs=runs, kick=kick, n_sub=int(n_sub), dt_sub=float(dt_sub),
         curvature=curvature, attributes=MappingProxyType(attributes), lines=tuple(lines),
         init=init, column=column,
         constants=MappingProxyType({k: MappingProxyType(v) for k, v in constants.items()}),
-        post=post)
+        post=post, add=add, update=update)
     modules = tuple(dataclasses.replace(m, preflight=results[m.name]) for m in resolved.modules)
     return dataclasses.replace(resolved, modules=modules, plan=plan)
 
 
 def _driver_names(resolved: ResolvedModules) -> Tuple[Optional[str], ...]:
     plan = resolved.plan
-    return tuple(None if d is None else d[1] for d in (plan.init, plan.column, plan.post))
+    names = tuple(None if d is None else d[1] for d in (plan.init, plan.column, plan.post))
+    names += tuple(d[1] for d in (plan.add or ()))
+    if plan.update is not None:
+        names += (("update", plan.update[1]),)
+    return names
 
 
 def preflight_realizations(resolved: Optional[ResolvedModules], starts: Sequence[Any],
@@ -937,7 +999,8 @@ def preflight_lines(resolved: Optional[ResolvedModules], *, run_folder: Optional
 
     ``resolved.plan.lines`` (none without modules or without a plan), then,
     with ``folder_line`` and only when a driver would be built (an init
-    driver, a running column step or a ``post_step`` kernel), the folder of
+    driver, a running column step, a ``post_step``, an ``update_state`` or a
+    ``velocity_add`` kernel), the folder of
     the generated drivers from :func:`resolve_generated_dir` (``none: set
     KELP_GENERATED_DIR`` when there is none); no folder is created.
     """
@@ -946,7 +1009,8 @@ def preflight_lines(resolved: Optional[ResolvedModules], *, run_folder: Optional
         return ()
     lines = list(plan.lines)
     if folder_line and (plan.init is not None or plan.column is not None
-                        or plan.post is not None):
+                        or plan.post is not None or plan.add is not None
+                        or plan.update is not None):
         folder = resolve_generated_dir(run_folder)
         lines.append(f"  {'Driver folder:':<19}"
                      + (str(folder) if folder is not None else "none: set KELP_GENERATED_DIR"))
@@ -957,8 +1021,10 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
     """Refuse modules that need a preflight and have none, or a preflight of
     another ``A_z`` kick (the direct API).
 
-    A run needs a plan when a module has an ``init_particles`` or a
-    ``post_step`` kernel, or when its vertical column step runs (active,
+    A run needs a plan when a module has an ``init_particles``, a
+    ``post_step``, an ``update_state`` or a ``velocity_add`` kernel, or a
+    field of an auxiliary stream (``resolved.stream_fields``), or when its
+    vertical column step runs (active,
     with a ``vertical_velocity`` term or ``kick_runs``).  Without a plan
     (``resolved.plan is None``) such modules are refused; nothing is
     recomputed.  With a plan of an active
@@ -998,7 +1064,8 @@ def check_preflighted(resolved: Optional[ResolvedModules], *, kick_runs: bool) -
                              "modules=preflight_modules(..., diffusion=...)")
         return
     hooks = {spec.hook for m in resolved.modules for spec in m.kernels}
-    needs = (_INIT in hooks or _POST in hooks
+    needs = (_INIT in hooks or _POST in hooks or _ADD in hooks or _UPDATE in hooks
+             or bool(getattr(resolved, "stream_fields", ()))
              or (column_active(resolved) and (_COLUMN in hooks or bool(kick_runs))))
     if needs:
         raise ValueError(_UNPREFLIGHTED)

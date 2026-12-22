@@ -53,7 +53,8 @@ def register(name: str):
 
 #: reader modules imported on first use by ``get_reader``
 _KNOWN_READERS = {"fesomc": ".fesomc", "fesom2": ".fesom2", "nemo": ".nemo",
-                  "healpix": ".healpix", "fesom14": ".fesom14"}
+                  "healpix": ".healpix", "fesom14": ".fesom14",
+                  "cf_latlon": ".cf_latlon"}
 
 
 def get_reader(name: str):
@@ -82,6 +83,38 @@ def get_reader(name: str):
         available = ", ".join(sorted(set(_READERS) | set(_KNOWN_READERS)))
         raise KeyError(f"No reader registered for '{name}'. Available: {available}")
     return _READERS[name]
+
+
+def refuse_stream_only(reader, name: str) -> None:
+    """Refuse a reader that reads auxiliary streams only (``stream_only =
+    True``, e.g. ``cf_latlon``) as the reader of ``mesh.type``.
+
+    Raises
+    ------
+    ValueError
+        ``mesh.type: <name> reads auxiliary streams only; ...``.
+    """
+    if getattr(reader, "stream_only", False):
+        raise ValueError(
+            f"mesh.type: {name} reads auxiliary streams only; name it as the reader of a "
+            "stream under data.aux_streams and set mesh.type to the model of the run's own "
+            "velocity data")
+
+
+def mesh_reader(name: str):
+    """The reader of ``mesh.type``: :func:`get_reader`, then
+    :func:`refuse_stream_only`.
+
+    Raises
+    ------
+    KeyError
+        No reader of that name (the message of :func:`get_reader`).
+    ValueError
+        A stream-only reader.
+    """
+    reader = get_reader(name)
+    refuse_stream_only(reader, name)
+    return reader
 
 
 def _prepare_dataset(reader, mesh, ds, mode=None) -> None:

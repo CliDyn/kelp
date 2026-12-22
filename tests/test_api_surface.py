@@ -100,6 +100,31 @@ def test_specs_are_frozen():
     assert ks.inputs == () and ks.outputs == ()
 
 
+def test_preflight_field_lists():
+    """The fields of ``Preflight``, ``PreflightContext`` and ``StreamFieldInfo``, in order;
+    the new ones have defaults, so every existing module's ``Preflight`` and every context
+    built without streams stay as they were. Mutants: ``PreflightContext.stream_fields``
+    without a default, or ``Preflight.notes`` placed before ``constants`` -> red."""
+    from kelp.api.preflight import StreamFieldInfo
+
+    assert [f.name for f in dataclasses.fields(api.Preflight)] == [
+        "n_sub", "substep_guards", "outer_guards", "constants", "notes", "metadata"]
+    assert [f.name for f in dataclasses.fields(api.PreflightContext)] == [
+        "mesh_type", "backend", "vertical", "z_levels", "depth", "Dmin", "z0b_min", "dt",
+        "time_dir", "integrator", "time_units", "calendar", "t_first", "t_last", "az_enabled",
+        "az_const", "var_az", "n_particles", "particle_offset", "release_step", "modules",
+        "diffusion_seed", "_seed_column", "_first_record", "_dz_min", "stream_fields"]
+    assert [f.name for f in dataclasses.fields(StreamFieldInfo)] == [
+        "stream", "role", "source_names", "units", "has_depth"]
+    pf = api.Preflight()
+    assert pf.notes == () and dict(pf.metadata) == {}
+    with pytest.raises(TypeError):
+        pf.metadata["k"] = 1
+    stream_default = dataclasses.fields(api.PreflightContext)[-1]
+    assert stream_default.default is dataclasses.MISSING
+    assert dict(stream_default.default_factory()) == {}
+
+
 def test_builtin_ids_in_range_and_unique():
     """Every built-in id is an int (not a bool) in ``[MODULE_ID_MIN, 2**16)``, all
     different; the table is read-only. Mutant: a bad id added (``{"x": 3}``) or

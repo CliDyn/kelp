@@ -1,0 +1,97 @@
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  var_u: unod
+  var_v: vnod
+  var_w: w
+  var_eta: ssh
+numerics:
+  output_freq: 1
+  dt: 3600.0
+  uv_interp: barycentric
+  w_interp: barycentric
+  temporal_interp: true
+  integrator: rk4
+  diffusion:
+    enabled: true
+    az_enabled: true
+    az_const: 0.005
+    seed: 7
+  beaching:
+    enabled: true
+    criteria:
+    - depth
+    - coastal_element
+    depth_min: 0.3
+    use_eta: true
+    resuspension: auto
+    min_wet_steps: 1
+mesh:
+  type: fesom2
+  meshpath: <work>/fesom.mesh.diag.nc
+data:
+  ncinput: <work>/data.nc
+  inicloud: <work>/seeds.dat
+  output_path: <work>/out.nc
+  time_averaging: instant
+time:
+  start_time_idx: 0
+  n_steps: 12
+  n_pulses: 2
+  pulse_interval: 14400.0
+  max_age_days: 0.25
+statistics:
+  grids:
+    g:
+      lonlat:
+        lon:
+        - 4.0
+        - 6.0
+        - 0.5
+        lat:
+        - 4.0
+        - 6.0
+        - 0.5
+  windows:
+    q:
+      every_days: 0.125
+      origin: 2001-01-31T00:00
+  end_record: true
+  items:
+  - name: bgt
+    type: budget
+    window: q
+    by:
+    - window
+  - name: presence
+    type: counts
+    grid: g
+    by:
+    - cell
+  - name: lost
+    type: failures
+    grid: g
+    by:
+    - cell
+  - name: at_age
+    type: snapshots
+    grid: g
+    by:
+    - cell
+    ages_days:
+    - 0.125
+    - 0.25
+  - name: sec
+    type: crossings
+    by:
+    - line
+    - direction
+    lines:
+      inline:
+      - name: m538
+        coords:
+        - - 5.38
+          - 4.4
+        - - 5.38
+          - 5.6

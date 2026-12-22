@@ -9,7 +9,7 @@ from __future__ import annotations
 import time as _time
 import warnings
 from pathlib import Path
-from typing import Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Collection, Optional, Sequence, Tuple
 
 import numpy as np
 import xarray as xr
@@ -25,8 +25,12 @@ from . import (
     _detect_field_layout,
     _classify_layout_meta,
     _align_onto_time_axis,
+    _ELEM_DIM_HINTS,
     check_fesom_frame,
 )
+
+if TYPE_CHECKING:
+    from .streams import MeshGrid
 
 #: Appended to a refused W attachment: the usual cause.
 _W_FILE_HINT = ("A W written by utils/reconstruct_w.py before 2026-10-04 "
@@ -1108,6 +1112,97 @@ def _multifile_open(src, mode_cfg, diffusion=None, extra=()):
 
 
 # ---------------------------------------------------------------------------
+# Auxiliary streams (``data.aux_streams.<name>`` with ``reader: fesom2``)
+# ---------------------------------------------------------------------------
+
+def _stream_prefix(spec) -> str:
+    return f"data.aux_streams.{spec.name}: "
+
+
+def _stream_files(spec, names: Sequence[str]) -> list:
+    """The files of a FESOM2 stream, in ``path`` order.
+
+    A folder (not a Zarr store) is read only in the yearly layout: for each
+    source name its ``<name>.fesom.<YYYY>.nc`` (or ``.zarr``) files
+    (:func:`_fesom2_var_files`); a folder without them is refused before any
+    broad glob, and so is a source name without yearly files in a folder
+    that has them.  Any other entry (a file, a Zarr store, a glob, a
+    reference) is expanded by :func:`kelp.readers.streams.stream_paths`.
+    """
+    import dataclasses
+
+    from .streams import _is_zarr_dir, stream_paths
+    prefix = _stream_prefix(spec)
+    out: list = []
+    for entry in spec.path:
+        p = Path(str(entry)).expanduser()
+        if p.is_dir() and not _is_zarr_dir(p):
+            found = {n: _fesom2_var_files(p, n) for n in names}
+            if not any(found.values()):
+                near = sorted(q.name for q in p.iterdir())[:6]
+                seen = f" (found: {', '.join(near)})" if near else ""
+                raise ValueError(
+                    f"{prefix}a FESOM2 stream reads a folder only in the yearly layout "
+                    f"<var>.fesom.<YYYY>.nc (or .zarr); {p} holds no such file of "
+                    f"{', '.join(names)}{seen}; name the file or store holding the "
+                    "variables in path")
+            for n, files in found.items():
+                if not files:
+                    raise ValueError(
+                        f"{prefix}{n}: no file {n}.fesom.<YYYY>.nc (or .zarr) in {p}, which "
+                        "holds the yearly layout; every variable of the stream needs its "
+                        "yearly files there")
+                for f in files:
+                    if str(f) not in out:
+                        out.append(str(f))
+        else:
+            for f in stream_paths(dataclasses.replace(spec, path=(str(entry),))):
+                if f not in out:
+                    out.append(f)
+    return out
+
+
+def _check_stream_node_var(raw, name: str, n_nodes: int, prefix: str, path: str) -> None:
+    """A FESOM2 stream variable is a node field of the run's mesh:
+    ``(time, [vertical,] node)`` with the node dimension of the mesh's node
+    count; an element dimension is refused (node fields only)."""
+    dims = tuple(raw[name].dims)
+    vert = [d for d in dims if d in _VERT_DIMS]
+    horiz = [d for d in dims if d != "time" and d not in _VERT_DIMS]
+    elem = [d for d in horiz if d in _ELEM_DIM_HINTS]
+    if elem:
+        raise ValueError(
+            f"{prefix}{name}: {path} holds it on the elements ({elem[0]!r}); a FESOM2 "
+            "stream reads node fields only in this version")
+    if len(horiz) != 1 or len(vert) > 1:
+        raise ValueError(
+            f"{prefix}{name}: its dimensions {dims} in {path} are not (time, [nz1 | nz | "
+            "depth | level,] node); a FESOM2 stream reads node fields only")
+    size = int(raw.sizes[horiz[0]])
+    if size != int(n_nodes):
+        raise ValueError(
+            f"{prefix}{name}: {path} has {size} nodes on {horiz[0]!r}, the run's mesh "
+            f"{int(n_nodes)}; a FESOM2 stream must be on the run's own mesh")
+
+
+def _check_stream_fesom2_mesh(mesh, prefix: str) -> None:
+    """A FESOM2 stream is read on a FESOM2 run's mesh only (checked before
+    any file is opened, so another mesh is named, not a node count)."""
+    if getattr(mesh, "name", None) != "fesom2":
+        raise ValueError(
+            f"{prefix}a fesom2 stream is read on the mesh of a FESOM2 run (mesh.type: "
+            "fesom2) only; its values are node fields of that mesh")
+
+
+def _full_interfaces(mesh) -> int:
+    """K: the size of the mesh's FULL interface table (the one before
+    ``mode.max_levels``, ``mesh.metadata["sigma_full"]``), else of
+    ``mesh.sigma``."""
+    full = (getattr(mesh, "metadata", None) or {}).get("sigma_full")
+    return int(np.asarray(mesh.sigma if full is None else full).size)
+
+
+# ---------------------------------------------------------------------------
 # Reader class
 # ---------------------------------------------------------------------------
 
@@ -1500,13 +1595,22 @@ class Fesom2Reader:
             raise
 
     @staticmethod
-    def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None):
+    def read_scalar_fields(ds, timestep, mesh, varnames, mode_cfg=None, *,
+                           layer_names: Optional[Collection[str]] = None):
         """Read node-based scalar fields for trajectory sampling (TODO 2.4).
 
         Returns {name: (N,) | (K-1, N) | (K, N) float64}; the vertical dim
         is trimmed consistently with mesh.sigma (already max_levels-trimmed
         by run_tracking).  Raises ValueError for missing or non-node-based
         variables.
+
+        ``layer_names`` (auxiliary streams): decides the kind of a field on a
+        ``depth`` / ``level`` dimension — a name in it is a layer field (the
+        first ``K_t - 1`` entries kept), any other name an interface field
+        (``K_t`` kept).  ``None`` (every other caller): a layer field when
+        its size is below ``K_t`` or it has one entry fewer than the
+        dataset's ``nz`` dimension, else an interface field.  ``nz1`` and
+        ``nz`` fields are decided by the dimension name either way.
         """
         is_3d = mode_cfg is not None and getattr(mode_cfg, "Fdrift3D", False)
         N = mesh.n_nodes
@@ -1545,7 +1649,10 @@ class Fesom2Reader:
                     # depth/level: a layer field by its PRE-trim size against
                     # nz (a max_levels cut would let K-1 layers pass the
                     # trimmed count as interfaces), else by the trimmed size
-                    layer = n_src < K_t or _az_var_is_mid_layer(ds, name)
+                    if layer_names is None:
+                        layer = n_src < K_t or _az_var_is_mid_layer(ds, name)
+                    else:
+                        layer = name in layer_names
                     keep = min(K_t - 1 if layer else K_t, n_src)
                 da = da.isel({vdim: slice(0, keep)})
             # Orient by dim NAME (known before .values), not by shape: a square
@@ -1864,3 +1971,142 @@ class Fesom2Reader:
         """
         u_name, _v_name = _resolve_uv_names(ds, mode_cfg)
         return _classify_layout_meta(ds[u_name], mesh)
+
+    # ------------------------------------------------------------------
+    # auxiliary streams (readers/streams.py: the stream protocol)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def open_stream(spec, mesh, mode_cfg, *, vector_roles=()) -> xr.Dataset:
+        """Open a FESOM2 stream on the run's own mesh.
+
+        The files (:func:`_stream_files`: the yearly layout of a folder,
+        else the files or stores named) are combined per source variable by
+        :func:`kelp.readers.streams.combine_source_variables` (each file's
+        time decoded with its own epoch and calendar, one calendar for the
+        stream, concatenation by position, one time axis for all variables),
+        never by ``xarray.open_mfdataset``.  Each opened file holding a
+        variable of a role in ``vector_roles`` passes the FESOM2
+        vector-frame rule (:func:`kelp.readers.check_fesom_frame`); each
+        variable must be a node field of the mesh (no element dimension, the
+        mesh's node count).  The grid is checked last (:meth:`stream_grid`),
+        so every refusal comes before a record is read.
+        """
+        from .streams import combine_source_variables
+        prefix = _stream_prefix(spec)
+        _check_stream_fesom2_mesh(mesh, prefix)     # before any file is opened
+        names = list(dict.fromkeys(n for v in spec.variables for n in v.names))
+        vector_names = {n for v in spec.variables if v.role in set(vector_roles)
+                        for n in v.names}
+        n_nodes = int(mesh.n_nodes)
+
+        def open_file(path: str) -> xr.Dataset:
+            try:
+                raw = xr.open_dataset(path, engine=_detect_engine(path), decode_times=False)
+            except Exception as exc:  # the backend's own error, any type
+                raise ValueError(f"{prefix}cannot open {path}: {exc}") from exc
+            held = [n for n in names if n in raw.data_vars]
+            if any(n in vector_names for n in held):
+                try:
+                    check_fesom_frame(raw.attrs, path)
+                except ValueError as exc:
+                    raise ValueError(f"{prefix}{exc}") from None
+            for n in held:
+                _check_stream_node_var(raw, n, n_nodes, prefix, path)
+            # one record per chunk: the concatenation stays lazy and a
+            # record read touches that record only
+            return raw.chunk({"time": 1}) if "time" in raw.dims else raw
+
+        ds, _ = combine_source_variables(spec, names, open_file,
+                                         files=_stream_files(spec, names))
+        Fesom2Reader.stream_grid(ds, spec, mesh, mode_cfg)
+        return ds
+
+    @staticmethod
+    def stream_grid(ds: xr.Dataset, spec, mesh, mode_cfg) -> "MeshGrid":
+        """The node grid of an opened FESOM2 stream and the vertical layout
+        of each variable on its SOURCE axis (before any cut).
+
+        The vertical dimension is found by the names of
+        :meth:`read_scalar_fields` (``nz1``, ``nz``, ``depth``, ``level``).
+        In a 3-D run its size is checked against the mesh's FULL interface
+        table (``K`` entries, the table before ``mode.max_levels``): ``nz1``
+        must hold ``K - 1`` layers, ``nz`` ``K`` interfaces, ``depth`` /
+        ``level`` either (``K - 1``: a layer field, ``K``: an interface
+        field); refused otherwise naming the variable, its size and ``K``.
+        A 2-D run needs no table.
+        """
+        from .streams import MeshGrid
+        prefix = _stream_prefix(spec)
+        _check_stream_fesom2_mesh(mesh, prefix)
+        is_3d = mode_cfg is not None and bool(getattr(mode_cfg, "Fdrift3D", False))
+        big_k = _full_interfaces(mesh)
+        k_t = int(np.asarray(mesh.sigma).size)
+        ml = getattr(mode_cfg, "max_levels", None) if mode_cfg is not None else None
+        if ml is not None and k_t > 0:
+            k_t = min(k_t, int(ml))
+        cut = (f" (mode.max_levels keeps {k_t} of them; the check uses all {big_k})"
+               if is_3d and 0 < k_t < big_k else "")
+        layouts = {}
+        for n in ds.data_vars:
+            vdim = next((d for d in _VERT_DIMS if d in ds[n].dims), None)
+            if vdim is None:
+                layouts[str(n)] = "2d"
+                continue
+            if not is_3d:
+                layouts[str(n)] = {"nz1": "layer", "nz": "interface"}.get(vdim, "level")
+                continue
+            size = int(ds.sizes[vdim])
+            if vdim == "nz1":
+                ok, need, kind = size == big_k - 1, f"K-1 = {big_k - 1} layers", "layer"
+            elif vdim == "nz":
+                ok, need, kind = size == big_k, f"K = {big_k} interfaces", "interface"
+            else:
+                ok = size in (big_k - 1, big_k)
+                need = f"K-1 = {big_k - 1} layers or K = {big_k} interfaces"
+                kind = "layer" if size == big_k - 1 else "interface"
+            if not ok:
+                raise ValueError(
+                    f"{prefix}{n}: its vertical axis {vdim!r} has {size} entries; with "
+                    f"K = {big_k} interfaces in the mesh's full table{cut} a field on "
+                    f"{vdim!r} needs {need} (a file cut to fewer levels is not read)")
+            layouts[str(n)] = kind
+        return MeshGrid(kind="fesom2", layouts=layouts, n_nodes=int(mesh.n_nodes), mesh=mesh)
+
+    @staticmethod
+    def read_stream_record(ds: xr.Dataset, index: int, grid: "MeshGrid", names, level,
+                           mode_cfg):
+        """One record of a FESOM2 stream as node arrays, float64.
+
+        Each source variable is read by :meth:`read_scalar_fields` with the
+        run's mode (``layer_names``: the variables whose source axis holds
+        ``K - 1`` layers), so it is cut to the run's levels exactly as a
+        sampled scalar of the same file; ``level="top"`` reads source index 0
+        (FESOM2 writes its levels surface first) through a 2-D view of the
+        mode (:func:`kelp.readers.streams.surface_view`), whatever
+        ``mode.sigma_layer`` and ``mode.max_levels`` say; a 2-D run reads
+        index ``mode.sigma_layer`` (0 by default).  The variables of a key
+        are summed (NaN where any is NaN).
+        """
+        from .streams import role_names, surface_view
+        if level not in (None, "top"):
+            raise ValueError(f"level must be None or 'top', got {level!r}")
+        mode = surface_view(mode_cfg) if (level == "top" and mode_cfg is not None) else mode_cfg
+        layer_names = tuple(n for n, k in grid.layouts.items() if k == "layer")
+        out = {}
+        for key, members in role_names(names).items():
+            acc = None
+            for n in members:
+                a = Fesom2Reader.read_scalar_fields(ds, int(index), grid.mesh, [n], mode,
+                                                    layer_names=layer_names)[n]
+                if acc is None:
+                    acc = a
+                elif a.shape != acc.shape:
+                    raise ValueError(
+                        f"data.aux_streams.{ds.attrs.get('kelp_stream', '?')}: the variables "
+                        f"summed for {key!r} have different shapes ({members[0]}: "
+                        f"{acc.shape}, {n}: {a.shape}); sum fields on one vertical axis")
+                else:
+                    acc = acc + a
+            out[key] = acc
+        return out

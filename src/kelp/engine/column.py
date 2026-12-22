@@ -36,10 +36,22 @@ its property writes come back from :meth:`PostStep.step` as arrays the loop
 puts into the state.  Property inputs of every dtype reach a kernel as
 float64 copies.
 
+A run whose modules have an ``update_state`` kernel runs Stage 2 of the step
+(:class:`UpdateStep`) after activation, expiry and the init pass, before the
+integrator: each kernel, in module order, for the particles of its
+``KernelSpec.statuses``, with the step-start inputs (``t``, ``age``, the
+position, ``status``, ``layer``/``layer_dz`` of a 3-D z-level run, the solar
+time ``n_j2000`` at ``t``) and the held samples of the passive fields
+(:func:`kelp.engine.velocity_terms.sample_passive`); its property writes come
+back as arrays the loop puts into the state, with one "stored this step"
+flag per ``restart=False`` property.  The same samples reach every sub-step of
+the column step and the ``post_step`` kernels (``samples=`` of
+:meth:`ColumnStep.step` and :meth:`PostStep.step`).
+
 The column step keeps nothing between steps except the record monitor of the
-``A_z`` field (which records it has checked), and the post-step hook keeps
-nothing, so a resumed, sharded or threaded run gives the bytes of the uncut
-run.
+``A_z`` field (which records it has checked), and the post-step hook and the
+update step keep nothing, so a resumed, sharded or threaded run gives the
+bytes of the uncut run.
 """
 from __future__ import annotations
 
@@ -56,12 +68,17 @@ from .preflight import (DEFAULT_AZ_GUARD_F, NO_CALENDAR_EPOCH_TEXT, NO_EPOCH_TEX
                         az_curvature_bound)
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
-__all__ = ["ColumnStep", "InitStep", "PostStep", "build_drivers", "hand_over_kick",
-           "kernel_seeds", "make_post_step", "make_steps", "run_constants", "run_outcomes"]
+__all__ = ["ColumnStep", "InitStep", "PostStep", "UpdateStep", "build_drivers", "hand_over_kick",
+           "kernel_seeds", "make_add_drivers", "make_post_step", "make_steps", "make_update_step",
+           "run_constants", "run_outcomes"]
 
 _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
 _SEED_COLUMN = "seed_column_"
+#: the layout prefixes of a field sample and its validity (hook_drivers.field_key / field_ok_key)
+_FIELD_PREFIXES = ("field:", "field_ok:")
+#: the update_state inputs of the step-start layer (3-D z-level runs)
+_LAYERS = ("layer", "layer_dz")
 #: the column inputs of the geographic position (the post-step position, un-rotated)
 _GEO = ("lon_geo", "lat_geo")
 #: the post_step inputs of the pure-ice mode (from the ``ice`` mapping of PostStep.step)
@@ -78,10 +95,11 @@ _OUTCOME_STATUS = {
 
 
 def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
-    """Write the init, column and post-step driver files of a preflighted run.
+    """Write the init, column, post-step, update and velocity_add driver files of a preflighted
+    run.
 
-    The files of ``resolved.plan.init``, ``resolved.plan.column`` and
-    ``resolved.plan.post`` go into
+    The files of ``resolved.plan.init``, ``resolved.plan.column``,
+    ``resolved.plan.post``, ``resolved.plan.update`` and each of ``resolved.plan.add`` go into
     :func:`~kelp.backends.numba.driver_gen.generated_dir` of ``run_folder``
     (``KELP_GENERATED_DIR``, else ``<run_folder>/kelp_generated``, else
     ``NUMBA_CACHE_DIR/kelp_generated``), created if absent; nothing is
@@ -91,7 +109,8 @@ def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
     -------
     Path or None
         That folder; None (and nothing touched) when the run has no init
-        driver, no running column step and no ``post_step`` kernel.
+        driver, no running column step, no ``post_step``, no ``update_state``
+        and no ``velocity_add`` kernel.
 
     Raises
     ------
@@ -99,7 +118,9 @@ def build_drivers(resolved, run_folder: Optional[Path]) -> Optional[Path]:
         No folder, or the folder cannot be created or written.
     """
     plan = getattr(resolved, "plan", None)
-    drivers = () if plan is None else (plan.init, plan.column, plan.post)
+    drivers = () if plan is None else ((plan.init, plan.column, plan.post)
+                                       + tuple(getattr(plan, "add", None) or ())
+                                       + (getattr(plan, "update", None),))
     if all(driver is None for driver in drivers):
         return None
     from kelp.backends.numba import driver_gen
@@ -136,6 +157,23 @@ def run_constants(resolved, layout) -> np.ndarray:
     return np.asarray(values, dtype=np.float64)
 
 
+def make_add_drivers(resolved, folder: Optional[Path]) -> Tuple[Tuple[object, np.ndarray], ...]:
+    """``(driver, constants)`` of each ``velocity_add`` kernel of a preflighted run, in
+    module order: the ``AddDriver`` built from ``resolved.plan.add`` (its file in
+    ``folder``, :func:`build_drivers`) and the float64 run constants its layout reads
+    (:func:`run_constants`).  Empty without such a kernel.  The tuples feed
+    ``VelocityTerms(adds=..., constants=...)``
+    (:mod:`kelp.engine.velocity_terms`)."""
+    plan = resolved.plan
+    if plan is None or not getattr(plan, "add", None):
+        return ()
+    from kelp.backends.numba.hook_drivers import AddDriver
+    out = []
+    for _source, _fp, layout, kernels in plan.add:
+        out.append((AddDriver(kernels, layout, folder=folder), run_constants(resolved, layout)))
+    return tuple(out)
+
+
 def kernel_seeds(resolved, kernels, default_seed: int) -> Tuple[int, ...]:
     """The seed of each bound kernel: the seed of its module."""
     by_id = {m.module_id: m for m in resolved.modules}
@@ -169,16 +207,45 @@ def _release_g(state: ParticleState) -> np.ndarray:
     return np.maximum(np.asarray(state.release_step, dtype=np.int64), 0).astype(np.uint64)
 
 
+def _sample_arrays(samples) -> Dict[str, np.ndarray]:
+    """The layout keys of held samples: ``field:<mid>:<role>`` and ``field_ok:<mid>:<role>``
+    of every ``(stream, module_id, role) -> (field, ok)`` entry."""
+    out: Dict[str, np.ndarray] = {}
+    for (_stream, mid, role), (field, ok) in (samples or {}).items():
+        out[f"field:{int(mid)}:{role}"] = np.ascontiguousarray(field, dtype=np.float64)
+        out[f"field_ok:{int(mid)}:{role}"] = np.ascontiguousarray(ok, dtype=np.float64)
+    return out
+
+
 def _particle_arrays(names: Sequence[str], state: ParticleState,
                      seed_columns: Mapping[int, np.ndarray],
                      geo: Optional[Mapping[str, np.ndarray]] = None,
-                     extra: Optional[Mapping[str, np.ndarray]] = None) -> Dict[str, np.ndarray]:
+                     extra: Optional[Mapping[str, np.ndarray]] = None,
+                     samples=None) -> Dict[str, np.ndarray]:
     """The float64 arrays of the layout ``names``: positions, the geographic position
-    (``geo``), seed columns, the arrays of ``extra`` (``depth_nn`` and the pure-ice arrays of
-    the post step) and properties (a float64 copy of any dtype)."""
+    (``geo``), seed columns, the arrays of ``extra`` (``depth_nn``, the pure-ice arrays of
+    the post step, ``layer``/``layer_dz`` of the update step), the field samples of
+    ``samples`` (``(stream, module_id, role) -> (field, ok)``, the held Stage-2 samples,
+    under ``field:<mid>:<role>`` / ``field_ok:<mid>:<role>``) and properties (a float64 copy
+    of any dtype).
+
+    Raises
+    ------
+    ValueError
+        The layout reads a field sample that ``samples`` does not give.
+    """
     out: Dict[str, np.ndarray] = {}
+    fields = None
     for name in names:
-        if name in ("z", "lon", "lat"):
+        if name.startswith(_FIELD_PREFIXES):
+            if fields is None:
+                fields = _sample_arrays(samples)
+            if name not in fields:
+                raise ValueError(f"samples: the kernels read the field sample {name!r}, which "
+                                 "samples does not give; valid: the Stage-2 samples of the run "
+                                 "(kelp.engine.velocity_terms.sample_passive)")
+            out[name] = fields[name]
+        elif name in ("z", "lon", "lat"):
             out[name] = np.ascontiguousarray(getattr(state, name), dtype=np.float64)
         elif name in _GEO:
             out[name] = geo[name]
@@ -394,8 +461,12 @@ class ColumnStep:
     def step(self, state_pre: ParticleState, state: ParticleState, *, vel, vel_next, dt_to_next,
              recon, step_len: float, sigma_eta_start, sigma_eta_end, diff_args, t_n: float,
              g: int, time_dir: float, real_id: int,
-             particle_offset: int) -> Tuple[ParticleState, StatusProposal]:
+             particle_offset: int, samples=None) -> Tuple[ParticleState, StatusProposal]:
         """One column step of the post-step ``state``.
+
+        ``samples`` are the held Stage-2 samples of the step
+        (``(stream, module_id, role) -> (field, ok)``): every sub-step reads
+        the step-start sample; required when a term reads a field.
 
         Returns the state with the new depths (every ``ALIVE`` particle; on
         sigma meshes also every ``SETTLED`` one, put on its bed of this
@@ -444,7 +515,7 @@ class ColumnStep:
             top=self._top, bottom=self._bottom,
             consts=self._constants if self._constants.size else None,
             particle=_particle_arrays(self._layout.particle, state, {},
-                                      self._geo_position(state)),
+                                      self._geo_position(state), samples=samples),
             n_j2000=n_j2000)
         if settled is not None and settled.any():
             z_out[settled] = z_bot[settled]
@@ -739,7 +810,7 @@ class PostStep:
     def step(self, state: ParticleState, status0: np.ndarray, reason0: Optional[np.ndarray], *,
              vel, vel_next, dt_to_next, recon, step_len: float, sigma_eta_start, sigma_eta_end,
              t_n: float, g: int, time_dir: float, real_id: int, particle_offset: int,
-             ice: Optional[Mapping[str, np.ndarray]] = None
+             ice: Optional[Mapping[str, np.ndarray]] = None, samples=None
              ) -> Tuple[Tuple[StatusProposal, ...], Dict[str, np.ndarray]]:
         """The proposals of the kernels for the post-hook ``state`` (after the periodic fold)
         and the properties they write.
@@ -749,7 +820,9 @@ class PostStep:
         post-hook reason when the state tracks none).  The kernels run for the
         particles whose post-hook status the resolver does not ignore; the
         others get ``NO_CHANGE``.  ``ice`` maps the pure-ice inputs the layout
-        reads (``ice_*``, ``coastal``) to arrays of length ``P``.
+        reads (``ice_*``, ``coastal``) to arrays of length ``P``; ``samples``
+        are the held Stage-2 samples of the step (required when a kernel reads
+        a field).
 
         Returns
         -------
@@ -789,7 +862,8 @@ class PostStep:
             seeds=self._seeds or None, g=int(g), real_id=int(real_id), t=float(t_n),
             dt=self._dt, time_dir=float(time_dir),
             consts=self._constants if self._constants.size else None,
-            particle=_particle_arrays(self._layout.particle, state, {}, geo, extra),
+            particle=_particle_arrays(self._layout.particle, state, {}, geo, extra,
+                                      samples=samples),
             written=writes or None, calendar=self._calendar(t_n, step_len, time_dir))
         proposals = []
         for k, (status, reason, z) in enumerate(outs):
@@ -817,3 +891,160 @@ def make_post_step(resolved, mesh, numerics, folder: Optional[Path], *,
                     seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
                     proposals=proposals, two_d=getattr(facts, "vertical", None) == "2d",
                     epoch=epoch)
+
+
+# ---------------------------------------------------------------------------
+# Stage 2: the update step
+# ---------------------------------------------------------------------------
+
+
+class UpdateStep:
+    """The ``update_state`` kernels of a run: Stage 2 of every step.
+
+    Parameters
+    ----------
+    plan : ColumnPlan
+        The run's preflight (``plan.update`` is not None).
+    mesh : Mesh
+        The run's mesh: the levels and the bed of ``layer`` / ``layer_dz``,
+        the rotation of ``lon_geo`` / ``lat_geo``.
+    folder : Path or None
+        The folder of the generated drivers (None: ``generated_dir()``).
+    constants : float64 array
+        The run constants of the layout (:func:`run_constants`).
+    seeds : tuple of int
+        One seed per kernel (:func:`kernel_seeds`).
+    epoch : (str, str) or None
+        ``(units, calendar)`` of the forcing time axis, read only when a
+        kernel reads ``n_j2000``.
+
+    Raises
+    ------
+    ValueError
+        A kernel reads ``n_j2000`` and ``epoch`` is None, or its calendar is
+        not one :func:`kelp.engine.solar_time.calendar_mapping` maps.
+    """
+
+    def __init__(self, plan: ColumnPlan, mesh, folder: Optional[Path], *, constants,
+                 seeds: Tuple[int, ...], epoch: Optional[Tuple[str, str]] = None) -> None:
+        from kelp.backends.numba.hook_drivers import UpdateDriver
+        _source, _fp, layout, kernels = plan.update
+        self.driver = UpdateDriver(kernels, layout, folder=folder)
+        self._layout = layout
+        self._constants = np.asarray(constants, dtype=np.float64)
+        self._seeds = tuple(seeds)
+        self._epoch = None
+        if self.driver.reads_n_j2000:
+            from .solar_time import calendar_mapping
+            if epoch is None:
+                raise ValueError(NO_EPOCH_TEXT)
+            calendar_mapping(epoch[1])
+            self._epoch = (str(epoch[0]), str(epoch[1]))
+        self._geo = any(name in layout.particle for name in _GEO)
+        self._rotation = _rotation_of(mesh, self._geo)
+        self._layers = any(name in layout.particle for name in _LAYERS)
+        self._mesh = mesh
+        #: the status codes some kernel runs on (the layer is found for these particles)
+        self._codes = tuple(sorted({int(ParticleStatus[name]) for k in self.driver.kernels
+                                    for name in (k.spec.statuses or ("ALIVE",))}))
+        #: the restart=False properties whose stored flag the step returns
+        self.stored_names = tuple(self.driver.stored)
+
+    def _layer_arrays(self, state: ParticleState) -> Dict[str, np.ndarray]:
+        """``layer`` and ``layer_dz`` of every particle at the step start: the layer of the
+        run's 3-D step (``numerics.integrators._compute_layers`` with the step-start
+        nearest node) and the full thickness of that layer of the level table.
+
+        A particle that has not moved yet (released at this step, or seeded
+        without an anchor) carries no nearest node (-1): its node is found
+        here from its position, for this call only; the carried state is
+        not changed (the integrator anchors it as before)."""
+        from ..numerics.integrators import _compute_layers, _get_z_levels
+        mask = np.ascontiguousarray(np.isin(state.status, self._codes))
+        nn = np.array(state.nearest_node, dtype=np.int32, copy=True, order="C")
+        unset = mask & (nn < 0)
+        if unset.any():
+            from ..core.mesh import find_nearest_nodes
+            nn[unset] = find_nearest_nodes(self._mesh, state.lon[unset], state.lat[unset])
+        layer = _compute_layers(self._mesh, None, np.ascontiguousarray(state.z, np.float64),
+                                nn, mask)
+        z_levels = np.asarray(_get_z_levels(self._mesh), dtype=np.float64)
+        layer = np.asarray(layer, dtype=np.int64)
+        dz = z_levels[layer + 1] - z_levels[layer]
+        return {"layer": np.ascontiguousarray(layer, dtype=np.float64),
+                "layer_dz": np.ascontiguousarray(dz, dtype=np.float64)}
+
+    def run(self, state: ParticleState, *, t: float, g: int, dt_abs: float, time_dir: float,
+            samples=None, real_id: int, seed: Optional[Tuple[int, ...]] = None,
+            pid_offset: int, release_g: Optional[np.ndarray] = None,
+            epoch: Optional[Tuple[str, str]] = None
+            ) -> Tuple[ParticleState, Dict[str, np.ndarray]]:
+        """Stage 2 of the step starting at ``t`` (global step ``g``) for the step-start
+        ``state``.
+
+        Parameters
+        ----------
+        t : float
+            The step's start on the run clock (s).
+        dt_abs : float
+            The configured step ``|numerics.dt|``.
+        samples : mapping or None
+            The held Stage-2 samples (``(stream, module_id, role) -> (field, ok)``);
+            required when a kernel reads a field.
+        seed : tuple of int, optional
+            One seed per kernel; default the seeds of the constructor.
+        pid_offset : int
+            The global id of particle 0 (the shard offset).
+        release_g : uint64 array, optional
+            ``max(release step, 0)``; default from ``state``.
+        epoch : (str, str), optional
+            Overrides the constructor's epoch of ``n_j2000``.
+
+        Returns
+        -------
+        (state, stored)
+            ``state`` with every written property (in its own dtype; the
+            value of ``state`` where no kernel stored one) and one uint8 array
+            per ``restart=False`` written property, 1 where a kernel stored it
+            in this call.
+        """
+        n = state.n_particles
+        writes = {name: np.array(state.extras[name], dtype=np.dtype(dtype), copy=True, order="C")
+                  for name, dtype in self.driver.written}
+        stored = {name: np.zeros(n, dtype=np.uint8) for name in self.driver.stored}
+        extra = self._layer_arrays(state) if self._layers else None
+        geo = _geo_position(state, self._rotation) if self._geo else None
+        n_j2000 = None
+        ep = self._epoch if epoch is None or self._epoch is None else (str(epoch[0]),
+                                                                       str(epoch[1]))
+        if ep is not None:
+            from .solar_time import days_since_j2000
+            n_j2000 = float(np.asarray(days_since_j2000(np.array([float(t)]), *ep),
+                                       dtype=np.float64)[0])
+        self.driver(
+            np.ascontiguousarray(state.status, dtype=np.int8),
+            release_g=_release_g(state) if release_g is None else release_g,
+            pid_offset=int(pid_offset),
+            seeds=(tuple(seed) if seed is not None else self._seeds) or None, g=int(g),
+            real_id=int(real_id), t=float(t), dt=abs(float(dt_abs)), time_dir=float(time_dir),
+            consts=self._constants if self._constants.size else None,
+            particle=_particle_arrays(self._layout.particle, state, {}, geo, extra,
+                                      samples=samples),
+            written=writes or None, stored=stored or None, n_j2000=n_j2000)
+        if writes:
+            state = state.with_extras(**writes)
+        return state, stored
+
+
+def make_update_step(resolved, mesh, numerics, folder: Optional[Path], *,
+                     epoch: Optional[Tuple[str, str]] = None) -> Optional[UpdateStep]:
+    """The :class:`UpdateStep` of a preflighted run; None when its plan has no update driver
+    (no module runs an ``update_state`` kernel in this run).  ``epoch`` is ``(units,
+    calendar)`` of the forcing time axis, read only when a kernel reads ``n_j2000``."""
+    plan = getattr(resolved, "plan", None)
+    if plan is None or getattr(plan, "update", None) is None:
+        return None
+    layout, kernels = plan.update[2], plan.update[3]
+    return UpdateStep(plan, mesh, folder, constants=run_constants(resolved, layout),
+                      seeds=kernel_seeds(resolved, kernels, int(numerics.diffusion.seed)),
+                      epoch=epoch)

@@ -115,18 +115,21 @@ def test_initial_rule_refused(dtype, value):
                          ids=[f"{d}-{v!r}" for d, v in _ACCEPTED])
 def test_initial_rule_accepted(dtype, value):
     """Accepted ``initial`` values.  Faulty rule that turns this red: floats
-    required to be exactly representable (``0.1`` for ``float32``)."""
-    spec = PropertySpec("p", dtype, initial=value)
+    required to be exactly representable (``0.1`` for ``float32``).  Integer properties are
+    built unwritten: an integer written per record may not start at its dtype's fill
+    (``uint8`` 255, ``tests/test_update_state_contract.py``)."""
+    spec = PropertySpec("p", dtype, initial=value, to_write=np.dtype(dtype).kind == "f")
     assert check_property_specs([spec]) == (spec,)
 
 
 def test_spec_fields():
-    """The dataclass holds exactly the eleven fields with a consumer: a field
+    """The dataclass holds exactly the twelve fields with a consumer: a field
     whose behaviour no code performs is not added by accident (``scope``,
-    ``flags`` and ``comment``: the per-trajectory variables of the writer)."""
+    ``flags`` and ``comment``: the per-trajectory variables of the writer;
+    ``restart``: the checkpoint and restart writers)."""
     assert [f.name for f in dataclasses.fields(PropertySpec)] == [
         "name", "dtype", "shape_tail", "initial", "units", "standard_name", "long_name",
-        "to_write", "scope", "flags", "comment"]
+        "to_write", "scope", "flags", "comment", "restart"]
     with pytest.raises(dataclasses.FrozenInstanceError):
         WET_STREAK.initial = 1
 

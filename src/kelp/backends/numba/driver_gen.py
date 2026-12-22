@@ -669,6 +669,45 @@ def clean_generated(folder: Optional[Path] = None, *, older_than_days: float = C
 # ---------------------------------------------------------------------------
 
 
+#: the Numba types of argument tuples, by :func:`_arg_key` of each argument
+_TYPES_OF_KEYS: Dict[tuple, tuple] = {}
+_TYPES_OF_KEYS_MAX = 1024
+
+
+def _arg_key(a):
+    """A key of ``a`` that fixes its Numba type: an array's class, dtype, number of
+    dimensions, memory order, writeability and alignment, a NumPy scalar's class and
+    dtype; None for any other value (typed afresh at every call)."""
+    if isinstance(a, np.ndarray):
+        f = a.flags
+        return (type(a), a.dtype, a.ndim, f.c_contiguous, f.f_contiguous, f.writeable,
+                f.aligned)
+    if isinstance(a, np.generic):
+        return (type(a), a.dtype)
+    return None
+
+
+def _arg_types(drive, args: Sequence[object]) -> tuple:
+    """``tuple(drive.typeof_pyval(a) for a in args)``, remembered by the keys of the
+    arguments (:func:`_arg_key`): the drivers of a step are called once per stage and
+    block with arguments of the same types, and typing them each time costs more than
+    the call itself on a small block."""
+    keys = []
+    for a in args:
+        k = _arg_key(a)
+        if k is None:
+            return tuple(drive.typeof_pyval(a) for a in args)
+        keys.append(k)
+    keys = tuple(keys)
+    got = _TYPES_OF_KEYS.get(keys)
+    if got is None:
+        got = tuple(drive.typeof_pyval(a) for a in args)
+        if len(_TYPES_OF_KEYS) >= _TYPES_OF_KEYS_MAX:
+            _TYPES_OF_KEYS.clear()
+        _TYPES_OF_KEYS[keys] = got
+    return got
+
+
 def before_compile(drive, args: Sequence[object], fingerprint: str, source: str,
                    functions: Sequence[Callable], roots: Sequence[object] = ()) -> None:
     """Make a compile of a driver compile the physics its name stands for.
@@ -694,7 +733,7 @@ def before_compile(drive, args: Sequence[object], fingerprint: str, source: str,
     overloads = getattr(drive, "overloads", None)
     if overloads is None:
         return
-    if overloads and tuple(drive.typeof_pyval(a) for a in args) in overloads:
+    if overloads and _arg_types(drive, args) in overloads:
         return
     now = fingerprint_from_walk(source, walk_for_driver(functions, roots))
     if now != fingerprint:

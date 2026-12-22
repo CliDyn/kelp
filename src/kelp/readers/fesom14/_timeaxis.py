@@ -80,6 +80,8 @@ __all__ = [
     "resolve_axis",
     "resolve_stamps",
     "first_difference",
+    "decode_files",
+    "decoded_stamps",
 ]
 
 #: accepted values of ``data.time_stamp``
@@ -485,14 +487,21 @@ def _decode(f: FileAxis, offset: timedelta, variable: Optional[str]) -> _Decoded
                     schedule=f.schedule)
 
 
-def _unify_calendars(decoded: List[_Decoded], variable: Optional[str]) -> None:
-    """One calendar for all files of a variable (in place)."""
+def _unify_calendars(decoded: List[_Decoded], variable: Optional[str], *,
+                     epochs: bool = True) -> None:
+    """One calendar for all files of a variable (in place).
+
+    ``epochs=False`` (auxiliary streams, which never read a file's epoch after
+    decoding): the epochs are neither checked nor converted, so a reference
+    epoch before 1582-10-15 (``days since 0001-01-01``) does not refuse stamps
+    that all lie after it."""
     cals = {d.calendar for d in decoded}
     if len(cals) == 1:
         return
     if cals <= set(_REAL_CALENDARS):
         def dates(d):
-            yield d.epoch
+            if epochs:
+                yield d.epoch
             yield from d.stamps
             for w in d.bounds or ():
                 yield from w
@@ -505,9 +514,10 @@ def _unify_calendars(decoded: List[_Decoded], variable: Optional[str]) -> None:
             for d in decoded:
                 if d.calendar == target:
                     continue
-                d.epoch = conv(d.epoch)
-                # only its fields are read (the raw writer's 0:0:0 check)
-                d.raw_epoch = conv(d.raw_epoch) or d.raw_epoch
+                if epochs:
+                    d.epoch = conv(d.epoch)
+                    # only its fields are read (the raw writer's 0:0:0 check)
+                    d.raw_epoch = conv(d.raw_epoch) or d.raw_epoch
                 d.stamps = [conv(t) for t in d.stamps]
                 if d.bounds is not None:
                     d.bounds = [(conv(a), conv(b)) for a, b in d.bounds]
@@ -923,6 +933,58 @@ def _warn_override(decoded: List[_Decoded], result: ResolvedAxis,
         f"{detail}", UserWarning, stacklevel=3)
 
 
+def decode_files(files: Sequence[FileAxis], offset: timedelta,
+                 variable: Optional[str]) -> List[_Decoded]:
+    """Decode every file on its own (its own epoch and calendar).
+
+    Parameters
+    ----------
+    files : sequence of FileAxis
+        The files of one variable (or of several, for a caller that unifies
+        their calendars together), in any order.
+    offset : timedelta
+        ``data.time_offset``, added to the decoded stamps, bounds and epoch.
+    variable : str, optional
+        The variable's name, for messages.
+
+    Returns
+    -------
+    list of _Decoded
+        One per file, in the order given; calendars not yet unified.
+    """
+    return [_decode(f, offset, variable) for f in files]
+
+
+def decoded_stamps(decoded: List[_Decoded],
+                   variable: Optional[str]) -> Tuple[List[_Decoded], list]:
+    """The files of one variable in time order, and their stamps.
+
+    Each file's stamps must be strictly increasing; the files with records
+    are sorted by their first stamp.  Run after :func:`_unify_calendars`.
+
+    Returns
+    -------
+    (files, stamps)
+        The ordered files with records, and their stamps concatenated in
+        that order.
+
+    Raises
+    ------
+    ValueError
+        A duplicate or unordered record in a file; no record in any file.
+    """
+    for d in decoded:
+        _check_stamp_order(d, variable)
+    ordered = sorted((d for d in decoded if d.stamps),
+                     key=lambda d: d.stamps[0])
+    if not ordered:
+        raise ValueError(
+            f"variable {variable!r}: no record in "
+            f"{', '.join(str(d.path) for d in decoded)}; leave the empty files "
+            "out or add files with records")
+    return ordered, [s for d in ordered for s in d.stamps]
+
+
 def resolve_axis(files: Sequence[FileAxis], opts: TimeOptions, *,
                  variable: Optional[str] = None) -> ResolvedAxis:
     """Resolve what every record of one variable represents.
@@ -963,17 +1025,9 @@ def resolve_axis(files: Sequence[FileAxis], opts: TimeOptions, *,
                          "axis from")
     offset = (_parse_offset(opts.offset) if opts.offset is not None
               else timedelta(0))
-    decoded = [_decode(f, offset, variable) for f in files]
+    decoded = decode_files(files, offset, variable)
     _unify_calendars(decoded, variable)
-    for d in decoded:
-        _check_stamp_order(d, variable)
-    decoded = sorted((d for d in decoded if d.stamps),
-                     key=lambda d: d.stamps[0])
-    if not decoded:
-        raise ValueError(
-            f"variable {variable!r}: no record in "
-            f"{', '.join(str(f.path) for f in files)}; leave the empty files "
-            "out or add files with records")
+    decoded, _ = decoded_stamps(decoded, variable)
     if opts.explicit:
         recs, means = _options_records(decoded, opts, variable)
         result = _to_axis(recs, means, "options")

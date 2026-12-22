@@ -4,10 +4,12 @@ Parameters mirror the legacy Fortran tracker's namelist.
 """
 from __future__ import annotations
 
+import glob
 import math
 import numbers
+import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 
@@ -854,6 +856,345 @@ def ts_convention_refusal(value: object) -> str:
             f"got {value!r}")
 
 
+# ---------------------------------------------------------------------------
+# data.aux_streams: the auxiliary streams of a run
+# ---------------------------------------------------------------------------
+
+#: The readers a stream may name (``data.aux_streams.<name>.reader``).
+STREAM_READERS: Tuple[str, ...] = ("cf_latlon", "fesom2", "healpix")
+#: The keys of one stream, in the order the refusals list them.
+AUX_STREAM_KEYS: Tuple[str, ...] = (
+    "reader", "path", "variables", "time_averaging", "time_stamp", "time_window",
+    "time_offset", "vector_frame", "lon_name", "lat_name", "time_name", "healpix_zoom")
+#: The stream name the run's own velocity data would take; no stream may use it.
+_RESERVED_STREAM_NAME = "primary"
+_STREAM_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_ROLE_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+_GRIB_SUFFIXES = (".grib", ".grb", ".grib2")
+_GRIB_MAGIC = b"GRIB"
+_VARIABLE_FORMS = ("a variable name, a non-empty list of variable names (summed) or "
+                   "{name: <variable name or list>, units: <units>}")
+_NO_CLOCK = (
+    "no clock: say how the records are placed in time, e.g. time_averaging: mean (model "
+    "means stamped at the end of their window), time_stamp: start with its time_window (a "
+    "product stamped at the window start, as stores written from GRIB), or time_stamp: "
+    "end + time_window: 1 h (hourly means stamped at the end of their hour)")
+
+
+@dataclass(frozen=True)
+class AuxVariable:
+    """One role of a stream: the source variable(s) read for it.
+
+    Attributes
+    ----------
+    role : str
+        The role name modules ask for (``swr``, ``chl``, ``u10``).
+    names : tuple of str
+        The source variable(s), in config order; more than one are summed
+        elementwise at load.
+    units : str or None
+        The units the configuration states for the role, or None.
+    """
+    role: str
+    names: Tuple[str, ...]
+    units: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class AuxStreamConfig:
+    """The settings of one auxiliary stream (``data.aux_streams.<name>``).
+
+    Built by :func:`parse_aux_streams`; ``path`` holds the paths as given,
+    made absolute against the configuration folder when the stream comes
+    from a YAML file.  Exactly one clock form is set: ``time_averaging``, or
+    ``time_stamp`` + ``time_window`` (with ``time_offset`` optionally).
+    """
+    name: str
+    reader: str
+    path: Tuple[str, ...]
+    variables: Tuple[AuxVariable, ...]
+    time_averaging: Optional[str] = None
+    time_stamp: Optional[str] = None
+    time_window: Optional[str] = None
+    time_offset: Optional[str] = None
+    vector_frame: str = "geographic"
+    lon_name: Optional[str] = None
+    lat_name: Optional[str] = None
+    time_name: Optional[str] = None
+    healpix_zoom: Optional[int] = None
+
+    def canonical(self) -> dict:
+        """The record and attribute form of the stream: every key, ``None``
+        included, ``path`` as a list, ``variables`` as ``{role: {"names":
+        [...], "units": ...}}``."""
+        return {
+            "name": self.name,
+            "reader": self.reader,
+            "path": list(self.path),
+            "variables": {v.role: {"names": list(v.names), "units": v.units}
+                          for v in self.variables},
+            "time_averaging": self.time_averaging,
+            "time_stamp": self.time_stamp,
+            "time_window": self.time_window,
+            "time_offset": self.time_offset,
+            "vector_frame": self.vector_frame,
+            "lon_name": self.lon_name,
+            "lat_name": self.lat_name,
+            "time_name": self.time_name,
+            "healpix_zoom": self.healpix_zoom,
+        }
+
+
+def _stream_path(p: str, config_dir: Optional[Path]) -> str:
+    """``p`` made absolute against ``config_dir`` (``~`` expanded) as
+    :func:`_resolve_paths` does for the other paths; kept as given without a
+    folder."""
+    if config_dir is None:
+        return p
+    expanded = Path(p).expanduser()
+    if expanded.is_absolute():
+        return str(expanded)
+    return str((config_dir / expanded).resolve())
+
+
+def _refuse_grib(prefix: str, paths: Tuple[str, ...]) -> None:
+    """Refuse a GRIB file among ``paths``: by its suffix, or by the first four
+    bytes of every file that exists (a glob: of each match)."""
+    for p in paths:
+        expanded = str(Path(p).expanduser())
+        files = (sorted(glob.glob(expanded)) if any(c in expanded for c in "*?[")
+                 else [expanded])
+        for f in [p] + files:
+            if Path(f).suffix.lower() in _GRIB_SUFFIXES:
+                raise ValueError(f"{prefix}path {f!r} is a GRIB file; convert to NetCDF or "
+                                 "Zarr first")
+        for f in files:
+            if not Path(f).is_file():
+                continue
+            try:
+                with open(f, "rb") as fh:
+                    head = fh.read(len(_GRIB_MAGIC))
+            except OSError:
+                continue
+            if head == _GRIB_MAGIC:
+                raise ValueError(f"{prefix}path {f!r} is a GRIB file; convert to NetCDF or "
+                                 "Zarr first")
+
+
+def _is_name(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _parse_aux_variable(prefix: str, role: Any, value: Any) -> AuxVariable:
+    if not isinstance(role, str) or _ROLE_NAME_RE.fullmatch(role) is None:
+        raise ValueError(f"{prefix}variables: the role name {role!r} must be a lower-case "
+                         "letter followed by lower-case letters, digits or underscores")
+    where = f"{prefix}variables.{role}"
+    units = None
+    if isinstance(value, Mapping):
+        unknown = [k for k in value if k not in ("name", "units")]
+        if unknown:
+            raise ValueError(f"{where}: unknown key {unknown[0]!r}; valid: name, units")
+        if "name" not in value:
+            raise ValueError(f"{where}: name is required ({_VARIABLE_FORMS})")
+        units = value.get("units")
+        if units is not None and not _is_name(units):
+            raise ValueError(f"{where}.units must be a non-empty string, got {units!r}")
+        value = value["name"]
+    if isinstance(value, (list, tuple)):
+        if not value:
+            raise ValueError(f"{where}: the list of variable names is empty")
+        names = tuple(value)
+    else:
+        names = (value,)
+    if not all(_is_name(n) for n in names):
+        raise ValueError(f"{where} must be {_VARIABLE_FORMS}, got {value!r}")
+    return AuxVariable(role=role, names=names, units=units)
+
+
+def _parse_aux_stream(name: Any, raw: Any, config_dir: Optional[Path],
+                      get_reader: Any) -> AuxStreamConfig:
+    """One stream of :func:`parse_aux_streams`; ``get_reader`` is the reader
+    registry's lookup (only called for a name that is not a stream reader)."""
+    prefix = f"data.aux_streams.{name}: "
+    if not isinstance(name, str) or _STREAM_NAME_RE.fullmatch(name) is None:
+        raise ValueError(f"{prefix}a stream name is a lower-case letter followed by at most 31 "
+                         "lower-case letters, digits or underscores")
+    if name == _RESERVED_STREAM_NAME:
+        raise ValueError(f"{prefix}the name {name!r} is reserved for the run's own velocity "
+                         "data; choose another name")
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{prefix}the settings must be a mapping of keys, got "
+                         f"{type(raw).__name__} {raw!r}")
+    unknown = [k for k in raw if k not in AUX_STREAM_KEYS]
+    if unknown:
+        listed = ", ".join(repr(k) for k in unknown)
+        raise ValueError(f"{prefix}unknown key{'s' if len(unknown) > 1 else ''} {listed}; "
+                         f"valid: {', '.join(AUX_STREAM_KEYS)}")
+    opts = {k: v for k, v in raw.items() if v is not None}
+    valid_readers = ", ".join(STREAM_READERS)
+    # reader
+    reader = opts.get("reader")
+    if reader is None:
+        raise ValueError(f"{prefix}reader is required; valid: {valid_readers}")
+    if not isinstance(reader, str):
+        raise ValueError(f"{prefix}reader must be a reader name, got {reader!r}; "
+                         f"valid: {valid_readers}")
+    if reader not in STREAM_READERS:
+        try:
+            get_reader(reader)
+        except KeyError as exc:
+            raise ValueError(f"{prefix}{exc.args[0]}") from None
+        raise ValueError(f"{prefix}reader {reader!r} is not a stream reader in this version; "
+                         f"valid: {valid_readers}")
+    # path
+    raw_path = opts.get("path")
+    if raw_path is None:
+        raise ValueError(f"{prefix}path is required: a file, a directory, a glob, a Zarr "
+                         "store, a kerchunk reference, or a list of these")
+    entries = list(raw_path) if isinstance(raw_path, (list, tuple)) else [raw_path]
+    if not entries or not all(_is_name(p) for p in entries):
+        raise ValueError(f"{prefix}path must be a non-empty string or a non-empty list of "
+                         f"non-empty strings, got {raw_path!r}")
+    path = tuple(_stream_path(p, config_dir) for p in entries)
+    _refuse_grib(prefix, path)
+    # variables
+    raw_vars = opts.get("variables")
+    if raw_vars is None:
+        raise ValueError(f"{prefix}variables is required: a mapping from a role name to "
+                         f"{_VARIABLE_FORMS}")
+    if not isinstance(raw_vars, Mapping):
+        raise ValueError(f"{prefix}variables must be a mapping from role names to variable "
+                         f"names, got {raw_vars!r}")
+    if not raw_vars:
+        raise ValueError(f"{prefix}variables is empty; name at least one role, e.g. "
+                         "swr: <variable name>")
+    variables = tuple(_parse_aux_variable(prefix, r, v) for r, v in raw_vars.items())
+    # the clock: exactly one form
+    averaging = opts.get("time_averaging")
+    stamp_keys = [k for k in ("time_stamp", "time_window", "time_offset") if k in opts]
+    if averaging is not None and stamp_keys:
+        raise ValueError(f"{prefix}time_averaging and {' / '.join(stamp_keys)} are two ways to "
+                         "place the records in time; give one of them")
+    if averaging is not None and averaging not in _VALID_TIME_AVERAGING:
+        raise ValueError(f"{prefix}time_averaging must be 'mean' or 'instant', got "
+                         f"{averaging!r}")
+    if stamp_keys:
+        try:  # the primary's own check of the record-time options
+            DataConfig(time_stamp=opts.get("time_stamp"), time_window=opts.get("time_window"),
+                       time_offset=opts.get("time_offset"))
+        except ValueError as exc:
+            raise ValueError(f"{prefix}{exc}") from None
+    if averaging is None and "time_stamp" not in opts:
+        raise ValueError(f"{prefix}{_NO_CLOCK}")
+    # the vector frame
+    frame = opts.get("vector_frame", "geographic")
+    if frame == "grid":
+        raise ValueError(f"{prefix}vector_frame: grid-relative vectors are not rotated in this "
+                         "version; valid: geographic")
+    if frame != "geographic":
+        raise ValueError(f"{prefix}vector_frame must be 'geographic', got {frame!r}")
+    # the keys of one reader
+    for key in ("lon_name", "lat_name", "time_name"):
+        if key in opts:
+            if reader != "cf_latlon":
+                raise ValueError(f"{prefix}{key} is a key of reader cf_latlon; this stream's "
+                                 f"reader is {reader}")
+            if not _is_name(opts[key]):
+                raise ValueError(f"{prefix}{key} must be a variable name, got {opts[key]!r}")
+    zoom = opts.get("healpix_zoom")
+    if zoom is not None:
+        if reader != "healpix":
+            raise ValueError(f"{prefix}healpix_zoom is a key of reader healpix; this stream's "
+                             f"reader is {reader}")
+        if (_is_boolean(zoom) or not isinstance(zoom, numbers.Integral) or zoom < 0):
+            raise ValueError(f"{prefix}healpix_zoom must be an integer >= 0, got {zoom!r}")
+        zoom = int(zoom)
+    return AuxStreamConfig(
+        name=name, reader=reader, path=path, variables=variables,
+        time_averaging=averaging, time_stamp=opts.get("time_stamp"),
+        time_window=opts.get("time_window"), time_offset=opts.get("time_offset"),
+        vector_frame=frame, lon_name=opts.get("lon_name"), lat_name=opts.get("lat_name"),
+        time_name=opts.get("time_name"), healpix_zoom=zoom)
+
+
+def parse_aux_streams(raw: Any, config_dir: Optional[Path]
+                      ) -> Optional[Dict[str, AuxStreamConfig]]:
+    """Parse ``data.aux_streams`` strictly.
+
+    Parameters
+    ----------
+    raw : mapping or None
+        Stream name -> its settings (the keys of :data:`AUX_STREAM_KEYS`).
+    config_dir : Path or None
+        The configuration folder: relative paths are made absolute against
+        it (``~`` expanded); ``None`` keeps them as given.
+
+    Returns
+    -------
+    dict or None
+        Stream name -> :class:`AuxStreamConfig` in config order; ``None`` for
+        ``None`` or an empty mapping (no stream).
+
+    Raises
+    ------
+    ValueError
+        A message beginning ``data.aux_streams.<name>: `` for a refused name,
+        key or value (a GRIB file among the paths included: its suffix, or
+        the first four bytes of a file that exists), and for two names ``x``
+        and ``x_time``, whose trajectory attributes would collide.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("data.aux_streams must be a mapping of stream names to their settings "
+                         f"(or empty), got {type(raw).__name__} {raw!r}")
+    if not raw:
+        return None
+    get_reader = None
+    if any(isinstance(settings, Mapping) and settings.get("reader") is not None
+           and settings.get("reader") not in STREAM_READERS for settings in raw.values()):
+        # the registry, imported only for a reader name that is not a stream reader
+        from ..readers import get_reader
+    parsed = {name: _parse_aux_stream(name, settings, config_dir, get_reader)
+              for name, settings in raw.items()}
+    for name in parsed:
+        # aux_stream_<x>_time is the clock attribute of x and the settings
+        # attribute of x_time: the two names would write one attribute
+        if f"{name}_time" in parsed:
+            raise ValueError(
+                f"data.aux_streams.{name}_time: the stream names {name} and {name}_time "
+                f"collide: the trajectory attribute aux_stream_{name}_time would hold both "
+                f"the settings of {name}_time and the clock of {name}; rename one of them")
+    return parsed
+
+
+def _parsed_streams(value: Any) -> bool:
+    """True when ``value`` is a mapping built by :func:`parse_aux_streams`."""
+    return (isinstance(value, Mapping) and bool(value)
+            and all(isinstance(v, AuxStreamConfig) and v.name == k for k, v in value.items()))
+
+
+def refuse_unread_streams(cfg) -> None:
+    """Refuse auxiliary streams in a run without physics modules.
+
+    Every entry (``load_config``, ``resolve_config``, ``kelp info``,
+    ``kelp run``, ``run_tracking``) calls it before the modules are resolved,
+    so a path that skips the resolution never lets a stream into a record.
+
+    Raises
+    ------
+    ValueError
+        ``data.aux_streams.<first name> is read by no module; remove it``
+        when ``cfg.data.aux_streams`` is not empty and ``cfg.modules`` is
+        absent or empty.
+    """
+    streams = getattr(getattr(cfg, "data", None), "aux_streams", None)
+    if streams and not getattr(cfg, "modules", None):
+        first = next(iter(streams))
+        raise ValueError(f"data.aux_streams.{first} is read by no module; remove it")
+
+
 @dataclass
 class DataConfig:
     """Input/output paths and data properties.
@@ -885,6 +1226,13 @@ class DataConfig:
     compatibility record leave it out, and it enters the ``statistics``
     section only as ``teos10`` and only when the section has ``derived``
     entries (so no key and an explicit ``eos80`` are the same run).
+
+    ``aux_streams`` holds the auxiliary streams (``data.aux_streams``): fields
+    read from other files on their own clock, for the physics modules.
+    ``None`` (default) or stream name -> :class:`AuxStreamConfig`;
+    :func:`load_config` parses the YAML mapping with the configuration
+    folder, :class:`AppConfig` a raw mapping set in code (paths kept as
+    given).
     """
     ncinput: str | list[str] = ""              # velocity NetCDF file or directory
     ncinput_u: str | list[str] = ""            # nemo only: grid_U file(s) when their names lack the grid_T token
@@ -920,6 +1268,9 @@ class DataConfig:
     # eos80 | teos10: what the model's temperature and salinity are (only the
     # derived densities of statistics.derived read it)
     ts_convention: str = "eos80"
+    # auxiliary streams: stream name -> AuxStreamConfig (parse_aux_streams);
+    # None = no stream (dropped from the run and compatibility records)
+    aux_streams: Optional[Dict[str, AuxStreamConfig]] = None
 
     def __post_init__(self) -> None:
         if (self.time_stamp is not None or self.time_window is not None
@@ -1089,6 +1440,11 @@ class AppConfig:
                 raise ValueError(
                     "mesh.nemo_grid: cgrid uses numerics.uv_interp: nemo_cgrid (set "
                     f"automatically); got {self.numerics.uv_interp!r}")
+        # a raw data.aux_streams mapping set in code: parsed here, its relative
+        # paths kept as given (load_config parses the YAML's with the config folder)
+        streams = getattr(self.data, "aux_streams", None)
+        if streams is not None and not _parsed_streams(streams):
+            self.data.aux_streams = parse_aux_streams(streams, None)
         # the one place that turns an absent or null ``modules:`` section into {}
         if self.modules is None:
             self.modules = {}
@@ -1158,6 +1514,15 @@ def _resolve_paths(cfg: AppConfig, config_dir: Path) -> None:
     cfg.data.ncinput_scalars = _resolve(cfg.data.ncinput_scalars)
     cfg.data.inicloud = _resolve(cfg.data.inicloud)
     cfg.data.output_path = _resolve(cfg.data.output_path)
+    # the stream paths still relative (a stream parsed without the folder),
+    # then the GRIB check again on what they name now
+    streams = cfg.data.aux_streams
+    if streams:
+        for name, spec in streams.items():
+            path = tuple(_stream_path(p, config_dir) for p in spec.path)
+            if path != spec.path:
+                _refuse_grib(f"data.aux_streams.{name}: ", path)
+                streams[name] = replace(spec, path=path)
 
 
 def load_config(path: str) -> AppConfig:
@@ -1186,7 +1551,9 @@ def load_config(path: str) -> AppConfig:
         :func:`kelp.statistics.config.check_statuses` refuses for the run's
         statuses (an item type that does not handle the module statuses 6-8
         the run's modules declare, or a ``counts`` / ``snapshots`` status list
-        naming a status the run cannot hold).
+        naming a status the run cannot hold); a ``data.aux_streams`` entry
+        :func:`parse_aux_streams` refuses, or streams in a run without
+        modules (:func:`refuse_unread_streams`).
     """
     config_path = Path(path).resolve()
     data = _validate_config_dict(_load_yaml(config_path))
@@ -1220,16 +1587,31 @@ def load_config(path: str) -> AppConfig:
     if "statistics" in data:  # strict parser, imported only when the section is there
         from ..statistics.config import parse_statistics
         statistics = parse_statistics(data["statistics"], config_path.parent)
+    # the auxiliary streams: taken out of the data section and parsed with the
+    # config folder (relative paths resolved against it, not the working directory)
+    aux_streams = None
+    raw_data = data.get("data")
+    if isinstance(raw_data, dict) and "aux_streams" in raw_data:
+        raw_data = dict(raw_data)
+        aux_streams = parse_aux_streams(raw_data.pop("aux_streams"), config_path.parent)
+        data = {**data, "data": raw_data}
+    mode_cfg = _build_section(ModeConfig, data, "mode")
+    numerics_cfg = _build_section(NumericsConfig, data, "numerics")
+    mesh_cfg = _build_section(MeshConfig, data, "mesh")
+    data_cfg = _build_section(DataConfig, data, "data")
+    data_cfg.aux_streams = aux_streams
     cfg = AppConfig(
-        mode=_build_section(ModeConfig, data, "mode"),
-        numerics=_build_section(NumericsConfig, data, "numerics"),
-        mesh=_build_section(MeshConfig, data, "mesh"),
-        data=_build_section(DataConfig, data, "data"),
+        mode=mode_cfg,
+        numerics=numerics_cfg,
+        mesh=mesh_cfg,
+        data=data_cfg,
         time=_build_section(TimeConfig, data, "time"),
         statistics=statistics,
         modules=data.get("modules"),
     )
     _resolve_paths(cfg, config_path.parent)
+    # a stream with no module to read it, before the modules are resolved
+    refuse_unread_streams(cfg)
     resolved = None
     if cfg.modules:  # the registry, imported only when the section is there
         from ..engine.registry import resolve_config
@@ -1240,7 +1622,9 @@ def load_config(path: str) -> AppConfig:
         check_statuses(cfg.statistics,
                        declared=(resolved.declared if resolved is not None else None),
                        expiry=cfg.time.max_age_days is not None,
-                       primary_mask=(resolved.primary_mask if resolved is not None else None))
+                       primary_mask=(resolved.primary_mask if resolved is not None else None),
+                       velocity_writers=(resolved.velocity_writers if resolved is not None
+                                         else ()))
     return cfg
 
 

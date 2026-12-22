@@ -9,6 +9,61 @@ the tracker was developed privately from 2026-06.
 
 ### Added
 
+- Auxiliary forcing streams (`data.aux_streams`, `docs/aux_streams.md`),
+  Stage-2 `update_state`, `velocity_add` terms with the generic RK driver, and
+  field-driven diel vertical migration:
+  - Strict `data.aux_streams` configuration (`kelp.core.config:AuxStreamConfig`,
+    `parse_aux_streams`, `refuse_unread_streams`): supports `cf_latlon`
+    (stream-only CF rectilinear latitude-longitude reader for NetCDF, Zarr, and
+    kerchunk with 1-D coordinate discovery, axis flipping, cyclic longitude
+    wrapping, bilinear sampling with no-renormalisation on non-finite corners,
+    and `level="top"` for 3-D fields; GRIB, rotated-pole, and 2-D curvilinear
+    grids refused), `fesom2` (node fields on the run's FESOM2 mesh checked
+    against the full vertical table), and `healpix` (same `nside` and store
+    ordering on the run's dual mesh, non-finite values kept and 3-D columns
+    forward-filled); per-variable `cftime` file combining
+    (`kelp.readers.streams:combine_source_variables`), explicit stream clocks
+    (`time_averaging` or `time_stamp`/`time_window`/`time_offset`), CF §4.4.1
+    calendar classes, closed-span coverage over every realization, regularity
+    and source-stamp cadence checks (`kelp.engine.streams`), strict no-conversion
+    units checking across six classes (`kelp.engine.units`: `W m-2`,
+    `umol m-2 s-1`, `mg m-3`, `m s-1`, `m`, `s`, refusing accumulated `J m-2`),
+    tracking-frame vector rotation (`kelp.numerics.stream_sampling`),
+    per-stream record caching and shared background read-ahead, `kelp info`
+    stream summaries, `aux_stream_<name>` / `aux_stream_<name>_time` global
+    attributes, and run-record / `data_stat` provenance. Unused streams are
+    refused, and `time.on_exhausted: cycle` is refused with streams.
+  - Driven `update_state` hook (Stage 2: `kelp.engine.column.UpdateStep`,
+    `kelp.backends.numba.hook_drivers.UpdateDriver`, `KernelSpec.statuses`),
+    passive step-start stream sampling (`passive_step`, held over the step for
+    `update_state`, `vertical_velocity`, `post_step`, and `velocity_add`),
+    `PropertySpec(..., restart=False)` diagnostic record properties (omitted
+    from checkpoints and masked to record fill when unwritten on a step),
+    record-scope integer trajectory output (`int8`, `uint8`, `int32`, `int64`
+    with CF `_FillValue` and flags, joined by `utils/concat_trajectories.py`,
+    unaffected by `numerics.output_float32`), and `backward_frozen_modules`
+    attribute for `FREEZE_STATE` modules in backward runs.
+  - Driven `velocity_add` hook (Stage 3: `kelp.engine.velocity_terms`,
+    `kelp.backends.numba.hook_drivers.AddDriver`) and the **generic RK driver**
+    (`kelp.backends.numba.rk_driver:generic_step`, dispatched through
+    `numerics/integrators.py:_fused_choice`): runs the 10 fused twin families
+    in contiguous blocks of `16384` particle slots and unfused families
+    whole-array via a `stage_hook`, sampling `active_stage` streams at each
+    stage time of the snapped step clock, combining terms via
+    `select(S == 0, U, U + S)` (bit-identical to direct kernels when terms are
+    zero), stamping `velocity_add_modules`, refusing unsupported scopes/pairs
+    and horizontal-velocity statistics consumers, and shipping
+    `benchmarks/generic_driver.py` for timing comparisons.
+  - Diel vertical migration (`modules.dvm`, `examples/config_dvm_field_light.yaml`)
+    extended with `light.source: swr` (`I_0 = f_par · swr`, `W m-2`) and `par0`
+    (`W m-2` or `umol m-2 s-1`, top level of 3-D fields), `attenuation.kind: chl`
+    (`k = k_w + a_chl · max(Chl, 0)` with `k_w` fallback on missing values,
+    2-D or 3-D), outer-step `dt_switch` warnings for held light fields, and the
+    optional `solar_switch` diagnostic `write_phase: true` (`dvm_phase`,
+    `uint8`, `restart=False`). Runs without auxiliary streams or the new hooks
+    remain byte-identical, and checkpoints written by the previous version
+    resume cleanly.
+
 - Per-particle properties (`kelp.core.properties`: `PropertySpec`, `Extras`,
   `WET_STREAK`, `check_property_specs`, `build_extras`, `restart_variable`)
   carried in `ParticleState.extras` (a read-only sorted mapping of `(P,)`

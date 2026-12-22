@@ -464,22 +464,25 @@ _REFUSALS = [
     ("no_i_pref", _without("isolume", "i_pref"),
      "i_pref is required with rule isolume; valid: a finite number > 0"),
     ("no_light", _without("isolume", "light"),
-     "light is required with rule isolume; valid: a mapping with source (solar) and i_zen"),
+     "light is required with rule isolume; valid: a mapping with source (solar, swr or par0) "
+     "and its keys"),
     ("no_light_source", _with_light(i_zen=1.0),
-     "light.source is required with rule isolume; valid: solar"),
-    ("source_swr", _with_light(source="swr", i_zen=1.0),
-     "light.source 'swr': not in this version; use light.source: solar"),
-    ("source_par0", _with_light(source="par0", i_zen=1.0),
-     "light.source 'par0': not in this version; use light.source: solar"),
-    ("source_swr_own_keys", _with_light(source="swr", f_par=0.43),
-     "light.source 'swr': not in this version; use light.source: solar"),
-    ("attenuation_chl_own_keys",
+     "light.source is required with rule isolume; valid: solar, swr, par0"),
+    ("source_unknown", _with_light(source="moon", i_zen=1.0),
+     "light.source: 'moon'; valid: solar, swr, par0"),
+    ("source_swr_solar_keys", _with_light(source="swr", i_zen=1.0),
+     "light: unknown key i_zen; valid: source, stream, units, f_par"),
+    ("source_par0_solar_keys", _with_light(source="par0", i_zen=1.0),
+     "light: unknown key i_zen; valid: source, stream, units"),
+    ("source_swr_no_stream", _with_light(source="swr", f_par=0.43),
+     "light.stream is required; valid: the name of an entry of data.aux_streams"),
+    ("attenuation_chl_no_stream",
      _without("isolume", attenuation={"kind": "chl", "k_w": 0.04, "a_chl": 0.03}),
-     "attenuation.kind 'chl': not in this version; use attenuation.kind: constant"),
+     "attenuation.stream is required; valid: the name of an entry of data.aux_streams"),
     ("no_i_zen", _with_light(source="solar"),
      "light.i_zen is required; valid: a finite number > 0"),
-    ("attenuation_chl", _without("isolume", attenuation={"kind": "chl"}),
-     "attenuation.kind 'chl': not in this version; use attenuation.kind: constant"),
+    ("attenuation_unknown", _without("isolume", attenuation={"kind": "kd490"}),
+     "attenuation.kind: 'kd490'; valid: constant, chl"),
     ("k_c_3", _without("isolume", attenuation={"kind": "constant", "k_c": 3}),
      "attenuation.k_c: 3.0; valid: a finite number of 1/m in [0.02, 2]"),
     ("i_s_1", _with_light(source="solar", i_zen=1.0, i_s=1),
@@ -606,7 +609,7 @@ def test_declaration_and_capability(rule, tmp_path):
     assert m.writes == frozenset({"velocity.vertical"}) and m.reads == frozenset()
     assert m.kernels == (_KERNELS[rule],)
     assert all(k.function in dvm.KERNEL_FUNCTIONS for k in m.kernels)
-    assert set(dvm.KERNEL_FUNCTIONS) == {dvm.w_solar_switch, dvm.w_isolume, dvm.w_fixed_band}
+    assert {dvm.w_solar_switch, dvm.w_isolume, dvm.w_fixed_band} <= set(dvm.KERNEL_FUNCTIONS)
     assert dict(m.rng_streams) == {}
     assert m.backward is BackwardPolicy.REFUSE
     assert m.optional.get("boundaries", Boundaries()) == Boundaries()

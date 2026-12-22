@@ -27,7 +27,8 @@ from typing import (Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Seq
                     Tuple, Union)
 
 __all__ = ["CORE_PROPERTIES", "MULTI_WRITER", "PAIR_RULES", "PROPERTY_PREFIX", "RESOURCE_DOCS",
-           "SINGLE_WRITER", "FactSel", "ModuleSel", "PairRule", "WriterSel",
+           "SINGLE_WRITER", "FactSel", "MASKED_PRIMARY_ADD_REASON", "ModuleSel", "PairRule",
+           "PrimaryMaskSel", "WriterSel",
            "check_pair_rules", "check_writers_and_reads", "matching_pair_rules", "module_writes",
            "order_modules"]
 
@@ -67,6 +68,12 @@ class WriterSel:
 
 
 @dataclass(frozen=True)
+class PrimaryMaskSel:
+    """Selects the module that holds the run's masked primary field (the first entry of
+    ``ResolvedModules.primary_mask``; nothing without one)."""
+
+
+@dataclass(frozen=True)
 class FactSel:
     """Selects the run when its fact ``fact`` (a field of
     ``kelp.engine.capabilities.RunFacts``) takes one of ``values``."""
@@ -82,15 +89,22 @@ class PairRule:
     selector.  Module-or-writer with a fact: one module and the run.
     """
     rule_id: str
-    first: Union[ModuleSel, WriterSel, FactSel]
-    second: Union[ModuleSel, WriterSel, FactSel]
+    first: Union[ModuleSel, WriterSel, PrimaryMaskSel, FactSel]
+    second: Union[ModuleSel, WriterSel, PrimaryMaskSel, FactSel]
     reason: str
 
+
+#: the reason of the rule ``masked_primary_add`` (also the refusal of one module that holds
+#: the masked primary field and writes ``velocity.add``)
+MASKED_PRIMARY_ADD_REASON = ("velocity terms would be added to a masked ice velocity, a "
+                             "combination this version does not define")
 
 PAIR_RULES: Tuple[PairRule, ...] = (
     PairRule("lock_combined", WriterSel("velocity.lock"), FactSel("composition", ("combined",)),
              "the combined composition adds the diffusion kick inside the Euler step, where a "
              "velocity lock cannot scale it"),
+    PairRule("masked_primary_add", PrimaryMaskSel(), WriterSel("velocity.add"),
+             MASKED_PRIMARY_ADD_REASON),
 )
 
 
@@ -269,24 +283,28 @@ def order_modules(writes: Mapping[str, FrozenSet[str]],
     return tuple(order)
 
 
-def _candidates(sel, writes: Mapping[str, FrozenSet[str]]) -> List[str]:
+def _candidates(sel, writes: Mapping[str, FrozenSet[str]], primary_mask=None) -> List[str]:
     if isinstance(sel, ModuleSel):
         return [sel.name] if sel.name in writes else []
     if isinstance(sel, WriterSel):
         return sorted(m for m in writes if sel.resource in writes[m])
-    raise TypeError(f"modules: a pair-rule selector must be ModuleSel, WriterSel or FactSel, "
-                    f"got {type(sel).__name__}")
+    if isinstance(sel, PrimaryMaskSel):
+        return [primary_mask[0]] if primary_mask is not None and primary_mask[0] in writes else []
+    raise TypeError(f"modules: a pair-rule selector must be ModuleSel, WriterSel, "
+                    f"PrimaryMaskSel or FactSel, got {type(sel).__name__}")
 
 
 def _fact_matches(sel: FactSel, facts) -> bool:
     return getattr(facts, sel.fact) in sel.values
 
 
-def matching_pair_rules(writes: Mapping[str, FrozenSet[str]], facts,
-                        rules=None) -> List[Tuple[PairRule, Tuple[str, ...]]]:
+def matching_pair_rules(writes: Mapping[str, FrozenSet[str]], facts, rules=None, *,
+                        primary_mask=None) -> List[Tuple[PairRule, Tuple[str, ...]]]:
     """Every rule (default: PAIR_RULES, read at call time) that matches, with the modules it matched.
     Module-or-writer with module-or-writer: two different modules, one per selector, in either order.
-    Module-or-writer with a fact: one module and the run."""
+    Module-or-writer with a fact: one module and the run.  ``primary_mask``
+    (``ResolvedModules.primary_mask``, None without a masked primary field) is what
+    ``PrimaryMaskSel`` matches."""
     if rules is None:
         rules = PAIR_RULES
     out: List[Tuple[PairRule, Tuple[str, ...]]] = []
@@ -300,12 +318,12 @@ def matching_pair_rules(writes: Mapping[str, FrozenSet[str]], facts,
             fact, sel = (rule.first, rule.second) if first_fact else (rule.second, rule.first)
             if not _fact_matches(fact, facts):
                 continue
-            mods = _candidates(sel, writes)
+            mods = _candidates(sel, writes, primary_mask)
             if mods:
                 out.append((rule, (mods[0],)))
             continue
-        firsts = _candidates(rule.first, writes)
-        seconds = _candidates(rule.second, writes)
+        firsts = _candidates(rule.first, writes, primary_mask)
+        seconds = _candidates(rule.second, writes, primary_mask)
         pair = next(((a, b) for a in firsts for b in seconds if a != b), None)
         if pair is not None:
             out.append((rule, pair))
@@ -317,14 +335,17 @@ def _describe(sel, module: Optional[str], facts) -> str:
         return f"module {module!r}"
     if isinstance(sel, WriterSel):
         return f"module {module!r} writes {sel.resource}"
+    if isinstance(sel, PrimaryMaskSel):
+        return f"the module holding the masked primary field ({module})"
     return f"the run has {sel.fact} {getattr(facts, sel.fact)!r}"
 
 
-def check_pair_rules(writes: Mapping[str, FrozenSet[str]], facts, rules=None) -> None:
+def check_pair_rules(writes: Mapping[str, FrozenSet[str]], facts, rules=None, *,
+                     primary_mask=None) -> None:
     """Refuses (ValueError) the first matching rule in table order:
     "modules: rule 'lock_combined': module 'a' writes velocity.lock and the run has composition
-    'combined': <reason>"."""
-    matches = matching_pair_rules(writes, facts, rules)
+    'combined': <reason>" (``primary_mask`` passed on to :func:`matching_pair_rules`)."""
+    matches = matching_pair_rules(writes, facts, rules, primary_mask=primary_mask)
     if not matches:
         return
     rule, mods = matches[0]

@@ -1,7 +1,7 @@
 """Which module properties a run writes to the trajectory output, and the rules checked
 when the modules are resolved: ``PropertySpec.to_write`` (default True, a Python or
-NumPy bool), ``written_properties``, the refusal of a written integer property and of
-a written property named like a ``mode.sample_vars`` field, ``RunFacts.sample_vars``,
+NumPy bool), ``written_properties``, written integer properties (their record fill) and the refusal
+of a written property named like a ``mode.sample_vars`` field, ``RunFacts.sample_vars``,
 and the ``output:`` line of ``kelp info``.
 
 Every refusal is checked through ``load_config`` on a YAML configuration and through
@@ -71,10 +71,9 @@ def _assert_refused(cfg, run_dir, want):
     assert sorted(p.name for p in run_dir.iterdir()) == before
 
 
-def _integer_message(module, prop, dtype):
-    return (f"modules.{module}: property '{prop}' ({dtype}) is written to the trajectory output, "
-            "which this version of KELP does for float properties only; valid: "
-            "PropertySpec(..., to_write=False), or the dtype float64 or float32")
+def _fill_message(module, prop, dtype, fill):
+    return (f"modules.{module}: property '{prop}': initial equals the fill {fill} of a {dtype} "
+            "record (the value where a record has none); valid: another initial value")
 
 
 def _sampled_message(module, prop):
@@ -113,25 +112,33 @@ def test_to_write_must_be_a_bool():
         assert check_property_specs([spec]) == (spec,)
 
 
-@pytest.mark.parametrize("dtype", ["int8", "int32", "int64", "uint8"])
-def test_written_integer_property_refused(sandbox, tmp_path, dtype):
-    """A written integer property is refused before any output, from ``load_config``,
-    ``kelp info`` and ``kelp run``; the same property with ``to_write=False`` and written
-    float properties resolve.
+@pytest.mark.parametrize("dtype, fill", [("int8", -127), ("int32", -2147483647),
+                                         ("int64", -9223372036854775806), ("uint8", 255)])
+def test_written_integer_property(sandbox, tmp_path, dtype, fill):
+    """A written integer property resolves, from ``load_config``, as does the same property
+    with ``to_write=False`` and written float properties beside it; a written integer
+    property whose initial value equals its dtype's record fill is refused before any
+    output, from ``load_config``, ``kelp info`` and ``kelp run``.
 
-    Mutants: the rule dropped -> red; ``kind == "i"`` only -> red on ``uint8``; the rule
-    ignoring ``to_write`` -> red on the unwritten integer property."""
+    Mutants: the old refusal of written integers kept -> red; the fill check dropped -> red
+    on the refused run; the fill check ignoring ``to_write`` -> red on the unwritten
+    property with the fill as initial value."""
     registry.register_module(make_module("hits", 60, props=(
         PropertySpec("n_hits", dtype, initial=0),)))
-    cfg, run_dir = _runnable(tmp_path, "refused", {"hits": {}})
-    _assert_refused(cfg, run_dir, _integer_message("hits", "n_hits", dtype))
+    cfg, _ = _runnable(tmp_path, "written", {"hits": {}})
+    assert load_config(str(cfg)).modules == {"hits": {}}
+
+    registry.register_module(make_module("filled", 63, props=(
+        PropertySpec("n_filled", dtype, initial=fill),)))
+    cfg, run_dir = _runnable(tmp_path, "refused", {"filled": {}})
+    _assert_refused(cfg, run_dir, _fill_message("filled", "n_filled", dtype, fill))
 
     registry.register_module(make_module("kept", 61, props=(
-        PropertySpec("n_kept", dtype, initial=0, to_write=False),)))
+        PropertySpec("n_kept", dtype, initial=fill, to_write=False),)))
     registry.register_module(make_module("floats", 62, props=(
         PropertySpec("f_single", "float32"), PropertySpec("f_double", "float64"))))
     for name, modules in (("kept", {"kept": {}}), ("floats", {"floats": {}}),
-                          ("both", {"kept": {}, "floats": {}})):
+                          ("both", {"kept": {}, "floats": {}, "hits": {}})):
         cfg, _ = _runnable(tmp_path, name, modules)
         assert load_config(str(cfg)).modules == modules
 

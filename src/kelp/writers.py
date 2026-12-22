@@ -105,7 +105,7 @@ import numpy as np
 
 from .core.particles import (ParticleState, ParticleStatus, StatusReason,
                              failure_reason_to_string, status_to_string)
-from .core.properties import (CORE_RESTART_NAMES, PROPERTY_DTYPES,
+from .core.properties import (CORE_RESTART_NAMES, NC_FILL, PROPERTY_DTYPES,
                               RESTART_EXTRA_PREFIX, Extras, PropertySpec,
                               restart_variable)
 
@@ -298,7 +298,10 @@ _PROPERTY_COMMENT = "per-particle module property"
 def _property_attrs(spec) -> dict:
     """Attributes of a module-property variable: ``units``,
     ``standard_name`` and ``long_name`` of the spec when set (in that
-    order), then ``comment`` and ``coordinates``."""
+    order), then ``comment`` and ``coordinates``, then, for a spec with
+    ``flags`` (an integer property), ``flag_values`` (a list of int, JSON-safe;
+    the NetCDF backend stores it in the variable's dtype) and
+    ``flag_meanings`` (space-joined)."""
     a = {}
     for k in ("units", "standard_name", "long_name"):
         v = getattr(spec, k)
@@ -306,24 +309,32 @@ def _property_attrs(spec) -> dict:
             a[k] = v
     a["comment"] = _PROPERTY_COMMENT
     a["coordinates"] = _COORDS
+    if getattr(spec, "flags", None) is not None:
+        a["flag_values"] = [int(v) for v, _m in spec.flags]
+        a["flag_meanings"] = " ".join(m for _v, m in spec.flags)
     return a
+
+
+#: the dtypes of a module property written per record: the two floats (NaN where a record has
+#: no value) and the integers of NC_FILL (their fill there)
+_RECORD_PROPERTY_DTYPES = ("float64", "float32") + tuple(NC_FILL)
+
 
 
 def _checked_property_specs(specs) -> tuple:
     """The specs of :meth:`TrajectoryWriter.declare_properties`, checked:
-    each a :class:`PropertySpec` (``TypeError``) of dtype float64 or float32,
-    named outside the schema and the ``restart_`` prefix (``ValueError``)."""
+    each a :class:`PropertySpec` (``TypeError``) of dtype float64, float32,
+    int8, uint8, int32 or int64, named outside the schema and the
+    ``restart_`` prefix (``ValueError``)."""
     out = tuple(specs)
     for spec in out:
         if not isinstance(spec, PropertySpec):
             raise TypeError(
                 f"declare_properties: {spec!r} is not a PropertySpec")
-        if np.dtype(spec.dtype) not in (np.dtype(np.float64),
-                                        np.dtype(np.float32)):
+        if np.dtype(spec.dtype).name not in _RECORD_PROPERTY_DTYPES:
             raise ValueError(
                 f"declare_properties: property '{spec.name}' has the dtype "
-                f"{spec.dtype}; only float64 and float32 properties are "
-                "written to the trajectory output")
+                f"{spec.dtype}; valid: {', '.join(_RECORD_PROPERTY_DTYPES)}")
         name = spec.name
         if name in _RESERVED_VAR_NAMES or name.startswith("restart_"):
             raise ValueError(
@@ -700,6 +711,7 @@ class _NetCDF4Backend:
         self._reason_codes = None         # failure_reason flags (None: 0-4)
         self._sample_attrs = dict(sample_var_attrs or {})
         self._sampled_names = []  # sampled-field variables created so far
+        self._int_fill = {}       # integer record properties -> their fill
         # (units, calendar, origin note) of `time`
         self._time_units = ("seconds", None, None)
         # Buffered/close-reopen mode (>0): accumulate this many record points
@@ -761,6 +773,7 @@ class _NetCDF4Backend:
         self._surfaced_declared = False
         self._reason_codes = None
         self._sampled_names = []
+        self._int_fill = {}
         self._time_units = ("seconds", None, None)
         self._buf = []
         self._opened_here = False
@@ -799,6 +812,11 @@ class _NetCDF4Backend:
             rec = [k for k, v in ds.variables.items()
                    if v.dimensions == ("trajectory", "time")]
             info["rec_names"] = rec
+            int_fill = {k: ds.variables[k].getncattr("_FillValue").item()
+                        for k in rec if k not in _REC_SCHEMA
+                        and not k.startswith("restart_")
+                        and ds.variables[k].dtype.kind in "iu"
+                        and "_FillValue" in ds.variables[k].ncattrs()}
             _check_reopen(self._path, info, n, run_record, last_time, self._np,
                           rec_dtype=self._rec_dtype, properties=properties)
             tattrs = {k: tvar.getncattr(k) for k in tvar.ncattrs()}
@@ -819,6 +837,7 @@ class _NetCDF4Backend:
         self._reason_codes = None
         self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
                                and not k.startswith("restart_")]
+        self._int_fill = int_fill
         self._time_units = _time_units_of(tattrs)
         self._summaries = {}
         self._ds = None if self._flush_every > 0 else nc4.Dataset(
@@ -985,7 +1004,9 @@ class _NetCDF4Backend:
             lon, lat, z, u, v, w = (None if a is None else _as_f4(a)
                                     for a in (lon, lat, z, u, v, w))
             if sampled:
-                sampled = {k: _as_f4(a) for k, a in sampled.items()}
+                # an integer record property keeps its dtype
+                sampled = {k: (a if k in self._int_fill else _as_f4(a))
+                           for k, a in sampled.items()}
         i = self._obs_idx
         ds = self._ds
         ds.variables["time"][i] = time_value
@@ -1017,6 +1038,9 @@ class _NetCDF4Backend:
                 else failure_reason)
         for name in self._sampled_names:
             vals = sampled.get(name) if sampled else None
+            if vals is None and name in self._int_fill:
+                vals = np.full(self._np, self._int_fill[name],
+                               dtype=ds.variables[name].dtype)
             ds.variables[name][:, i] = nan if vals is None else vals
 
         self._obs_idx += 1
@@ -1080,7 +1104,8 @@ class _NetCDF4Backend:
                 None if state.failure_reason is None
                 else state.failure_reason.copy(),
                 None if not sampled
-                else {k: cp(np.asarray(v)) for k, v in sampled.items()},
+                else {k: (_copy(np.asarray(v)) if k in self._int_fill
+                          else cp(np.asarray(v))) for k, v in sampled.items()},
             ))
             if len(self._buf) >= self._flush_every:
                 self._flush()
@@ -1298,12 +1323,19 @@ class _NetCDF4Backend:
             for spec in new:
                 if spec.name in self._sampled_names:
                     continue
+                dt = np.dtype(spec.dtype)
+                integer = dt.kind in "iu"
                 v = self._ds.createVariable(
-                    spec.name, self._rec_dtype, ("trajectory", "time"),
-                    zlib=True, complevel=4, fill_value=np.nan)
+                    spec.name, dt if integer else self._rec_dtype,
+                    ("trajectory", "time"), zlib=True, complevel=4,
+                    fill_value=NC_FILL[dt.name] if integer else np.nan)
                 for attr, val in _property_attrs(spec).items():
+                    if attr == "flag_values":
+                        val = np.array(val, dtype=dt)
                     v.setncattr(attr, val)
                 self._sampled_names.append(spec.name)
+                if integer:
+                    self._int_fill[spec.name] = NC_FILL[dt.name]
         finally:
             self._end_write()
 
@@ -1488,6 +1520,7 @@ class _ZarrBackend:
         self._time_units = ("seconds", None, None)
         self._sample_attrs = dict(sample_var_attrs or {})
         self._sampled_names = []  # sampled-field arrays created so far
+        self._int_fill = {}       # integer record properties -> their fill
         # Trajectory-axis blocks (TODO 5.4): single block up to
         # TRAJ_CHUNK_MAX (historical layout), fixed-size blocks above.  A
         # store of zero trajectories (a thinned shard that selects no
@@ -1566,6 +1599,7 @@ class _ZarrBackend:
         self._reason_codes = None
         self._time_units = ("seconds", None, None)
         self._sampled_names = []
+        self._int_fill = {}
         self._summaries = {}
         self._is_open = True
 
@@ -1612,6 +1646,18 @@ class _ZarrBackend:
         }
         _check_reopen(self._path, info, n, run_record, last_time, self._np,
                       rec_dtype=self._rec_dtype, properties=properties)
+        # an integer record property: its CF _FillValue attribute is its fill
+        for k in rec:
+            if k in _REC_SCHEMA or np.dtype(g[k].dtype).kind not in "iu":
+                continue
+            fill = np.asarray(g[k].fill_value).item()
+            cf = g[k].attrs.get("_FillValue")
+            if cf != fill:
+                raise ValueError(
+                    f"cannot reopen {self._path}: the variable {k!r} has the "
+                    f"_FillValue attribute {cf!r}, not its fill value {fill!r} "
+                    "— the store was not written by this version for this run; "
+                    "start the run in a new output folder")
         tattrs = dict(tarr.attrs)
         # every check passed: from here on the store may change.  Fresh
         # store[name] handles carry the attributes through the resize.
@@ -1638,6 +1684,9 @@ class _ZarrBackend:
         self._reason_codes = None
         self._sampled_names = [k for k in rec if k not in _REC_SCHEMA
                                and not k.startswith("restart_")]
+        self._int_fill = {k: self._store[k].fill_value.item()
+                          for k in self._sampled_names
+                          if np.dtype(self._store[k].dtype).kind in "iu"}
         self._time_units = _time_units_of(tattrs)
         self._summaries = {}
         self._is_open = True
@@ -1745,7 +1794,8 @@ class _ZarrBackend:
             None if state.w is None else cp(state.w),
             None if state.failure_reason is None else state.failure_reason.copy(),
             None if not sampled
-            else {k: cp(np.asarray(v)) for k, v in sampled.items()},
+            else {k: (_copy(np.asarray(v)) if k in self._int_fill
+                      else cp(np.asarray(v))) for k, v in sampled.items()},
         ))
         self._obs_idx += 1
         if len(self._obs_buf) >= self._obs_chunk:
@@ -1813,7 +1863,11 @@ class _ZarrBackend:
                  [(r[8] if r[8] is not None else z8) for r in buf])
 
         for k in self._sampled_names:
-            _put(k, [(r[9][k] if (r[9] and k in r[9]) else nanfill)
+            fill = nanfill
+            if k in self._int_fill:
+                fill = np.full(self._np, self._int_fill[k],
+                               dtype=self._store[k].dtype)
+            _put(k, [(r[9][k] if (r[9] and k in r[9]) else fill)
                      for r in buf])
 
         self._flushed = end
@@ -1977,8 +2031,16 @@ class _ZarrBackend:
         for spec in new:
             if spec.name in self._sampled_names:
                 continue
-            self._create_rec_array(spec.name, self._rec_dtype, np.nan,
-                                   _property_attrs(spec))
+            dt = np.dtype(spec.dtype)
+            if dt.kind in "iu":
+                # the fill as the array's fill value and as the CF _FillValue
+                # attribute, so CF decoding masks the records without a value
+                attrs = {**_property_attrs(spec), "_FillValue": int(NC_FILL[dt.name])}
+                self._create_rec_array(spec.name, dt.name, NC_FILL[dt.name], attrs)
+                self._int_fill[spec.name] = NC_FILL[dt.name]
+            else:
+                self._create_rec_array(spec.name, self._rec_dtype, np.nan,
+                                       _property_attrs(spec))
             self._sampled_names.append(spec.name)
 
     def declare_summaries(self, specs):
@@ -2329,13 +2391,17 @@ class TrajectoryWriter:
         """Create one ``(trajectory, time)`` variable per module property
         now, NaN-filled, before the first record.
 
-        Each spec gives a variable named after the property, in the record
-        dtype (float32 under ``float32``), with the attributes ``units``,
-        ``standard_name`` and ``long_name`` of the spec when set, the
-        ``comment`` "per-particle module property" and ``coordinates =
-        "lat lon z"``.  The record code then writes each property at every
+        Each spec gives a variable named after the property, a float one in
+        the record dtype (float32 under ``float32``), an integer one (int8,
+        uint8, int32, int64) in its own dtype with ``_FillValue`` the netCDF
+        default fill of that dtype (``NC_FILL``; also under ``float32``), with
+        the attributes ``units``, ``standard_name`` and ``long_name`` of the
+        spec when set, the ``comment`` "per-particle module property",
+        ``coordinates = "lat lon z"`` and, with ``flags``, ``flag_values`` and
+        ``flag_meanings``.  The record code then writes each property at every
         record: the value given under its name in ``append(...,
-        sampled=...)``, NaN when a record lacks it.  ``run_single_realization``
+        sampled=...)``, NaN (an integer property: its fill) when a record
+        lacks it.  ``run_single_realization``
         calls it with the written properties of its modules, right after
         :meth:`declare_velocity`, so every file of a run (each realization,
         each shard, each resumed leg, a leg that writes no record) holds the
@@ -2345,7 +2411,8 @@ class TrajectoryWriter:
         :meth:`reopen`) is left as it is, so the call may be repeated.
         Refused before anything is created: a spec that is not a
         :class:`~kelp.core.properties.PropertySpec` (``TypeError``), a dtype
-        other than float64 or float32, a name of the trajectory schema or
+        other than float64, float32, int8, uint8, int32 or int64, a name of
+        the trajectory schema or
         starting with ``restart_`` (``ValueError``), a writer that is not
         open (``RuntimeError``), and a property without a variable in a
         store that already holds records (``ValueError``: "cannot continue
@@ -3119,7 +3186,8 @@ def load_trajectories(path: str) -> dict:
         back as NaN.  Float record variables come back in their stored
         dtype on both backends: float32 for a store written with
         ``float32=True``, float64 otherwise; the release variables are
-        float64.
+        float64.  An integer module-property record variable comes back in
+        its own dtype, its fill value (``_FillValue``) kept as stored.
     """
     fmt = _detect_format(path)
 
@@ -3195,7 +3263,13 @@ def load_trajectories(path: str) -> dict:
                 if name in result or name.startswith("restart_"):
                     continue
                 if tuple(getattr(var, "dimensions", ())) in rec_dims:
-                    result[name] = _float(var)
+                    if var.dtype.kind in "iu":
+                        # an integer module property: its own dtype, the
+                        # fill kept (no mask)
+                        var.set_auto_mask(False)
+                        result[name] = np.array(var[:])
+                    else:
+                        result[name] = _float(var)
             return result
 
 

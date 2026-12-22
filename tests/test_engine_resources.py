@@ -12,9 +12,9 @@ import pytest
 from kelp.api import Resources
 from kelp.engine import resources
 from kelp.engine.capabilities import RunFacts
-from kelp.engine.resources import (FactSel, ModuleSel, PairRule, WriterSel, check_pair_rules,
-                                   check_writers_and_reads, matching_pair_rules, module_writes,
-                                   order_modules)
+from kelp.engine.resources import (FactSel, ModuleSel, PairRule, PrimaryMaskSel, WriterSel,
+                                   check_pair_rules, check_writers_and_reads, matching_pair_rules,
+                                   module_writes, order_modules)
 
 
 def _facts(composition=None, diffusion="off", **kw):
@@ -294,7 +294,7 @@ def test_pair_rule_table_is_valid():
         sels = (r.first, r.second)
         assert not all(isinstance(s, FactSel) for s in sels)
         for s in sels:
-            assert isinstance(s, (ModuleSel, WriterSel, FactSel))
+            assert isinstance(s, (ModuleSel, WriterSel, PrimaryMaskSel, FactSel))
             if isinstance(s, FactSel):
                 assert s.fact in fields
                 # a bare string (a forgotten trailing comma) would match by substring

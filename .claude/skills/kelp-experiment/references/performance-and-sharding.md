@@ -77,22 +77,26 @@ the memory-bound unfused 3-D path (2026-08: 1×128 3.87 s → 32×4 1.13 s slowe
 ## Background reads and the memory of the shared cache
 
 - **`numerics.prefetch_background`** (`false`/`0` off, `1` one record or prefetch window
-  read ahead, `2` two): a helper thread reads the next snapshot (velocities and every
-  sampled scalar, `statistics.variables` included) while the steps run; the outputs are
+  read ahead, `2` two): a helper thread reads the next snapshot (velocities, every
+  sampled scalar including `statistics.variables`, and any `data.aux_streams` records)
+  while the steps run; the outputs are
   bit-identical. By default turn it on when the verbose log shows `io=` spikes on the
   read steps (a day-boundary read of seconds between steps of milliseconds): measured on a
   synthetic 3-D HEALPix run (zoom 8, 200 k particles, 11 statistics items, 32 threads) the
   boundary read fell from 1,339 ms to 17 ms and the model day from 9.8 to 7.9 s, peak RSS
   10.6 → 10.7 GB (`docs/performance.md` §3). Each depth step holds one more resident
   snapshot (with `prefetch_size > 1`, one more window), counted in the statistics memory
-  estimate. When an input is read through NetCDF / HDF5 (not a Zarr store), the periodic
+  estimate (auxiliary-stream resident bytes are printed separately by `kelp info` and
+  are outside `statistics.max_memory_gb`). When the primary input or any auxiliary stream
+  is read through NetCDF / HDF5 (not a Zarr store), the periodic
   NetCDF trajectory appends and every checkpoint (a NetCDF file, also next to Zarr
   trajectory output) wait for a read in flight, and the start-up line says `NetCDF writes
-  wait for input reads`; with Zarr inputs nothing waits; under
+  wait for input reads`; with Zarr inputs everywhere nothing waits; under
   Numba's `workqueue` threading layer it falls back to synchronous reads with a warning
   (`NUMBA_THREADING_LAYER=omp` or `tbb`). It stays on under `--max-wall`: the longest
   background read of the job enters the stop margin.
-- **`shared_fields_dir` shares the statistics inputs too.** With a valid
+- **`shared_fields_dir` shares the statistics inputs too** (never auxiliary streams:
+  each process reads its own `data.aux_streams`, and the cache tag is unchanged). With a valid
   `shared_fields_generation` one co-resident process also publishes the decoded static
   statistics inputs (labels, fields, references) and the start-up size probe of
   `statistics.variables`; the others map them read-only, so a large label or field file is

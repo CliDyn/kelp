@@ -223,6 +223,7 @@ the remaining keys are not even validated.
 | `time_window` | `null` | The averaging window of each record (with `instant`: the snapshot cadence): `calendar_month`, `calendar_year`, `calendar_day`, or a fixed duration `"<number> <s\|min\|h\|d>"` (e.g. `"5 d"`); for every mesh type, together with `time_stamp`. Windows are computed exactly in the calendar of the time axis (a `datetime64` axis is read in `proleptic_gregorian`): a January mean represents 16 January 12:00, a February mean 15 February 00:00 in a common year and 15 February 12:00 in a leap year. With a calendar window, a stamp must sit on a boundary of its window (`start`, `end`, `instant`) or at its centre (`centre`); any other stamp is refused (naming the first such record; see `time_offset`). Monthly windows are of unequal length, so a run on monthly means needs `numerics.temporal_interp: true` (discrete mode refuses irregular spacing). Under `time.on_exhausted: cycle`, means over `calendar_month` or `calendar_year` windows repeat after the sum of their windows — 365 d for the twelve monthly means of a common year, not 364.5 d — while snapshots (`time_stamp: instant`) on such a cadence are refused for every mesh type, `fesom14` included (`on_exhausted`, §6). |
 | `time_offset` | `null` | A fixed shift `"<±number> <s\|min\|h\|d>"` (e.g. `"+12 h"`) added to the raw stamps before anything else, for stamps that all sit early or late by the same amount. **Every mesh type except `fesom14`**: only together with `time_stamp` and `time_window` (alone it is refused: these readers have no time bounds or output schedule for an offset to act on). Example: daily means stamped 23:15, one model step before the end of their day, are refused by `time_stamp: end` with `time_window: calendar_day` (the stamps are off the day boundary); with `time_offset: "+45 min"` each record sits at 12:00 of its day. **`fesom14`**: added to the raw stamps, the bounds and the epoch of every file; allowed alone. For raw-writer output of a job that started at a time of day other than 00:00: its stamps all sit early by that time of day, which the files cannot show, so the schedule check refuses them until the offset is given (from 0 up to, not including, 24 h there). |
 | `ts_convention` | `"eos80"` | What the model's temperature and salinity variables are, accepted for every mesh type: `"eos80"` (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, and NEMO run with `ln_eos80`) or `"teos10"` (Conservative Temperature and Absolute Salinity: NEMO run with `ln_teos10`). Values are matched exactly (case-sensitive; any other value, such as `EOS80`, `TEOS10` or `null`, is refused at load with `data.ts_convention must be 'eos80' (potential temperature and practical salinity: FESOM2, FESOM 1.4, FESOM-C, NEMO with ln_eos80) or 'teos10' (Conservative Temperature and Absolute Salinity: NEMO with ln_teos10), got <value>`). Set it from the model run's namelist or documentation rather than from file labels, because some stores call the salinity "practical salinity" with units `g/kg` either way. Read only by the derived densities of `statistics.derived` (§7.1, `statistics.md` §6.3); trajectory output writes sampled scalars raw and carries no trajectory attribute for it. Omitting the key and setting `eos80` explicitly produce the same run, compatibility record and run record; `teos10` enters the `statistics` compatibility record (and the resume run record's `outputs.statistics`) inside each `derived` entry (`derived.<name>.ts_convention`) only when `statistics.derived` is configured, so resumes and `legs`/`shards`/`jobs` merges refuse mixing `eos80` and `teos10` whenever derived densities are present. |
+| `aux_streams` | `null` | Auxiliary streams: fields that are not in the ocean output (a shortwave flux, a chlorophyll field), each read from its own files on its own clock, for the physics modules that ask for them. A mapping from a stream name to its settings; see §5.2. Without the key (or with an empty mapping) nothing changes: no record carries it. |
 
 ### 5.1 Exactly which files get opened (`ncinput` discovery rules)
 
@@ -455,6 +456,59 @@ with snapshots on a calendar month or year cadence, the last for `fesom14` too) 
 refused before the mesh is read, as in a run. The refusal of discrete mode on a cycle
 over averaging windows of unequal length, and the warning for a cycle on irregularly
 spaced records without known windows (§6, `on_exhausted`), come only when a run starts.
+
+### 5.2 `data.aux_streams` — auxiliary streams
+
+Full guide (stream readers, clocks, calendars, coverage, cadence, units, vector
+frames, `kelp info`, memory, limits, and module-author contracts):
+`docs/aux_streams.md`. Ready example: `examples/config_dvm_field_light.yaml`.
+
+A stream is a second data source with its own files, grid, time axis and cadence. A physics module asks
+for a field of a stream by a **role** name (`swr`, `chl`, `u10`); the stream maps each role to the
+variable(s) in its files. A stream no module reads is refused (`data.aux_streams.<name> is read by no
+module; remove it`), also when the `modules` section is absent or empty, by `load_config`, `kelp info`
+and `kelp run` before anything is read or written.
+
+```yaml
+data:
+  aux_streams:
+    atmos:                          # stream name: [a-z][a-z0-9_]{0,31}, not "primary", not both x and x_time
+      reader: cf_latlon
+      path: forcing/ssr_2005_*.nc   # relative paths: against the config file's folder
+      variables:
+        swr: {name: avg_snswrf, units: W m-2}
+      time_stamp: end               # hourly means stamped at the end of their hour
+      time_window: 1 h
+```
+
+The parser is strict: an unknown key is refused naming the valid keys, and every refusal begins
+`data.aux_streams.<name>: `.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `reader` | required | `cf_latlon` (a CF latitude-longitude grid), `fesom2` or `healpix` (on the run's own mesh). Another registered reader is refused as "not a stream reader in this version"; an unknown name with the reader registry's message. |
+| `path` | required | A file, a directory, a glob, a Zarr store, a kerchunk reference, or a list of these; `~` is expanded and relative paths are taken against the folder of the configuration file. A GRIB file (suffix `.grib`, `.grb`, `.grib2`, or a file whose first four bytes are `GRIB`) is refused: convert it to NetCDF or Zarr first. |
+| `variables` | required | A mapping from a role name (`[a-z][a-z0-9_]*`) to a variable name, a list of variable names (summed elementwise at load), or `{name: <name or list>, units: <units>}`. An empty mapping, an empty list or a name that is not a string is refused. |
+| `time_averaging` | – | `mean` (end-stamped means moved to the midpoints between stamps) or `instant`; refused next to any of the three keys below, and as `none`. |
+| `time_stamp`, `time_window`, `time_offset` | – | As `data.time_stamp` etc. (§5): each record at the exact centre of its window. `time_stamp` and `time_window` come together; the offset needs them. |
+| `vector_frame` | `geographic` | The only value in this version; `grid` is refused ("grid-relative vectors are not rotated in this version"). |
+| `lon_name`, `lat_name`, `time_name` | `null` | Coordinate variable names, `cf_latlon` only (refused with another reader). |
+| `healpix_zoom` | `null` | An integer ≥ 0, `healpix` only, used when the store carries no `crs` (as `mesh.healpix_zoom`). |
+
+Exactly one clock form is required: `time_averaging`, or `time_stamp` + `time_window`. A stream with
+neither is refused, naming the common cases: model means stamped at the end of their window →
+`time_averaging: mean`; a product stamped at the window start (as stores written from GRIB) →
+`time_stamp: start` with its `time_window`; hourly means stamped at the end of their hour →
+`time_stamp: end` + `time_window: 1 h`. The run's own `data.time_*` keys do not apply to streams.
+
+**Records and output attributes.** With streams, the run record (resume) and the compatibility record of a statistics store
+carry `data.aux_streams` (each stream's settings, every key, paths after resolution) and, in
+`data_stat`, `aux_streams.<name>`: the name, size and modification time of every file of the stream, so
+a resumed job with changed stream settings or files is refused. Trajectory output stamps
+`aux_stream_<name>` (canonical JSON with each `path` entry reduced to its basename so shards and legs
+in different folders compare equal in `utils/concat_trajectories.py`) and `aux_stream_<name>_time`.
+The operational keys stay free. The shared snapshot cache tag does not change, and streams are never
+placed in `numerics.shared_fields_dir`.
 
 ## 6. `time` — time window and realizations
 
@@ -1096,18 +1150,20 @@ modules:
     `seed_column_`; each `PropertySpec` carries `to_write: bool = True` and
     `scope: str = "record"` (`"record"` or `"trajectory"`), checked to be a
     Python `bool` or `numpy.bool_` — core `wet_streak` sets `to_write=False`
-    and is never written). Every float property (`float64` or `float32`) of a
-    configured module with `scope="record"` and `to_write=True` becomes a
+    and is never written). Every property (float or integer) of a configured
+    module with `scope="record"` and `to_write=True` becomes a
     `(trajectory, time)` record variable (`io_and_time.md` §5.1, §5.5); every
     property with `scope="trajectory"` (requiring `to_write=True`, any dtype
     in `PROPERTY_DTYPES`, optional CF `flags` on integer dtypes) becomes a 1-D
     `(trajectory,)` per-trajectory summary variable in its own dtype
     (unaffected by `numerics.output_float32: true`). Two rules apply at module
-    resolution (and in `kelp info`) to written properties only
-    (`to_write=False` passes both):
+    resolution (and in `kelp info`) to written properties only:
     - a record-scope integer property (`int64`, `int32`, `int8`, `uint8` with
-      `scope="record"` and `to_write=True`) is refused:
-      `"modules.<m>: property '<p>' (<dtype>) is written to the trajectory output, which this version of KELP does for float properties only; valid: PropertySpec(..., to_write=False), or the dtype float64 or float32"`;
+      `scope="record"` and `to_write=True`) is written in its own dtype with
+      the record fill (`int8` −127, `uint8` 255, `int32` −2147483647, `int64`
+      −9223372036854775806, never cast to `float32`); an `initial` or flag
+      value equal to that fill is refused:
+      `"modules.<m>: property '<p>': initial equals the fill <fill> of a <dtype> record (the value where a record has none); valid: another initial value"`;
     - a written property of either scope sharing a name with an entry of
       `mode.sample_vars` is refused:
       `"modules.<m>: property '<p>' is written to the trajectory output, and mode.sample_vars writes a sampled field of the same name; valid: a property name not in mode.sample_vars, or PropertySpec(..., to_write=False)"`;
@@ -1136,12 +1192,19 @@ modules:
     backward, and a pair there that `proposals()` does not give is refused in
     either direction; a module that only declares proposals, with no
     `post_step` kernel to issue them, runs backward);
-  - kernel inputs and outputs for the three driven hooks (`init_particles`,
-    `vertical_velocity`, and `post_step`: fixed names from
-    `kelp.api.HOOK_INPUTS`, run properties of the dtype `float64`, `float32`,
-    `int32`, `int8` or `uint8` with a finite initial value (`int64` and a NaN
-    initial value are refused naming the property), `const.<identifier>`, and
-    `seed_column_<k>` with `k >= 7` for `init_particles`; the `post_step`
+  - kernel inputs and outputs for the five driven hooks (`init_particles`,
+    `update_state`, `velocity_add`, `vertical_velocity`, and `post_step`: fixed
+    names from `kelp.api.HOOK_INPUTS`, run properties of the dtype `float64`,
+    `float32`, `int32`, `int8` or `uint8` with a finite initial value and
+    `restart=True` (`int64`, NaN initial values, and `restart=False` properties
+    are refused as inputs naming the property), `const.<identifier>`,
+    `field.<role>` / `field_ok.<role>` for declared auxiliary-stream
+    requirements (`docs/aux_streams.md` §10), and
+    `seed_column_<k>` with `k >= 7` for `init_particles`; `update_state` runs
+    at Stage 2 on particles whose step-start status is in `KernelSpec.statuses`
+    (default `("ALIVE",)`) and may write `restart=False` diagnostic record
+    properties; `velocity_add` runs at every RK stage inside the generic RK
+    driver and returns signed `(du, dv)` and optional `fail`; the `post_step`
     inputs `ice_*` and `coastal` exist only in a run with a `masked_uv` field
     requirement; `post_step` kernels
     have outputs `(status, reason, z)` or `(status, reason)`, then optionally
@@ -1158,8 +1221,10 @@ modules:
     kernel was given, or a fired `SETTLED` one not at the particle's `z_bot`,
     refuses the run; `ALIVE`, `BEACHED`, `OUTSIDE` and `RETIRED` proposals
     keep the kernel's depth); any kernel on another hook is refused.
-  - geographic position inputs for `vertical_velocity` and `post_step` kernels
-    and solar time inputs for `vertical_velocity` kernels:
+  - geographic position inputs (`lon_geo`, `lat_geo`, requiring
+    `KernelSpec(..., needs_geo_pos=True)`) on `update_state`, `velocity_add`,
+    `vertical_velocity`, and `post_step` kernels, and solar time inputs
+    (`n_j2000`) on `update_state` and `vertical_velocity` kernels:
     - `lon_geo` and `lat_geo` give each particle's geographic position at the
       end of the step (un-rotated from the mesh frame via
       `kelp.core.rotation.unrotate_lonlat` when `mesh.rotation` is set, or the
@@ -1204,7 +1269,8 @@ modules:
   step is active (a 3-D run whose modules write `velocity.vertical`,
   `boundary.surface`, or `boundary.bottom`), checks each module's optional
   `preflight(context)` and `attributes(preflight, run_substeps)` (refusing
-  names outside `<module>_*`, names written by the core, `restart_*` names, or
+  names outside `<module>_*`, names written by the core, `restart_*` or
+  `aux_stream_*` names, or
   duplicate names across modules), refuses an `A_z` field (`var_az`) with the
   column step's kick on a reader the run refuses it on (with the run's own
   message, before the first record is read), determines the sub-step count
@@ -1228,7 +1294,8 @@ modules:
   `error: <message>` on stderr, and a preflight refusal prints
   `error: modules: <message>`; both exit with code 1 and no traceback.
   Direct Python callers of `run_single_realization` with modules that have an
-  `init_particles` kernel, a `post_step` kernel, or a running column step must
+  `init_particles`, `update_state`, `velocity_add`, or `post_step` kernel, a
+  stream field requirement, or a running column step must
   pass preflighted modules from `kelp.engine.preflight.preflight_modules`
   (otherwise refused before any output); modules preflighted for another
   `numerics.diffusion` (the `A_z` kick on in one, off in the other) are refused
@@ -1305,9 +1372,10 @@ modules:
   (§8.2) and `sea_ice` (§8.3) are the built-in physics modules shipping in this version (each
   imported lazily when named under `modules:`). Additional custom modules may
   still be registered at run time with `kelp.engine.registry.register_module`
-  and may declare per-particle properties, boundary outcomes, status proposals,
-  `init_particles` kernels, `vertical_velocity` kernels driven by the vertical
-  column step, and `post_step` kernels.
+  and may declare per-particle properties, auxiliary-stream field requirements
+  (`docs/aux_streams.md`), boundary outcomes, status proposals, and kernels on
+  any of the five driven hooks (`init_particles`, `update_state`,
+  `velocity_add`, `vertical_velocity`, and `post_step`).
 
 ### 8.1 `modules.buoyancy` — settling and rising particles
 
@@ -1621,10 +1689,11 @@ depth]` on z-level meshes; `[0, max(max(H_p, Dmin) - z0b_min, 0)]` on FESOM-C
 sigma meshes), so a band deeper than the local bed collapses onto
 `[z_bot, z_bot]` and the swimmer rests `ALIVE` on the bed.
 
-The module declares no per-particle property, no random stream, no boundary
-outcomes, no status proposals, and no state: it writes no per-particle variable
-to trajectory output and nothing extra to restarts, so sharded, resumed, and
-multi-threaded runs reproduce the uncut run bit for bit.
+The module declares no random stream, no boundary outcomes, no status
+proposals, and no state; its only per-particle property is the optional
+diagnostic `dvm_phase` (`write_phase: true`, `solar_switch` only), written to
+trajectory output and never to restarts. Sharded, resumed, and multi-threaded
+runs reproduce the uncut run bit for bit.
 
 - **The three rules (`rule`):**
   - `solar_switch` (default): targets `day_band` while the sun's elevation `h`
@@ -1642,12 +1711,19 @@ multi-threaded runs reproduce the uncut run bit for bit.
     early December and restarts in early January (Last et al. 2016), which
     `h_c ≈ -12°` reproduces.
   - `isolume`: follows the depth
-    `z* = ln(max(I_0, 1e-12 · i_pref) / i_pref) / k_c` where clear-sky surface
-    irradiance `I_0 = i_zen · tau(sin h)` attenuated by the constant
-    coefficient `k_c` equals the preferred irradiance `i_pref` (Richards et al.
-    1996, Eqs. 8–10, with `sin h` in place of their clock argument and
+    `z* = ln(max(I_0, 1e-12 · i_pref) / i_pref) / k` where the surface light
+    `I_0` attenuated by the coefficient `k` equals the preferred irradiance
+    `i_pref` (Richards et al. 1996, Eqs. 8–10). The surface light is, by
+    `light.source`, the clear-sky `I_0 = i_zen · tau(sin h)` (`solar`, with
+    `sin h` in place of their clock argument and
     `tau(s) = i_s + 0.5 · (1 - i_s) · (1 + s + sqrt(epsilon + s^2) - sqrt(epsilon + 1))`),
-    targeting `[z* - deadband, z* + deadband]` clipped first to
+    the photosynthetically available part of a shortwave flux field
+    `I_0 = f_par · swr` (`swr`), or a surface PAR field `I_0 = PAR_0` (`par0`);
+    the attenuation is, by `attenuation.kind`, the constant `k = k_c`
+    (`constant`) or `k = k_w + a_chl · max(Chl, 0)` from a chlorophyll field
+    (`chl`; `k = k_w` where Chl is missing or not finite). Where the light is
+    zero (night) the floor `1e-12 · i_pref` places `z*` above the surface, so
+    the band clips to the surface. The particles target `[z* - deadband, z* + deadband]` clipped first to
     `[z_min, z_max]` and then to `[z_top, z_bot]`. Near sunrise and sunset the
     isolume can move faster than `w_down` or `w_up`, so swimmers lag behind it
     and catch up later (Richards et al. 1996).
@@ -1666,22 +1742,29 @@ multi-threaded runs reproduce the uncut run bit for bit.
 | `day_band` | *(required)* | `solar_switch` | Two-element list or tuple `[z_t, z_b]` in m with `0 <= z_t <= z_b` (not compared with `night_band`). |
 | `night_band` | *(required)* | `solar_switch` | Two-element list or tuple `[z_t, z_b]` in m with `0 <= z_t <= z_b`. |
 | `h_c` | `0.0` | `solar_switch` | Finite real number in `[-18, 10]` degrees (solar elevation threshold). |
-| `i_pref` | *(required)* | `isolume` | Finite real number `> 0` (preferred irradiance, in the same units as `light.i_zen`). |
-| `light` | *(required)* | `isolume` | Mapping with keys `source`, `i_zen`, and optional `i_s`, `epsilon`. |
-| `light.source` | *(required)* | `isolume` | `solar` only in this version (`swr` and `par0` are refused). |
-| `light.i_zen` | *(required)* | `isolume` | Finite real number `> 0` (clear-sky surface irradiance with the sun at zenith, in the units of `i_pref`). |
-| `light.i_s` | `1.0e-6` | `isolume` | Finite real number in `[0, 1)` (night irradiance fraction of `tau`). |
-| `light.epsilon` | `1.0e-3` | `isolume` | Finite real number `> 0` (sunrise/sunset smoothing parameter of `tau`). |
-| `attenuation` | `{kind: constant, k_c: 0.04}` | `isolume` | Optional mapping with keys `kind` and `k_c`. |
-| `attenuation.kind` | `constant` | `isolume` | `constant` only in this version (`chl` is refused). |
-| `attenuation.k_c` | `0.04` | `isolume` | Finite real number in `[0.02, 2]` m⁻¹ (constant diffuse attenuation coefficient). |
+| `i_pref` | *(required)* | `isolume` | Finite real number `> 0` (preferred irradiance, in the units of the light: those of `light.i_zen` for `solar`, `light.units` for `swr` and `par0`). |
+| `light` | *(required)* | `isolume` | Mapping with `source` and the keys of that source: `solar` takes `i_zen` and optional `i_s`, `epsilon`; `swr` takes `stream`, `units` and optional `f_par`; `par0` takes `stream` and `units`. |
+| `light.source` | *(required)* | `isolume` | `solar` (clear sky), `swr` (a shortwave flux field), or `par0` (a surface PAR field). |
+| `light.i_zen` | *(required)* | `isolume`, `solar` | Finite real number `> 0` (clear-sky surface irradiance with the sun at zenith, in the units of `i_pref`). |
+| `light.i_s` | `1.0e-6` | `isolume`, `solar` | Finite real number in `[0, 1)` (night irradiance fraction of `tau`). |
+| `light.epsilon` | `1.0e-3` | `isolume`, `solar` | Finite real number `> 0` (sunrise/sunset smoothing parameter of `tau`). |
+| `light.stream` | *(required)* | `isolume`, `swr`/`par0` | The name of an entry of `data.aux_streams` (§5.2) whose role `swr` (source `swr`) or `par` (source `par0`) gives the light. |
+| `light.units` | *(required)* | `isolume`, `swr`/`par0` | `W m-2` or `umol m-2 s-1`: the units of `i_pref` and of the light field (checked against the field's `units`; KELP converts no units). `swr` is in `W m-2` only (`umol m-2 s-1` is refused: there is no conversion). |
+| `light.f_par` | `0.43` | `isolume`, `swr` | Finite real number in `[0.4, 0.5]` (the photosynthetically available fraction of the shortwave flux). |
+| `attenuation` | `{kind: constant, k_c: 0.04}` | `isolume` | Optional mapping with `kind` and the keys of that kind: `constant` takes `k_c`; `chl` takes `stream` and optional `k_w`, `a_chl`. |
+| `attenuation.kind` | `constant` | `isolume` | `constant` or `chl`. |
+| `attenuation.k_c` | `0.04` | `isolume`, `constant` | Finite real number in `[0.02, 2]` m⁻¹ (constant diffuse attenuation coefficient). |
+| `attenuation.stream` | *(required)* | `isolume`, `chl` | The name of an entry of `data.aux_streams` whose role `chl` gives the chlorophyll in `mg m-3`. |
+| `attenuation.k_w` | `0.04` | `isolume`, `chl` | Finite real number `> 0` m⁻¹ (attenuation of clear water). |
+| `attenuation.a_chl` | `0.03` | `isolume`, `chl` | Finite real number `>= 0` m² per mg Chl (specific attenuation of chlorophyll). |
 | `deadband` | `0.0` | `isolume` | Finite real number `>= 0` m (half-width around `z*` for depth hysteresis). |
 | `z_min` | `0.0` | `isolume` | Finite real number `>= 0` m (shallow migration limit). |
 | `z_max` | `null` | `isolume` | `null` (the local bed) or finite real number `>= z_min` m (deep migration limit). |
 | `band` | *(required)* | `fixed_band` | Two-element list or tuple `[z_t, z_b]` in m with `0 <= z_t <= z_b`. |
-| `dt_switch` | `600.0` | `solar_switch`, `isolume` | Finite real number `>= 1` s (largest sub-step `dt_sub` allowed for switch timing; refused for `fixed_band`). |
+| `dt_switch` | `600.0` | `solar_switch`, `isolume` | Finite real number `>= 1` s (largest sub-step `dt_sub` allowed for switch timing with the solar time; with `swr` or `par0` the largest outer step `|dt|` before a warning; refused for `fixed_band`). |
+| `write_phase` | `false` | `solar_switch` | `true` or `false`: write the per-particle diagnostic `dvm_phase` (uint8, 0 night, 1 day: the day test `sin h > sin h_c` at the step start and the step-start position) at every record. `true` with another rule is refused. |
 
-- **Clear-sky solar source, solar time, and deferred light sources:**
+- **Clear-sky solar source, light and chlorophyll fields, and solar time:**
   - *Solar elevation:* `solar_switch` and `isolume` compute `sin h` using the
     Astronomical Almanac's low-precision formulas (Michalsky 1988, as printed
     by Zhang et al. 2021, Sect. 2.1–2.2, Eqs. 1–8, with the coefficients of its
@@ -1695,12 +1778,29 @@ multi-threaded runs reproduce the uncut run bit for bit.
     twilight irradiance model (`tau(sin h)` reaches `i_s` smoothly at night
     rather than reproducing the multi-order drop of real twilight irradiance
     between 0° and −12°).
-  - *Deferred light sources and attenuation:* field light sources (`swr`,
-    `par0`) and chlorophyll-based attenuation (`chl`) are not in this version
-    and are refused at parse:
-    - `"light.source '<source>': not in this version; use light.source: solar"`;
-    - `"attenuation.kind 'chl': not in this version; use attenuation.kind: constant"`.
-  - *Solar time and calendar mapping:* `n_j2000` (`JD(UT) - 2451545.0`) is
+  - *Light and chlorophyll fields:* `light.source: swr | par0` and
+    `attenuation.kind: chl` read a field of a stream of `data.aux_streams`
+    (§5.2): the role `swr` (in `W m-2`), `par` (in `light.units`; read at the
+    top level of a 3-D field) or `chl` (in `mg m-3`; a role may sum several
+    source variables, such as `chl: [PhyChl, DiaChl]`). A stream the
+    configuration does not have, a role it does not give, and a field whose
+    `units` attribute is in another class are refused before any output and in
+    `kelp info`. Each field is sampled once per outer step, at the step start
+    (linear in time between the stream's records, at the particle's step-start
+    position; a latitude-longitude field at the geographic position), and held
+    over all sub-steps of the step; where a sample is missing (not finite, or
+    outside the stream's grid) the light gives no swimming in that step and the
+    chlorophyll gives `k = k_w`. A 2-D chlorophyll field is used at every depth
+    (`kelp info` says so: `chl: 2-D field, used at every depth`); a 3-D field on
+    the run's mesh is taken at the particle's depth. The light records must be
+    at most 3 h apart (refused above) and give a warning above 1 h: the diel
+    cycle of the light is no finer than its records. `kelp info` prints the
+    streams, variables and units:
+    `modules.dvm:       light swr from stream <s> (<variables>, W m-2); attenuation chl from stream <s> (<variables>, mg m-3)`.
+  - *Solar time and calendar mapping* (`solar_switch`, `isolume` with
+    `light.source: solar`, and `write_phase`; `isolume` with a light field
+    needs no solar calendar mapping, its streams check the calendar epoch
+    instead): `n_j2000` (`JD(UT) - 2451545.0`) is
     formed once per step on the host by
     `kelp.engine.solar_time.days_since_j2000` at the sub-step run-clock times
     `t_n + (k · dt_sub) · time_dir` on the forcing time axis's epoch
@@ -1721,7 +1821,7 @@ multi-threaded runs reproduce the uncut run bit for bit.
       in `1 ... N_M` mapped to Gregorian day
       `January 1 + (2 · (d - 1) · N_G + N_M) // (2 · N_M)` of the same year,
       keeping UT time of day unchanged).
-    For `solar_switch` and `isolume`, any time axis without a calendar epoch or
+    For `solar_switch` and `isolume` with `light.source: solar`, any time axis without a calendar epoch or
     with another calendar (such as `julian` or `none`) is refused in preflight
     before any output and in `kelp info`:
     - `"modules.dvm: rule <rule>: the solar time needs a time axis with a calendar epoch (units 'seconds since <date>'); valid: such a time axis, or rule: fixed_band"`;
@@ -1738,10 +1838,19 @@ multi-threaded runs reproduce the uncut run bit for bit.
   - missing `day_band`/`night_band` (`solar_switch`) or `band` (`fixed_band`),
     or any band that is not a 2-element list/tuple with `0 <= z_t <= z_b`;
   - `h_c` outside `[-18, 10]` degrees, `dt_switch < 1` s, `i_pref <= 0`,
-    missing `light` or `light.source`, `light.source` set to `swr`/`par0` (or
-    unknown), missing or `<= 0` `light.i_zen`, `light.i_s` outside `[0, 1)`,
-    `light.epsilon <= 0`, `attenuation.kind` set to `chl` (or unknown),
-    `attenuation.k_c` outside `[0.02, 2]`, negative `deadband`/`z_min`/`z_max`,
+    missing `light` or `light.source`, an unknown `light.source`
+    (`"light.source: '<v>'; valid: solar, swr, par0"`), a key of another source
+    (`"light: unknown key i_zen; valid: source, stream, units, f_par"`), missing
+    or `<= 0` `light.i_zen`, `light.i_s` outside `[0, 1)`,
+    `light.epsilon <= 0`, a missing `light.stream` or `attenuation.stream`
+    (`"<key> is required; valid: the name of an entry of data.aux_streams"`),
+    a missing or unknown `light.units`, `swr` with `umol m-2 s-1`
+    (`"light.units: 'umol m-2 s-1': swr is in W m-2, so i_pref must be in W m-2; there is no conversion"`),
+    `light.f_par` outside `[0.4, 0.5]`, an unknown `attenuation.kind`
+    (`"attenuation.kind: '<v>'; valid: constant, chl"`), `k_c` with `chl`,
+    `attenuation.k_c` outside `[0.02, 2]`, `attenuation.k_w <= 0`,
+    `attenuation.a_chl < 0`, `write_phase` not a boolean or `true` with a rule
+    other than `solar_switch`, negative `deadband`/`z_min`/`z_max`,
     or `z_max < z_min` (`"z_max: <v> is shallower than z_min <lo>; valid: z_max >= z_min, or null (the local bed)"`).
 
 - **3-D requirement, mesh support, and backward tracking:**
@@ -1773,7 +1882,8 @@ multi-threaded runs reproduce the uncut run bit for bit.
       a mesh-wide bound, the same in every shard, so in columns much shallower
       than the median a sub-step can cross more than half a sigma layer);
     - `"switch timing"` with bound `dt_switch` (for `solar_switch` and
-      `isolume` only; omitted for `fixed_band`).
+      `isolume` with `light.source: solar`; omitted for `fixed_band` and for a
+      light field).
     The core sets `N_sub = max(1, N_Az, ceil(|dt| / bound))` over all `"set"`
     guards, so `dvm` sets `N_sub > 1` whenever needed even with vertical `A_z`
     diffusion off.
@@ -1781,13 +1891,21 @@ multi-threaded runs reproduce the uncut run bit for bit.
     `OuterGuard("layer crossing per step", 0.5 · Δz_min / max(w_down, w_up))`,
     warning when `max(w_down, w_up) · |dt| > 0.5 · Δz_min` (naming
     `dt = <bound> s`; more sub-steps do not reduce the horizontal/vertical
-    splitting over an outer step).
+    splitting over an outer step). With `light.source: swr | par0` the light is
+    held over the outer step, so sub-steps do not refine the switch: preflight
+    emits `OuterGuard("switch timing", dt_switch)` instead of the sub-step
+    guard, warning when `|dt| > dt_switch`.
   - *Global attributes* (all shard-, leg-, and realization-invariant):
     - every rule: `dvm_rule` (`str`), `dvm_n_sub` (`int`, equal to `run.n_sub`);
     - `solar_switch`: also `dvm_h_c_deg` (`float`) and `dvm_calendar_mapping`
       (`str`);
-    - `isolume`: also `dvm_light_source` (`"solar"`), `dvm_attenuation`
-      (`"constant"`), and `dvm_calendar_mapping` (`str`);
+    - `isolume`: also `dvm_light_source` (`"solar"`, `"swr"` or `"par0"`) and
+      `dvm_attenuation` (`"constant"` or `"chl"`); `dvm_calendar_mapping`
+      (`str`) with `solar`; `dvm_light_stream`, `dvm_light_variable` (the
+      source variables joined by `" + "`), `dvm_light_units` with `swr` and
+      `par0`, and `dvm_f_par` with `swr`; `dvm_chl_stream`, `dvm_chl_variable`,
+      `dvm_k_w` and `dvm_a_chl` with `chl`;
+    - `write_phase: true`: also `dvm_phase_written = 1`;
     - `fixed_band`: `dvm_rule` and `dvm_n_sub` only.
 
 - **Pairing `modules.dvm` with `modules.buoyancy`:**
@@ -1867,8 +1985,12 @@ modules:
 ```
 
   For isolume following, set `rule: isolume` with `i_pref`,
-  `light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}`, and
-  optional `attenuation: {kind: constant, k_c: 0.04}`, `deadband`, `z_min`,
+  `light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}` (or
+  `light: {source: swr | par0, stream: <name>, units: ...}` from
+  `data.aux_streams`, see `docs/aux_streams.md` and
+  `examples/config_dvm_field_light.yaml`), and
+  optional `attenuation: {kind: constant, k_c: 0.04}` (or
+  `attenuation: {kind: chl, stream: <name>}`), `deadband`, `z_min`,
   `z_max`, and `dt_switch`. For depth keeping without solar geometry, set
   `rule: fixed_band` with `band: [50.0, 80.0]` and `w_down`/`w_up` (omitting
   `dt_switch`).
@@ -1881,6 +2003,8 @@ modules:
   calendar, band velocity and round-off guard, isolume band, parse refusals,
   canonical config, declarations, capability rows, preflight guards, calendar
   refusals, attributes, and `kelp info` live in `tests/test_dvm_module.py`;
+  field-light (`swr`, `par0`), chlorophyll attenuation, and `dvm_phase`
+  diagnostic runs live in `tests/test_dvm_field_light.py`;
   configured one-column z-level and FESOM-C sigma runs against exact event
   solutions (polar day/night, isolume chases/catches, asymmetric speeds,
   bed-clipped bands, and pairing with `buoyancy`) live in

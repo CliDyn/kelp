@@ -27,8 +27,8 @@ import numpy as np
 
 from .core.config import (
     AppConfig, ModeConfig, NumericsConfig, DiffusionConfig, TimeConfig,
-    diffusion_3d_refusal, resolve_composition, resolve_n_steps, resolve_time_params,
-    var_az_refusal,
+    diffusion_3d_refusal, refuse_unread_streams, resolve_composition, resolve_n_steps,
+    resolve_time_params, var_az_refusal,
 )
 from .numerics.diffusion import DiffusionStepArgs
 from .numerics.integrators import _DL_ELEMENT_UV_INTERP, get_integrator
@@ -37,7 +37,7 @@ from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import (COASTAL_STATUSES, MOBILE_STATUSES, MODULE_STATUSES, ParticleState,
                              ParticleStatus, count_by_status, in_set, make_state)
-from .core.properties import (WET_STREAK, PropertySpec, build_extras,
+from .core.properties import (NC_FILL, WET_STREAK, Extras, PropertySpec, build_extras,
                               check_property_specs, trajectory_properties,
                               written_properties)
 from .core.release import (activate_released, expire_aged, expired_hidden,
@@ -50,7 +50,7 @@ from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       _describe_record_times, _open_run_dataset,
                       _prepare_dataset, _record_time_mode,
                       _time_metadata, _time_option_kwargs, exact_cycle,
-                      open_water_kwargs)
+                      open_water_kwargs, refuse_stream_only)
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
                       _resolve_start_date, default_time_averaging,
                       resolved_time_averaging, run_auto_dt, run_record_axis)
@@ -699,6 +699,27 @@ class _AheadRead:
         return out
 
 
+class _ReadQueue:
+    """The single background reader of a run with auxiliary streams.
+
+    The primary's cache (:class:`_VelCache`) and every stream's cache
+    (:class:`_StreamCache`) queue their helper reads behind :attr:`tail`, the
+    last read queued by any of them, so the reads run one at a time in the
+    order they were queued and reader calls never overlap.  A read in the
+    steps (a miss) first waits for every queued read (:meth:`wait_all`).  A
+    run without streams has no queue: its cache chains its own reads.
+    """
+
+    def __init__(self):
+        self.tail: "Optional[_AheadRead]" = None
+
+    def wait_all(self) -> None:
+        """Wait until every queued read has ended (each read starts after
+        the one before it has ended)."""
+        if self.tail is not None:
+            self.tail.wait()
+
+
 def _background_depth(numerics) -> int:
     """Records read ahead by the helper thread: 0 (off), 1 or 2
     (``numerics.prefetch_background``: false / true / 1 / 2)."""
@@ -710,14 +731,19 @@ def _background_depth(numerics) -> int:
     return int(value)
 
 
-def _hdf5_free(ds) -> bool:
-    """Whether no variable of ``ds`` is read through the NetCDF / HDF5
-    libraries: each one is held in memory or read lazily from a Zarr store.
+def _hdf5_free(ds, *more) -> bool:
+    """Whether no variable of ``ds`` (and of every dataset in ``more``) is
+    read through the NetCDF / HDF5 libraries: each one is held in memory or
+    read lazily from a Zarr store.
 
     Then a helper read never runs HDF5 code, and the NetCDF writes of the
     step loop need not wait for it.  Anything not recognised (a dask graph,
     another backend, an object that is no xarray dataset) counts as HDF5.
+    The run passes its primary dataset and the dataset of every auxiliary
+    stream: the helper reads them all, so all must be free.
     """
+    if more:
+        return all(_hdf5_free(d) for d in (ds,) + tuple(more))
     variables = getattr(ds, "variables", None)
     if variables is None:
         return False
@@ -816,8 +842,11 @@ class _VelCache:
                  prefetch_size: int = 1, direction: int = 1,
                  n_time: Optional[int] = None, cycle: bool = False,
                  shared=None, background: int = 0, budget=None,
-                 stop_flag=None, read_kwargs=None):
+                 stop_flag=None, read_kwargs=None, queue=None):
         self._cache = {}   # file_idx -> VelocityField
+        # the run's single background reader when the run has auxiliary
+        # streams (_ReadQueue); None: the reads chain among themselves
+        self._queue = queue
         # keywords every read_velocities call of the run gets (a pure-ice
         # HEALPix run: ``ice``); empty for every other run
         self._read_kwargs = dict(read_kwargs or {})
@@ -885,6 +914,9 @@ class _VelCache:
         if file_idx in self._ahead_errors:
             raise self._ahead_errors[file_idx]
         if file_idx not in self._cache:
+            if self._queue is not None:
+                # a stream's helper read may be in flight
+                self._queue.wait_all()
             self._cache.update(self._read_record(
                 file_idx, reader, ds, mesh, mode, self._kw(diffusion, sample_vars)))
         vel = self._cache[file_idx]
@@ -982,8 +1014,13 @@ class _VelCache:
             if j is None:
                 return
             after = self._aheads[-1] if self._aheads else None
+            if self._queue is not None:
+                after = self._queue.tail
             job = functools.partial(self._read_record, j, reader, ds, mesh, mode, kw)
-            self._aheads.append(_AheadRead(j, job, after, self._budget, self._stop_flag))
+            ahead = _AheadRead(j, job, after, self._budget, self._stop_flag)
+            self._aheads.append(ahead)
+            if self._queue is not None:
+                self._queue.tail = ahead
 
     def _take_ahead(self) -> None:
         """Take the oldest read, keeping its results by record index."""
@@ -1004,10 +1041,13 @@ class _VelCache:
         those libraries are not thread-safe, and such a read in the helper
         must not overlap the write.  The records read stay with the helper
         until a step needs them (put in the cache now, the next eviction
-        would drop them and the step would read them again).
+        would drop them and the step would read them again).  With
+        auxiliary streams the streams' reads are waited for too (one queue).
         """
         for ahead in self._aheads:
             ahead.wait()
+        if self._queue is not None:
+            self._queue.wait_all()
 
     def close(self) -> None:
         """Wait for the helper read in flight and drop every read (end of
@@ -1113,6 +1153,334 @@ class _VelCache:
         for k in list(self._cache):
             if k not in keep:
                 del self._cache[k]
+
+
+class _StreamCache:
+    """The records of one auxiliary stream that the steps read
+    (``data.aux_streams``), keyed by stream record index.
+
+    Per step the loop asks :meth:`records_for_step` for the records the
+    step's sample times need (from the stage clock of
+    :mod:`kelp.engine.streams`: the step start for ``passive_step`` roles,
+    every stage time for ``active_stage`` roles, the step end with
+    ``plan_end``; one record on a record instant, else the two around it),
+    evicts the others (:meth:`evict_except`) and reads them (:meth:`get`).
+    A record is read once, by the stream's reader (``read_stream_record``,
+    one call per level of the roles read), as float64, its vector pairs
+    rotated into the tracking frame on the run's mesh
+    (``numerics.stream_sampling.rotate_record_vectors``; a latitude-longitude
+    record stays geographic and is rotated where it is sampled).
+
+    With ``background`` (``numerics.prefetch_background``) :meth:`prefetch`
+    queues the records of the next step(s) as one helper read behind the
+    last read of the run's single background reader (``queue``, shared with
+    the primary's :class:`_VelCache`), so reader calls never overlap; at most
+    ``background`` such reads wait to be taken.  A read in the steps first
+    waits for every queued read.  Values are the same either way.  A failed
+    helper read raises its original exception when the record is needed.
+    Streams never enter the shared-fields cache: each process reads its own.
+
+    Attributes (diagnostics): ``n_reads`` (records read), ``n_ahead_used``
+    (records taken from helper reads), ``peak`` (the most records held at
+    once, the helper's included).
+    """
+
+    def __init__(self, plan, reader, ds, mesh, mode, *, band: float,
+                 background: int = 0, queue: "Optional[_ReadQueue]" = None,
+                 budget=None, stop_flag=None):
+        self.plan = plan
+        self.name = plan.axis.name
+        self.ds = ds
+        self._reader = reader
+        self._grid = plan.grid
+        self._mesh = mesh
+        self._mode = mode
+        self._T = np.asarray(plan.axis.seconds, dtype=np.float64)
+        self._band = float(band)
+        fields = tuple(plan.fields)
+        self._passive = any(f.kind == "passive_step" for f in fields)
+        self._active = any(f.kind == "active_stage" for f in fields)
+        self._plan_end = bool(plan.plan_end)
+        # the roles read, grouped by level (one reader call per level): each
+        # role once, at its first field's level, a north role after its east
+        names_of = {v.role: tuple(v.names) for v in plan.spec.variables}
+        groups: Dict[Optional[str], Dict[str, Tuple[str, ...]]] = {}
+        seen = set()
+        for f in fields:
+            for role in (f.role,) + ((f.north,) if f.north else ()):
+                if role not in seen:
+                    seen.add(role)
+                    groups.setdefault(f.level, {})[role] = names_of[role]
+        self._groups = tuple(groups.items())
+        self._pairs = tuple(dict.fromkeys((f.role, f.north) for f in fields if f.north))
+        self._depth = int(background) if background else 0
+        self._queue = queue
+        self._budget = budget
+        self._stop_flag = stop_flag
+        self._cache: Dict[int, Dict[str, np.ndarray]] = {}
+        self._aheads: list = []          # (indices, _AheadRead), oldest first
+        self._ahead_errors: Dict[int, BaseException] = {}
+        self.n_reads = 0
+        self.n_ahead_used = 0
+        self.peak = 0
+
+    # -- the records of a step --------------------------------------------
+    def _times(self, t_start, step_len, time_dir, c) -> np.ndarray:
+        from .engine.streams import planned_sample_times
+        return planned_sample_times(
+            np.array([[float(t_start), float(step_len)]], dtype=np.float64), c,
+            passive=self._passive, active=self._active, plan_end=self._plan_end,
+            time_dir=float(time_dir))
+
+    def records_for_step(self, t_start: float, step_len: float, time_dir: float,
+                         c: Sequence[float]) -> Tuple[int, ...]:
+        """The record indices the step ``(t_start, step_len)`` reads (sorted).
+
+        Raises ValueError for a sample time the stream does not cover (the
+        run's preflight refuses such a run before any output).
+        """
+        from .engine.streams import stream_records
+        out = set()
+        for s in self._times(t_start, step_len, time_dir, c):
+            ia, ib, _ = stream_records(float(s), self._T, self._band)
+            out.update((int(ia), int(ib)))
+        return tuple(sorted(out))
+
+    def _records_ahead(self, t_start, step_len, time_dir, c) -> Tuple[int, ...]:
+        """:meth:`records_for_step` of a predicted step, sample times the
+        stream does not cover left out (a step the run may not make)."""
+        from .engine.streams import stream_records
+        out = set()
+        for s in self._times(t_start, step_len, time_dir, c):
+            try:
+                ia, ib, _ = stream_records(float(s), self._T, self._band)
+            except ValueError:
+                continue
+            out.update((int(ia), int(ib)))
+        return tuple(sorted(out))
+
+    def max_records(self, dt: float, c: Sequence[float]) -> int:
+        """The most records this cache holds at once for steps of length
+        ``dt`` (``engine.streams.records_bound`` over one step and the steps
+        read ahead): the bound the run prints."""
+        from .engine.streams import records_bound, sample_offsets
+        offsets = sample_offsets(c, passive=self._passive, active=self._active,
+                                 plan_end=self._plan_end)
+        return records_bound(self._T, dt, offsets, steps=1 + self._depth)
+
+    # -- reads -------------------------------------------------------------
+    def _read(self, index: int, *, cancel=None) -> Dict[int, Dict[str, np.ndarray]]:
+        """``{index: record}`` (``{}`` when cancelled)."""
+        from .numerics.stream_sampling import rotate_record_vectors
+        rec: Dict[str, np.ndarray] = {}
+        for level, names in self._groups:
+            if cancel is not None and cancel.is_set():
+                return {}
+            got = self._reader.read_stream_record(self.ds, int(index), self._grid, names,
+                                                  level, self._mode)
+            for key, arr in got.items():
+                rec[key] = np.asarray(arr, dtype=np.float64)
+        if self._pairs:
+            rec = rotate_record_vectors(rec, self._grid, self._pairs)
+        self.n_reads += 1
+        return {int(index): rec}
+
+    def _read_ahead(self, indices, *, cancel=None):
+        """The helper's job: each record of ``indices`` or its exception."""
+        out = {}
+        for i in indices:
+            if cancel is not None and cancel.is_set():
+                break
+            try:
+                out.update(self._read(i, cancel=cancel))
+            except Exception as exc:
+                out[int(i)] = exc
+        return out
+
+    def _pending(self) -> set:
+        return {i for todo, _ in self._aheads for i in todo}
+
+    def _note_peak(self) -> None:
+        self.peak = max(self.peak, len(set(self._cache) | self._pending()))
+
+    def _take_ahead(self) -> None:
+        todo, ahead = self._aheads[0]
+        got = ahead.result()
+        self._aheads.pop(0)
+        for i, rec in got.items():
+            if isinstance(rec, BaseException):
+                self._ahead_errors[i] = rec
+            else:
+                self._cache.setdefault(i, rec)
+                self.n_ahead_used += 1
+
+    def get(self, index: int) -> Dict[str, np.ndarray]:
+        """Record ``index``: ``{role: float64 array}`` (the cached one, one
+        taken from the helper, or read now)."""
+        index = int(index)
+        while (index not in self._cache and index not in self._ahead_errors
+               and self._aheads):
+            self._take_ahead()
+        if index in self._ahead_errors:
+            raise self._ahead_errors[index]
+        if index not in self._cache:
+            if self._queue is not None:
+                # a helper read of the run may be in flight
+                self._queue.wait_all()
+            self._cache.update(self._read(index))
+        self._note_peak()
+        return self._cache[index]
+
+    def evict_except(self, indices) -> None:
+        """Drop every cached record not in ``indices``."""
+        keep = {int(i) for i in indices}
+        for k in list(self._cache):
+            if k not in keep:
+                del self._cache[k]
+
+    def prefetch(self, indices) -> None:
+        """Queue one helper read of the records of ``indices`` neither held
+        nor queued (nothing without ``background``, after a stop request,
+        or with ``background`` reads already waiting)."""
+        if not self._depth or len(self._aheads) >= self._depth:
+            return
+        if ((self._budget is not None and self._budget.stop_requested)
+                or (self._stop_flag is not None and self._stop_flag.stop_requested)):
+            return
+        pending = self._pending()
+        todo = tuple(dict.fromkeys(
+            int(i) for i in indices
+            if int(i) not in self._cache and int(i) not in pending
+            and int(i) not in self._ahead_errors))
+        if not todo:
+            return
+        if self._queue is not None:
+            after = self._queue.tail
+        else:
+            after = self._aheads[-1][1] if self._aheads else None
+        job = functools.partial(self._read_ahead, todo)
+        ahead = _AheadRead(todo[0], job, after, self._budget, self._stop_flag)
+        self._aheads.append((todo, ahead))
+        if self._queue is not None:
+            self._queue.tail = ahead
+        self._note_peak()
+
+    def close(self) -> None:
+        """Wait for the helper read in flight and drop every read; a queued
+        read that has not started does not start."""
+        for _todo, ahead in reversed(self._aheads):
+            ahead.cancel()
+        for _todo, ahead in self._aheads:
+            ahead.wait()
+        self._aheads.clear()
+        self._ahead_errors.clear()
+
+
+def _velocity_terms_setup(add_drivers, stream_caches, integrator: str) -> Dict[str, Any]:
+    """What the velocity terms of every step share: the ``velocity_add`` drivers and
+    their constants (``engine.column.make_add_drivers``), the stage fractions of the
+    integrator, the properties the drivers read, whether a driver reads the geographic
+    position, and the ``active_stage`` fields of each stream cache (its name, plan,
+    fields ``(module_id, role, north)`` and placed times)."""
+    from .engine.streams import STAGE_C
+    names = []
+    geo = False
+    for drv, _consts in add_drivers:
+        for name in drv.particle:
+            if not name.startswith(("field:", "field_ok:")) and name not in names:
+                names.append(name)
+        for kernel in drv.kernels:
+            if {"lon_geo", "lat_geo"} & set(kernel.spec.inputs):
+                geo = True
+    active = []
+    for cache in stream_caches:
+        fields = tuple((int(f.module_id), f.role, f.north) for f in cache.plan.fields
+                       if f.kind == "active_stage" and getattr(f, "evaluator", None) is None)
+        if fields:
+            active.append((cache.name, cache.plan, fields,
+                           np.ascontiguousarray(cache.plan.axis.seconds, dtype=np.float64)))
+    return {"adds": tuple(d for d, _c in add_drivers),
+            "constants": tuple(c for _d, c in add_drivers),
+            "c": STAGE_C.get(integrator, (0.0,)), "properties": tuple(names),
+            "needs_geo_pos": geo, "active": tuple(active)}
+
+
+def _step_velocity_terms(setup, state, *, t_start: float, g: int, dt: float, records,
+                         samples, mesh, sample_interp: str, on_family):
+    """The ``VelocityTerms`` of one step (``engine.velocity_terms``): the active sources
+    over the step's stream records (``records``: ``{stream: {index: record}}``), the held
+    Stage-2 samples, the properties of ``state`` (after Stage 2) as float64, the stage
+    clock from ``t_start``, the step-start age ``(g - max(release step, 0))·dt`` of every
+    particle, its real status (``SURFACED`` included) and ``on_family``, told the
+    family the step function takes."""
+    from .engine.column import _release_g
+    from .engine.streams import stream_band
+    from .engine.velocity_terms import ActiveSource, VelocityTerms
+    band = stream_band(dt)
+    active = tuple(
+        ActiveSource(stream=name, grid=plan.grid, times=times, records=records[name],
+                     band=band, fields=fields, method=str(sample_interp))
+        for name, plan, fields, times in setup["active"])
+    age0 = (np.float64(g) - _release_g(state).astype(np.float64)) * float(dt)
+    props = {name: np.ascontiguousarray(state.extras[name], dtype=np.float64)
+             for name in setup["properties"]}
+    return VelocityTerms(adds=setup["adds"], active=active, passive=dict(samples or {}),
+                         properties=props, constants=setup["constants"], t_start=float(t_start),
+                         age0=age0, c=setup["c"],
+                         status=np.asarray(state.status).astype(np.float64),
+                         needs_geo_pos=setup["needs_geo_pos"],
+                         angles=getattr(mesh, "rotation_angles", None), on_family=on_family)
+
+
+class _FamilyLog:
+    """The integrator families a leg with velocity terms takes (logged only, never
+    persisted): :meth:`at` gives the ``on_family`` of step ``g``, which counts the
+    family the step function takes and prints ``velocity terms: step <g>: family <f>``
+    at the first step of the leg and wherever the family changes; :meth:`summary` is
+    the leg summary's line of steps per family (None before any step)."""
+
+    def __init__(self) -> None:
+        self.last: Optional[str] = None
+        self.counts: Dict[str, int] = {}
+
+    def at(self, g: int):
+        def note(family: str) -> None:
+            if family != self.last:
+                print(f"  velocity terms: step {g}: family {family}")
+                self.last = family
+            self.counts[family] = self.counts.get(family, 0) + 1
+        return note
+
+    def summary(self) -> Optional[str]:
+        if not self.counts:
+            return None
+        return "  velocity terms: steps per family: " + ", ".join(
+            f"{name} {count}" for name, count in self.counts.items())
+
+
+def _stream_step(caches, t_start: float, step_len: float, direction: int,
+                 c: Sequence[float], *, dt: float, ahead: int
+                 ) -> Dict[str, Dict[int, Dict[str, np.ndarray]]]:
+    """The auxiliary-stream records of one step: for each cache the records
+    of ``(t_start, step_len)`` (the others evicted first), then, with
+    ``ahead`` > 0, the records of the next ``ahead`` steps queued on the
+    background reader (predicted as steps of ``dt`` from this step's end;
+    a wrong prediction only costs a read in the step).
+
+    Returns ``{stream: {record index: record}}``.
+    """
+    out = {}
+    for cache in caches:
+        idx = cache.records_for_step(t_start, step_len, direction, c)
+        cache.evict_except(idx)
+        out[cache.name] = {i: cache.get(i) for i in idx}
+    if ahead > 0:
+        t = t_start + direction * step_len
+        for _k in range(int(ahead)):
+            for cache in caches:
+                cache.prefetch(cache._records_ahead(t, dt, direction, c))
+            t = t + direction * dt
+    return out
 
 
 # --- node-shared snapshot cache glue (core.shared_fields) ------------------
@@ -1593,7 +1961,8 @@ def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
     # A time-interpolated RK run takes steps that land on every record they
     # reach (_check_step_grid): refused here, before any output exists, for
     # every realization's start (run_single_realization repeats the check);
-    # one function with `kelp info` for a run with a masked primary field
+    # one function with `kelp info` for a run with a masked primary field or
+    # auxiliary streams
     refuse_step_grid_starts(config, start_idx=start_idx, sim_time_start=sim_time_start,
                             file_times=file_times, n_time_total=n_time_total,
                             on_exhausted=on_exhausted, temporal_interp=temporal_interp,
@@ -2271,6 +2640,7 @@ def _run_single_realization(
     modules=None,
     generated_folder=None,
     module_seed_columns: Optional[Mapping[int, np.ndarray]] = None,
+    aux_streams: Optional[Mapping[str, object]] = None,
     _resources: ExitStack,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
@@ -2564,6 +2934,17 @@ def _run_single_realization(
         # runs) and have none are refused: there is no recompute path
         from .engine.preflight import _kick_runs, check_preflighted
         check_preflighted(modules, kick_runs=_kick_runs(numerics.diffusion))
+        # a passive field is sampled at Stage 2 from its stream's plan: a
+        # direct call without that plan is refused (nothing is opened here)
+        for _f in getattr(modules, "stream_fields", ()):
+            if (_f.kind == "passive_step" and _f.evaluator is None
+                    and _f.stream not in (aux_streams or {})):
+                raise ValueError(
+                    f"modules.{_f.module}: the field {_f.role!r} of the stream "
+                    f"{_f.stream!r} is sampled at every step from that stream, "
+                    "and aux_streams gives no plan of it; valid: aux_streams="
+                    "the stream plans of the run's preflight (run_tracking "
+                    "makes them from data.aux_streams)")
         if len(tuple(properties)):
             raise ValueError(
                 "modules and properties were both given; the properties of a run "
@@ -2580,6 +2961,10 @@ def _run_single_realization(
         module_statuses = ()
         written = ()
         summary_specs = ()
+    # the integer record properties keep their dtype in the records: their
+    # fill where a record has no value (a dormant or hidden row)
+    record_fills = {spec.name: NC_FILL[np.dtype(spec.dtype).name] for spec in written
+                    if np.dtype(spec.dtype).name in NC_FILL}
     if written or summary_specs:
         # a configured run never gets here: resolve_modules refuses a written
         # property named like an entry of mode.sample_vars
@@ -2630,7 +3015,9 @@ def _run_single_realization(
         from .statistics.config import check_statuses
         check_statuses(stats.cfg, declared=(modules.declared if modules is not None else None),
                        expiry=max_age_steps is not None,
-                       primary_mask=(modules.primary_mask if modules is not None else None))
+                       primary_mask=(modules.primary_mask if modules is not None else None),
+                       velocity_writers=(tuple(getattr(modules, "velocity_writers", ()))
+                                         if modules is not None else ()))
     # the step function is wrapped only when the modules declare SURFACED
     wrap_mobile = int(ParticleStatus.SURFACED) in module_statuses
     # the standalone statistics restart: refused or required before the
@@ -2950,6 +3337,9 @@ def _run_single_realization(
             ice_read_kwargs = {"ice": IceReadArgs(conc_var=ice_decision.conc_var,
                                                   floor=ice_decision.floor,
                                                   scale=ice_decision.scale)}
+    # auxiliary streams (data.aux_streams): their reads share the primary's
+    # single background reader (one queue), so reader calls never overlap
+    _stream_queue = _ReadQueue() if aux_streams else None
     vel_cache = _VelCache(
         velocity_float32=getattr(numerics, "velocity_float32", False),
         prefetch_size=getattr(numerics, "prefetch_size", 1),
@@ -2957,18 +3347,36 @@ def _run_single_realization(
         cycle=(on_exhausted == "cycle"),
         shared=shared_cache,
         background=requested_ahead, budget=budget, stop_flag=stop_flag,
-        read_kwargs=ice_read_kwargs)
+        read_kwargs=ice_read_kwargs, queue=_stream_queue)
     _resources.callback(vel_cache.close)
+    # one cache per stream, beside the primary's; never in the shared-fields
+    # cache (each process reads its streams)
+    stream_caches: List[_StreamCache] = []
+    _stream_c: Tuple[float, ...] = (0.0,)
+    if aux_streams:
+        from .engine.streams import STAGE_C, stream_band
+        _stream_c = STAGE_C.get(numerics.integrator, (0.0,))
+        for _plan in aux_streams.values():
+            _sc = _StreamCache(_plan, get_reader(_plan.spec.reader), _plan.ds, mesh, mode,
+                               band=stream_band(dt),
+                               background=(vel_cache._depth if vel_cache._background else 0),
+                               queue=_stream_queue, budget=budget, stop_flag=stop_flag)
+            _resources.callback(_sc.close)
+            stream_caches.append(_sc)
     # a NetCDF file written by the loop (a trajectory record, a checkpoint)
     # waits for the helper's reads only when an input is read through
-    # NetCDF / HDF5 (not thread-safe); Zarr inputs never wait
-    _settle_writes = vel_cache._background and not _hdf5_free(ds)
+    # NetCDF / HDF5 (not thread-safe); Zarr inputs never wait.  The helper
+    # reads the streams too: every store must be HDF5-free
+    _settle_writes = vel_cache._background and not _hdf5_free(
+        ds, *(sc.ds for sc in stream_caches))
     _writes_netcdf = (writer is not None and _settle_writes
                       and not str(getattr(writer, "path", "")).endswith(".zarr"))
     if requested_ahead:
         if vel_cache._background:
             print(f"  prefetch_background: {vel_cache._depth} "
                   f"{'window(s)' if vel_cache._prefetch > 1 else 'record(s)'} read ahead"
+                  + (f"; auxiliary streams: the records of {vel_cache._depth} step(s) "
+                     "read ahead" if stream_caches else "")
                   + ("; NetCDF writes wait for input reads" if _settle_writes else ""))
         else:
             print("  prefetch_background: off (Numba threading layer)")
@@ -3024,6 +3432,37 @@ def _run_single_realization(
         # the epoch of the forcing axis: the calendar inputs of a post_step kernel
         post_step = make_post_step(modules, mesh, numerics, generated_folder,
                                    epoch=time_axis_epoch(ds))
+    # Stage 2 of the step (after activation, expiry and the init pass, before
+    # the integrator): the passive stream samples at the step start and the
+    # update_state kernels; neither exists without them (the loop is unchanged)
+    update_step = None
+    if module_plan is not None and getattr(module_plan, "update", None) is not None:
+        from .engine.column import make_update_step
+        update_step = make_update_step(modules, mesh, numerics, generated_folder,
+                                       epoch=time_axis_epoch(ds))
+    # the streams sampled at Stage 2 (their passive_step fields), the names of
+    # the restart=False properties, and the count of missing samples per field
+    stage2_plans = ()
+    if modules is not None and aux_streams:
+        _passive_streams = {f.stream for f in getattr(modules, "stream_fields", ())
+                            if f.kind == "passive_step" and f.evaluator is None}
+        stage2_plans = tuple(p for name, p in aux_streams.items()
+                             if name in _passive_streams)
+    restart_free = frozenset(
+        prop for _m, prop in (getattr(modules, "restart_free", ()) if modules is not None
+                              else ()))
+    stage2_missing: Dict[Tuple[str, int, str], List[int]] = {}
+    # The velocity terms (velocity_add kernels): their drivers and run constants, built
+    # once; every step then hands the step function its VelocityTerms (the generic RK
+    # driver).  Nothing of it exists without such a kernel (the loop is unchanged).
+    add_drivers = ()
+    if module_plan is not None and getattr(module_plan, "add", None):
+        from .engine.column import make_add_drivers
+        add_drivers = make_add_drivers(modules, generated_folder)
+    terms_setup = None
+    family_log = _FamilyLog()
+    if add_drivers:
+        terms_setup = _velocity_terms_setup(add_drivers, stream_caches, numerics.integrator)
 
     # Copy initial state
     state = init_state.replace(
@@ -3319,7 +3758,8 @@ def _run_single_realization(
             n_rec = (0 if (no_records or writer is None or step < 0)
                      else (int(step) + 1) // _rec_every)
             return dict(writer=writer, stats=stats, restart_path=restart_path,
-                        state=state, step_i=int(step), file_idx=int(fidx),
+                        state=_restart_view(state, restart_free), step_i=int(step),
+                        file_idx=int(fidx),
                         rotation_angles=getattr(mesh, "rotation_angles", None),
                         particle_offset=particle_offset, uv_vertical=uv_vertical_option,
                         max_age_steps=max_age_steps, run_record=run_record,
@@ -3503,25 +3943,24 @@ def _run_single_realization(
                                 mesh=mesh)
 
         # A time-interpolated step that reaches the snapshot ahead to within
-        # ``_snap`` (the clock's roundoff, or decoded stamps) ends exactly ON
-        # it: its length is the distance to the snapshot, so the last stage
-        # takes vel_next (and PCHIP's last stage time is the snapshot), and
-        # the clock is set to the snapshot after the step.  Before 2026-11-18
-        # the tolerance was an absolute 1 ns, below the clock's resolution,
-        # and such a step fell back about half the time; then a relative band
-        # without the clock reset, which the clock's roundoff outgrew on long
-        # runs with a dt that is not a whole number of seconds.
-        step_len = dt
-        sim_time_end = None
+        # ``_snap`` ends exactly ON it (_step_clock: the rule, shared with the
+        # planned walk of the auxiliary streams)
+        step_len, sim_time_end, dt_to_next = _step_clock(
+            (sim_time if use_tinterp else None), (bracket if _rk_snap else None),
+            dt_to_next, dt, direction, rk_snap=_rk_snap, snap=_snap,
+            file_times=file_times, n_time_total=n_time_total,
+            on_exhausted=on_exhausted, cycle=cyc)
         ice_crosses = False
-        if (_rk_snap and dt_to_next is not None
-                and abs(dt - dt_to_next) <= _snap):
-            step_len = dt_to_next
-            sim_time_end = _step_end_on_record(
-                sim_time, bracket[4], dt_to_next, direction, file_times,
-                n_time_total, on_exhausted, cyc)
-        elif dt_to_next is not None and dt_to_next < dt <= dt_to_next + _snap:
-            dt_to_next = dt
+        # The auxiliary streams: the records of this step's sample times (the
+        # stage clock of the step start and step_len just fixed), held for the
+        # step's samplers; the next steps' records queued on the background
+        # reader after the primary's request
+        stream_step_records = None
+        if stream_caches:
+            stream_step_records = _stream_step(
+                stream_caches, _step_start(), step_len, direction, _stream_c, dt=dt,
+                ahead=(min(vel_cache._depth, n_steps - 1 - step_i)
+                       if vel_cache._background else 0))
         # Downgrade to steady if tracking dt exceeds the bracket
         # (start-between-snapshots, end-of-range, irregular spacing; refused
         # for RK2/RK4/RK45 by _check_step_grid wherever records are reached).
@@ -3623,6 +4062,35 @@ def _run_single_realization(
         # the status: every later stage returns a new reason array)
         if post_step is not None:
             reason_after_activation = state.failure_reason
+        # Stage 2: the passive samples of the step start (held over the step,
+        # read by update_state, every column sub-step and post_step), then the
+        # update_state kernels in module order; nothing runs without them
+        step_samples = None
+        update_stored = None
+        if stage2_plans:
+            from .engine.streams import stream_band
+            from .engine.velocity_terms import passive_mask, sample_passive
+            _vargs = None
+            if _sigma3d:
+                _eta0 = (sigma_eta_start if sigma_eta_start is not None
+                         else getattr(vel, "eta", None))
+                _vargs = {"eta_a": _eta0, "eta_b": _eta0, "Dmin": numerics.Dmin}
+            step_samples = {}
+            for _plan in stage2_plans:
+                step_samples.update(sample_passive(
+                    _plan, stream_step_records[_plan.axis.name], mesh, state,
+                    _step_start(), stream_band(dt), sample_interp=sample_interp,
+                    vertical_args=_vargs))
+            _sampled_rows = passive_mask(state.status)
+            for _key, (_f, _ok) in step_samples.items():
+                _tally = stage2_missing.setdefault(_key, [0, 0])
+                _tally[0] += int(np.count_nonzero(_ok[_sampled_rows] == 0))
+                _tally[1] += int(np.count_nonzero(_sampled_rows))
+        if update_step is not None:
+            state, update_stored = update_step.run(
+                state, t=_step_start(), g=global_step_i, dt_abs=dt,
+                time_dir=direction, samples=step_samples, real_id=realization_id,
+                pid_offset=particle_offset)
         # Rotated frame: the start position, where the integrators evaluate
         # the recorded u/v — the base point for their un-rotation at record
         # time (copies: cheap, and immune to any in-place update further
@@ -3668,6 +4136,15 @@ def _run_single_realization(
         if ice_args is not None:
             # the pure-ice step (numerics.ice_drift), scratch zeroed every step
             _sig_kw["ice"] = ice_args
+        if terms_setup is not None:
+            # the velocity terms of this step: the stage clock of the step start and
+            # step_len, the step's stream records, the held Stage-2 samples, the
+            # properties after Stage 2, the step-start ages and the real statuses
+            _sig_kw["terms"] = _step_velocity_terms(
+                terms_setup, state, t_start=_step_start(), g=global_step_i, dt=dt,
+                records=stream_step_records, samples=step_samples, mesh=mesh,
+                sample_interp=sample_interp,
+                on_family=family_log.at(global_step_i))
         _step_call = _step_mobile if wrap_mobile else _step_direct
         state = _step_call(
             step_fn, state, vel, mesh, step_len, time_dir, layer=0, **_sig_kw,
@@ -3699,7 +4176,8 @@ def _run_single_realization(
                 recon=recon, step_len=step_len, sigma_eta_start=sigma_eta_start,
                 sigma_eta_end=sigma_eta_end, diff_args=diff_args, t_n=_step_start(),
                 g=global_step_i, time_dir=direction, real_id=realization_id,
-                particle_offset=particle_offset)
+                particle_offset=particle_offset,
+                **({"samples": step_samples} if step_samples is not None else {}))
             module_proposals = (_proposal,)
             state_pre = None
 
@@ -3752,7 +4230,8 @@ def _run_single_realization(
                 vel_next=vel_next, dt_to_next=dt_to_next, recon=recon, step_len=step_len,
                 sigma_eta_start=sigma_eta_start, sigma_eta_end=sigma_eta_end,
                 t_n=_step_start(), g=global_step_i, time_dir=direction,
-                real_id=realization_id, particle_offset=particle_offset, ice=ice_in)
+                real_id=realization_id, particle_offset=particle_offset, ice=ice_in,
+                **({"samples": step_samples} if step_samples is not None else {}))
             module_proposals = module_proposals + post_proposals
             if post_writes:
                 state = state.with_extras(**post_writes)
@@ -3883,8 +4362,8 @@ def _run_single_realization(
             if written:
                 sampled = dict(sampled) if sampled else {}
                 for spec in written:
-                    sampled[spec.name] = np.asarray(state.extras[spec.name],
-                                                    dtype=np.float64)
+                    sampled[spec.name] = _record_property(
+                        spec, state.extras[spec.name], restart_free, update_stored)
 
             # Rotated-frame OUTPUT: positions and vel_u/vel_v diagnostics
             # un-rotated to geographic on a COPY (the internal state stays
@@ -3903,7 +4382,8 @@ def _run_single_realization(
             rec_state, sampled = mask_dormant_for_record(
                 rec_state, sampled,
                 hidden=expired_hidden(rec_state, global_step_i,
-                                      max_age_steps, output_freq))
+                                      max_age_steps, output_freq),
+                **({"fills": record_fills} if record_fills else {}))
             # A velocity is defined only where the particle moved with it
             # through the whole step (output format 2): u and v where it was
             # in the mobile set (ALIVE or SURFACED) before and after the step,
@@ -3953,7 +4433,7 @@ def _run_single_realization(
                 and traj_sel is None
                 and (global_step_i + 1) % checkpoint_freq == 0):
             writer.write_checkpoint(
-                state, global_step_i,
+                _restart_view(state, restart_free), global_step_i,
                 file_idx if use_tinterp else ckpt_file_idx,
                 rotation_angles=getattr(mesh, "rotation_angles", None),
                 release_step=state.release_step)
@@ -3963,7 +4443,7 @@ def _run_single_realization(
         if (run_record is None and stats is not None and checkpoint_freq > 0
                 and (global_step_i + 1) % checkpoint_freq == 0):
             _statistics_checkpoint(
-                stats, restart_path, state, global_step_i,
+                stats, restart_path, _restart_view(state, restart_free), global_step_i,
                 file_idx if use_tinterp else ckpt_file_idx,
                 rotation_angles=getattr(mesh, "rotation_angles", None),
                 particle_offset=particle_offset, uv_vertical=uv_vertical_option,
@@ -4069,6 +4549,19 @@ def _run_single_realization(
 
     # the helper's record read still in flight (prefetch_background) ends here
     vel_cache.close()
+    for _sc in stream_caches:
+        _sc.close()
+    # the integrator families of this leg's steps with velocity terms
+    if family_log.summary() is not None:
+        print(family_log.summary())
+    # the Stage-2 samples of this leg: per field, the sampled particle steps
+    # without a value (ok = 0)
+    if stage2_missing:
+        _names = {m.module_id: m.name for m in modules.modules}
+        for (_stream, _mid, _role), (_miss, _total) in stage2_missing.items():
+            print(f"  {'Stage-2 samples:':<19}{_stream}.{_role} "
+                  f"({_names.get(int(_mid), _mid)}): {_miss} of {_total} "
+                  "particle steps without a value")
     if column_step is not None:
         _az_line = column_step.summary_line()
         if _az_line is not None:
@@ -4110,7 +4603,7 @@ def _run_single_realization(
     if (writer is not None and checkpoint_freq > 0 and traj_sel is None
             and last_global_step_i is not None):
         writer.write_checkpoint(
-            state, last_global_step_i, last_file_idx,
+            _restart_view(state, restart_free), last_global_step_i, last_file_idx,
             rotation_angles=getattr(mesh, "rotation_angles", None),
             release_step=state.release_step)
     # the per-trajectory properties at the end of a loop that ended without an
@@ -4127,7 +4620,8 @@ def _run_single_realization(
         if checkpoint_freq > 0 and last_global_step_i is not None:
             if stats_paired_step != last_global_step_i:
                 _statistics_checkpoint(
-                    stats, restart_path, state, last_global_step_i, last_file_idx,
+                    stats, restart_path, _restart_view(state, restart_free),
+                    last_global_step_i, last_file_idx,
                     rotation_angles=getattr(mesh, "rotation_angles", None),
                     particle_offset=particle_offset, uv_vertical=uv_vertical_option,
                     max_age_steps=max_age_steps)
@@ -4138,6 +4632,34 @@ def _run_single_realization(
             stats.retire_previous()
 
     return record
+
+
+def _restart_view(state, restart_free):
+    """``state`` without the ``restart=False`` properties ``restart_free`` (names): what
+    every checkpoint and restart of the run is given (the same object without them)."""
+    if not restart_free or not any(k in restart_free for k in state.extras):
+        return state
+    return state.replace(extras=Extras({k: v for k, v in state.extras.items()
+                                        if k not in restart_free}))
+
+
+def _record_property(spec, values, restart_free, stored):
+    """The record value of the written property ``spec``: a float property as float64, an
+    integer one in its own dtype (a copy); a ``restart=False`` property (``restart_free``)
+    holds its fill (NaN for a float) where Stage 2 did not store it in this step (``stored``:
+    the update step's flags, None when no update ran)."""
+    dt = np.dtype(spec.dtype)
+    integer = dt.name in NC_FILL
+    out = np.array(values, dtype=dt, copy=True) if integer else np.asarray(values,
+                                                                           dtype=np.float64)
+    if spec.name in restart_free:
+        flag = None if stored is None else stored.get(spec.name)
+        fill = NC_FILL[dt.name] if integer else np.nan
+        if flag is None:
+            out = np.full(out.shape, fill, dtype=out.dtype)
+        else:
+            out = np.where(np.asarray(flag) != 0, out, fill).astype(out.dtype, copy=False)
+    return out
 
 
 def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled,
@@ -4615,21 +5137,75 @@ def _build_vel_payload(
         # only the fields they touch (same _blend -> bit-identical).
         vel_step = LazyLerpField(vel_a, vel_b, alpha)
 
+    dt_to_next = _bracket_dt_to_next(bracket, direction)
     if direction >= 0:
-        dt_to_next = tb - sim_time_wrapped
         return vel_step, vel_b, dt_to_next, idx_a
+    # Backward: the next snapshot along the motion is the one at ta (None:
+    # no usable room behind it, see _bracket_dt_to_next).
+    if dt_to_next is None:
+        return vel_step, None, None, idx_a
+    return vel_step, vel_a, dt_to_next, idx_a
 
-    # Backward: the next snapshot along the motion is the one at ta.
+
+def _bracket_dt_to_next(bracket, direction: int):
+    """The seconds from a bracket's query time to the record the step moves
+    toward: ``tb - t`` forward, ``t - ta`` backward (the ``dt_to_next`` of
+    :func:`_build_vel_payload`, which calls this; no field is read).
+
+    Returns None on an exact record (``idx_a == idx_b``) and, backward, when
+    ``t - ta <= 1e-6`` — an unshifted bracket whose position sits on (or
+    within the 1e-6 s snap band above) its lower snapshot has no usable room
+    behind it, so the step degrades to steady rather than taking a
+    non-positive or sub-microsecond ``dt_to_next``.  Unreachable from the run
+    loop (it resolves brackets with the same ``direction``, which shifts
+    these down); guards direct payload callers.
+    """
+    idx_a, idx_b, ta, tb, sim_time_wrapped = bracket
+    if idx_a == idx_b:
+        return None
+    if direction >= 0:
+        return tb - sim_time_wrapped
     dt_to_prev = sim_time_wrapped - ta
     if dt_to_prev <= 1e-6:
-        # Defensive: an unshifted bracket whose position sits on (or within
-        # the 1e-6 s snap band above) its lower snapshot has no usable room
-        # behind it — degrade to steady rather than hand the integrator a
-        # non-positive or sub-microsecond dt_to_next.  Unreachable from the
-        # run loop (it resolves brackets with the same ``direction``, which
-        # shifts these down); guards direct payload callers.
-        return vel_step, None, None, idx_a
-    return vel_step, vel_a, dt_to_prev, idx_a
+        return None
+    return dt_to_prev
+
+
+def _step_clock(sim_time, bracket, dt_to_next, dt, direction, *, rk_snap, snap,
+                file_times, n_time_total, on_exhausted, cycle):
+    """The length of one step and the clock after it (the loop's snapping rule).
+
+    A time-interpolated step that reaches the snapshot ahead to within
+    ``snap`` (the clock's roundoff, or decoded stamps) ends exactly ON it:
+    its length is the distance to the snapshot, so the last stage takes
+    vel_next (and PCHIP's last stage time is the snapshot), and the clock is
+    set to the snapshot after the step.  Before 2026-11-18 the tolerance was
+    an absolute 1 ns, below the clock's resolution, and such a step fell back
+    about half the time; then a relative band without the clock reset, which
+    the clock's roundoff outgrew on long runs with a dt that is not a whole
+    number of seconds.  Otherwise a step that passes the snapshot by no more
+    than ``snap`` takes ``dt_to_next = dt``.
+
+    Called by the run loop and by the planned walk of the auxiliary streams
+    (:func:`kelp.engine.streams.planned_steps`), so both form the same
+    ``(t_start, step_len)`` sequence.
+
+    Returns
+    -------
+    (step_len, sim_time_end, dt_to_next)
+        ``sim_time_end`` is None unless the step ends on a snapshot.
+    """
+    step_len = dt
+    sim_time_end = None
+    if (rk_snap and dt_to_next is not None
+            and abs(dt - dt_to_next) <= snap):
+        step_len = dt_to_next
+        sim_time_end = _step_end_on_record(
+            sim_time, bracket[4], dt_to_next, direction, file_times,
+            n_time_total, on_exhausted, cycle)
+    elif dt_to_next is not None and dt_to_next < dt <= dt_to_next + snap:
+        dt_to_next = dt
+    return step_len, sim_time_end, dt_to_next
 
 
 def _interp_velocity_at_time(
@@ -4706,13 +5282,16 @@ def _az_records(vel, bracket, file_idx):
 
 def _drawing_modules(modules, *, column_runs: bool = False) -> list:
     """The resolved modules (``modules.modules``, run order) that draw random
-    numbers in this run: random streams and an ``init_particles`` or
-    ``post_step`` kernel, or a ``vertical_velocity`` kernel when the column
-    step runs (``column_runs``); empty without modules."""
+    numbers in this run: random streams and an ``init_particles``, a
+    ``post_step`` or an ``update_state`` kernel (not of a module frozen in this
+    backward run), or a ``vertical_velocity`` kernel when the column step runs
+    (``column_runs``); empty without modules."""
     if modules is None:
         return []
+    frozen = set(getattr(modules, "frozen_backward", ()) or ())
     return [m for m in modules.modules
             if m.rng_streams and any(spec.hook in ("init_particles", "post_step")
+                                     or (spec.hook == "update_state" and m.name not in frozen)
                                      or (column_runs and spec.hook == "vertical_velocity")
                                      for spec in m.kernels)]
 
@@ -4780,13 +5359,38 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
     context is formed on the clock of ``preflight_clock`` at its own start.
     Pure: nothing is written.  The lines (sub-steps, guards, attributes) are
     printed (``realization_lines``).  A first record is read only when a
-    guard needs it.
+    guard needs it.  The auxiliary streams are resolved first
+    (``engine.streams.resolve_streams``; the third value returned, ``{}``
+    without streams), so every module's context carries their roles.
     """
     from .engine.preflight import (build_context, preflight_clock, preflight_realizations,
                                    realization_lines)
     direction = 1 if config.mode.time_dir >= 0 else -1
     epoch = time_axis_epoch(ds)
     time_units, calendar = (epoch if epoch is not None else ("seconds", None))
+    # the auxiliary streams (only with data.aux_streams): opened, placed on the
+    # run clock and checked for every realization, before the modules'
+    # preflight so a module preflight sees them (context.stream_fields)
+    # (a run without streams never imports engine.streams)
+    stream_plans, stream_fields = {}, {}
+    if getattr(config.data, "aux_streams", None):
+        from .engine.streams import StreamClock, resolve_streams, stream_field_infos
+        from .engine.streams import info_lines as stream_info_lines
+        stream_plans = resolve_streams(
+            config, mesh, run_modules, ds, starts=starts,
+            clock=StreamClock(temporal_interp=bool(temporal_interp),
+                              integrator=config.numerics.integrator, file_times=file_times,
+                              n_time_total=n_time_total, on_exhausted=on_exhausted,
+                              cycle=cyc, dt=float(dt), direction=direction,
+                              n_steps=int(n_steps)))
+        stream_fields = stream_field_infos(stream_plans)
+        for line in stream_info_lines(stream_plans, config.mode, with_warnings=False):
+            print(line)
+    # the velocity terms (only with a velocity_add kernel)
+    from .engine.registry import velocity_terms_line
+    terms_line = velocity_terms_line(run_modules)
+    if terms_line is not None:
+        print(terms_line)
     # a pure-ice run (a masked primary field): the data decisions of each
     # realization's own window (engine.primary_ice.preflight_ice), made once
     # per start, after the modules' preflight below (or earlier, when a guard
@@ -4824,7 +5428,8 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
             integrator=config.numerics.integrator, time_units=time_units, calendar=calendar,
             t_first=t_first, t_last=t_last, n_particles=init_state.n_particles,
             particle_offset=int(particle_offset), release_step=init_state.release_step,
-            seed_path=config.data.inicloud, first_record=first_record)
+            seed_path=config.data.inicloud, first_record=first_record,
+            stream_fields=stream_fields)
 
     plans = preflight_realizations(run_modules, starts, context_of,
                                    diffusion=config.numerics.diffusion)
@@ -4845,7 +5450,7 @@ def _preflight_run_modules(config, mesh, reader, ds, run_modules, *, init_state,
             context = context_of(starts[0])
             columns = {k: np.ascontiguousarray(context.seed_column(k), dtype=np.float64)
                        for k in ks}
-    return plans, columns
+    return plans, columns, stream_plans
 
 
 def _resolve_particle_offset(config) -> int:
@@ -4996,7 +5601,8 @@ def _build_run_statistics(config, mesh, ds, *, output_path, checkpoint_freq, ini
         stats, config.mode, config.numerics, ds, mesh=mesh,
         declared=_stats_config.declared_of(config),
         expiry=getattr(config.time, "max_age_days", None) is not None,
-        primary_mask=_stats_config.primary_mask_of(config))
+        primary_mask=_stats_config.primary_mask_of(config),
+        velocity_writers=_stats_config.velocity_writers_of(config))
     cap = float(stats.max_memory_gb) * 2 ** 30
     stage1 = _stats_config.inputs_estimate(stats)
     need = sum(v for _, v in stage1)
@@ -5136,7 +5742,8 @@ def _resume_prepare(config, mesh, *, dests, output_path, temporal_interp, time_a
     # reopened (the realization would refuse them only after it)
     have = {k: np.asarray(v).dtype.name for k, v in r["state"].extras.items()
             if k != WET_STREAK.name}
-    want = {s.name: s.dtype for s in properties}
+    # a restart=False property is in no checkpoint (it starts at its initial value)
+    want = {s.name: s.dtype for s in properties if s.restart}
     if have != want:
         raise ValueError(f"resume: the checkpoint {path} carries the properties {_props(have)}, "
                          f"the run declares {_props(want)}{tail}")
@@ -5281,6 +5888,8 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     if temporal_interp is None:
         temporal_interp = config.numerics.temporal_interp
 
+    # auxiliary streams with no module to read them: refused before any output
+    refuse_unread_streams(config)
     # physics modules: validated before any output (also for a config built in Python or
     # changed after loading); None = no module
     run_modules = None
@@ -5297,7 +5906,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                        declared=(run_modules.declared if run_modules is not None else None),
                        expiry=getattr(config.time, "max_age_days", None) is not None,
                        primary_mask=(run_modules.primary_mask if run_modules is not None
-                                     else None))
+                                     else None),
+                       velocity_writers=(run_modules.velocity_writers if run_modules is not None
+                                         else ()))
 
     # -- Resume mode (kelp.resume): one realization, a destination, the
     # budget clock from here, and a complete run found before the mesh --
@@ -5365,6 +5976,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
         )
 
     reader = get_reader(config.mesh.type)
+    refuse_stream_only(reader, config.mesh.type)
     # the stamp options and their rules (data.time_averaging next to them,
     # the cycle refusal of snapshots on calendar month and year windows,
     # for every reader), refused before
@@ -5762,8 +6374,9 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # guards and attributes), all before any output
     module_seed_columns = None
     module_plans = None
+    stream_plans = {}
     if run_modules is not None:
-        module_plans, module_seed_columns = _preflight_run_modules(
+        module_plans, module_seed_columns, stream_plans = _preflight_run_modules(
             config, mesh, reader, ds, run_modules, init_state=init_state,
             particle_offset=particle_offset, temporal_interp=temporal_interp,
             starts=starts, file_times=file_times, n_time_total=n_time_total,
@@ -6046,6 +6659,21 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                                        if m.name == ice_decision.module), None)
                     meta.update(ice_attributes(ice_decision, config, ice_module,
                                                config.mode.time_dir))
+                # the modules whose update_state kernel this backward run skips
+                if getattr(run_modules, "frozen_backward", ()):
+                    meta["backward_frozen_modules"] = " ".join(run_modules.frozen_backward)
+                # the modules whose velocity_add kernels add to the flow, in module order
+                # (the integrator family is chosen per step and never persisted)
+                _adders = tuple(m.name for m in run_modules.modules
+                                if any(k.hook == "velocity_add" for k in m.kernels))
+                if _adders:
+                    meta["velocity_add_modules"] = " ".join(_adders)
+            # the auxiliary streams: each stream's canonical settings (file names, not
+            # folders) and its clock (only with data.aux_streams; invariant over the run)
+            if stream_plans:
+                from .engine.streams import stream_attributes
+                meta.update(stream_attributes(stream_plans))
+
             # the maximum age and the release dates ONLY when set (runs
             # without them carry no new attributes); max_age_steps is set by
             # run_single_realization with the expired status flag
@@ -6215,6 +6843,7 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
                 modules=(module_plans[ire] if module_plans is not None else None),
                 generated_folder=generated_folder,
                 module_seed_columns=module_seed_columns,
+                **({"aux_streams": stream_plans} if stream_plans else {}),
                 **({"start_step_i": call_g0, "start_wet_streak": call_wet,
                     "record_t_g0": resume_from["t_g0"]} if resume_from is not None else {}),
                 **({"run_record": run_rec, "budget": budget,

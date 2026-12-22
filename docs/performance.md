@@ -158,6 +158,52 @@ is not yet measured; it will be added here from the cost benchmark.]** What thei
 memory is follows from the item shapes and is printed by `kelp info` and the run
 (`statistics.md` §6.15, §6.17, §11).
 
+### Generic RK driver (`velocity_add` terms)
+
+Runs with a physics module declaring a `velocity_add` kernel dispatch through
+the generic RK driver (`src/kelp/backends/numba/rk_driver.py:generic_step`)
+instead of the direct fused kernels; runs without velocity terms never enter
+the generic driver and keep their existing step cost. For the 10 supported
+fused families, the generic driver runs each stage in contiguous blocks of
+`16384` particle slots to keep stage scratch bounded and cache-resident; for
+unfused families (such as 3-D RK4), the unfused integrator runs whole-array
+with a stage hook. Sorting seeds with `utils/sort_seeds.py` before running is
+recommended for runs with velocity terms so consecutive particles within each
+block share spatial cache lines.
+
+Step timings comparing `today` (the direct step without velocity terms),
+`unfused` (the unfused integrator forced on the same state), `generic_zero`
+(generic driver with a zero term, bit-identical to `today`), and `generic_term`
+(generic driver with a windage-like relative term from an active `cf_latlon`
+stream) are produced by `benchmarks/generic_driver.py`:
+
+```bash
+python benchmarks/generic_driver.py --row 3d_rk2_fused --zoom 9 \
+    --particles 1000000 --seeds sorted random --threads 8 32 128 \
+    --repeats 20 --out generic_3d_rk2.json
+```
+
+Available `--row` choices: `3d_rk2_fused` (synthetic zoom-9 3-D HEALPix dual
+mesh, RK2 barycentric, reference `rk2_3d_bary_tinterp`), `3d_rk4_unfused` (the
+same store, RK4, reference `unfused`), and `fesom2_rk4_fused` (CORE2 FESOM2
+mesh from `$KELP_TEST_NATIVE_DATA/fesom.mesh.diag.nc` or `--fesom2-mesh` with
+synthetic element-layout velocities, RK4 leastsq, reference
+`rk4_2d_ls_tinterp`). Set `NUMBA_NUM_THREADS` at least as large as the largest
+`--threads` value.
+
+**[Measured rows to come: the compute-node timing jobs for the table below have
+not run yet.]**
+
+| row | mesh & integrator | reference family | seeds | threads | `today` (ms) | `unfused` (ms) | `generic_zero` (ms) | `generic_term` (ms) |
+|---|---|---|---|---|---|---|---|---|
+| `3d_rk2_fused` | synthetic 3-D HEALPix zoom 9, RK2 barycentric | `rk2_3d_bary_tinterp` | sorted / random | 8 / 32 / full | *(to come)* | *(to come)* | *(to come)* | *(to come)* |
+| `3d_rk4_unfused` | synthetic 3-D HEALPix zoom 9, RK4 barycentric | `unfused` | sorted / random | 8 / 32 / full | *(to come)* | *(to come)* | *(to come)* | *(to come)* |
+| `fesom2_rk4_fused` | CORE2 FESOM2 mesh, synthetic element u/v, RK4 leastsq | `rk4_2d_ls_tinterp` | sorted / random | 8 / 32 / full | *(to come)* | *(to come)* | *(to come)* | *(to come)* |
+
+Not covered by `benchmarks/generic_driver.py`: Euler, `edge_leastsq`,
+`elem_search: walk`, 2-D unfused paths, PCHIP (refused with velocity terms),
+other meshes, and real forcing archives.
+
 ## 2. Scaling (measured)
 - **Re-measurement on the current engine (2026-09-24, commit 4b8b354; 128-core nodes, 2 × AMD EPYC 7763,
   256 GB; nextGEMS ng5 HEALPix ocean stores — zooms 7 and 9 from the archive, the other zooms

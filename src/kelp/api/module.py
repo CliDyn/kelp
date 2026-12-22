@@ -47,7 +47,32 @@ class Module(Protocol):
       from the run's ``PreflightContext``; default ``Preflight()``.
     - ``attributes(preflight, run_substeps) -> Mapping[str, Any]``: global attributes of the
       trajectory store, from the module's ``Preflight`` and the run's ``RunSubsteps``; default none.
-      A name the core writes, a ``restart_`` name or another module's name is refused."""
+      A name the core writes, a ``restart_`` name or another module's name is refused.
+
+    Kernels (``kernels()``) attach to the driven hooks of ``kelp.api.HOOK_INPUTS``; at most one
+    ``update_state`` and one ``velocity_add`` kernel per module.
+
+    - **Velocity conventions.** A ``vertical_velocity`` kernel returns a physical ``w`` (as in
+      forward time); the core multiplies it by ``time_dir``.  A ``velocity_add`` kernel gets
+      physical inputs (``u_base``, ``v_base`` the ocean velocity of the stage as in forward
+      time, the stream fields as read and rotated, ``time_dir``) and returns ``du = time_dir *
+      du_phys`` (and ``dv`` likewise): the module does the time reversal, because only it
+      knows which part of its term reverses (a wind drift ``alpha * (u10 - u_base)`` is
+      ``+0.285`` m/s forward and ``-0.285`` backward for a 10 m/s wind over a 0.5 m/s current
+      and ``alpha = 0.03``).  It writes the resource ``velocity.add``.
+    - **Random draws.** ``init_particles``, ``update_state`` and ``post_step`` kernels draw with
+      ``ops.rng_uniform01`` / ``rng_uniform_pair`` / ``rng_normal(seed, real_id, pid, g,
+      ops.comp_code(0, stream_id, module_id))``, ``stream_id`` from ``rng_streams()``.  The
+      ``update_state`` and ``post_step`` kernels of one step share the key ``(seed, real_id,
+      pid, g)``, so a module that draws in both hooks uses a different stream in each.  A draw
+      does not depend on the shard layout, the block or the thread count; an ``update_state``
+      kernel skipped in a backward run (``FREEZE_STATE``) draws nothing.  ``velocity_add``
+      kernels draw no random numbers.
+    - **Fields.** ``required_fields()`` names the fields of auxiliary streams
+      (``data.aux_streams``) the kernels read as ``field.<role>`` and ``field_ok.<role>``;
+      every requirement is read by a kernel of its module (an ``active_stage`` one by the
+      ``velocity_add`` kernel), and a kernel that reads ``field.<role>`` also reads
+      ``field_ok.<role>``."""
     name: ClassVar[str]
     version: ClassVar[str]
     module_id: ClassVar[int]
@@ -59,7 +84,9 @@ class Module(Protocol):
 
     def properties(self) -> Sequence[PropertySpec]:
         """The module's per-particle properties; one with ``to_write`` (the default) is written
-        to the trajectory output at every record (float dtypes only)."""
+        to the trajectory output at every record (float dtypes only).  A ``restart=False``
+        property (scope ``"record"``, written) is not continued after a restart; its one
+        writer is the module's ``update_state`` kernel, and no kernel reads it."""
         ...
 
     def required_fields(self) -> Sequence[FieldRequirement]: ...

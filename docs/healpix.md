@@ -517,6 +517,21 @@ wet mask/depth scatter onto the full pixel space, node→cell compaction
 via `searchsorted`, `mesh.crop_bbox` composes as a further crop.
 Extracts are the memory lever for zoom ≥ 10 3-D and PCHIP (4 snapshots).
 
+**Auxiliary streams** (`data.aux_streams.<name>` with `reader: healpix`,
+`docs/configuration.md` §5.2) are read on the run's own mesh: each stream
+store must be at the run's nside and ordering (its `crs`, else the stream's
+`healpix_zoom`), full sphere or a regional extract, and an extract used as a
+stream must **keep every pixel of the run's mesh nodes** (a stream store cut
+to a smaller region than the run's data store is refused, naming the number
+of missing pixels and the first one). Cut the stream stores with the same
+`region` (bbox and `halo_layers`) as the run's store, or with a larger one.
+Each variable of a stream comes from one store, and the stores of a stream
+share one grid and one time axis. A 3-D stream variable follows the rule of
+the sampled scalars (§2): `K−1` levels of the full interface table, or `K`
+with an empty last level, cut to the run's `max_levels`; `level: top` reads
+level 0. Non-finite values are kept as read (no zeroing); 3-D columns are
+forward-filled downwards.
+
 **Vertical axes** (extractor version 1.1, 2026-11). The extractor follows
 the reader's convention (§2) and its precedence for the table:
 

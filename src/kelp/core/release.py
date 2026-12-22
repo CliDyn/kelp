@@ -19,7 +19,7 @@ import numbers
 import os
 import re
 import warnings
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -543,13 +543,15 @@ def mask_dormant_for_record(
     sampled: Optional[dict] = None,
     *,
     hidden: Optional[np.ndarray] = None,
+    fills: Optional[Mapping[str, int]] = None,
 ) -> Tuple[ParticleState, Optional[dict]]:
     """NaN-mask dormant (``NOT_RELEASED``) and ``hidden`` rows for OUTPUT only.
 
     Returns ``(rec_state, sampled)`` — a COPY of ``state`` with ``lon/lat/z``
     (and ``u/v/w`` when present) set to NaN where ``status == NOT_RELEASED``
     or ``hidden`` is True, plus a copy of the ``sampled`` dict with the same
-    rows NaN'd.  Returns the SAME objects when there are no dormant or hidden
+    rows NaN'd (a key of ``fills``, an integer record property, keeps its
+    dtype and gets its fill value ``fills[key]`` instead).  Returns the SAME objects when there are no dormant or hidden
     particles (byte-identical default path).  The original state's coords are
     left intact — the NaN is output-only.  ``status`` is left untouched.
     """
@@ -574,8 +576,12 @@ def mask_dormant_for_record(
     if sampled:
         out_sampled = {}
         for k, v in sampled.items():
-            vv = np.asarray(v, dtype=np.float64).copy()
-            vv[dormant] = np.nan
+            if fills and k in fills:
+                vv = np.array(v, copy=True)
+                vv[dormant] = fills[k]
+            else:
+                vv = np.asarray(v, dtype=np.float64).copy()
+                vv[dormant] = np.nan
             out_sampled[k] = vv
     return rec, out_sampled
 
