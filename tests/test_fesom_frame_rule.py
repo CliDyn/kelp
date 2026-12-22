@@ -379,13 +379,14 @@ Config: <TMP>/config.yaml
   Time range: 10 steps
     2001-01-31T00:00:00.000000000  →  2001-01-31T09:00:00.000000000
   Seeds:             6, of them 0 outside the mesh
+  Run:               2001-01-31 00:00:00 -> 2001-01-31 08:00:00, 8 steps; records at their stamps (instant)
 """
 
 
 def test_ocean_run_kelp_info_unchanged(tmp_path, capsys):
     """``kelp info`` on an ocean run (2-D FESOM2 case) whose file carries
     (-1, -1) prints exactly the text it printed before the rule (and, since, the
-    ``Seeds:`` line); with
+    ``Seeds:`` and ``Run:`` lines); with
     (0, -1) it exits with status 1 and one ``error:`` line naming the file.
 
     Mutant: a frame summary line printed for every run -> red (the text

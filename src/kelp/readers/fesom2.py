@@ -22,6 +22,7 @@ from . import (
     _detect_engine,
     _read_kh_fields,
     resolve_w_sign,
+    set_meshpath,
     _detect_field_layout,
     _classify_layout_meta,
     _align_onto_time_axis,
@@ -1465,7 +1466,7 @@ class Fesom2Reader:
         -------
         Mesh
         """
-        mesh_path = Path(mesh_cfg.meshpath).expanduser()
+        mesh_path = Path(set_meshpath(mesh_cfg)).expanduser()
 
         # Earth radius: explicit config override, else the FESOM2 family
         # default (the FESOM namelist value 6_367_500 m).  Used by the

@@ -37,7 +37,7 @@ import xarray as xr
 
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from .. import register, _detect_engine
+from .. import register, _detect_engine, set_meshpath
 from .._sides import gather, w_from_side_fluxes
 from ..structured import build_structured_mesh, c_grid_to_t, field_to_nodes
 from ._declare import is_cgrid
@@ -351,7 +351,7 @@ class NemoReader:
                 "mesh.rotation is not supported by the NEMO reader with "
                 "mesh.nemo_grid: tpoint (no vector-rotation path); use "
                 "rotation: null, or mesh.nemo_grid: cgrid.")
-        path = str(mesh_cfg.meshpath)
+        path = set_meshpath(mesh_cfg)
         ds = _open_nemo(path)
         try:
             if is_cgrid(options):

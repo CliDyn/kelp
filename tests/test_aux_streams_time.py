@@ -1027,7 +1027,7 @@ def _norm(text, tmp_path):
 def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     """``kelp info`` of a run with a module and no stream prints, byte for byte, what the
     version before the auxiliary streams printed (a stored literal), but for the ``Seeds:``
-    line, which it did not have.  Mutant: the stream block printed without streams (its
+    and ``Run:`` lines, which it did not have.  Mutant: the stream block printed without streams (its
     header always) -> red."""
     import yaml
     from tests import test_uv_vertical_elements_run as elem_run
@@ -1054,7 +1054,11 @@ def test_info_without_streams_unchanged(tmp_path, capsys, monkeypatch):
     assert rc == 0
     seed_lines = [ln for ln in out.splitlines(True) if ln.startswith("  Seeds:")]
     assert len(seed_lines) == 1
-    got = _norm(out.replace(seed_lines[0], "").replace(str(gen), "<gen>"), tmp_path)
+    run_line = ("  Run:               1958-01-01 23:15:00 -> 1958-01-04 23:15:00, 3 steps; "
+                "records at their stamps (instant)\n")
+    assert out.count(run_line) == 1
+    out = out.replace(seed_lines[0], "").replace(run_line, "")
+    got = _norm(out.replace(str(gen), "<gen>"), tmp_path)
     assert got == "".join(INFO_WITHOUT_STREAMS)
 
 

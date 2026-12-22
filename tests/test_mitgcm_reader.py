@@ -944,7 +944,14 @@ RUNS = {
     "VVEL": (None, {"mode": {"sample_vars": ["VVEL"]}}, ["VVEL", "lies on the sides or corners"]),
     "no scalar": (None, {"mode": {"sample_vars": ["PTRACER"]}}, ["'PTRACER'", "which hold UVEL"]),
     "typo": (None, {"mode": {"var_u": "UVELL"}}, ["mode.var_u: 'UVELL' is not in the files"]),
-    "mass": (_add_mass, {}, ["UVELMASS is the velocity times hFac"]),
+    "mass": (_add_mass, {}, ["UVELMASS is the velocity times hFac", "divide UVELMASS by hFacW and "
+                             "VVELMASS by hFacS of the grid file where these are above zero"]),
+    "no V": (lambda d: d.drop_vars("VVEL"), {}, ["set mode.var_v; where V has files of its own, set "
+                                                "data.ncinput_v"]),
+    "V by name": (lambda d: d.drop_vars("VVEL"), {"mode": {"var_v": "VVEL"}},
+                  ["mode.var_v: 'VVEL' is not in the files", "of its own, set data.ncinput_v"]),
+    "folder": (None, {"data": {"ncinput": "."}}, ["data.ncinput: ", "is a folder; give its files, "]),
+    "folder of V": (None, {"data": {"ncinput_v": "."}}, ["data.ncinput_v: ", "/*.nc"]),
     "mass by name": (lambda d: d.assign(UVELMASS=d.UVEL), {"mode": {"var_u": "UVELMASS"}},
                      ["UVELMASS is the velocity times hFac"]),
     "two": (lambda d: d.assign(U=d.UVEL), {}, ["the files hold UVEL and U; set mode.var_u"]),
@@ -986,6 +993,25 @@ def test_a_gap_at_an_open_side_is_refused(tmp_path, regional, capsys):
         else:
             with pytest.raises(ValueError, match=text):
                 kelp(["run", str(path)])
+
+
+@pytest.mark.parametrize("three_d", [False, True])
+def test_the_end_counts_the_particles_at_rest(tmp_path, regional, capsys, three_d):
+    """One seed in the water, one on an island and, in 3-D, one below the floor; those outside
+    the mesh are not among them."""
+    write(tmp_path, "xmitgcm", uniform(0.1, 0.0), regional)
+    mesh = _mesh(tmp_path)
+    land = int(np.flatnonzero(mesh.sides.cell_levels == 0)[0])
+    seeds = [[4.55, 0.13, 1.0], [mesh.elem_center_lon[land], mesh.elem_center_lat[land], 0.0],
+             [4.55, 0.13, 5000.0], [50.0, 0.0, 0.0]]
+    with pytest.warns(UserWarning):
+        _track(_yaml(tmp_path, seeds, three_d=three_d, n_steps=2))
+    said = capsys.readouterr().out
+    n = 2 if three_d else 1
+    assert (f"    alive: {n} stand still on land or below the floor of their cell, "
+            "where the velocity is zero\n") in said
+    _track(_yaml(tmp_path, seeds[:1], tag="wet", three_d=three_d, n_steps=2))
+    assert "stand still" not in capsys.readouterr().out
 
 
 def test_what_info_and_the_output_say(tmp_path, regional, capsys):

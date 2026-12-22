@@ -4,7 +4,7 @@
 written as a negative number (:func:`negative_depth_text`), the one-line
 summary of the seeds against the mesh (:func:`check_seeds`,
 :func:`seeds_line`) and its warnings (:func:`seed_warnings`).  Nothing here
-changes a seed.
+changes a seed.  :func:`count_at_rest` asks the same of the particles at the end.
 """
 from __future__ import annotations
 
@@ -13,9 +13,10 @@ from typing import List, NamedTuple, Optional, Tuple
 import numpy as np
 
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
+from .core.particles import ParticleState, ParticleStatus
 
 __all__ = ["DEPTH_ROUNDING_M", "INFO_MAX_SEEDS", "SeedCheck", "check_seeds",
-           "negative_depth_text", "seed_warnings", "seeds_line", "unchecked_seeds_line"]
+           "count_at_rest", "negative_depth_text", "seed_warnings", "seeds_line", "unchecked_seeds_line"]
 
 #: A release depth above minus this value (m) is the rounding of a surface release.
 DEPTH_ROUNDING_M = 1e-6
@@ -75,6 +76,28 @@ def _in_mesh_frame(mesh: Mesh, lon, lat, periodic_lon, periodic_lat):
     return lon, lat
 
 
+def _at_rest(mesh: Mesh, elem, inside, z, three_d: bool) -> Tuple[np.ndarray, np.ndarray]:
+    """On a mesh with ``sides``: how far (m) the points lie below the floor of their cells
+    (0 in 2-D), and which have zero velocity, on land or not above that floor."""
+    if three_d:
+        from .numerics.side_velocity import cell_floor
+        over = z - cell_floor(mesh, elem, inside)
+        return over, inside & (over >= 0.0)
+    return np.zeros(z.size), inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
+
+
+def count_at_rest(mesh: Mesh, state: ParticleState, *, three_d: bool) -> int:
+    """How many ``ALIVE`` particles of ``state``, on a mesh with ``sides``, stand still on
+    land or below the floor of their cell: one containing-element search."""
+    i = np.flatnonzero(state.status == ParticleStatus.ALIVE)
+    if not i.size:
+        return 0
+    elem, inside = find_containing_elements(mesh, state.lon[i], state.lat[i],
+                                            state.nearest_node[i])
+    return int(np.count_nonzero(_at_rest(mesh, elem, np.asarray(inside, dtype=bool), state.z[i],
+                                         three_d)[1]))
+
+
 def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
                 three_d: bool, dmin: float = 0.5, periodic_lon=None,
                 periodic_lat=None) -> SeedCheck:
@@ -105,15 +128,8 @@ def check_seeds(mesh: Mesh, lon: np.ndarray, lat: np.ndarray, z: np.ndarray, *,
     inside = np.asarray(inside, dtype=bool)
     out = np.flatnonzero(~inside)
     if mesh.sides is not None:
-        # a particle on land or below the floor of its cell has zero velocity
         kind = "cell floor"
-        if three_d:
-            from .numerics.side_velocity import cell_floor
-            over = z - cell_floor(mesh, elem, inside)
-            hit = inside & (over >= 0.0)
-        else:
-            over = np.zeros(z.size)
-            hit = inside & (mesh.sides.cell_levels[np.where(inside, elem, 0)] == 0)
+        over, hit = _at_rest(mesh, elem, inside, z, three_d)
     else:
         # the clamp of the step: the depth of the nearest node, on a sigma mesh
         # plus the sea surface height, which is not known here

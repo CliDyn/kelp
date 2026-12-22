@@ -54,15 +54,15 @@ from .readers import (get_reader, extract_time_info, time_axis_epoch,
                       _time_metadata, _time_option_kwargs, exact_cycle,
                       open_water_kwargs, refuse_stream_only)
 from .readers import (_iso_components, _shift_to_midpoints,  # noqa: F401
-                      _resolve_start_date, default_time_averaging,
+                      _resolve_start_date, averaging_warnings, default_time_averaging,
                       resolved_time_averaging, run_auto_dt, run_record_axis)
 # the start of each realization on the forcing clock: shared with the
 # preflight of the physics modules and `kelp info`
 from .readers import _index_to_sim_time, _realization_starts, refuse_realization_starts
-# the step grid of a time-interpolated RK run: shared with `kelp info`
-from .readers import (_check_step_grid, _cycle_period, _snapshot_band,  # noqa: F401
-                      refuse_step_grid_starts)
-from .readers._declare import declaration
+# the step of a run against its records, and what it can reach: shared with `kelp info`
+from .readers import (_check_discrete_dt, _check_step_grid, _cycle_period,  # noqa: F401
+                      _refuse_discrete_exact_cycle, _snapshot_band, forcing_end_text,
+                      off_the_records, refuse_step_grid_starts, run_lines)
 from .side_checks import check_layout, refuse_run
 
 
@@ -2017,8 +2017,7 @@ def _refuse_run_starts(config, *, start_idx, sim_time_start, file_times,
     # A time-interpolated RK run takes steps that land on every record they
     # reach (_check_step_grid): refused here, before any output exists, for
     # every realization's start (run_single_realization repeats the check);
-    # one function with `kelp info` for a run with a masked primary field or
-    # auxiliary streams
+    # one function with `kelp info`
     refuse_step_grid_starts(config, start_idx=start_idx, sim_time_start=sim_time_start,
                             file_times=file_times, n_time_total=n_time_total,
                             on_exhausted=on_exhausted, temporal_interp=temporal_interp,
@@ -2651,77 +2650,6 @@ def _compute_default_dres_m(mesh) -> float:
 # ---------------------------------------------------------------------------
 # Single-realization tracking
 # ---------------------------------------------------------------------------
-
-def _check_discrete_dt(dt, temporal_interp, file_dt, file_times, n_records=None):
-    """Refuse a step unlike the record spacing in discrete mode.
-
-    Discrete mode (``temporal_interp`` off) reads the next record every step
-    while the particles move by ``dt``; a ``dt`` unlike the record spacing
-    runs the forcing at another speed than the particles.  The spacing is
-    that of ``file_times`` whenever two or more record times are known (a
-    configured ``numerics.file_dt`` describes a file WITHOUT a usable axis
-    and cannot override a decoded one — it let calendar months pass, audit
-    2026-10-04), else ``file_dt``; ``max(0.1 s, 1e-3 spacing)`` of stamp
-    jitter is allowed.  Irregular record times (calendar months, a gap) fit no
-    single ``dt`` and are refused -- interpolated mode handles them.  Fewer
-    than two records, or no time axis at all: nothing to compare.
-    """
-    if temporal_interp or dt is None:
-        return
-    n = len(file_times) if file_times is not None else n_records
-    if n is not None and n < 2:
-        return
-    dt = float(dt)
-    d = (np.abs(np.diff(np.asarray(file_times, dtype=np.float64)))
-         if file_times is not None and len(file_times) >= 2 else None)
-    if d is not None and d.max() > 0.0:
-        # the axis decides unless it has no positive spacing at all (all
-        # stamps equal: a repeated-snapshot file, which the docs send to
-        # numerics.file_dt); one repeated stamp in a moving axis is
-        # irregular and refused below
-        if not np.allclose(d, d[0], rtol=1e-3, atol=0.0):
-            raise ValueError(
-                f"the record times are irregular ({d.min():g}..{d.max():g} s "
-                "between records), which no single numerics.dt matches in "
-                "discrete mode (temporal_interp: false), where every step "
-                "reads the next record while the particles move by dt; set "
-                "temporal_interp: true")
-        file_dt = float(d[0])
-    elif file_dt is None:
-        return
-    file_dt = float(file_dt)
-    if abs(dt - file_dt) <= max(0.1, 1e-3 * file_dt):
-        return
-    raise ValueError(
-        f"numerics.dt = {dt:g} s differs from the file step {file_dt:g} s in "
-        "discrete mode (temporal_interp: false), where every step reads the "
-        "next record while the particles move by dt; set dt equal to the "
-        "file step, or set temporal_interp: true to sub-step between records")
-
-
-def _refuse_discrete_exact_cycle(cycle) -> None:
-    """Refuse discrete mode on a cycle whose records have unequal windows.
-
-    ``cycle`` is the run's value of :func:`~kelp.readers.exact_cycle`
-    (None under ``stop`` or for the legacy rule: nothing to refuse).  A
-    ``(period, seam)`` tuple means the forcing repeats after the sum of the
-    averaging windows, with a seam unlike the record spacing; discrete mode
-    reads one record per step of ``dt`` and cannot follow it.  Called by
-    ``run_tracking`` before any output exists and by
-    ``run_single_realization`` for direct callers, both before
-    :func:`_check_discrete_dt`.
-    """
-    if cycle is None:
-        return
-    period, seam = cycle
-    raise ValueError(
-        "time.on_exhausted: cycle with numerics.temporal_interp: false is "
-        "refused: the records' averaging windows differ in length, so the "
-        f"forcing repeats after {period / 86400.0:g} d with a seam of "
-        f"{seam / 86400.0:g} d between the last and the first record, which "
-        "a discrete run (one record per step of dt) cannot follow. Set "
-        "numerics.temporal_interp: true")
-
 
 def _zero_velocity_diagnostics(state, vel):
     """``state`` with zero velocity diagnostics, the arrays an integrator
@@ -3990,6 +3918,7 @@ def _run_single_realization(
     resume_ckpt_step = None
     stopped_by_budget = False
     stop_cause: Optional[str] = None
+    forcing_used_up = False
     _rec_every = max(int(output_freq), 1)
     _ckpt_kw = None
     if run_record is not None:
@@ -4059,6 +3988,7 @@ def _run_single_realization(
             if bracket is None:
                 if verbose:
                     print(f"  sim_time={sim_time:.1f}s out of file range, stopping.")
+                forcing_used_up = True
                 break
             # PCHIP 4-snapshot reconstruction (multistage integrators only —
             # Euler ignores ``recon`` and would just waste the reads).  Resolve
@@ -4106,6 +4036,7 @@ def _run_single_realization(
                     if verbose:
                         print(f"  Time index {file_idx} out of range "
                               f"[0, {n_time_total}), stopping.")
+                    forcing_used_up = True
                     break
 
             # Time-aware for discrete path: velocity samples at adjacent
@@ -4933,11 +4864,22 @@ def _run_single_realization(
     # where the particles are at the end of this call.  With velocities on the
     # cell sides no flow crosses a coast: outside is the open edge there, but for
     # the particles that _end_on_land ended
+    _done = int(start_step_i) if last_global_step_i is None else last_global_step_i + 1
+    _planned = int(start_step_i) + int(n_steps)
+    _forcing_end = forcing_end_text(ds, file_times, direction) if forcing_used_up else None
     for _line in _end_lines(
-            state, 0 if last_global_step_i is None else last_global_step_i + 1,
-            int(start_step_i) + int(n_steps),
-            coast=not beach_enabled and mesh.sides is None, on_land=on_land):
+            state, _done, _planned, coast=not beach_enabled and mesh.sides is None,
+            on_land=on_land, forcing_end=_forcing_end,
+            # with modules _end_on_land has ended those on land
+            at_rest=(seedcheck.count_at_rest(mesh, state, three_d=bool(mode.Fdrift3D))
+                     if mesh.sides is not None and modules is None else 0)):
         print(_line)
+    if forcing_used_up and not no_records and _done < _rec_every:
+        warnings.warn(
+            f"the run wrote no record: {_forcing_end}, after {_done} of {_planned} steps, and the "
+            f"first record is due after step {_rec_every} (numerics.output_freq); start where more "
+            "of the forcing lies ahead, or set time.on_exhausted: cycle, which repeats the records "
+            "(a single one is a steady flow)", RuntimeWarning, stacklevel=2)
 
     # Time-aware downgrade summary
     if _downgrade_count > 0 and verbose and _is_multistage:
@@ -5118,12 +5060,15 @@ def _warn_nothing_moves(before, after, returning: Tuple[int, ...] = ()) -> None:
 
 
 def _end_lines(state, done: int, planned: int, *, coast: bool,
-               on_land: Sequence[int] = (0, 0)) -> List[str]:
+               on_land: Sequence[int] = (0, 0), forcing_end: Optional[str] = None,
+               at_rest: int = 0) -> List[str]:
     """The lines that say where the particles are at the end of a call: how many in each
     status, with the reason where the run tracks it; and, when particles left the mesh in a
     run where the coast cannot be told from an open boundary (``coast``), what ``outside``
     holds; ``on_land``: the counts of :func:`_end_on_land` over the call, named when there
-    are any."""
+    are any; ``at_rest``: the ``ALIVE`` particles of :func:`kelp.seedcheck.count_at_rest`,
+    likewise; ``forcing_end``: :func:`kelp.readers.forcing_end_text` when the run stopped
+    because the records are used up."""
     line = f"  {'Particles at end:':<19}{describe_statuses(state.status, state.failure_reason)}"
     if done < planned:
         line += f" (after step {done} of {planned})"
@@ -5141,6 +5086,12 @@ def _end_lines(state, done: int, planned: int, *, coast: bool,
         "started in a land cell of the mesh")) if n]
     if said:
         lines.append("    outside: " + ", ".join(said))
+    if at_rest:
+        lines.append(f"    alive: {at_rest} stand still on land or below the floor of their cell, "
+                     "where the velocity is zero")
+    if forcing_end:
+        lines.append(f"  {'Ended early:':<19}{forcing_end}; {done} of {planned} steps made "
+                     "(time.on_exhausted: stop; cycle repeats the records)")
     return lines
 
 
@@ -5353,13 +5304,10 @@ def _resolve_time_bracket(
     dt that is not a whole number of seconds, or a decoded stamp, leaves a
     step's start off the snapshot by roundoff.
     """
-    t_start = file_times[0]
-    t_end = file_times[-1]
-
     sim_time_wrapped = _wrap_sim_time(sim_time, file_times, n_time_total,
                                       on_exhausted, cycle)
     if on_exhausted != "cycle":
-        if sim_time_wrapped < t_start - 1e-6 or sim_time_wrapped > t_end + 1e-6:
+        if off_the_records(sim_time_wrapped, file_times):
             return None
 
     idx_b = int(np.searchsorted(file_times, sim_time_wrapped, side="right"))
@@ -6639,38 +6587,13 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
     # data.time_averaging was refused by _time_option_kwargs).
     # one rule with `kelp info` (readers.resolved_time_averaging,
     # run_record_axis, run_auto_dt), so both resolve the same dt
-    time_avg, assumed = resolved_time_averaging(config)
+    time_avg, _assumed = resolved_time_averaging(config)
     if _record_time_mode(config) is not None:
         record_times = _describe_record_times(ds, config.data)
         if record_times is not None:
             print(f"  Record times:      {record_times}")
-    elif assumed:
-        mesh_type = config.mesh.type.lower()
-        declared_hint = declaration(config.mesh.type).time_stamp_hint
-        # the readers whose default is 'mean' point to the stamp options
-        stamp_hint = (" If the stamps are not the END of the averaging "
-                      "window, set data.time_stamp and data.time_window "
-                      "instead.")
-        if declared_hint is not None:
-            hint, stamp_hint = declared_hint
-        elif "fesom2" in mesh_type:
-            hint = "FESOM2 typically writes time-averaged (monthly/daily mean) output"
-        elif "healpix" in mesh_type:
-            hint = ("healpix products are typically daily means stamped at "
-                    "the END of the averaging window (ng5 convention)")
-        elif "fesomc" in mesh_type:
-            hint = "FESOM-C typically writes instantaneous snapshots"
-            stamp_hint = ""
-        else:
-            hint = "The reader does not say how the model stamps its records"
-        warnings.warn(
-            f"data.time_averaging is not set. {hint} — "
-            f"assuming '{time_avg}'. Please set data.time_averaging "
-            f"explicitly to 'mean' or 'instant' in your config."
-            f"{stamp_hint}",
-            UserWarning,
-            stacklevel=2,
-        )
+    for text, category in averaging_warnings(config, ds):
+        warnings.warn(text, category, stacklevel=2)
 
     # the midpoint shift under 'mean'; file_dt: config overrides the
     # auto-detected value (and spaces the records when the axis could not be
@@ -6840,6 +6763,10 @@ def _run_tracking(config, verbose, output_path, checkpoint_freq, temporal_interp
 
     direction_str = "forward" if config.mode.time_dir >= 0 else "backward"
     print(f"  Tracking steps:    {n_steps} ({direction_str}), start_idx={start_idx}")
+    for line in run_lines(config, ds, file_times=file_times, n_time_total=n_time_total,
+                          start_idx=start_idx, sim_time_start=sim_time_start, n_steps=n_steps,
+                          dt=dt, temporal_interp=temporal_interp, cyc=cyc):
+        print(line)
     print(f"  Integrator:        {config.numerics.integrator}")
     if temporal_interp:
         print(f"  Temporal interp:   on")

@@ -12,6 +12,7 @@ import glob
 import warnings
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -19,7 +20,7 @@ import xarray as xr
 
 from ...core.io import VelocityField
 from ...core.mesh import Mesh
-from .. import _detect_engine, register
+from .. import _detect_engine, register, set_meshpath
 from .._sides import gather, w_from_side_fluxes
 from ._grid import TIME_DIMS, build_mesh, find, load_grid
 
@@ -27,14 +28,17 @@ _U = ("UVEL", "U", "uVeltave")
 _V = ("VVEL", "V", "vVeltave")
 
 
-def _files(spec) -> list:
-    """The paths of ``data.ncinput``: a path, a glob, or a list of both."""
+def _files(spec, key: str = "ncinput") -> list:
+    """The paths of ``data.<key>``: a path, a glob, or a list of both."""
     out = []
     for p in spec if isinstance(spec, (list, tuple)) else [spec]:
         found = sorted(glob.glob(str(p))) if any(c in str(p) for c in "*?[") else [str(p)]
         if not found:
             raise FileNotFoundError(f"MITgcm reader: no file matches {p!r}")
         out += found
+    for p in out:
+        if Path(p).is_dir() and _detect_engine(p) != "zarr":
+            raise ValueError(f"MITgcm reader: data.{key}: {p} is a folder; give its files, {p}/*.nc")
     return out
 
 
@@ -78,19 +82,22 @@ def _held(raws: list) -> str:
     return ", ".join(dict.fromkeys(str(v) for r in raws for v in r.data_vars))
 
 
-def _velocity_name(raws: list, names: tuple, key: str, given: Optional[str]) -> str:
-    """The name of U or V in the files: the configured one, or the one that is there."""
+def _velocity_name(raws: list, names: tuple, key: str, given: Optional[str], hint: str = "") -> str:
+    """The name of U or V in the files: the configured one, or the one that is there;
+    ``hint``: what else to do when there is none."""
     if given and not any(given in r.variables for r in raws):
-        raise KeyError(f"mode.{key}: {given!r} is not in the files, which hold {_held(raws)}")
+        raise KeyError(f"mode.{key}: {given!r} is not in the files, which hold {_held(raws)}{hint}")
     found = [given] if given else list(dict.fromkeys(
         v for n in names for r in raws for v in [find(r, n)] if v is not None))
     mass = found or [v for r in raws for v in [find(r, names[0] + "MASS")] if v is not None]
     if mass and mass[0].upper().endswith("MASS"):
         raise ValueError(f"MITgcm reader: {mass[0]} is the velocity times hFac, no velocity; give "
-                         f"{names[0]}")
+                         f"{names[0]}. Without it: divide UVELMASS by hFacW and VVELMASS by hFacS of the "
+                         "grid file where these are above zero, and write the results as UVEL and VVEL "
+                         "(docs/mitgcm.md section 2)")
     if not found:
         raise ValueError(f"MITgcm reader: none of {', '.join(names)} is in the files, which hold "
-                         f"{_held(raws)}; set mode.{key}")
+                         f"{_held(raws)}; set mode.{key}{hint}")
     if len(found) > 1:
         raise ValueError(f"MITgcm reader: the files hold {' and '.join(found)}; set mode.{key}")
     return found[0]
@@ -159,7 +166,7 @@ class MitgcmReader:
         if mesh_cfg.crop_bbox is not None:
             raise ValueError("mesh.crop_bbox is not supported by mesh.type mitgcm; cut the files")
         from ..fesom2 import _resolve_rotation_angles
-        grid, angles = load_grid(mesh_cfg.meshpath), _resolve_rotation_angles(mesh_cfg)
+        grid, angles = load_grid(set_meshpath(mesh_cfg)), _resolve_rotation_angles(mesh_cfg)
         if angles is not None:
             # points only: the speeds are normal to the sides in any frame
             from ...core.rotation import euler_matrix, rotate_lonlat
@@ -212,10 +219,11 @@ class MitgcmReader:
             raise ValueError("data.ncinput_w is not used by mesh.type mitgcm: W comes from the fluxes "
                              "of U and V; remove it")
         raws = [_open(f) for f in _files(path)]
-        v_raws = [_open(f) for f in _files(v_path)] if v_path else raws
+        v_raws = [_open(f) for f in _files(v_path, "ncinput_v")] if v_path else raws
         three_d = bool(getattr(mode_cfg, "Fdrift3D", False))
         u_name = _velocity_name(raws, _U, "var_u", getattr(mode_cfg, "var_u", None))
-        v_name = _velocity_name(v_raws, _V, "var_v", getattr(mode_cfg, "var_v", None))
+        v_name = _velocity_name(v_raws, _V, "var_v", getattr(mode_cfg, "var_v", None),
+                                "" if v_path else "; where V has files of its own, set data.ncinput_v")
         u, v = _join(raws, u_name, three_d), _join(v_raws, v_name, three_d)
         if u.ndim not in (3, 4) or u.dims[1:-2] != v.dims[1:-2]:
             raise ValueError(f"MITgcm reader: {u_name} {u.dims} and {v_name} {v.dims} must both be "

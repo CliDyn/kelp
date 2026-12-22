@@ -300,6 +300,170 @@ def test_a_settled_particle_has_a_reason_and_no_failure(flat, tmp_path, output):
 
 
 # ---------------------------------------------------------------------------
+# the instants of the run
+# ---------------------------------------------------------------------------
+
+BACK = {"mode": {"time_dir": -1.0}}
+DAILY = {"dt": 86400.0, "integrator": "euler", "temporal_interp": False}
+STOP = "(time.on_exhausted: stop; cycle repeats the records)"
+MEAN = "; records at the centres of their windows, half an interval before the stamps (mean)"
+#: sections, steps asked for, the ``Run:`` line (8 daily means, stamped at the end of the day),
+#: the end of the forcing and the steps made where they do not all fit
+SPANS = {
+    "all fit": ({}, 6, "2010-01-01 12:00:00 -> 2010-01-01 18:00:00, 6 steps" + MEAN, None),
+    "too many": ({}, 200, "2010-01-01 12:00:00 -> 2010-01-08 13:00:00, only 169 of 200 steps: the "
+                 f"forcing ends at 2010-01-08 12:00:00 {STOP}{MEAN}",
+                 ("ends at 2010-01-08 12:00:00", 169)),
+    "backward": ({**BACK, "time": {"start_time_idx": 1}}, 30,
+                 "2010-01-02 12:00:00 -> 2010-01-01 11:00:00, only 25 of 30 steps: the forcing "
+                 f"begins at 2010-01-01 12:00:00 {STOP}{MEAN}",
+                 ("begins at 2010-01-01 12:00:00", 25)),
+    "cycle": ({"time": {"on_exhausted": "cycle"}}, 200,
+              "2010-01-01 12:00:00 -> 2010-01-09 20:00:00, 200 steps" + MEAN, None),
+    "discrete": ({"numerics": DAILY, "data": {"time_averaging": "instant"}}, 10,
+                 "2010-01-02 00:00:00 -> 2010-01-10 00:00:00, only 8 of 10 steps: the forcing ends "
+                 f"at 2010-01-09 00:00:00 {STOP}; records at their stamps (instant)",
+                 ("ends at 2010-01-09 00:00:00", 8)),
+    "stamps": ({"data": {"time_averaging": None, "time_stamp": "end", "time_window": "1 d"}}, 6,
+               "2010-01-01 12:00:00 -> 2010-01-01 18:00:00, 6 steps; "
+               "records at the instants of data.time_stamp and data.time_window", None),
+}
+
+
+@pytest.mark.parametrize("case", SPANS)
+def test_the_instants_of_a_run(flat, tmp_path, case):
+    """``kelp info`` and ``kelp run`` say what the run can reach; the end says what it did."""
+    more, n, want, early = SPANS[case]
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=n, three_d=False, **more)
+    info, ran = kelp("info", cfg), kelp("run", cfg)
+    assert info.code == ran.code == 0
+    assert line(info.out, "Run:") == f"Run: {want}" == line(ran.out, "Run:")
+    if early is None:
+        assert "Ended early" not in ran.out
+        return
+    end, done = early
+    assert line(ran.out, "Ended early:") == (
+        f"Ended early: the forcing {end}; {done} of {n} steps made {STOP}")
+    with xr.open_dataset(tmp_path / "tracks.nc") as ds:          # what the line says is what is there
+        assert ds.sizes["time"] == done
+        assert str(ds.time.values[-1])[:19].replace("T", " ") == want.split(" -> ")[1][:19]
+
+
+def test_one_record_is_one_step(tmp_path):
+    """And, with a record due after the fourth step, no output: a warning and exit code 0."""
+    one = shelf.build(tmp_path / "one", n_records=1)
+    cfg = shelf.config(one, tmp_path, [[*IN, 0.0]], n_steps=9, numerics={"output_freq": 4})
+    info, ran = kelp("info", cfg), kelp("run", cfg)
+    want = ("Run: 2010-01-02 00:00:00 -> 2010-01-02 01:00:00, only 1 of 9 steps: the forcing ends at "
+            f"2010-01-02 00:00:00 {STOP}; one record, at its stamp (mean)")
+    assert line(info.out, "Run:") == want == line(ran.out, "Run:")
+    assert ran.code == 0
+    text, = _about(ran.warned, "the run wrote no record")
+    assert text == (
+        "the run wrote no record: the forcing ends at 2010-01-02 00:00:00, after 1 of 9 steps, and "
+        "the first record is due after step 4 (numerics.output_freq); start where more of the forcing "
+        "lies ahead, or set time.on_exhausted: cycle, which repeats the records (a single one is a "
+        "steady flow)")
+    cycle = shelf.config(one, tmp_path / "c", [[*IN, 0.0]], n_steps=9, numerics={"output_freq": 4},
+                         time={"on_exhausted": "cycle"})
+    ran = kelp("run", cycle)
+    assert "9 steps; one record" in line(ran.out, "Run:") and "Ended early" not in ran.out
+    assert not _about(ran.warned, "wrote no record")
+
+
+def test_realizations_have_their_own_instants(flat, tmp_path):
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=60,
+                       time={"num_runs": 3, "run_interval": 3})
+    out = kelp("info", cfg).out
+    assert line(out, "Run 1 of 3:").startswith(
+        "Run 1 of 3: 2010-01-01 12:00:00 -> 2010-01-04 00:00:00, 60 steps; ")
+    assert line(out, "Run 3 of 3:").startswith(
+        "Run 3 of 3: 2010-01-07 12:00:00 -> 2010-01-08 13:00:00, only 25 of 60 steps: ")
+
+
+def test_a_stop_that_was_asked_for_is_no_early_end(flat, tmp_path):
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=200, numerics={"output_freq": 500})
+    ran = kelp("run", cfg, "--resume", "--stop-every", "1")
+    assert ran.code == 75 and "Ended early" not in ran.out
+    assert not _about(ran.warned, "wrote no record")
+    last = kelp("run", cfg, "--resume")                          # and the last leg is one
+    assert last.code == 0 and "; 169 of 200 steps made" in line(last.out, "Ended early:")
+
+
+#: sections, the start of the message; what the run refuses about its clock and its seeds
+CLOCKS = {
+    "start_date": ({"time": {"start_date": "2010-02-01T00:00", "start_time_idx": None}},
+                   "start_date '2010-02-01T00:00' is outside the file time range"),
+    "discrete dt": ({"numerics": {"temporal_interp": False, "integrator": "euler"}},
+                    "numerics.dt = 3600 s differs from the file step 86400 s in discrete mode"),
+    "step grid": ({"numerics": {"dt": 5000.0}, "time": {"n_steps": 60}}, "numerics.dt"),
+    "seeds": ({"data": {"inicloud": "none.dat"}}, "none.dat not found."),
+}
+
+
+@pytest.mark.parametrize("case", CLOCKS)
+def test_info_refuses_the_clock_and_the_seeds_of_the_run(flat, tmp_path, case):
+    more, want = CLOCKS[case]
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], **more)
+    if "start_date" in more.get("time", {}):
+        doc = yaml.safe_load(cfg.read_text())
+        del doc["time"]["start_time_idx"]
+        cfg.write_text(yaml.safe_dump(doc))
+    with pytest.raises((ValueError, OSError)) as exc:
+        kelp("run", cfg)
+    assert want in str(exc.value)
+    info = kelp("info", cfg)
+    head = "data.inicloud: " if case == "seeds" else ""
+    assert info.code == 1 and f"error: {head}{exc.value}" in info.err.splitlines()
+
+
+# ---------------------------------------------------------------------------
+# means and snapshots
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("key, method, says", [
+    ("instant", "time: mean (interval: 1 day)", "the records are means, taken here as snapshots"),
+    ("mean", "area: mean time: point", "the records are snapshots, taken here as means"),
+    ("mean", "time: mean", None), ("instant", "time: point", None), ("instant", "area: mean", None),
+    ("stamp", "time: mean", None)])
+def test_an_averaging_against_the_attribute_of_the_file(tmp_path, key, method, says):
+    """One warning, in the run and in ``kelp info``; the stamps stay where the key puts them."""
+    case = shelf.build(tmp_path / "in")
+    with xr.open_dataset(case.data / "unod.fesom.2010.nc", decode_times=False) as ds:
+        ds = ds.load()
+    ds["unod"].attrs["cell_methods"] = method
+    ds.to_netcdf(case.data / "unod.fesom.2010.nc")
+    data = ({"time_averaging": None, "time_stamp": "end", "time_window": "1 d"} if key == "stamp"
+            else {"time_averaging": key})
+    cfg = shelf.config(case, tmp_path, [[*IN, 0.0]], n_steps=2, data=data)
+    info, ran = kelp("info", cfg), kelp("run", cfg)
+    assert info.code == ran.code == 0
+    if says is None:
+        assert info.err == "" and not _about(ran.warned, "cell_methods")
+        return
+    text, = _about(ran.warned, "cell_methods")
+    assert text.startswith(f"data.time_averaging is '{key}', but the cell_methods of U (unod) are "
+                           f"'{method}': {says}")
+    assert info.err.splitlines() == [f"warning: {text}"]
+
+
+def test_info_repeats_the_warning_of_an_unset_averaging(flat, tmp_path):
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], n_steps=2, data={"time_averaging": None})
+    text, = _about(kelp("run", cfg).warned, "data.time_averaging is not set")
+    assert kelp("info", cfg).err.splitlines() == [f"warning: {text}"]
+
+
+@pytest.mark.parametrize("kind", ["fesom2", "fesomc", "healpix", "nemo", "mitgcm"])
+def test_an_empty_mesh_path_names_its_key(flat, tmp_path, kind):
+    cfg = shelf.config(flat, tmp_path, [[*IN, 0.0]], three_d=False,
+                       mesh={"type": kind, "meshpath": ""}, mode={"var_u": None, "var_v": None},
+                       numerics={"uv_interp": "side"} if kind == "mitgcm" else {})
+    info = kelp("info", cfg)
+    assert info.code == 1
+    assert "mesh.meshpath is not set: give the mesh or grid file of the model run" in info.err
+
+
+# ---------------------------------------------------------------------------
 # unknown keys
 # ---------------------------------------------------------------------------
 

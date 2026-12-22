@@ -124,6 +124,8 @@ def _canon(obj):
 #: of ``runs`` realizations
 _SINCE = {"  Seeds:             6, of them 0 outside the mesh\n": lambda runs: 1,
           "  Particles at end:  alive 6\n": lambda runs: runs}
+#: the line of the run's instants: one, or one for the first and one for the last realization
+_INSTANTS = re.compile(r"  Run(:| \d+ of \d+:) .* steps; records at their stamps \(instant\)\n")
 
 
 def _without_the_later_lines(text, runs):
@@ -131,7 +133,8 @@ def _without_the_later_lines(text, runs):
     lines = text.splitlines(keepends=True)
     for line, times in _SINCE.items():
         assert lines.count(line) == times(runs), (line, text)
-    return "".join(x for x in lines if x not in _SINCE)
+    assert sum(bool(_INSTANTS.fullmatch(x)) for x in lines) == runs, text
+    return "".join(x for x in lines if x not in _SINCE and not _INSTANTS.fullmatch(x))
 
 
 @pytest.mark.parametrize("name", sorted(gen.CASES))

@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
 
 import functools
 import inspect
+import re
 import warnings
 
 import numpy as np
@@ -140,6 +141,15 @@ def mesh_reader(name: str):
     reader = get_reader(name)
     refuse_stream_only(reader, name)
     return reader
+
+
+def set_meshpath(mesh_cfg) -> str:
+    """``mesh.meshpath``, for the readers that need it: refused when empty, before a
+    file library (or the working directory) is asked for ``""``."""
+    path = str(mesh_cfg.meshpath or "")
+    if not path.strip():
+        raise ValueError("mesh.meshpath is not set: give the mesh or grid file of the model run")
+    return path
 
 
 def _prepare_dataset(reader, mesh, ds, mode=None) -> None:
@@ -338,6 +348,9 @@ def _open_run_dataset(reader, mesh, config, verbose: bool = False, *,
         ds.close()
         raise
 
+
+#: U in the dataset a reader opens, where ``mode.var_u`` does not name it
+_U_NAMES = ("u2d", "avg_uoe", "uo", "uos", "u")
 
 #: exact unit tokens of a numeric time axis without an epoch
 _TIME_UNIT_SECONDS = {
@@ -1286,6 +1299,58 @@ def resolved_time_averaging(config) -> Tuple[str, bool]:
     return str(value), False
 
 
+def averaging_warnings(config, ds) -> List[Tuple[str, type]]:
+    """What ``kelp run`` and ``kelp info`` warn about ``data.time_averaging``, each text with
+    its category: the key is not set, or the ``cell_methods`` of U say the opposite.  Empty when
+    the reader or the stamp options resolved the record times.
+    """
+    averaging, assumed = resolved_time_averaging(config)
+    if averaging not in ("mean", "instant"):
+        return []
+    out = []
+    if assumed:
+        from ._declare import declaration
+        mesh_type = config.mesh.type.lower()
+        declared_hint = declaration(config.mesh.type).time_stamp_hint
+        # the readers whose default is 'mean' point to the stamp options
+        stamp_hint = (" If the stamps are not the END of the averaging "
+                      "window, set data.time_stamp and data.time_window "
+                      "instead.")
+        if declared_hint is not None:
+            hint, stamp_hint = declared_hint
+        elif "fesom2" in mesh_type:
+            hint = "FESOM2 typically writes time-averaged (monthly/daily mean) output"
+        elif "healpix" in mesh_type:
+            hint = ("healpix products are typically daily means stamped at "
+                    "the END of the averaging window (ng5 convention)")
+        elif "fesomc" in mesh_type:
+            hint = "FESOM-C typically writes instantaneous snapshots"
+            stamp_hint = ""
+        else:
+            hint = "The reader does not say how the model stamps its records"
+        out.append((
+            f"data.time_averaging is not set. {hint} — "
+            f"assuming '{averaging}'. Please set data.time_averaging "
+            f"explicitly to 'mean' or 'instant' in your config."
+            f"{stamp_hint}", UserWarning))
+    name = next((n for n in (config.mode.var_u, *_U_NAMES) if n in ds.variables), None)
+    methods = "" if name is None else str(ds[name].attrs.get("cell_methods", ""))
+    # 'time: mean (interval: 1 day)', 'area: mean time: point', 'lon: time: mean'
+    said = set(re.findall(r"\btime:\s*(?:\w+:\s*)*(\w+)",
+                          re.sub(r"\([^)]*\)", " ", methods.lower())))
+    head = (f"data.time_averaging is '{averaging}', but the cell_methods of "
+            f"U{'' if name == 'u' else f' ({name})'} are {methods!r}: the records are ")
+    if averaging == "instant" and said == {"mean"}:
+        out.append((head + "means, taken here as snapshots at their stamps. Set "
+                    "data.time_averaging: mean when each stamp is the END of its averaging "
+                    "interval, else data.time_stamp (centre: the stamps are right as they are) and "
+                    "data.time_window", RuntimeWarning))
+    elif averaging == "mean" and said == {"point"}:
+        out.append((head + "snapshots, taken here as means, half an interval before their stamps. "
+                    "Set data.time_averaging: instant", RuntimeWarning))
+    return out
+
+
 def run_record_axis(file_times: Optional[np.ndarray], file_dt_detected: Optional[float],
                     n_time_total: int, *, time_averaging: str,
                     file_dt: Optional[float] = None
@@ -1704,6 +1769,103 @@ def refuse_realization_starts(config, *, start_idx: int, sim_time_start: Optiona
 
 
 
+def off_the_records(sim_time: float, file_times, tol: float = 1e-6) -> bool:
+    """Whether a time-interpolated step that starts at ``sim_time`` has no forcing
+    under ``on_exhausted: stop``."""
+    return bool(sim_time < file_times[0] - tol or sim_time > file_times[-1] + tol)
+
+
+def _instant_text(t: float, epoch: Optional[Tuple[str, str]]) -> str:
+    """A time of the run clock as a date of the axis, else in seconds."""
+    if epoch is None:
+        return f"{t:.10g} s"
+    import cftime
+    return _render_fields(cftime.num2date(round(t), epoch[0], calendar=epoch[1],
+                                          only_use_cftime_datetimes=True))
+
+
+def forcing_end_text(ds, file_times, direction: int) -> str:
+    """Where the forcing of a run in ``direction`` ends: its last instant, backward its first."""
+    what = "the forcing ends" if direction >= 0 else "the forcing begins"
+    if file_times is None:
+        return f"{what} at its {'last' if direction >= 0 else 'first'} record"
+    return f"{what} at " + _instant_text(float(file_times[-1 if direction >= 0 else 0]),
+                                         time_axis_epoch(ds))
+
+
+def run_lines(config, ds, *, file_times, n_time_total: int, start_idx: int,
+              sim_time_start: Optional[float], n_steps: int, dt: float,
+              temporal_interp: bool, cyc) -> List[str]:
+    """The ``Run:`` line of the run log and of ``kelp info``: the first instant, the last
+    one the run can reach, its steps, and at which instants the records lie.  With several
+    realizations a line for the first and for the last one (every start between them lies
+    between theirs).
+
+    Parameters
+    ----------
+    config : AppConfig
+    ds : xr.Dataset
+        The run's dataset: the calendar of its axis.
+    file_times, n_time_total, start_idx, sim_time_start, n_steps, dt, temporal_interp, cyc
+        As the run resolves them, after its refusals.
+
+    Returns
+    -------
+    list of str
+        Empty for a time-interpolated run without a time axis (the run refuses it).
+    """
+    from bisect import bisect_left
+    if temporal_interp and file_times is None:
+        return []
+    direction = 1 if config.mode.time_dir >= 0 else -1
+    on_exhausted, dt = config.time.on_exhausted, abs(float(dt))
+    epoch = None if file_times is None else time_axis_epoch(ds)
+    averaging, _ = resolved_time_averaging(config)
+    if averaging == RESOLVED_FROM_OPTIONS:
+        how = "records at the instants of data.time_stamp and data.time_window"
+    elif averaging == RESOLVED_BY_READER:
+        how = "records at the instants the reader resolved"
+    elif extract_time_info(ds)[0] is None:
+        how = f"records {'numerics.file_dt' if file_times is not None else 'one step'} apart"
+    elif n_time_total == 1:
+        how = f"one record, at its stamp ({averaging})"
+    elif averaging == "mean":
+        how = "records at the centres of their windows, half an interval before the stamps (mean)"
+    else:
+        how = f"records at their stamps ({averaging})"
+    if epoch is None:
+        how += "; seconds from the first " + ("record" if file_times is None else "stamp")
+    # a step of a time-interpolated RK run that ends near a record ends on it
+    tol = (_snapshot_band(dt) if config.numerics.integrator in ("rk2", "rk4", "rk45") else 1e-6)
+
+    def line(label, idx, t0):
+        if not (temporal_interp and t0 is not None):
+            t0 = (idx * dt if file_times is None else
+                  _index_to_sim_time(idx, file_times, n_time_total, on_exhausted, dt=dt, cycle=cyc))
+        fit = int(n_steps)
+        if on_exhausted == "stop" and temporal_interp:
+            fit = bisect_left(range(fit), True, key=lambda k: off_the_records(
+                t0 + k * dt * direction, file_times, tol))
+        elif on_exhausted == "stop":                    # a record a step
+            fit = min(fit, n_time_total - idx if direction > 0 else idx + 1)
+        text = (f"  {label:<19}{_instant_text(t0, epoch)} -> "
+                f"{_instant_text(t0 + fit * dt * direction, epoch)}, ")
+        if fit < n_steps:
+            text += (f"only {fit} of {n_steps} steps: {forcing_end_text(ds, file_times, direction)} "
+                     "(time.on_exhausted: stop; cycle repeats the records)")
+        else:
+            text += f"{n_steps} steps"
+        return f"{text}; {how}"
+
+    n = int(config.time.num_runs)
+    starts = _realization_starts(
+        start_idx, sim_time_start, num_runs=n, run_interval=config.time.run_interval,
+        file_times=file_times, n_time_total=n_time_total, on_exhausted=on_exhausted, dt=dt, cyc=cyc)
+    if n == 1:
+        return [line("Run:", *starts[0])]
+    return [line(f"Run {k + 1} of {n}:", *starts[k]) for k in (0, n - 1)]
+
+
 def _snapshot_band(dt) -> float:
     """Seconds within which a step of ``dt`` that reaches a record is ON it.
 
@@ -1825,6 +1987,77 @@ def _check_step_grid(*, integrator, temporal_interp, file_times, n_time_total,
         f"the start.{hint} Move time.start_date "
         "onto the step grid when the start is the problem, or use integrator: "
         "euler.")
+
+
+def _check_discrete_dt(dt, temporal_interp, file_dt, file_times, n_records=None):
+    """Refuse a step unlike the record spacing in discrete mode.
+
+    Discrete mode (``temporal_interp`` off) reads the next record every step
+    while the particles move by ``dt``; a ``dt`` unlike the record spacing
+    runs the forcing at another speed than the particles.  The spacing is
+    that of ``file_times`` whenever two or more record times are known (a
+    configured ``numerics.file_dt`` describes a file WITHOUT a usable axis
+    and cannot override a decoded one — it let calendar months pass, audit
+    2026-10-04), else ``file_dt``; ``max(0.1 s, 1e-3 spacing)`` of stamp
+    jitter is allowed.  Irregular record times (calendar months, a gap) fit no
+    single ``dt`` and are refused -- interpolated mode handles them.  Fewer
+    than two records, or no time axis at all: nothing to compare.
+    """
+    if temporal_interp or dt is None:
+        return
+    n = len(file_times) if file_times is not None else n_records
+    if n is not None and n < 2:
+        return
+    dt = float(dt)
+    d = (np.abs(np.diff(np.asarray(file_times, dtype=np.float64)))
+         if file_times is not None and len(file_times) >= 2 else None)
+    if d is not None and d.max() > 0.0:
+        # the axis decides unless it has no positive spacing at all (all
+        # stamps equal: a repeated-snapshot file, which the docs send to
+        # numerics.file_dt); one repeated stamp in a moving axis is
+        # irregular and refused below
+        if not np.allclose(d, d[0], rtol=1e-3, atol=0.0):
+            raise ValueError(
+                f"the record times are irregular ({d.min():g}..{d.max():g} s "
+                "between records), which no single numerics.dt matches in "
+                "discrete mode (temporal_interp: false), where every step "
+                "reads the next record while the particles move by dt; set "
+                "temporal_interp: true")
+        file_dt = float(d[0])
+    elif file_dt is None:
+        return
+    file_dt = float(file_dt)
+    if abs(dt - file_dt) <= max(0.1, 1e-3 * file_dt):
+        return
+    raise ValueError(
+        f"numerics.dt = {dt:g} s differs from the file step {file_dt:g} s in "
+        "discrete mode (temporal_interp: false), where every step reads the "
+        "next record while the particles move by dt; set dt equal to the "
+        "file step, or set temporal_interp: true to sub-step between records")
+
+
+def _refuse_discrete_exact_cycle(cycle) -> None:
+    """Refuse discrete mode on a cycle whose records have unequal windows.
+
+    ``cycle`` is the run's value of :func:`~kelp.readers.exact_cycle`
+    (None under ``stop`` or for the legacy rule: nothing to refuse).  A
+    ``(period, seam)`` tuple means the forcing repeats after the sum of the
+    averaging windows, with a seam unlike the record spacing; discrete mode
+    reads one record per step of ``dt`` and cannot follow it.  Called by
+    ``run_tracking`` before any output exists and by
+    ``run_single_realization`` for direct callers, both before
+    :func:`_check_discrete_dt`.
+    """
+    if cycle is None:
+        return
+    period, seam = cycle
+    raise ValueError(
+        "time.on_exhausted: cycle with numerics.temporal_interp: false is "
+        "refused: the records' averaging windows differ in length, so the "
+        f"forcing repeats after {period / 86400.0:g} d with a seam of "
+        f"{seam / 86400.0:g} d between the last and the first record, which "
+        "a discrete run (one record per step of dt) cannot follow. Set "
+        "numerics.temporal_interp: true")
 
 
 def refuse_step_grid_starts(config, *, start_idx: int, sim_time_start: Optional[float],

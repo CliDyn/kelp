@@ -98,7 +98,7 @@ _BLOSC_LOCK = threading.Lock()
 from ..core.geometry import DEG2RAD, wrap_lon
 from ..core.mesh import (Mesh, build_node_to_elems, build_search,
                          find_nonconvex_quads, validate_quad_convexity)
-from . import register, _detect_engine, resolve_w_sign, check_fesom_frame
+from . import register, _detect_engine, resolve_w_sign, check_fesom_frame, set_meshpath
 
 if TYPE_CHECKING:
     from .streams import MeshGrid
@@ -2244,7 +2244,7 @@ class HealpixReader:
         :meth:`prepare`) and never the ``"u"`` stamp.
         """
         hp = _require_healpy()
-        path = str(mesh_cfg.meshpath)
+        path = set_meshpath(mesh_cfg)
         ds = _open_healpix_store(path)
         try:
             nside, order = _find_crs(ds)
