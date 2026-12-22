@@ -155,12 +155,12 @@ def test_bad_top_level_refused(sandbox, raw):
 def test_unknown_and_bad_raw(sandbox):
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, dvm"
     _with_probe()
     registry.register_module(Echo)
     with pytest.raises(ValueError) as exc:
         registry.resolve_modules({"icebergs": {}}, _facts())
-    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, echo, probe"
+    assert str(exc.value) == "modules: unknown module 'icebergs'; known modules: buoyancy, dvm, echo, probe"
     sandbox.setattr(registry, "BUILTIN_MODULES", {})
     sandbox.setattr(registry, "_RUNTIME_MODULES", {})
     with pytest.raises(ValueError) as exc:

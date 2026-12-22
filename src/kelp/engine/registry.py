@@ -61,6 +61,7 @@ __all__ = ["BOTTOM_OUTCOMES", "BUILTIN_MODULES", "DRIVEN_HOOKS", "ID_LIMIT", "OP
 #: name -> "package.module:Class" of every built-in module, imported on first use
 BUILTIN_MODULES: Mapping[str, str] = MappingProxyType({
     "buoyancy": "kelp.modules.buoyancy:Buoyancy",
+    "dvm": "kelp.modules.dvm:DielMigration",
 })
 #: the hooks this version of KELP drives (their inputs: kelp.api.HOOK_INPUTS)
 DRIVEN_HOOKS: FrozenSet[str] = frozenset({"init_particles", "vertical_velocity", "post_step"})
@@ -76,6 +77,10 @@ _RESERVED_NAME = "column"
 #: property names a module may not declare: the fixed inputs of every hook (a kernel input of such
 #: a name is the hook's own value) and, by prefix, seed_column_<k> (the seed file's column k)
 _HOOK_INPUT_NAMES: FrozenSet[str] = frozenset().union(*HOOK_INPUTS.values())
+#: the inputs of the geographic position: a kernel that reads one declares needs_geo_pos=True
+_GEO_INPUTS: Tuple[str, ...] = ("lon_geo", "lat_geo")
+#: the hooks whose kernels may declare needs_geo_pos in this version of KELP
+_GEO_HOOKS: FrozenSet[str] = frozenset({"vertical_velocity"})
 _SEED_COLUMN_PREFIX = "seed_column_"
 #: name -> default(instance) of every optional protocol method
 OPTIONAL_METHODS: Mapping[str, Callable[[Any], Any]] = MappingProxyType({
@@ -462,6 +467,13 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
                 continue
             fn = _function_name(kernel)
             where = f"modules.{name}: kernel {fn}"
+            geo = kernel.needs_geo_pos
+            if not isinstance(geo, (bool, np.bool_)):
+                raise ValueError(f"{where}: needs_geo_pos {geo!r}; valid: True or False")
+            geo = bool(geo)
+            if geo and hook not in _GEO_HOOKS:
+                raise ValueError(f"{where}: needs_geo_pos is driven for vertical_velocity "
+                                 "kernels only in this version of KELP")
             for x in kernel.inputs:
                 if not _is_hook_input(x, hook, float_properties):
                     seed = (f", seed_column_<k> with k >= {_SEED_COLUMN_MIN}"
@@ -503,6 +515,14 @@ def _check_kernels(names, parts, properties: Tuple[PropertySpec, ...]) -> None:
                                      f"{outputs!r}; valid: the depth output z, z_top for "
                                      "surfaced and z_bot for settled")
             else:  # vertical_velocity
+                read_geo = [x for x in _GEO_INPUTS if x in kernel.inputs]
+                if read_geo and not geo:
+                    raise ValueError(f"{where}: reads {read_geo[0]}, which needs "
+                                     "KernelSpec(..., needs_geo_pos=True)")
+                if geo and not read_geo:
+                    raise ValueError(f"{where}: needs_geo_pos=True, but the kernel reads neither "
+                                     f"{' nor '.join(_GEO_INPUTS)}; valid: needs_geo_pos=False, "
+                                     f"or the inputs {', '.join(_GEO_INPUTS)}")
                 if len(outputs) != 1:
                     raise ValueError(f"{where}: a vertical_velocity kernel has exactly one output, "
                                      f"got {len(outputs)}; valid: one output, the term in m/s "
@@ -560,7 +580,10 @@ def resolve_modules(raw: Mapping[str, Any], facts: RunFacts) -> Optional[Resolve
        ``status.proposal``; in a module that proposes ``SURFACED`` or
        ``SETTLED`` it has the depth output ``z`` (the run refuses a fired
        ``SURFACED`` proposal not at ``z_top``, a ``SETTLED`` one not at
-       ``z_bot``);
+       ``z_bot``); ``KernelSpec.needs_geo_pos`` is a bool (``numpy.bool_``
+       accepted), true only on a ``vertical_velocity`` kernel, and true
+       exactly when the kernel reads ``lon_geo`` or ``lat_geo`` (``n_j2000``
+       needs no flag);
     5. the capability matrix of the run, then no ``post_step`` kernel in a 2-D
        run;
     6. the pair rules.

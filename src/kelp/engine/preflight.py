@@ -63,6 +63,9 @@ __all__ = ["CORE_ATTRIBUTES", "ColumnPlan", "DEFAULT_AZ_GUARD_F", "az_curvature_
 
 #: the factor of the A_z curvature bound when numerics.diffusion.az_guard_f is not set
 DEFAULT_AZ_GUARD_F = 0.01
+#: the refusal of a column term that reads n_j2000 on a time axis without a calendar epoch
+NO_EPOCH_TEXT = ("the solar time argument n_j2000 needs a time axis with a calendar epoch "
+                 "(units 'seconds since …')")
 #: the prefix of the core's attributes of the vertical column step
 _CORE_PREFIX = "column_"
 _INIT = "init_particles"
@@ -623,7 +626,12 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
         give, a seed column an init kernel reads that the seed file lacks,
         a module attribute with a name outside ``<module>_*``, a name the
         core writes (:data:`CORE_ATTRIBUTES`, ``restart_*``) or another module
-        writes, or a value of another type.
+        writes, or a value of another type; after the modules' own
+        preflights, a running column step with a term that reads
+        ``n_j2000`` when ``context.calendar`` is None (no calendar epoch) or
+        a calendar :func:`kelp.engine.solar_time.calendar_mapping` does not
+        map (``modules.<name>: kernel <fn>: ...``).  Such a term adds the
+        line ``Solar time: calendar <c>, mapping <m>``.
     """
     if resolved is None:
         return None
@@ -680,6 +688,23 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
                     except ValueError as exc:
                         raise _module_error(m.name, exc) from exc
 
+    # the solar time argument: a running column term that reads n_j2000 needs the calendar
+    # epoch of the forcing axis and a calendar the solar time maps
+    solar_mapping = None
+    if has_terms:
+        for m in resolved.modules:
+            for spec in m.kernels:
+                if spec.hook != _COLUMN or "n_j2000" not in spec.inputs:
+                    continue
+                fn = getattr(spec.function, "__name__", repr(spec.function))
+                if context.calendar is None:
+                    raise ValueError(f"modules.{m.name}: kernel {fn}: {NO_EPOCH_TEXT}")
+                from .solar_time import calendar_mapping
+                try:
+                    solar_mapping = calendar_mapping(context.calendar)
+                except ValueError as exc:
+                    raise ValueError(f"modules.{m.name}: kernel {fn}: {exc}") from exc
+
     # the number of sub-steps
     n_sub = 1
     if kick and sub_key is not None:
@@ -701,6 +726,8 @@ def preflight_modules(resolved: Optional[ResolvedModules], context: PreflightCon
             what.append(f"{n_terms} vertical velocity term" + ("s" if n_terms > 1 else ""))
         lines.append(f"  {'Column step:':<19}N_sub {n_sub}, dt_sub {dt_sub:g} s, "
                      + " and ".join(what))
+    if solar_mapping is not None:
+        lines.append(f"  {'Solar time:':<19}calendar {context.calendar}, mapping {solar_mapping}")
     if active and not kick and (sub_key is not None or f_key is not None):
         _warn("numerics.diffusion.az_dt_sub_max / az_guard_f: no effect in this run (the A_z "
               "kick is off)", lines)

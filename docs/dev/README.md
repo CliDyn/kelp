@@ -24,7 +24,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
 | [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
-| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/preflight.py`, `engine/column.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py` |
+| [engine.md](engine.md) | `engine/status.py`, `engine/registry.py`, `engine/resources.py`, `engine/capabilities.py`, `engine/solar_time.py`, `engine/preflight.py`, `engine/column.py`, `api/` (`__init__.py`, `ids.py`, `specs.py`, `preflight.py`, `module.py`), `modules/buoyancy.py`, `modules/dvm.py` |
 | [backends.md](backends.md) | `api/ops.py`, `backends/numba/ops_numba.py`, `backends/numba/fingerprint.py`, `backends/numba/driver_gen.py`, `backends/numba/hook_drivers.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/rng.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
@@ -53,12 +53,14 @@ Paths are below `src/kelp/`.
   those core/rng sources (`numerics.rng` loads Numba when installed). Notes:
   [engine.md](engine.md).
 - **`api/ids.py`** — read-only `BUILTIN_MODULE_IDS` mapping built-in module
-  names to permanent 16-bit module ids (`{"buoyancy": 32}`); standard library
-  only. Notes: [engine.md](engine.md).
-- **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
-  `KernelSpec`, `Resources`), `BackwardPolicy` enum (`allow`, `freeze_state`,
-  `refuse`), and vocabularies `KNOWN_HOOKS`, `HOOK_INPUTS`, and `FIELD_ROLES`;
+  names to permanent 16-bit module ids (`{"buoyancy": 32, "dvm": 33}`);
   standard library only. Notes: [engine.md](engine.md).
+- **`api/specs.py`** — plain frozen data types (`FieldRequirement`,
+  `KernelSpec` with `needs_geo_pos: bool = False`, `Resources`),
+  `BackwardPolicy` enum (`allow`, `freeze_state`, `refuse`), and vocabularies
+  `KNOWN_HOOKS`, `HOOK_INPUTS` (with `lon_geo`, `lat_geo`, and `n_j2000` on
+  `vertical_velocity`), and `FIELD_ROLES`; standard library only. Notes:
+  [engine.md](engine.md).
 - **`api/preflight.py`** — `Outcome` (`CLAMP_ALIVE`, `TO_SURFACED`,
   `TO_SETTLED`, `TO_RETIRED`), frozen `Boundaries(surface, bottom)`, and
   preflight types (`RunSubsteps`, `SubstepGuard`, `OuterGuard`, `Preflight`,
@@ -100,8 +102,9 @@ Paths are below `src/kelp/`.
   `render_init_driver`, `render_column_driver`, `render_post_driver`,
   `InitDriver`, `ColumnDriver`, `PostDriver`): per-particle `init_particles`
   passes, the sub-stepped vertical column step (`A_z` kick +
-  `vertical_velocity` terms + strict boundary outcomes), and `post_step` status
-  proposals. Notes: [backends.md](backends.md).
+  `vertical_velocity` terms + strict boundary outcomes, with conditional
+  `n_j` solar time and `lon_geo`/`lat_geo` geographic arrays rendered only
+  when read), and `post_step` status proposals. Notes: [backends.md](backends.md).
 
 ### core/
 
@@ -215,7 +218,7 @@ Paths are below `src/kelp/`.
   [../architecture.md](../architecture.md)). Imports only the standard library
   and `core/config.py:resolve_composition`. Notes: [engine.md](engine.md).
 - **`engine/registry.py`** — built-in module table (`BUILTIN_MODULES`:
-  `buoyancy`, lazy import via `_load_builtin`), runtime registration
+  `buoyancy`, `dvm`, lazy import via `_load_builtin`), runtime registration
   (`register_module`, `known_modules`; reserves `"column"` and `"column_*"`),
   driven hooks (`DRIVEN_HOOKS = {"init_particles", "vertical_velocity",
   "post_step"}`), `POST_STEP_OUTPUTS`, `column_active` / `column_active_config`,
@@ -223,19 +226,30 @@ Paths are below `src/kelp/`.
   `ResolvedModules` with run order, kernels, properties, canonical JSON record,
   trajectory attribute, `declared` codes, and `needs_reasons`), written-property
   rules (float dtypes only, no clash with `mode.sample_vars`), kernel
-  input/output checks, backward absorbing-outcome and status-proposal refusals,
+  input/output and `needs_geo_pos` checks, backward absorbing-outcome and status-proposal refusals,
   2-D `post_step` refusal, optional method defaults (`OPTIONAL_METHODS`:
   `boundaries`, `proposals`) with validation and resource coupling, and
   `info_lines` for `kelp info` (including `output:` for written properties). Imports only the standard library, NumPy,
   `api/`, `core/properties.py`, `core/particles.py`, `engine/resources.py`,
   `engine/capabilities.py`, and `engine/status.py`. Notes: [engine.md](engine.md);
   run setup in [tracking.md](tracking.md).
+- **`engine/solar_time.py`** — host solar time argument
+  `n = JD(UT) - 2451545.0` (`CALENDAR_MAPPINGS`, `calendar_mapping`,
+  `days_since_j2000`): maps run-clock seconds since a `"seconds since ..."`
+  epoch on supported CF calendars (`standard`/`gregorian`/`proleptic_gregorian`,
+  `noleap`/`365_day`, `360_day`/`all_leap`/`366_day`) to Gregorian UT instants
+  with exact second-count division; refuses unsupported calendars and
+  non-second units. Imports NumPy and the standard library at top level and
+  `cftime` lazily inside functions; imports nothing from `kelp`. Notes:
+  [engine.md](engine.md).
 - **`engine/preflight.py`** — data-aware preflight of resolved physics modules
   (`ColumnPlan`, `CORE_ATTRIBUTES`, `DEFAULT_AZ_GUARD_F`, `run_folder_of`,
   `resolve_generated_dir`, `az_curvature_bound`, `dz_min`, `preflight_clock`,
   `build_context`, `preflight_modules`, `preflight_realizations`, `preflight_lines`,
   `realization_lines`, `check_preflighted`):
   computes `N_sub`, evaluates guards and the first-record `A_z` curvature bound,
+  enforces the core calendar/epoch check (and `Solar time:` line) for running
+  `vertical_velocity` terms reading `n_j2000`,
   validates module constants and global attributes, renders and walks drivers
   without writing files, and refuses unpreflighted direct-API modules. Imports
   `kelp.backends` lazily inside functions only. Notes: [engine.md](engine.md);
@@ -245,8 +259,10 @@ Paths are below `src/kelp/`.
   `InitStep`, `ColumnStep`, `PostStep`, `hand_over_kick`, `make_steps`,
   `make_post_step`, `run_constants`, `kernel_seeds`, `run_outcomes`): writes
   driver files after all refusals, hands the `A_z` kick out of the integrator
-  step functions when active, updates `ALIVE` depths (and `SETTLED` depths on
-  sigma meshes) with boundary outcomes, monitors reached `A_z` records against
+  step functions when active, forms per-sub-step `n_j2000` (from `epoch`) and
+  un-rotated `lon_geo`/`lat_geo` only when a column term reads them, updates
+  `ALIVE` depths (and `SETTLED` depths on sigma meshes) with boundary outcomes,
+  monitors reached `A_z` records against
   the curvature bound, and runs `post_step` kernels after the periodic fold and
   beaching hook (checking declared proposal pairs). Imports `kelp.backends` and
   `kelp.numerics.integrators` lazily inside functions/classes. Notes:
@@ -257,7 +273,7 @@ Paths are below `src/kelp/`.
 
 - **`modules/__init__.py`** — package docstring for built-in physics modules;
   imports nothing. Notes: [engine.md](engine.md).
-- **`modules/buoyancy.py`** — first built-in physics module (`Buoyancy`,
+- **`modules/buoyancy.py`** — built-in physics module (`Buoyancy`,
   id `32`, version `"1"`): assigns a per-particle settling or rise speed
   `w_sink` (m/s, positive down, written to trajectory output) once at release from `constant`,
   `seed_column` (column `>= 7`), `uniform`, `normal`, or `lognormal`, applies
@@ -273,6 +289,22 @@ Paths are below `src/kelp/`.
   residence bias), and the `|w_sink| > 0.1 m/s` notice is a Python
   `UserWarning` on stderr rather than a line of `plan.lines`. Notes:
   [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.1.
+- **`modules/dvm.py`** — built-in physics module (`DielMigration`, id `33`,
+  version `"1"`): moves active particles towards a target depth band using the
+  capped band velocity with `GAMMA = 1 - 2^-51` inside the vertical column step
+  (`solar_switch`, `isolume` with clear-sky solar light and constant
+  attenuation, or `fixed_band`) on 3-D z-level and FESOM-C sigma meshes;
+  stateless, no per-particle property or random stream, sums with `buoyancy` in
+  each sub-step, imports only `kelp.api`, NumPy, and the standard library, and
+  kernels are enrolled in `tests/test_physics_ast.py`. Trap: refused in 2-D and
+  backward runs; solar rules refuse axes without a calendar epoch or with an
+  unmapped calendar; `light.source: swr | par0` and `attenuation.kind: chl` are
+  refused in this version; `N_sub` layer-crossing `"set"` guards use the
+  thinnest full wet layer across the whole column (shard-invariant, so thin
+  surface layers raise `N_sub` even for deep bands; on sigma meshes the smallest
+  `|Δσ|` times the median wet depth, so columns much shallower than the median
+  can cross more than half a sigma layer per sub-step). Notes:
+  [engine.md](engine.md); user reference [../configuration.md](../configuration.md) §8.2.
 
 ### numerics/
 

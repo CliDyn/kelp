@@ -309,17 +309,17 @@ def test_two_modules_union_and_any(sandbox):
     one module needs them, and the outcomes line stands only under the stating module.
     Mutants: ``all`` in place of ``any`` over the modules; the statuses of the first module
     by name only."""
-    dvm = make_module("dvm", 51, writes=("velocity.vertical",))
-    got = _two(sandbox, dvm)
+    climber = make_module("climber", 51, writes=("velocity.vertical",))
+    got = _two(sandbox, climber)
     assert got.declared.statuses == (1, 2, 3, 4, 6, 7)
     assert got.declared.reasons == (0, 1, 2, 3, 4)
     assert got.needs_reasons is True
     lines = registry.info_lines(got)
     order = [m.name for m in got.modules]
-    assert sorted(order) == ["dvm", "outcomes"]
+    assert sorted(order) == ["climber", "outcomes"]
     blocks = {
-        "dvm": [
-            "    dvm 1.0 (id 51)",
+        "climber": [
+            "    climber 1.0 (id 51)",
             "      properties:    none",
             "      writes:        velocity.vertical",
             "      reads:         none",
@@ -346,8 +346,8 @@ def test_two_modules_without_statements_need_no_reasons(sandbox):
     """Two modules that state nothing need no reasons and declare the base codes; the
     block has neither trailing line. Mutant: ``needs_reasons`` true for any module run."""
     registry.register_module(Probe)
-    registry.register_module(make_module("dvm", 51, writes=("velocity.vertical",)))
-    got = registry.resolve_modules({"dvm": {}, "probe": {}}, _facts())
+    registry.register_module(make_module("climber", 51, writes=("velocity.vertical",)))
+    got = registry.resolve_modules({"climber": {}, "probe": {}}, _facts())
     assert got.needs_reasons is False
     assert got.declared == declared_codes(False)
     assert not any(ln.startswith(("    statuses:", "    failure reasons:"))

@@ -23,14 +23,16 @@ from tests._stats_synth import FILE_DT  # the record interval of the data file, 
 SEED_LON, SEED_LAT = 5.05, 4.95
 
 
-def column_mesh(z_levels: Sequence[float], depth: Optional[float] = None):
+def column_mesh(z_levels: Sequence[float], depth: Optional[float] = None, *,
+                center: Tuple[float, float] = (5.0, 5.0)):
     """The in-memory mesh of the case (``tests.test_3d_analytical._make_mesh``): a 5 x 5 node
-    grid of +-1 degree around (5, 5), interfaces ``z_levels`` (m, positive down), the bed at
-    ``depth`` everywhere (default: the last interface)."""
+    grid of +-1 degree around ``center`` (lon, lat; default (5, 5)), interfaces ``z_levels``
+    (m, positive down), the bed at ``depth`` everywhere (default: the last interface)."""
     from tests.test_3d_analytical import _make_mesh
     levels = np.asarray(z_levels, dtype=np.float64)
     bed = float(levels[-1]) if depth is None else float(depth)
-    return _make_mesh(5.0, 5.0, span=1.0, nx=5, ny=5, z_levels=list(levels), bottom_depth=bed)
+    return _make_mesh(float(center[0]), float(center[1]), span=1.0, nx=5, ny=5,
+                      z_levels=list(levels), bottom_depth=bed)
 
 
 def _az_profile(av, levels: np.ndarray) -> np.ndarray:
@@ -42,7 +44,9 @@ def _az_profile(av, levels: np.ndarray) -> np.ndarray:
 
 def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[float] = None,
                  n_time: int = 4, av: Union[None, float, Sequence[float],
-                                            Callable[[np.ndarray], np.ndarray]] = None
+                                            Callable[[np.ndarray], np.ndarray]] = None,
+                 center: Tuple[float, float] = (5.0, 5.0), t0: Optional[str] = None,
+                 calendar: str = "proleptic_gregorian", time_units: Optional[str] = None
                  ) -> Tuple[Path, Path]:
     """Write the case into ``workdir``: ``(mesh path, data path)``.
 
@@ -58,6 +62,17 @@ def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[fl
         ``A_z`` at the interfaces (m² s⁻¹): one number, one value per
         interface, or a function of the interface depths; None writes no
         ``Av`` variable.
+    center : (float, float)
+        The centre (lon, lat) of the node grid, degrees.
+    t0 : str, optional
+        The epoch of the time axis, ``"YYYY-MM-DD hh:mm:ss"``: the axis is
+        ``"seconds since <t0>"`` in ``calendar``.  Default: the hourly axis
+        of ``tests._gen_golden_stores._cf_time`` (``proleptic_gregorian``).
+    calendar : str
+        The calendar of the axis with ``t0``.
+    time_units : str, optional
+        The ``units`` of a numeric axis without a calendar epoch (e.g.
+        ``"seconds"``); wins over ``t0`` and ``calendar``.
     """
     from types import SimpleNamespace
 
@@ -70,7 +85,7 @@ def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[fl
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     levels = np.asarray(z_levels, dtype=np.float64)
-    mesh = column_mesh(levels, depth)
+    mesh = column_mesh(levels, depth, center=center)
     mesh_path = write_meshdiag(
         workdir / "fesom.mesh.diag.nc", "ugrid",
         geometry=(np.asarray(mesh.nodes_lon), np.asarray(mesh.nodes_lat),
@@ -90,7 +105,15 @@ def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[fl
         ds["Av"] = (("time", "nz", "nod2"),
                     np.ascontiguousarray(np.broadcast_to(profile[None, :, None],
                                                          (int(n_time), k, n))))
-    ds = ds.assign_coords(time=_cf_time(n_time))
+    if time_units is not None:
+        axis = ("time", np.arange(int(n_time), dtype=np.float64) * FILE_DT,
+                {"units": str(time_units)})
+    elif t0 is not None:
+        axis = ("time", np.arange(int(n_time), dtype=np.float64) * FILE_DT,
+                {"units": f"seconds since {t0}", "calendar": str(calendar)})
+    else:
+        axis = _cf_time(n_time)
+    ds = ds.assign_coords(time=axis)
     data_path = workdir / "data.nc"
     ds.to_netcdf(data_path)
     loaded = get_reader("fesom2").load_mesh(
@@ -100,17 +123,20 @@ def column_files(workdir: Path, z_levels: Sequence[float], *, depth: Optional[fl
     return mesh_path, data_path
 
 
-def seed_rows(depths: Sequence[float], *, columns: Optional[Sequence[Sequence[float]]] = None
-              ) -> list:
-    """Seed rows at :data:`SEED_LON`, :data:`SEED_LAT` and each depth (m).
+def seed_rows(depths: Sequence[float], *, columns: Optional[Sequence[Sequence[float]]] = None,
+              center: Tuple[float, float] = (5.0, 5.0)) -> list:
+    """Seed rows at :data:`SEED_LON`, :data:`SEED_LAT` and each depth (m); with ``center``
+    (the grid centre of :func:`column_mesh`) at the same offset from that centre.
 
     With ``columns`` (one sequence of values per extra column), each row
     carries the release time 0 s, the weight 1 and the cluster id 0 in
     columns 4-6, then the values of ``columns`` from column 7 on.
     """
+    lon = SEED_LON + (float(center[0]) - 5.0)
+    lat = SEED_LAT + (float(center[1]) - 5.0)
     rows = []
     for i, z in enumerate(depths):
-        row = [SEED_LON, SEED_LAT, float(z)]
+        row = [lon, lat, float(z)]
         if columns is not None:
             row += [0.0, 1.0, 0.0] + [float(col[i]) for col in columns]
         rows.append(tuple(row))

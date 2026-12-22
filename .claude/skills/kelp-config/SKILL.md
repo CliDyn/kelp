@@ -1,6 +1,6 @@
 ---
 name: kelp-config
-description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (such as buoyancy for settling or rising particles), resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
+description: Use when a KELP YAML run configuration is written, edited, reviewed or debugged — mesh and velocity files, variable names, 2-D or 3-D, backward tracking, diffusion, beaching, sampling, the time window, release dates or a maximum age, the in-run statistics section, physics modules (such as buoyancy for settling or rising particles and dvm for diel vertical migration), resumed runs — or when KELP opened the wrong file or variable, ignored a key, or failed at startup on a config value, even if the user never says config.
 ---
 
 # Writing a KELP run config
@@ -384,10 +384,11 @@ statistics:
 
 An optional `modules:` section configures physics modules; unlike the five core
 sections it refuses unknown module names, unknown keys, and invalid values at
-load. This version ships the built-in **`buoyancy`** module for settling or
-rising particles in 3-D (`mode.Fdrift3D: true` on FESOM2, FESOM 1.4, HEALPix
-z-levels, or FESOM-C sigma; refused in 2-D, with `rk45`, and with NEMO C-grid
-3-D):
+load. This version ships two built-in modules for 3-D runs (`mode.Fdrift3D:
+true` on FESOM2, FESOM 1.4, HEALPix z-levels, or FESOM-C sigma; refused in 2-D,
+with `rk45`, and with NEMO C-grid 3-D): **`buoyancy`** (settling or rising
+particles) and **`dvm`** (diel vertical migration). Both may run together in
+the same configuration; their vertical speeds sum inside each column sub-step.
 
 ```yaml
 modules:
@@ -403,9 +404,24 @@ modules:
     guard:
       layer_fraction: 0.5         # optional c_w in (0, 1], default 0.5
     # seed: 7                     # optional integer in [0, 2**64); defaults to numerics.diffusion.seed
+  dvm:
+    rule: solar_switch            # solar_switch (default) | isolume | fixed_band
+    w_down: 0.01                  # m/s in [1.0e-5, 0.3]; w_up defaults to w_down if omitted
+    w_up: 0.01
+    day_band: [100.0, 150.0]      # solar_switch: [z_t, z_b] in m, 0 <= z_t <= z_b (shallower day_band = reverse migration)
+    night_band: [0.0, 30.0]       # solar_switch
+    h_c: 0.0                      # solar_switch: switch elevation in [-18.0, 10.0] deg (default 0.0; -6/-12 for polar twilight)
+    # band: [50.0, 80.0]          # fixed_band only (no dt_switch, no h_c)
+    # i_pref: 5.0e-3              # isolume: > 0, same units as light.i_zen
+    # light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}   # isolume: source solar only (swr/par0 refused)
+    # attenuation: {kind: constant, k_c: 0.04}                            # isolume: kind constant only (chl refused), k_c in [0.02, 2.0]
+    # deadband: 0.0               # isolume: >= 0 m
+    # z_min: 0.0                  # isolume: >= 0 m
+    # z_max: null                 # isolume: null (local bed) or >= z_min m
+    dt_switch: 600.0              # solar_switch and isolume only: >= 1.0 s (default 600.0)
 ```
 
-- **Key rules:** `w_sink` is in m/s, **positive down** (negative values rise),
+- **Key rules (`buoyancy`):** `w_sink` is in m/s, **positive down** (negative values rise),
   assigned once at release and fixed thereafter (persisted in restarts as
   `restart_extra_w_sink` and written as the `(trajectory, time)` variable
   `w_sink` wherever the record's position is finite — float64, or float32 with
@@ -428,6 +444,30 @@ modules:
   `N_sub`, layer-crossing guard warnings (including fast-particle counts for
   non-constant sources), and any `|w_sink| > 0.1 m/s` warning on stderr. Full
   schema and refusals: `docs/configuration.md` §8.1.
+- **Key rules (`dvm`):** forward only (`mode.time_dir < 0` refused); keys of
+  another rule are refused (e.g. `dt_switch` under `fixed_band`); `w_down` and
+  `w_up` must lie in `[1.0e-5, 0.3]` m/s (at least one required). `solar_switch`
+  and `isolume` compute clear-sky solar elevation at the particle's geographic
+  `(lon_geo, lat_geo)` (un-rotated from `mesh.rotation`) and sub-step solar
+  time `n_j2000`, so they require a forcing time axis with a calendar epoch
+  (`seconds since ...`) in a supported calendar (`standard`/`gregorian`/
+  `proleptic_gregorian`, `noleap`/`365_day`, `360_day`/`all_leap`/`366_day`;
+  `julian`, `none`, or epochless axes are refused unless `rule: fixed_band`).
+  Field light sources (`swr`, `par0`) and chlorophyll attenuation (`chl`) are
+  not in this version and are refused. Preflight automatically raises `N_sub`
+  via `"set"` guards (`0.5 * dz_min / max(w_down, w_up)` over the whole wet
+  column so shards get equal `N_sub`; on sigma meshes `dz_min` is the smallest
+  `|Δσ|` times the median wet depth, so columns much shallower than the median
+  can cross more than half a sigma layer per sub-step; plus `dt_switch` for
+  solar rules) even
+  with `A_z` off, and emits an outer-step warning when `max(w_down, w_up) *
+  |dt| > 0.5 * dz_min`. Stateless: writes no per-particle property (0 extra
+  bytes per trajectory record) and no extra restart arrays. When paired with
+  `buoyancy`, the two speeds sum in each sub-step (`buoyancy`'s boundary
+  outcomes still fire on clipped bands if `w_sink` pushes into the boundary;
+  use `clamp_alive` if resting swimmers should remain `ALIVE`). Check `kelp
+  info config.yaml` for `N_sub`, `Solar time:`, and outer-step warnings. Full
+  schema and refusals: `docs/configuration.md` §8.2.
 
 ## Beaching on a coastal mesh
 

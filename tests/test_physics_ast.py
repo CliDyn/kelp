@@ -72,7 +72,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
 
 PHYSICS_MODULES = ("tests._physics_settling", "tests._physics_drag", "tests._physics_column",
-                   "tests._physics_post", "kelp.modules.buoyancy")
+                   "tests._physics_post", "kelp.modules.buoyancy", "kelp.modules.dvm")
 
 # ---------------------------------------------------------------------------
 # The checker
@@ -703,6 +703,32 @@ def _post_reenter_rows() -> List[Tuple[Any, ...]]:
     return rows
 
 
+def _dvm_column_rows() -> List[Tuple[Any, ...]]:
+    """(z_refl, dt_sub, z_top, z_bot, lon_geo, lat_geo, n_j2000): depths at the surface, inside
+    and at the bed of a 300 m column and of a column of zero height; one second and 600 s; the
+    poles, the date line and the equator; 1958, 2000-01-01 12:00 and 2009 (half a day)."""
+    return [(z, dt, 0.0, bot, lon, lat, n) for z in (0.0, 25.0, 300.0) for dt in (1.0, 600.0)
+            for bot in (0.0, 300.0) for lon, lat in ((5.0, 60.0), (-180.0, -90.0), (180.0, 90.0),
+                                                     (0.0, 0.0))
+            for n in (-15340.25, 0.0, 3407.5)]
+
+
+def _dvm_solar_switch_rows() -> List[Tuple[Any, ...]]:
+    """The column rows with classical bands at 0.01/0.005 m/s and ``h_c = 0``, and with bands of
+    zero width at the extreme speeds and ``h_c = -18`` degrees."""
+    bands = ((0.01, 0.005, 100.0, 150.0, 0.0, 30.0, 0.0),
+             (1e-5, 0.3, 0.0, 0.0, 400.0, 400.0, math.sin(-18.0 * math.pi / 180.0)))
+    return [row + b for row in _dvm_column_rows() for b in bands]
+
+
+def _dvm_isolume_rows() -> List[Tuple[Any, ...]]:
+    """The column rows with the default light, attenuation and limits, and with no night light
+    (``i_s = 0``), the largest attenuation, a deadband and limits below the column."""
+    light = ((0.01, 0.01, 5e-3, 1.0, 1e-6, 1e-3, 0.04, 0.0, 0.0, 1.7976931348623157e308),
+             (0.3, 1e-5, 1e-3, 1500.0, 0.0, 1e-9, 2.0, 5.0, 350.0, 400.0))
+    return [row + b for row in _dvm_column_rows() for b in light]
+
+
 def _reentrain_rows() -> List[Tuple[Any, ...]]:
     """(status0, reason0, z_top, z_bot, dt, tau, d1, d2, seed, real_id, pid, g, module_id): the
     step-start codes at the edges; a column with ``z_top == z_bot`` (0 and 2 m), shallower than
@@ -772,6 +798,11 @@ RULE3_INPUTS: Dict[str, List[Tuple[Any, ...]]] = {
                                                                (-1e-3, 2.0), (0.0, 0.0))],
     "kelp.modules.buoyancy.w_term": [(w, d) for (w,) in _speed_rows() for d in (1.0, -1.0)],
     "kelp.modules.buoyancy.reentrain": _reentrain_rows(),
+    "kelp.modules.dvm.w_solar_switch": _dvm_solar_switch_rows(),
+    "kelp.modules.dvm.w_isolume": _dvm_isolume_rows(),
+    "kelp.modules.dvm.w_fixed_band": [row[:4] + b for row in _dvm_column_rows()[::4]
+                                      for b in ((0.01, 0.005, 50.0, 80.0),
+                                                (1e-5, 0.3, 400.0, 400.0))],
 }
 
 #: the kernels whose rows carry the edge cases of a particle's size and density

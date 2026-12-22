@@ -28,7 +28,7 @@ from tests._module_probe import Outcomes, Probe, make_module
 INIT_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
               "real_id", "module_id")
 VERTICAL_FIXED = ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
-                  "z_top", "z_bot")
+                  "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000")
 POST_FIXED = ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
               "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status", "reason")
 FIXED = {"init_particles": INIT_FIXED, "vertical_velocity": VERTICAL_FIXED,
@@ -85,9 +85,10 @@ def _init_module(inputs, *, outputs=("k_a",), props=("k_a",), name="k", module_i
 
 
 def _vertical_module(inputs, *, outputs=("dw",), props=("k_a",), writes=("velocity.vertical",),
-                     name="k", module_id=50):
+                     name="k", module_id=50, needs_geo_pos=False):
     return make_module(name, module_id, props=props, writes=writes,
-                       kernels=(KernelSpec("vertical_velocity", kern, tuple(inputs), tuple(outputs)),))
+                       kernels=(KernelSpec("vertical_velocity", kern, tuple(inputs), tuple(outputs),
+                                           needs_geo_pos=needs_geo_pos),))
 
 
 def _input_message(name, x, hook):
@@ -120,7 +121,7 @@ def test_hook_inputs_accepted(sandbox, tmp_path):
     got = _accepted(tmp_path, {"k": {}})
     assert [k.hook for k in got.modules[0].kernels] == ["init_particles"]
     registry.register_module(_vertical_module(VERTICAL_FIXED + ("q_a", "const.x"), props=("q_a",),
-                                              name="q", module_id=51))
+                                              name="q", module_id=51, needs_geo_pos=True))
     got = _accepted(tmp_path, {"q": {}})
     assert got.modules[0].kernels[0].inputs == VERTICAL_FIXED + ("q_a", "const.x")
 

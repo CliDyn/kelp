@@ -12,7 +12,9 @@
 > `src/kelp/core/config.py:AppConfig`,
 > `src/kelp/statistics/config.py:parse_statistics`,
 > `src/kelp/engine/registry.py:resolve_config`,
-> `src/kelp/modules/buoyancy.py:Buoyancy`.
+> `src/kelp/modules/buoyancy.py:Buoyancy`,
+> `src/kelp/modules/dvm.py:DielMigration`,
+> `src/kelp/engine/solar_time.py:days_since_j2000`.
 > **Verified at:** see `docs/doc_map.yaml` (stamped via check_doc_sync --bless).
 
 This document describes **every option** of the YAML configuration file consumed by
@@ -1124,6 +1126,43 @@ modules:
     kernel was given, or a fired `SETTLED` one not at the particle's `z_bot`,
     refuses the run; `ALIVE`, `BEACHED`, `OUTSIDE` and `RETIRED` proposals
     keep the kernel's depth); any kernel on another hook is refused.
+  - geographic position and solar time inputs for `vertical_velocity` kernels:
+    - `lon_geo` and `lat_geo` give each particle's geographic position at the
+      end of the step (un-rotated from the mesh frame via
+      `kelp.core.rotation.unrotate_lonlat` when `mesh.rotation` is set, or the
+      mesh-frame coordinates themselves on a geographic mesh; formed once per
+      step only when a term reads them). A `vertical_velocity` kernel that
+      reads `lon_geo` or `lat_geo` must declare
+      `KernelSpec(..., needs_geo_pos=True)`. Module resolution refuses
+      (naming module and kernel):
+      - `needs_geo_pos` not a Python `bool` or `numpy.bool_` (`int` `0`/`1`
+        refused): `"modules.<m>: kernel <fn>: needs_geo_pos <v>; valid: True or False"`;
+      - `needs_geo_pos=True` on any hook other than `vertical_velocity`:
+        `"modules.<m>: kernel <fn>: needs_geo_pos is driven for vertical_velocity kernels only in this version of KELP"`;
+      - reading `lon_geo` or `lat_geo` with `needs_geo_pos=False`:
+        `"modules.<m>: kernel <fn>: reads <lon_geo|lat_geo>, which needs KernelSpec(..., needs_geo_pos=True)"`;
+      - `needs_geo_pos=True` when the kernel reads neither `lon_geo` nor
+        `lat_geo`:
+        `"modules.<m>: kernel <fn>: needs_geo_pos=True, but the kernel reads neither lon_geo nor lat_geo; valid: needs_geo_pos=False, or the inputs lon_geo, lat_geo"`.
+    - `n_j2000` gives the solar time argument of each sub-step (`n = JD(UT) -
+      2451545.0`, days since `2000-01-01 12:00 UT`), formed once per step on
+      the host by `kelp.engine.solar_time.days_since_j2000` at the sub-step
+      run-clock instants `t_n + (k * dt_sub) * time_dir` on the forcing time
+      axis's epoch and calendar (`kelp.readers.time_axis_epoch(ds)`, `units`
+      starting with `"seconds since "`). It requires no `needs_geo_pos` flag.
+      After the modules' own preflights, if any running `vertical_velocity`
+      term reads `n_j2000`, core preflight refuses an axis without a calendar
+      epoch (`"modules.<m>: kernel <fn>: the solar time argument n_j2000 needs a time axis with a calendar epoch (units 'seconds since …')"`)
+      or a calendar outside `kelp.engine.solar_time.CALENDAR_MAPPINGS`
+      (`"modules.<m>: kernel <fn>: time axis calendar <cal>: the solar time argument n_j2000 supports standard, gregorian, proleptic_gregorian, noleap, 365_day, 360_day, all_leap, 366_day"`),
+      and when accepted appends
+      `"  Solar time:        calendar <c>, mapping <m>"` after `"Column step:"`
+      in `kelp info` and the run log.
+    - All three names (`lon_geo`, `lat_geo`, `n_j2000`) are fixed inputs in
+      `kelp.api.HOOK_INPUTS["vertical_velocity"]` and therefore reserved
+      property names. Generated column drivers omit the `n_j` parameter and
+      geographic arrays whenever no term reads them, leaving drivers that do
+      not use them unchanged.
 - **Preflight, vertical column step, and `kelp info`.** Once the mesh, dataset,
   time axis, step, and seeds are known — and before any output is created —
   KELP runs `kelp.engine.preflight.preflight_modules`: it validates
@@ -1210,13 +1249,13 @@ modules:
   concurrent process its own `NUMBA_CACHE_DIR` (or pre-warm the cache). Cleanup
   is explicit only: `kelp.backends.numba.driver_gen.clean_generated(folder)`
   (or with `$KELP_GENERATED_DIR` set; raises `ValueError` if neither is given).
-- **Built-in and runtime-registered modules.** `buoyancy` (§8.1) is the
-  built-in physics module shipping in this version (imported lazily when named
-  under `modules:`). Additional custom modules may still be registered at run
-  time with `kelp.engine.registry.register_module` and may declare per-particle
-  properties, boundary outcomes, status proposals, `init_particles` kernels,
-  `vertical_velocity` kernels driven by the vertical column step, and
-  `post_step` kernels.
+- **Built-in and runtime-registered modules.** `buoyancy` (§8.1) and `dvm`
+  (§8.2) are the built-in physics modules shipping in this version (each
+  imported lazily when named under `modules:`). Additional custom modules may
+  still be registered at run time with `kelp.engine.registry.register_module`
+  and may declare per-particle properties, boundary outcomes, status proposals,
+  `init_particles` kernels, `vertical_velocity` kernels driven by the vertical
+  column step, and `post_step` kernels.
 
 ### 8.1 `modules.buoyancy` — settling and rising particles
 
@@ -1504,6 +1543,292 @@ modules:
   backward, rising fish eggs, settling microplastics, oil droplets surfacing and
   re-entering after Nordam et al. (2023), mixed-layer residence, and a sigma
   column) lives in `tests/test_buoyancy_validation.py`.
+
+### 8.2 `modules.dvm` — diel vertical migration
+
+`dvm` (`kelp.modules.dvm`, built-in module id `33`, version `"1"`) moves each
+active particle towards a target depth band `[z_t, z_b]` (**m, positive down**)
+inside the vertical column step on top of the ocean vertical velocity `w`, any
+vertical `A_z` diffusion kick, and any other `vertical_velocity` module:
+
+```text
+w_swim = clip(GAMMA · (z_t - z_refl) / dt_sub, 0, w_down)
+       + clip(GAMMA · (z_b - z_refl) / dt_sub, -w_up, 0)
+```
+
+evaluated at the post-reflection depth `z_refl` of each sub-step. Above the
+band (`z_refl < z_t`) the particle descends at up to `w_down`; below the band
+(`z_refl > z_b`) it rises at up to `w_up`; inside the band `w_swim = 0`. When
+an edge is closer than one sub-step's travel, the limiter cuts the speed so the
+particle stops on the edge without overshooting or teleporting, and the factor
+`GAMMA = 1 - 2^-51` (one minus twice the float64 machine epsilon) keeps the
+rounded step `z_refl + w_swim · dt_sub` strictly short of an edge lying on the
+sea surface or the bed so swimming alone never fires a boundary outcome. Each
+band is clipped to the local water column `[z_top, z_bot]` (`[z_levels[0],
+depth]` on z-level meshes; `[0, max(max(H_p, Dmin) - z0b_min, 0)]` on FESOM-C
+sigma meshes), so a band deeper than the local bed collapses onto
+`[z_bot, z_bot]` and the swimmer rests `ALIVE` on the bed.
+
+The module declares no per-particle property, no random stream, no boundary
+outcomes, no status proposals, and no state: it writes no per-particle variable
+to trajectory output and nothing extra to restarts, so sharded, resumed, and
+multi-threaded runs reproduce the uncut run bit for bit.
+
+- **The three rules (`rule`):**
+  - `solar_switch` (default): targets `day_band` while the sun's elevation `h`
+    satisfies `sin h > sin h_c`, and `night_band` otherwise. A deeper
+    `day_band` than `night_band` produces classical diel vertical migration; a
+    shallower `day_band` produces reverse migration (daytime ascent and
+    night-time descent; Bandara et al. 2021; Steidle & Vennell 2024). In
+    continuous polar day (`sin h > sin h_c` throughout) or continuous polar
+    night (`sin h <= sin h_c` throughout), no switching occurs and particles
+    stay in the active band. The default `h_c = 0°` is the geometric horizon
+    (without atmospheric refraction; the reference used for scattering-layer
+    timing by Bianchi & Mislan 2015); `h_c = -6°` and `h_c = -12°` mark the
+    starts of nautical and astronomical twilight — at high latitudes such as
+    Kongsfjorden (79° N), classical migration continues into twilight until
+    early December and restarts in early January (Last et al. 2016), which
+    `h_c ≈ -12°` reproduces.
+  - `isolume`: follows the depth
+    `z* = ln(max(I_0, 1e-12 · i_pref) / i_pref) / k_c` where clear-sky surface
+    irradiance `I_0 = i_zen · tau(sin h)` attenuated by the constant
+    coefficient `k_c` equals the preferred irradiance `i_pref` (Richards et al.
+    1996, Eqs. 8–10, with `sin h` in place of their clock argument and
+    `tau(s) = i_s + 0.5 · (1 - i_s) · (1 + s + sqrt(epsilon + s^2) - sqrt(epsilon + 1))`),
+    targeting `[z* - deadband, z* + deadband]` clipped first to
+    `[z_min, z_max]` and then to `[z_top, z_bot]`. Near sunrise and sunset the
+    isolume can move faster than `w_down` or `w_up`, so swimmers lag behind it
+    and catch up later (Richards et al. 1996).
+  - `fixed_band`: swims towards a single constant band `band`, clipped to
+    `[z_top, z_bot]`. Uses neither geographic un-rotation nor solar time
+    (runs on any time axis, even without a calendar epoch or with an
+    unsupported calendar, and its generated column driver omits `n_j` and
+    `lon_geo`/`lat_geo`).
+
+- **Keys, defaults, and valid values:**
+
+| Key | Default | Rules | Valid values and meaning |
+|---|---|---|---|
+| `rule` | `solar_switch` | all | `solar_switch`, `isolume`, or `fixed_band`. |
+| `w_down`, `w_up` | *(at least one required; the other equals it)* | all | Finite real numbers in `[1e-5, 0.3]` m/s (maximum descent and ascent speeds; typical values range from ~0.5 mm/s for copepod nauplii (Johnsen et al. 2014) and ~2 mm/s for small zooplankton (Richards et al. 1996) through ~10–16 mm/s in ADCP zooplankton communities (Cisewski et al. 2010) to 6.5–7.6 cm/s for sound-scattering layers (Bianchi & Mislan 2015)). |
+| `day_band` | *(required)* | `solar_switch` | Two-element list or tuple `[z_t, z_b]` in m with `0 <= z_t <= z_b` (not compared with `night_band`). |
+| `night_band` | *(required)* | `solar_switch` | Two-element list or tuple `[z_t, z_b]` in m with `0 <= z_t <= z_b`. |
+| `h_c` | `0.0` | `solar_switch` | Finite real number in `[-18, 10]` degrees (solar elevation threshold). |
+| `i_pref` | *(required)* | `isolume` | Finite real number `> 0` (preferred irradiance, in the same units as `light.i_zen`). |
+| `light` | *(required)* | `isolume` | Mapping with keys `source`, `i_zen`, and optional `i_s`, `epsilon`. |
+| `light.source` | *(required)* | `isolume` | `solar` only in this version (`swr` and `par0` are refused). |
+| `light.i_zen` | *(required)* | `isolume` | Finite real number `> 0` (clear-sky surface irradiance with the sun at zenith, in the units of `i_pref`). |
+| `light.i_s` | `1.0e-6` | `isolume` | Finite real number in `[0, 1)` (night irradiance fraction of `tau`). |
+| `light.epsilon` | `1.0e-3` | `isolume` | Finite real number `> 0` (sunrise/sunset smoothing parameter of `tau`). |
+| `attenuation` | `{kind: constant, k_c: 0.04}` | `isolume` | Optional mapping with keys `kind` and `k_c`. |
+| `attenuation.kind` | `constant` | `isolume` | `constant` only in this version (`chl` is refused). |
+| `attenuation.k_c` | `0.04` | `isolume` | Finite real number in `[0.02, 2]` m⁻¹ (constant diffuse attenuation coefficient). |
+| `deadband` | `0.0` | `isolume` | Finite real number `>= 0` m (half-width around `z*` for depth hysteresis). |
+| `z_min` | `0.0` | `isolume` | Finite real number `>= 0` m (shallow migration limit). |
+| `z_max` | `null` | `isolume` | `null` (the local bed) or finite real number `>= z_min` m (deep migration limit). |
+| `band` | *(required)* | `fixed_band` | Two-element list or tuple `[z_t, z_b]` in m with `0 <= z_t <= z_b`. |
+| `dt_switch` | `600.0` | `solar_switch`, `isolume` | Finite real number `>= 1` s (largest sub-step `dt_sub` allowed for switch timing; refused for `fixed_band`). |
+
+- **Clear-sky solar source, solar time, and deferred light sources:**
+  - *Solar elevation:* `solar_switch` and `isolume` compute `sin h` using the
+    Astronomical Almanac's low-precision formulas (Michalsky 1988, as printed
+    by Zhang et al. 2021, Sect. 2.1–2.2, Eqs. 1–8, with the coefficients of its
+    code), at the particle's geographic position (`lon_geo`, `lat_geo`,
+    un-rotated from any `mesh.rotation` frame) and each sub-step's `n_j2000`.
+    The elevation error is at most about 0.03° for years 1950–2050 (no
+    atmospheric refraction, geocentric latitude, `h = 0°` geometric horizon;
+    error outside 1950–2050 is not bounded).
+  - *Clear-sky limits:* `light.source: solar` represents clear-sky solar
+    geometry only — there is no cloud cover, no sea-ice shading, and no
+    twilight irradiance model (`tau(sin h)` reaches `i_s` smoothly at night
+    rather than reproducing the multi-order drop of real twilight irradiance
+    between 0° and −12°).
+  - *Deferred light sources and attenuation:* field light sources (`swr`,
+    `par0`) and chlorophyll-based attenuation (`chl`) are not in this version
+    and are refused at parse:
+    - `"light.source '<source>': not in this version; use light.source: solar"`;
+    - `"attenuation.kind 'chl': not in this version; use attenuation.kind: constant"`.
+  - *Solar time and calendar mapping:* `n_j2000` (`JD(UT) - 2451545.0`) is
+    formed once per step on the host by
+    `kelp.engine.solar_time.days_since_j2000` at the sub-step run-clock times
+    `t_n + (k · dt_sub) · time_dir` on the forcing time axis's epoch
+    (`units = "seconds since ..."`, from `kelp.readers.time_axis_epoch`). With
+    `data.time_stamp` the epoch is the first record of the resolved axis (the
+    window centre, not the raw stamp), the same origin the run clock and the
+    output `time` use, so the solar time is that of the instant the run clock
+    represents. Under
+    `time.on_exhausted: cycle`, `t_n` is the unwrapped run clock, so the solar
+    clock continues smoothly across forcing seams. Supported calendars
+    (`kelp.engine.solar_time.CALENDAR_MAPPINGS`, compared lower-case):
+    - `standard`, `gregorian`, `proleptic_gregorian` → `"exact"` (the
+      difference to `2000-01-01 12:00 UT` is taken in the calendar itself,
+      preserving Julian dates before 1582-10-15 on `standard`/`gregorian`);
+    - `noleap`, `365_day` → `"labels"` (year, month, day, and time of day read
+      as a proleptic-Gregorian instant);
+    - `360_day`, `all_leap`, `366_day` → `"day_of_year"` (model day of year `d`
+      in `1 ... N_M` mapped to Gregorian day
+      `January 1 + (2 · (d - 1) · N_G + N_M) // (2 · N_M)` of the same year,
+      keeping UT time of day unchanged).
+    For `solar_switch` and `isolume`, any time axis without a calendar epoch or
+    with another calendar (such as `julian` or `none`) is refused in preflight
+    before any output and in `kelp info`:
+    - `"modules.dvm: rule <rule>: the solar time needs a time axis with a calendar epoch (units 'seconds since <date>'); valid: such a time axis, or rule: fixed_band"`;
+    - `"modules.dvm: rule <rule>: time axis calendar <cal> has no mapping to the solar time; valid: a time axis in standard, gregorian, proleptic_gregorian, noleap, 365_day, 360_day, all_leap, 366_day, or rule: fixed_band"`.
+
+- **Parse-time refusals** (all raised as `ValueError` prefixed with
+  `modules.dvm: ` before any output and in `kelp info`):
+  - invalid `rule` (`"rule: <v>; valid: solar_switch, isolume, fixed_band"`);
+  - a key belonging to another rule
+    (`"<key>: a key of rule <owners>, not of rule <rule>; valid: <rule keys>"`,
+    such as `day_band` or `dt_switch` under `fixed_band`), or any unknown key
+    at the top level, inside `light`, or inside `attenuation`;
+  - neither `w_down` nor `w_up` given (`"w_down or w_up is required; valid: a finite number of m/s in [1e-05, 0.3]"`), or either speed out of `[1e-5, 0.3]`, non-finite, non-real, or boolean;
+  - missing `day_band`/`night_band` (`solar_switch`) or `band` (`fixed_band`),
+    or any band that is not a 2-element list/tuple with `0 <= z_t <= z_b`;
+  - `h_c` outside `[-18, 10]` degrees, `dt_switch < 1` s, `i_pref <= 0`,
+    missing `light` or `light.source`, `light.source` set to `swr`/`par0` (or
+    unknown), missing or `<= 0` `light.i_zen`, `light.i_s` outside `[0, 1)`,
+    `light.epsilon <= 0`, `attenuation.kind` set to `chl` (or unknown),
+    `attenuation.k_c` outside `[0.02, 2]`, negative `deadband`/`z_min`/`z_max`,
+    or `z_max < z_min` (`"z_max: <v> is shallower than z_min <lo>; valid: z_max >= z_min, or null (the local bed)"`).
+
+- **3-D requirement, mesh support, and backward tracking:**
+  - `dvm` requires a 3-D run (`mode.Fdrift3D: true`); 2-D runs are refused by
+    capability row `dvm_2d`
+    (`"diel migration needs a 3-D run (mode.Fdrift3D: true)"`).
+  - Supported on FESOM2, FESOM 1.4, and HEALPix 3-D z-level meshes (capability
+    row `default`) and on FESOM-C 3-D sigma meshes (capability row `dvm_sigma`:
+    `"the vertical column step on the end-of-step sigma column"`, with constant
+    `az_const` or no `A_z`). Refused with `numerics.integrator: rk45` (row
+    `rk45`) and NEMO C-grid 3-D (`mesh.nemo_grid: cgrid`, row `nemo_cgrid_3d`).
+  - **Backward runs (`mode.time_dir < 0`) are refused** (`backward_policy() =
+    BackwardPolicy.REFUSE`:
+    `"modules.dvm: backward tracking refused by the module (backward policy refuse)"`;
+    also refused in `preflight`:
+    `"backward tracking: a band attracts, so the swimming is not time-reversible; valid: mode.time_dir: 1"`):
+    converging onto a target band is many-to-one and cannot be inverted.
+
+- **Preflight guards, `N_sub`, and attributes:**
+  - *Sub-step count (`N_sub`):* `dvm` emits `"set"` sub-step guards:
+    - `"layer crossing"` with bound `0.5 · Δz_min / max(w_down, w_up)` whenever
+      mesh-wide `Δz_min` is finite (on z-level meshes `Δz_min` is the thinnest
+      full wet layer across the entire water column from `z_levels[0]` to
+      `max(depth)`, counting full layers only so every shard receives the same
+      `N_sub` regardless of seed depths; on z-level meshes with thin surface
+      layers, those thin layers set `Δz_min` even when target bands lie deeper,
+      which can raise `N_sub` noticeably; on sigma meshes `Δz_min` is the
+      smallest positive `|Δσ|` times the median wet depth, as for `buoyancy` —
+      a mesh-wide bound, the same in every shard, so in columns much shallower
+      than the median a sub-step can cross more than half a sigma layer);
+    - `"switch timing"` with bound `dt_switch` (for `solar_switch` and
+      `isolume` only; omitted for `fixed_band`).
+    The core sets `N_sub = max(1, N_Az, ceil(|dt| / bound))` over all `"set"`
+    guards, so `dvm` sets `N_sub > 1` whenever needed even with vertical `A_z`
+    diffusion off.
+  - *Outer-step warning:* whenever `Δz_min` is finite, preflight also emits an
+    `OuterGuard("layer crossing per step", 0.5 · Δz_min / max(w_down, w_up))`,
+    warning when `max(w_down, w_up) · |dt| > 0.5 · Δz_min` (naming
+    `dt = <bound> s`; more sub-steps do not reduce the horizontal/vertical
+    splitting over an outer step).
+  - *Global attributes* (all shard-, leg-, and realization-invariant):
+    - every rule: `dvm_rule` (`str`), `dvm_n_sub` (`int`, equal to `run.n_sub`);
+    - `solar_switch`: also `dvm_h_c_deg` (`float`) and `dvm_calendar_mapping`
+      (`str`);
+    - `isolume`: also `dvm_light_source` (`"solar"`), `dvm_attenuation`
+      (`"constant"`), and `dvm_calendar_mapping` (`str`);
+    - `fixed_band`: `dvm_rule` and `dvm_n_sub` only.
+
+- **Pairing `modules.dvm` with `modules.buoyancy`:**
+  Both modules write the multi-writer resource `velocity.vertical`; the core
+  orders them by name (`buoyancy`, `dvm`) and sums their terms inside each
+  sub-step (`w_col = w_term(buoyancy) + w_dvm`, and floating-point addition of
+  two terms commutes). No limiter acts on the sum (only on DVM's own term), and
+  each module's preflight guard uses its own speed — DVM's `"set"` sub-step
+  guards raise `N_sub` for the whole column step and therefore satisfy
+  buoyancy's `"warn"` sub-step guard whenever the resulting `dt_sub` is small
+  enough. Three consequences apply when both are active:
+  1. *Steady band-edge offset:* a swimmer holding an interior band against
+     buoyancy sits `|w_sink| · dt_sub` beyond the edge towards which buoyancy
+     pushes it (below `z_b` for a sinker, above `z_t` for a riser); the offset
+     halves with `dt_sub` and vanishes in the continuum limit.
+  2. *Overwhelmed swimming cap:* if `|w_sink|` exceeds the opposing swimming
+     cap (`w_up` for a sinker, `w_down` for a riser), the swimmer cannot hold
+     the band and leaves it at the net speed (`w_sink - w_up` for a sinker).
+  3. *Boundary outcomes on clipped bands:* `dvm` writes no boundary resource,
+     so buoyancy's `surface_outcome` and `bed_outcome` govern the sea surface
+     and the bed. Where a target band collapses onto the bed or surface, DVM
+     alone stops strictly short of the boundary (`GAMMA`) and never fires an
+     outcome, whereas a nonzero `w_sink` pushing into that boundary carries the
+     particle across it and triggers buoyancy's outcome (`to_settled` /
+     `to_retired` at the bed for a sinker, `to_surfaced` at the surface for a
+     riser). Use `clamp_alive` when swimmers resting on the bed or surface
+     should stay `ALIVE`.
+
+- **Worked example (classical solar-switched DVM with vertical mixing):**
+
+```yaml
+mode:
+  Fdrift2D: false
+  Fdrift3D: true
+  time_dir: 1.0
+  w_positive: up
+
+numerics:
+  dt: 3600.0
+  integrator: rk2
+  uv_interp: barycentric
+  w_interp: barycentric
+  temporal_interp: true
+  output_freq: 1
+  diffusion:
+    enabled: true
+    scheme: uniform
+    az_enabled: true
+    az_const: 1.0e-3
+    seed: 7
+
+mesh:
+  type: fesom2
+  meshpath: path/to/fesom.mesh.diag.nc
+  rotation: fesom2             # geographic (lon_geo, lat_geo) is un-rotated for solar geometry
+
+data:
+  ncinput: path/to/output_dir/
+  inicloud: seeds.dat
+  output_path: dvm.zarr
+  time_averaging: mean
+
+time:
+  start_time_idx: 0
+  n_steps: 72
+  on_exhausted: stop
+
+modules:
+  dvm:
+    rule: solar_switch
+    w_down: 0.01               # m/s; w_up defaults to w_down if omitted
+    w_up: 0.01
+    day_band: [100.0, 150.0]   # m, positive down (shallower day_band = reverse migration)
+    night_band: [0.0, 30.0]
+    h_c: 0.0                   # deg (use -6.0 or -12.0 for polar twilight)
+    dt_switch: 600.0           # s
+```
+
+  For isolume following, set `rule: isolume` with `i_pref`,
+  `light: {source: solar, i_zen: 1.0, i_s: 1.0e-6, epsilon: 1.0e-3}`, and
+  optional `attenuation: {kind: constant, k_c: 0.04}`, `deadband`, `z_min`,
+  `z_max`, and `dt_switch`. For depth keeping without solar geometry, set
+  `rule: fixed_band` with `band: [50.0, 80.0]` and `w_down`/`w_up` (omitting
+  `dt_switch`).
+
+- **Tests:** host solar time and calendar mappings are tested in
+  `tests/test_solar_time.py`; the `vertical_velocity` inputs (`needs_geo_pos`,
+  `lon_geo`, `lat_geo`, `n_j2000`), driver byte identity, rotated-frame
+  un-rotation, and core preflight refusals live in
+  `tests/test_column_solar_inputs.py`; solar geometry, polar switching
+  calendar, band velocity and round-off guard, isolume band, parse refusals,
+  canonical config, declarations, capability rows, preflight guards, calendar
+  refusals, attributes, and `kelp info` live in `tests/test_dvm_module.py`.
 
 ## 9. Command-line overrides
 

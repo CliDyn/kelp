@@ -24,12 +24,16 @@ KNOWN_HOOKS = ("init_particles", "update_state", "velocity_add", "velocity_lock"
 #: "const.<identifier>" (a run constant from the module's Preflight.constants) and, for init_particles only,
 #: "seed_column_<k>" (k >= 7, 1-based column of the seed file).  post_step: "z_top", "z_bot" bound
 #: the end-of-step column; "status0", "reason0" are a particle's status and reason at the step start
-#: (after release and expiry), "status", "reason" those after the step and the beaching hook
+#: (after release and expiry), "status", "reason" those after the step and the beaching hook.
+#: vertical_velocity: "lon_geo", "lat_geo" are the geographic position at the end of the step (the
+#: position un-rotated from the frame of mesh.rotation; a kernel that reads them declares
+#: KernelSpec(..., needs_geo_pos=True)); "n_j2000" is the solar time argument of the sub-step, the
+#: days since 2000-01-01 12:00 UT (JD(UT) - 2451545.0) on the calendar of the forcing time axis
 HOOK_INPUTS: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "init_particles": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g",
                        "seed", "real_id", "module_id"),
     "vertical_velocity": ("t", "age", "dt", "time_dir", "lon", "lat", "z_refl", "dt_sub", "sub_step",
-                          "z_top", "z_bot"),
+                          "z_top", "z_bot", "lon_geo", "lat_geo", "n_j2000"),
     "post_step": ("t", "age", "dt", "time_dir", "z", "lon", "lat", "pid", "release_g", "g", "seed",
                   "real_id", "module_id", "z_top", "z_bot", "status0", "reason0", "status",
                   "reason"),
@@ -72,11 +76,17 @@ class KernelSpec:
         The kernel.
     inputs, outputs : tuple of str
         The names the kernel reads and writes.
+    needs_geo_pos : bool
+        The kernel reads the geographic position ``lon_geo``, ``lat_geo``
+        (``vertical_velocity`` kernels only in this version of KELP); the
+        registry refuses either input without it, and the flag on a kernel
+        that reads neither.
     """
     hook: str
     function: Callable[..., Any]
     inputs: Tuple[str, ...] = ()
     outputs: Tuple[str, ...] = ()
+    needs_geo_pos: bool = False
 
 
 class BackwardPolicy(enum.Enum):

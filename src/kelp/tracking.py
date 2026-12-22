@@ -3089,9 +3089,10 @@ def _run_single_realization(
         if module_plan.active:
             column_hand_over = hand_over_kick
         if module_plan.init is not None or module_plan.column is not None:
+            # the epoch of the forcing axis: the solar time argument of a column term
             init_step, column_step = make_steps(
                 modules, mesh, numerics, generated_folder, file_times=file_times,
-                seed_columns=module_seed_columns)
+                seed_columns=module_seed_columns, epoch=time_axis_epoch(ds))
     # The post_step kernels of the modules: after the beaching hook, before the
     # resolver (None without a post_step kernel: the loop is unchanged)
     post_step = None

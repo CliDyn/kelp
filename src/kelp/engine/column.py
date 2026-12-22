@@ -19,6 +19,13 @@ built once per run into the folder :func:`build_drivers` names (beside the
 run's output).  ``kelp.backends`` is imported only inside the functions and
 classes here, so importing this module loads no compiled backend.
 
+A column term may read the solar time argument ``n_j2000`` of each sub-step
+(:func:`kelp.engine.solar_time.days_since_j2000` of the sub-step's run-clock
+time on the epoch and calendar of the forcing time axis, formed once per step
+on the host) and the geographic position ``lon_geo``, ``lat_geo`` (the
+post-step position un-rotated from the frame of ``mesh.rotation``); the
+column step forms them only when a term reads them.
+
 The column step keeps nothing between steps except the record monitor of the
 ``A_z`` field (which records it has checked), and the post-step hook keeps
 nothing, so a resumed, sharded or threaded run gives the bytes of the uncut
@@ -35,7 +42,7 @@ import numpy as np
 
 from ..api import Boundaries, Outcome
 from ..core.particles import ParticleState, ParticleStatus, StatusReason
-from .preflight import DEFAULT_AZ_GUARD_F, ColumnPlan, az_curvature_bound
+from .preflight import DEFAULT_AZ_GUARD_F, NO_EPOCH_TEXT, ColumnPlan, az_curvature_bound
 from .status import IGNORE_PROPOSALS, NO_CHANGE, StatusProposal
 
 __all__ = ["ColumnStep", "InitStep", "PostStep", "build_drivers", "hand_over_kick",
@@ -44,6 +51,8 @@ __all__ = ["ColumnStep", "InitStep", "PostStep", "build_drivers", "hand_over_kic
 _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
 _SEED_COLUMN = "seed_column_"
+#: the column inputs of the geographic position (the post-step position, un-rotated)
+_GEO = ("lon_geo", "lat_geo")
 #: the status of each non-default outcome (CLAMP_ALIVE keeps the particle ALIVE)
 _OUTCOME_STATUS = {
     Outcome.TO_SURFACED: int(ParticleStatus.SURFACED),
@@ -145,11 +154,14 @@ def _release_g(state: ParticleState) -> np.ndarray:
 
 
 def _particle_arrays(names: Sequence[str], state: ParticleState,
-                     seed_columns: Mapping[int, np.ndarray]) -> Dict[str, np.ndarray]:
+                     seed_columns: Mapping[int, np.ndarray],
+                     geo: Optional[Mapping[str, np.ndarray]] = None) -> Dict[str, np.ndarray]:
     out: Dict[str, np.ndarray] = {}
     for name in names:
         if name in ("z", "lon", "lat"):
             out[name] = np.ascontiguousarray(getattr(state, name), dtype=np.float64)
+        elif name in _GEO:
+            out[name] = geo[name]
         elif name.startswith(_SEED_COLUMN):
             out[name] = seed_columns[int(name[len(_SEED_COLUMN):])]
         else:
@@ -272,13 +284,39 @@ class ColumnStep:
         The run constants of the layout (:func:`run_constants`).
     outcomes : ((int, int, bool), (int, int, bool))
         :func:`run_outcomes`.
+    epoch : (str, str) or None
+        ``(units, calendar)`` of the forcing time axis
+        (:func:`kelp.readers.time_axis_epoch`): the run clock is seconds since
+        that epoch.  Read only when a term reads ``n_j2000``.
+
+    Raises
+    ------
+    ValueError
+        A term reads ``n_j2000`` and ``epoch`` is None, or its calendar is
+        not one :func:`kelp.engine.solar_time.calendar_mapping` maps.
     """
 
     def __init__(self, plan: ColumnPlan, mesh, numerics, folder: Optional[Path], *, file_times,
-                 constants, outcomes) -> None:
+                 constants, outcomes, epoch: Optional[Tuple[str, str]] = None) -> None:
         from kelp.backends.numba.hook_drivers import ColumnDriver
         _source, _fp, layout, kernels = plan.column
         self.driver = ColumnDriver(kernels, layout, folder=folder)
+        #: ``(units, calendar)`` of the solar time argument; None when no term reads it
+        self._epoch = None
+        if self.driver.reads_n_j2000:
+            from .solar_time import calendar_mapping
+            if epoch is None:
+                raise ValueError(NO_EPOCH_TEXT)
+            calendar_mapping(epoch[1])
+            self._epoch = (str(epoch[0]), str(epoch[1]))
+        #: the rotation matrix of the geographic position; None when no term reads it or the
+        #: mesh is geographic
+        self._geo = any(name in layout.particle for name in _GEO)
+        self._rotation = None
+        angles = getattr(mesh, "rotation_angles", None)
+        if self._geo and angles is not None:
+            from ..core.rotation import euler_matrix
+            self._rotation = euler_matrix(*angles)
         self.plan = plan
         self._layout = layout
         self._constants = np.asarray(constants, dtype=np.float64)
@@ -368,21 +406,46 @@ class ColumnStep:
             seed, real, pid_offset, step_i = (int(self._numerics.diffusion.seed), real_id,
                                               particle_offset, g)
         n_sub = self.plan.n_sub
+        dt_sub = float(step_len) / n_sub
+        n_j2000 = None
+        if self._epoch is not None:
+            # the instant of each sub-step, as the driver forms t_k
+            from .solar_time import days_since_j2000
+            times = float(t_n) + (np.arange(n_sub, dtype=np.float64) * dt_sub) * float(time_dir)
+            n_j2000 = np.ascontiguousarray(days_since_j2000(times, *self._epoch),
+                                           dtype=np.float64)
         z_out, status, reason = self.driver(
             alive, np.ascontiguousarray(state.z, dtype=np.float64), z_bot, nn, _release_g(state),
             pid_offset=int(pid_offset), seed=int(seed), real_id=int(real), g=int(step_i),
             t_n=float(t_n), time_dir=float(time_dir), dt=self._dt,
-            dt_sub=float(step_len) / n_sub, n_sub=n_sub, kick=kick, zlevel=not self._sigma,
+            dt_sub=dt_sub, n_sub=n_sub, kick=kick, zlevel=not self._sigma,
             has_field=has_field,
             az_field=np.ascontiguousarray(az_field, dtype=np.float64) if has_field else None,
             az_const=az_const, z_levels=self._z_levels if has_field else None,
             node_depth=self._depth if has_field else None, z_top=self._z_top,
             top=self._top, bottom=self._bottom,
             consts=self._constants if self._constants.size else None,
-            particle=_particle_arrays(self._layout.particle, state, {}))
+            particle=_particle_arrays(self._layout.particle, state, {},
+                                      self._geo_position(state)),
+            n_j2000=n_j2000)
         if settled is not None and settled.any():
             z_out[settled] = z_bot[settled]
         return state.replace(z=z_out), StatusProposal(status=status, reason=reason)
+
+    def _geo_position(self, state: ParticleState) -> Optional[Dict[str, np.ndarray]]:
+        """``lon_geo``, ``lat_geo`` of every particle: the post-step position, un-rotated from
+        the mesh frame (the position itself on a geographic mesh); None when no term reads
+        them."""
+        if not self._geo:
+            return None
+        lon = np.ascontiguousarray(state.lon, dtype=np.float64)
+        lat = np.ascontiguousarray(state.lat, dtype=np.float64)
+        if self._rotation is not None:
+            from ..core.rotation import unrotate_lonlat
+            lon, lat = unrotate_lonlat(lon, lat, self._rotation)
+            lon = np.ascontiguousarray(lon, dtype=np.float64)
+            lat = np.ascontiguousarray(lat, dtype=np.float64)
+        return {"lon_geo": lon, "lat_geo": lat}
 
     # -- the A_z record monitor -------------------------------------------
 
@@ -433,9 +496,12 @@ class ColumnStep:
 
 
 def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
-               seed_columns) -> Tuple[Optional[InitStep], Optional[ColumnStep]]:
+               seed_columns, epoch: Optional[Tuple[str, str]] = None
+               ) -> Tuple[Optional[InitStep], Optional[ColumnStep]]:
     """The :class:`InitStep` and :class:`ColumnStep` of a preflighted run (None for
-    the one it does not have)."""
+    the one it does not have); ``epoch`` is ``(units, calendar)`` of the forcing time
+    axis (:func:`kelp.readers.time_axis_epoch`), read by the column step only when a
+    term reads ``n_j2000``."""
     plan = resolved.plan
     default_seed = int(numerics.diffusion.seed)
     init = column = None
@@ -447,7 +513,7 @@ def make_steps(resolved, mesh, numerics, folder: Optional[Path], *, file_times,
     if plan.column is not None:
         column = ColumnStep(plan, mesh, numerics, folder, file_times=file_times,
                             constants=run_constants(resolved, plan.column[2]),
-                            outcomes=run_outcomes(resolved))
+                            outcomes=run_outcomes(resolved), epoch=epoch)
     return init, column
 
 

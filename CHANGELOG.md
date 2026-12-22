@@ -57,8 +57,8 @@ the tracker was developed privately from 2026-06.
   ordering with cycle-member reporting, and data-driven `PAIR_RULES` starting
   with `lock_combined`), and capability matrix (`kelp.engine.capabilities`:
   `RunFacts`, `run_facts`, first-match `ROWS` covering `rk45`, `nemo_cgrid_3d`,
-  `buoyancy_2d`, `buoyancy_sigma`, and `fesomc_sigma`, and `render_markdown`
-  pinned against `docs/architecture.md`).
+  `buoyancy_2d`, `buoyancy_sigma`, `dvm_2d`, `dvm_sigma`, and `fesomc_sigma`,
+  and `render_markdown` pinned against `docs/architecture.md`).
 - Optional `modules:` configuration section (`AppConfig.modules`, raw mapping
   validated at `load_config` and again in `run_tracking` before any output;
   `resolve_composition` moved verbatim to `kelp.core.config` with
@@ -284,6 +284,62 @@ the tracker was developed privately from 2026-06.
     trajectory store that already holds records but lacks a declared written
     property is refused before any record is appended. Runs without written
     module properties remain byte-identical.
+- Solar time and geographic position inputs for `vertical_velocity` physics
+  module kernels (`kelp.api.HOOK_INPUTS["vertical_velocity"]`: `lon_geo`,
+  `lat_geo`, `n_j2000`; `KernelSpec.needs_geo_pos: bool = False`;
+  `kelp.engine.solar_time`: `CALENDAR_MAPPINGS`, `calendar_mapping`,
+  `days_since_j2000`):
+  - `lon_geo` and `lat_geo` provide the end-of-step geographic coordinates
+    (un-rotated from `mesh.rotation` via `kelp.core.rotation.unrotate_lonlat`,
+    or the mesh coordinates directly on a geographic mesh), formed once per step
+    only when a term reads them. Module resolution refuses `lon_geo`/`lat_geo`
+    without `needs_geo_pos=True`, `needs_geo_pos=True` on any hook other than
+    `vertical_velocity`, `needs_geo_pos=True` when neither geographic input is
+    read, and non-boolean `needs_geo_pos` values (`numpy.bool_` accepted, `int`
+    refused). All three new names are reserved property names.
+  - `n_j2000` provides `JD(UT) - 2451545.0` (days since `2000-01-01 12:00 UT`)
+    for each sub-step, computed once per step on the host from the sub-step
+    run-clock instants `t_n + (k * dt_sub) * time_dir` on the forcing time
+    axis's epoch (`kelp.readers.time_axis_epoch`, `"seconds since ..."`) and
+    calendar (`standard`/`gregorian`/`proleptic_gregorian` → `exact`,
+    `noleap`/`365_day` → `labels`, `360_day`/`all_leap`/`366_day` →
+    `day_of_year`; other calendars and epochless axes refused by core preflight
+    and `ColumnStep`; accepted runs print `Solar time: calendar <c>, mapping
+    <m>` in `kelp info` and the run log).
+  - Column drivers conditionally include `n_j` (after `consts`) and geographic
+    arrays only when a term reads them (`ColumnDriver.reads_n_j2000`), keeping
+    generated driver text, fingerprints, and outputs byte-identical for every
+    run that reads neither.
+- Built-in **dvm** physics module (`modules.dvm`,
+  `kelp.modules.dvm:DielMigration`, module id `33`) for diel vertical migration
+  in 3-D runs on z-level meshes (FESOM2, FESOM 1.4, HEALPix) and FESOM-C sigma
+  meshes:
+  - Moves active particles towards a target depth band `[z_t, z_b]` inside the
+    vertical column step with the capped band velocity (`w_down`, `w_up` in
+    `[1e-5, 0.3]` m/s; `GAMMA = 1 - 2^-51` so swimming alone never crosses a
+    column boundary by round-off), clipped to the local water column. Supports
+    three rules: `solar_switch` (day/night bands switched by clear-sky solar
+    elevation `sin h > sin h_c`, classical or reverse migration), `isolume`
+    (clear-sky `light.source: solar` with constant attenuation
+    `attenuation.kind: constant`, deadband, and `[z_min, z_max]`; `swr`,
+    `par0`, and `chl` are refused in this version), and `fixed_band` (constant
+    band, no solar time or geographic arrays rendered).
+  - Solar elevation uses the Astronomical Almanac low-precision formulas
+    (Michalsky 1988; Zhang et al. 2021) at geographic `(lon_geo, lat_geo)` and
+    sub-step `n_j2000`; solar rules require a time axis with a calendar epoch
+    in a supported calendar.
+  - Refused in 2-D runs (`dvm_2d`), backward runs (`BackwardPolicy.REFUSE`),
+    with `rk45`, and with NEMO C-grid 3-D; allowed on FESOM-C sigma
+    (`dvm_sigma`).
+  - Preflight sets `"set"` sub-step guards for layer crossing
+    (`0.5 * dz_min / max(w_down, w_up)` using the mesh-wide thinnest full wet
+    layer so every shard receives the same `N_sub`) and switch timing
+    (`dt_switch` for solar rules), plus an outer-step layer-crossing warning.
+    Stamps shard-invariant `dvm_*` global attributes (`dvm_rule`, `dvm_n_sub`,
+    and for solar rules `dvm_calendar_mapping`, `dvm_h_c_deg` or
+    `dvm_light_source`/`dvm_attenuation`). Stateless with no per-particle
+    properties or random draws; pairs with `modules.buoyancy` by summing
+    vertical speeds inside each sub-step.
 
 ### Changed
 

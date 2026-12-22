@@ -183,12 +183,14 @@ driver that calls `load_mesh` directly must apply them itself.
 A physics module written against `kelp.api.Module` and configured under the
 optional `modules:` section (`configuration.md` §8) declares its per-particle
 properties, the resources it writes and reads, its random-stream identifiers,
-its backward-tracking policy, its boundary outcomes, and kernels on the two
-hooks this version drives: `init_particles` and `vertical_velocity` (the
-vertical column step; `configuration.md` §8, `dev/engine.md`), and (in later
-versions) its required fields. `buoyancy` (`kelp.modules.buoyancy`, id `32`)
-ships as the first built-in physics module (per-particle settling or rise
-velocity with sea-surface and bed outcomes); properties are carried,
+its backward-tracking policy, its boundary outcomes, and kernels on the three
+hooks this version drives: `init_particles`, `vertical_velocity` (the
+vertical column step; `configuration.md` §8, `dev/engine.md`) and `post_step`,
+and (in later versions) its required fields. Two built-in physics modules ship:
+`buoyancy` (`kelp.modules.buoyancy`, id `32`: per-particle settling or rise
+velocity with sea-surface and bed outcomes) and `dvm` (`kelp.modules.dvm`,
+id `33`: diel vertical migration toward a depth band set by the sun or by an
+isolume of clear-sky light; with `buoyancy` the two speeds add); properties are carried,
 checkpointed, and resumed, and runs without modules remain byte-identical.
 
 Before any output is opened, the module registry checks every configured module
@@ -205,6 +207,8 @@ rows are evaluated from top to bottom and the first matching row decides.
 | nemo_cgrid_3d | numba | nemo_cgrid | z_level | any | any | any | no | the NEMO C-grid 3-D step is its own kernel, without module hooks |
 | buoyancy_2d | any | any | 2d | any | any | buoyancy | no | buoyancy needs a 3-D run (mode.Fdrift3D: true) |
 | buoyancy_sigma | numba | fesomc | sigma | any | any | buoyancy | yes | the vertical column step on the end-of-step sigma column |
+| dvm_2d | any | any | 2d | any | any | dvm | no | diel migration needs a 3-D run (mode.Fdrift3D: true) |
+| dvm_sigma | numba | fesomc | sigma | any | any | dvm | yes | the vertical column step on the end-of-step sigma column |
 | fesomc_sigma | numba | fesomc | sigma | any | any | any | no | no other module supports sigma coordinates in this version |
 | default | any | any | any | any | any | any | yes | the fixed-step Euler, RK2 and RK4 paths |
 

@@ -35,11 +35,16 @@ driver's fingerprint as roots of the walk.
 
 Inputs a kernel may read (``HOOK_INPUTS`` of :mod:`kelp.api`): the fixed names
 of its hook, a float64 per-particle array named in the layout (a property;
-``z``, ``lon``, ``lat`` and ``seed_column_<k>`` of the init hook; ``lon`` and
-``lat`` of the column hook; ``z``, ``lon``, ``lat`` of the post_step hook) and
+``z``, ``lon``, ``lat`` and ``seed_column_<k>`` of the init hook; ``lon``,
+``lat``, ``lon_geo`` and ``lat_geo`` of the column hook; ``z``, ``lon``,
+``lat`` of the post_step hook) and
 a run constant ``const.<name>`` of its own
 module (the layout's key ``constant_key(module_id, name)``; the values are
-passed at call time, so a new value reuses the compiled driver).
+passed at call time, so a new value reuses the compiled driver).  A column
+term that reads ``n_j2000`` reads ``n_j[k]`` in sub-step ``k``: the driver
+then takes the array ``n_j`` (one value per sub-step) after ``consts``.  A
+driver whose terms read neither ``n_j2000`` nor a geographic array has the
+text it had before these inputs existed.
 """
 from __future__ import annotations
 
@@ -72,7 +77,8 @@ _INIT = "init_particles"
 _COLUMN = "vertical_velocity"
 _POST = "post_step"
 #: fixed inputs that are per-particle arrays of the layout
-_ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat"), _POST: ("z", "lon", "lat")}
+_ARRAY_INPUTS = {_INIT: ("z", "lon", "lat"), _COLUMN: ("lon", "lat", "lon_geo", "lat_geo"),
+                 _POST: ("z", "lon", "lat")}
 #: the outputs a post_step kernel may have, in this order
 _POST_OUTPUTS = (("status", "reason", "z"), ("status", "reason"))
 _SEED_COLUMN_RE = re.compile(r"seed_column_([0-9]+)\Z")
@@ -96,7 +102,8 @@ class HookLayout:
     particle : tuple of str
         The float64 per-particle arrays the kernels read, in argument order:
         properties; ``z``, ``lon``, ``lat`` and ``seed_column_<k>`` (init);
-        ``lon`` and ``lat`` (column); ``z``, ``lon``, ``lat`` (post_step).  An
+        ``lon``, ``lat``, ``lon_geo`` and ``lat_geo`` (column); ``z``,
+        ``lon``, ``lat`` (post_step).  An
         init driver reads a property that an init kernel writes from its output
         array, so such a property is not listed here.
     constants : tuple of str
@@ -294,7 +301,9 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
         "from kelp.numerics.diffusion import _standard_normal, az_column_value_gradient, "
         "reflect_depth",
     ))
-    signature = (list(_COLUMN_SIGNATURE) + [f"p_{j}" for j in range(len(particle))]
+    # the solar time argument only for terms that read it: every other text stays as it was
+    solar = ["n_j"] if _reads(terms, "n_j2000") else []
+    signature = (list(_COLUMN_SIGNATURE) + solar + [f"p_{j}" for j in range(len(particle))]
                  + ["z_out", "out_status", "out_reason"])
     lines += [
         "",
@@ -336,7 +345,7 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
                          " + k * dt_sub")
         scalars = {"t": "t_k", "age": "age_k", "dt": "dt", "time_dir": "time_dir",
                    "z_refl": "z_refl", "dt_sub": "dt_sub", "sub_step": "np.uint64(k)",
-                   "z_top": "z_top", "z_bot": "zb"}
+                   "z_top": "z_top", "z_bot": "zb", "n_j2000": "n_j[k]"}
         calls = [_dg.render_call(term, k, _vocabulary(term, k, particle, constants, scalars))
                  for k, term in enumerate(terms)]
         lines.append(f"                w_col = {' + '.join(calls)}")
@@ -364,12 +373,14 @@ def _render_column(terms: Tuple[BoundKernel, ...], particle: Tuple[str, ...],
 def render_column_driver(terms: Sequence[BoundKernel], layout: HookLayout) -> str:
     """The Python source of the column driver of ``terms`` (none: the kick only).
 
-    ``drive(<the column arguments>, <particle arrays>, z_out, out_status,
-    out_reason)``; see the module docstring for one sub-step.  Term inputs:
-    ``t`` (``t_n + (k·dt_sub)·time_dir``), ``age`` (``(g - release_g[i])·dt +
-    k·dt_sub``), ``dt``, ``time_dir``, ``z_refl``, ``dt_sub``, ``sub_step``
-    (``k``), ``z_top``, ``z_bot`` (the particle's bed), the layout's arrays
-    and the term's module constants.  The text is deterministic.
+    ``drive(<the column arguments>, [n_j,] <particle arrays>, z_out,
+    out_status, out_reason)``; see the module docstring for one sub-step.
+    Term inputs: ``t`` (``t_n + (k·dt_sub)·time_dir``), ``age`` (``(g -
+    release_g[i])·dt + k·dt_sub``), ``dt``, ``time_dir``, ``z_refl``,
+    ``dt_sub``, ``sub_step`` (``k``), ``z_top``, ``z_bot`` (the particle's
+    bed), ``n_j2000`` (``n_j[k]``; the argument ``n_j`` exists only when a
+    term reads it), the layout's arrays (``lon_geo``, ``lat_geo`` among
+    them) and the term's module constants.  The text is deterministic.
 
     Raises
     ------
@@ -671,6 +682,9 @@ class ColumnDriver(_HookDriver):
 
     def __init__(self, terms: Sequence[BoundKernel], layout: HookLayout, *, folder=None) -> None:
         self._build(terms, layout, _render_column, _COLUMN, folder)
+        #: a term reads the solar time argument ``n_j2000`` (a fixed scalar of the hook, so it
+        #: is not in the layout): the call needs ``n_j2000``
+        self.reads_n_j2000 = _reads(self.kernels, "n_j2000")
 
     def __call__(self, alive: np.ndarray, z: np.ndarray, z_bot: np.ndarray, nn: np.ndarray,
                  release_g: np.ndarray, *, pid_offset: int, seed: int, real_id: int, g: int,
@@ -679,7 +693,9 @@ class ColumnDriver(_HookDriver):
                  z_levels: Optional[np.ndarray], node_depth: Optional[np.ndarray], z_top: float,
                  top: Tuple[int, int, bool], bottom: Tuple[int, int, bool],
                  consts: Optional[np.ndarray],
-                 particle: Mapping[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+                 particle: Mapping[str, np.ndarray],
+                 n_j2000: Optional[np.ndarray] = None
+                 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
         """One column step of every ``alive`` particle.
 
         Parameters
@@ -712,6 +728,10 @@ class ColumnDriver(_HookDriver):
             writes ``status`` and ``reason`` and ends the particle's sub-steps.
         consts : float64 array of the layout's constants (``None`` when there are none)
         particle : mapping of every layout array to a float64 array of length ``P``
+        n_j2000 : float64 array of length ``n_sub``, or None
+            The solar time argument of each sub-step (days since 2000-01-01
+            12:00 UT); required exactly when a term reads ``n_j2000``
+            (:attr:`reads_n_j2000`), refused otherwise.
 
         Returns
         -------
@@ -762,6 +782,15 @@ class ColumnDriver(_HookDriver):
         top_status, top_reason, top_stop = _as_outcome("top", top)
         bot_status, bot_reason, bot_stop = _as_outcome("bottom", bottom)
         arrays = self._particle_arrays(particle, n)
+        solar: Tuple[np.ndarray, ...] = ()
+        if self.reads_n_j2000:
+            n_j2000 = _dg._check_array("n_j2000", n_j2000, np.float64, None)
+            if n_j2000.shape[0] != int(n_sub):
+                raise ValueError(f"kelp: n_j2000 has length {n_j2000.shape[0]}, one value per "
+                                 f"sub-step (n_sub = {int(n_sub)}) needed")
+            solar = (n_j2000,)
+        elif n_j2000 is not None:
+            raise ValueError("kelp: n_j2000: no term of this driver reads n_j2000; valid: None")
         z_out = np.empty(n, dtype=np.float64)
         out_status = np.empty(n, dtype=np.int8)
         out_reason = np.empty(n, dtype=np.int8)
@@ -772,7 +801,7 @@ class ColumnDriver(_HookDriver):
                 kick, zlevel, has_field, az_field, _dg._as_float64("az_const", az_const),
                 z_levels, node_depth, _dg._as_float64("z_top", z_top),
                 top_status, top_reason, top_stop, bot_status, bot_reason, bot_stop,
-                self._consts(consts), *arrays, z_out, out_status, out_reason)
+                self._consts(consts), *solar, *arrays, z_out, out_status, out_reason)
         self._call(args)
         return z_out, out_status, out_reason
 
