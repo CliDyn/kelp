@@ -1141,7 +1141,7 @@ modules:
 
 \fn{SeaIce.capability\_name()} reports \code{"sea\_ice/pure"} or \code{"sea\_ice/two\_state"} to the
 capability matrix (\fn{ROWS} in \srcfile{engine/capabilities.py}), whose six sea-ice rows sit after
-\code{rk45}, \code{nemo\_cgrid\_3d}, and \code{fesomc\_sigma} and before \code{default}. \Cref{tab:ice-scope}
+\code{rk45}, \code{side\_3d}, and \code{fesomc\_sigma} and before \code{default}. \Cref{tab:ice-scope}
 summarizes what is supported and what is refused before any output by the capability matrix, the run-facts
 checks (\fn{\_check\_primary\_mask\_facts} and \fn{\_check\_velocity\_terms} in \srcfile{engine/registry.py}),
 and the pair-rule table (\fn{PAIR\_RULES} in \srcfile{engine/resources.py}).

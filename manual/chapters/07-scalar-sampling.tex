@@ -23,9 +23,9 @@ the tracked level in a two-dimensional run; the FESOM-C reader reduces sigma-lay
 dimensions with a node-aware reduction in a two-dimensional run; the HEALPix reader compacts pixels to nodes and fills each
 column downward from its deepest valid value, so that the bottom clamp reads bottom water, never a
 missing value (pixel geometry does not support sampling); the NEMO reader samples T-point fields
-only: on the T-point path at the surface, on the C-grid path as the value of the containing T-cell
-and layer, without interpolation between cells; a particle at or below its column's floor, where the
-velocity is zero, reads a missing value. Values are recorded at the
+only: on the T-point path at the surface, on the C-grid path (and any side-velocity mesh, \cref{sec:mesh-sides})
+as the value of the containing cell and layer, without interpolation between cells; a particle at or below its
+column's floor, where the velocity is zero, reads a missing value. Values are recorded at the
 trajectory output cadence (every \conf{output\_freq} steps, \cref{ch:output}), not at
 every integration step. A record is labelled with the time at the end of its step (\cref{eq:out-time}), and
 the scalar is taken at that instant as far as the forcing allows. When the velocity is reconstructed in time
@@ -116,6 +116,7 @@ sign-flipped value on a backward run. A sampled temperature is a temperature reg
 of the direction of integration.
 
 \codeanchor{Sampling is implemented in \fn{sample\_field} and the direction-free combine
-\fn{\_combine\_horizontal} (\srcfile{numerics/sampling.py}); the per-record sampling is
+\fn{\_combine\_horizontal} (\srcfile{numerics/sampling.py}), dispatching side-velocity meshes to
+\fn{sample\_side\_cells} (\srcfile{numerics/side\_velocity.py}); the per-record sampling is
 driven by \fn{\_sample\_record\_fields} (\srcfile{tracking.py}); each reader's
 \fn{read\_scalar\_fields} prepares the fields and serves the startup probe.}

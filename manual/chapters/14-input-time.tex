@@ -15,7 +15,7 @@ A reader is selected by \conf{mesh.type}: \conf{fesom2}, \conf{fesom14}, \conf{f
 provides the mesh, opens the forcing, and reads one snapshot at a time; on its T-point path the NEMO reader
 builds its mesh with the engine's generic builder for structured grids, which turns the wet cell centres of a
 logically rectangular grid into nodes and every four adjacent wet centres into a quadrilateral element, and on
-its C-grid path it builds the mesh of the model's own staggered grid (\cref{sec:mesh-sources}). The forcing is opened \emph{lazily}: the dataset is mapped through \code{xarray}
+its C-grid path it builds the mesh of the model's own staggered grid (\cref{sec:mesh-sources,sec:mesh-sides}). The forcing is opened \emph{lazily}: the dataset is mapped through \code{xarray}
 without loading the field arrays, and a snapshot is materialized only when a step requires it.
 \begin{description}[font=\normalfont\bfseries,style=nextline,leftmargin=1.5em]
   \item[FESOM2] The mesh comes from a mesh-diagnostics file (three naming conventions are recognised), an
@@ -78,11 +78,19 @@ without loading the field arrays, and a snapshot is materialized only when a ste
     token in its name, or given by \conf{data.ncinput\_u} and \conf{data.ncinput\_v}, and must share its
     time axis exactly; several files per grid are joined along time. The mesh file is a \code{mesh\_mask.nc}
     or \code{domain\_cfg.nc}. The T-point path is two-dimensional and requires a grid aligned with east and
-    north; the C-grid path (\conf{mesh.nemo\_grid: cgrid}) reads the face velocities of any NEMO grid, in
-    two and three dimensions, and recomputes the vertical velocity from continuity (\conf{data.ncinput\_w}
-    is refused).
+    north; the C-grid path (\conf{mesh.nemo\_grid: cgrid}) builds a side-velocity mesh (\cref{sec:mesh-sides})
+    from the face velocities of any NEMO grid, in two and three dimensions, and recomputes the vertical
+    velocity from continuity (\conf{data.ncinput\_w} is refused).
 \end{description}
-A reader may also provide a hook \fn{prepare}, which checks the opened data against the mesh. It runs at every
+A reader may supply a light \fn{ReaderDeclaration} (\srcfile{readers/\_declare.py}) naming its own keys of
+the \conf{mesh} section, its velocity layout, any YAML spelling normalizations, transport-seeding checks,
+and its default \conf{time\_averaging} and stamp hint, without importing \code{xarray} or the reader itself;
+a separate \conf{data.ncinput\_u} is accepted by any reader whose \fn{open\_dataset} takes \code{u\_path}.
+A reader may also provide optional static methods: \fn{check\_run} (run-level refusals before the dataset is
+opened, called through \fn{refuse\_run} in \srcfile{side\_checks.py}), \fn{mesh\_layout} (a one-line grid
+summary for \code{kelp info} and the \code{mesh\_layout} trajectory attribute), \fn{variable\_files} (per-variable
+file list and openers for primary cadence checks), and \fn{prepare}, which checks the opened data against the
+mesh. It runs at every
 entry: right after the data are opened, before any output file exists, and again at the entry of each
 realization, after the \conf{max\_levels} cut, so it always sees the levels in use. The FESOM~1.4 hook only
 checks --- the horizontal sizes, the full level axis, the node coordinates and the wet mask of the first record
@@ -175,9 +183,10 @@ averages (\conf{mean}) or instantaneous samples (\conf{instant}). For averaged f
 conventionally mark the \emph{end} of each averaging window, the engine shifts each timestamp to the window
 \emph{midpoint}, $\tilde t_i=(t_{i-1}+t_i)/2$ and $\tilde t_0=t_0-(t_1-t_0)/2$, before it is used for temporal
 reconstruction, so that a daily-mean field is treated as representative of the middle of its day. Instantaneous
-fields are used unshifted. We recommend setting this key explicitly: when it is omitted the engine warns and
-guesses \conf{mean} for FESOM2 and HEALPix and \conf{instant} otherwise, and the guess, though usually correct,
-is not guaranteed. A start date is matched against the \emph{unshifted} file times. In the interpolated mode
+fields are used unshifted. We recommend setting this key explicitly: when it is omitted the engine warns (using the reader's declared
+\code{time\_stamp\_hint} when present, or a general message otherwise) and uses the reader's declared
+\code{time\_averaging\_default} (otherwise guessing \conf{mean} for FESOM2 and HEALPix and \conf{instant}
+for the rest), and the guess, though usually correct, is not guaranteed. A start date is matched against the \emph{unshifted} file times. In the interpolated mode
 the run then starts at the named instant (until 2026-10-04 a date equal to a stored stamp started half a
 window earlier, at the shifted midpoint, while a date one second later started on time); a date in the last
 half window, past the last midpoint, starts at the last record with a warning. In the discrete mode the run

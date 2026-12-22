@@ -103,7 +103,7 @@ campaign order-of-operations and the setup pitfalls.
 4. **Check cross-key constraints** (full list in `docs/configuration.md`):
    - `var_u: unod`/`vnod` (node-layout velocities), HEALPix and the NEMO T-point
      path require `numerics.uv_interp: barycentric` — `leastsq`/`edge_leastsq` fail at
-     startup (element-centre math); NEMO `nemo_grid: cgrid` sets `uv_interp` itself
+     startup (element-centre math); NEMO `nemo_grid: cgrid` sets `uv_interp: side` itself
      (skill `kelp-nemo`). FESOM-C `u2d`/`v2d` and FESOM2 `u`/`v` are
      ELEMENT layout: keep `leastsq` (default, fused); decide from the variable's
      dimension (`elem` vs `nod2`), never from the name.
@@ -228,7 +228,7 @@ numerics:
   # resume: auto           # with max_wall_minutes (or CLI --resume --max-wall 55m): a run longer than one job, exit 75 = continue
   # max_wall_minutes: 55.0 # the job's budget in minutes, sized from your own probe (docs/running.md)
   # stop_every: 2000       # several shards in one job: stop all at the same global step (multiples of N)
-  # uv_interp: leastsq       # leastsq (element-layout) / barycentric (node-layout) / edge_leastsq (element + edge neighbors, FESOM-style)
+  # uv_interp: leastsq       # leastsq (element-layout) / barycentric (node-layout) / edge_leastsq (element + edge neighbors, FESOM-style) / side (auto for C-grid)
   # w_interp: leastsq        # 3D node-layout + rk2: set barycentric/nearest explicitly to engage the fused 3-D kernel
   # edge_leastsq_bc: freeslip # edge_leastsq coastal ghosts: freeslip / noslip
   # elem_search: local       # walk = track the containing element across edges (identical results, faster; pair with barycentric/edge_leastsq)

@@ -327,7 +327,7 @@ Modules request external or primary forcing through \fn{required\_fields()}:
     that needs a 3-D field asks \fn{PreflightContext.\allowbreak field\_\allowbreak has\_depth}; \fn{sample\_primary}
     (\srcfile{numerics/\allowbreak stream\_\allowbreak sampling.py}) samples them once per step at $t_{\text{start}}$
     alongside passive auxiliary fields. Primary passive scalars are refused with \conf{pchip},
-    \code{nemo\_cgrid}, or HEALPix \code{pixel} geometry.
+    side-velocity meshes (\code{mesh = "side"}), or HEALPix \code{pixel} geometry.
   \item \emph{Ice sources} (\fn{IceSource}): a run accepts at most one \code{masked\_uv} requirement
     (\code{params=\{"floor": f\}}, $0 < f < 1$) and at most one \code{conc\_at} thickness or volume requirement
     (\code{params=\{"volume": 0|1\}}) on the same source. When \code{stream} is \code{"primary"} (pure sea-ice mode;
@@ -489,7 +489,7 @@ time reconstruction, \code{uv\_vertical: layer}, no \code{combined} diffusion, a
 
 Which solver paths a module may join is governed by the declarative capability matrix in
 \srcfile{engine/capabilities.py}. \fn{run\_facts(config)} extracts a 21-field \fn{RunFacts} record from the
-configuration (backend, mesh splitting NEMO into \code{nemo\_cgrid} and \code{nemo\_tpoint}, vertical mode,
+configuration (backend, mesh with \code{side} for any side-velocity reader and \conf{mesh.type} otherwise, vertical mode,
 integrator, diffusion scheme and resolved composition, time direction, \conf{max\_age}, \conf{sample\_vars},
 interpolation and search options, PCHIP, sigma-layer/mean flags, HEALPix geometry, \conf{on\_exhausted},
 explicit velocity names, declared clock, wet-mask variables, \conf{uv\_vertical}, and auxiliary stream summary).
@@ -507,7 +507,7 @@ Wildcard \code{*} matches any value; rows are evaluated top to bottom and the fi
 \normalfont\scriptsize Row & \normalfont\scriptsize Mesh & \normalfont\scriptsize Vert. & \normalfont\scriptsize Int. & \normalfont\scriptsize Diff. & \normalfont\scriptsize Module key & \normalfont\scriptsize Allow & \normalfont\scriptsize Reason \\
 \midrule \endhead
 rk45 & * & * & rk45 & * & * & no & Adaptive RK45 has no module hooks. \\
-nemo\_cgrid\_3d & nemo\_cgrid & z\_level & * & * & * & no & NEMO C-grid 3-D has no module hooks. \\
+side\_3d & side & z\_level & * & * & * & no & 3-D side-velocity step has no module hooks. \\
 buoyancy\_2d & * & 2d & * & * & buoyancy & no & Needs \conf{mode.Fdrift3D: true}. \\
 buoyancy\_sigma & fesomc & sigma & * & * & buoyancy & yes & Column step on end-of-step sigma column. \\
 dvm\_2d & * & 2d & * & * & dvm & no & Needs \conf{mode.Fdrift3D: true}. \\
@@ -1296,7 +1296,7 @@ capability key \code{buoyancy/v3}, \fn{reads\_ts\_convention() = True}), it reco
 per step for \code{ALIVE} particles via \code{update\_state} from nine published drag laws and in-situ seawater
 density and viscosity (\srcfile{api/seawater.py}) on 3-D z-level meshes; that mode is developed in full in
 \cref{sec:col-buoyancy}. Prescribed-speed \conf{buoyancy} runs on 3-D z-level meshes (FESOM2, FESOM~1.4,
-HEALPix) and 3-D FESOM-C sigma meshes; 2-D runs, \conf{rk45}, and NEMO C-grid 3-D are refused
+HEALPix) and 3-D FESOM-C sigma meshes; 2-D runs, \conf{rk45}, and 3-D side-velocity meshes (such as NEMO C-grid 3-D) are refused
 (\cref{tab:mod-capabilities}).
 
 \subsection{Physical model and settling-velocity sources}\label{sec:mod-buoy-wsink}
@@ -1724,12 +1724,12 @@ silent fallbacks:
     output \code{kh\_scale} or write \code{diffusion.kh\_scale}, because spatially varying diffusivity scaling
     requires a $\nabla K_h$ drift term not present in the solver.
   \item \emph{Excluded solver and mesh paths.} Physics modules are refused on adaptive \conf{rk45} and 3-D
-    NEMO C-grid runs (\cref{tab:mod-capabilities}). On 3-D FESOM-C sigma meshes, only prescribed-speed
+    side-velocity runs (\cref{tab:mod-capabilities}). On 3-D FESOM-C sigma meshes, only prescribed-speed
     \conf{buoyancy} and \conf{dvm} are supported, and \conf{var\_az} remains restricted to FESOM2 z-level
     meshes. Runs with \code{velocity\_add} or \code{velocity\_lock} (the generic RK driver) are restricted to
     \code{fesom2} and \code{healpix} dual meshes on Euler, RK2, and RK4 with linear time reconstruction,
     \conf{mode.uv\_vertical: layer}, no \code{combined} diffusion, and no primary \code{masked\_uv} field.
-    Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip}, \code{nemo\_cgrid}, and HEALPix
+    Primary passive scalars (\fn{PrimaryField}) are refused on \conf{pchip}, side-velocity meshes (\code{mesh = "side"}), and HEALPix
     \code{pixel} meshes.
   \item \emph{Auxiliary streams and cycling.} Three-dimensional fields on \code{cf\_latlon} streams require
     \code{level: "top"} (full 3-D rectilinear sampling is refused). \conf{time.on\_exhausted: cycle} is refused

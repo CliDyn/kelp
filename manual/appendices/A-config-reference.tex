@@ -41,7 +41,7 @@ var\_eta & str & auto & Name of the sea-surface height. \\
 uv\_vertical & str & \code{layer} & Horizontal velocity in depth: \code{layer} (constant within each layer) or \code{linear} (linear between the layer centres; a stencil member whose bed lies above the particle is a wall; \cref{sec:vert-uvdepth}). \code{linear} needs 3-D tracking (refused at load otherwise), a z-level or sigma mesh, \code{euler}, \code{rk2} or \code{rk4}, and \conf{uv\_interp} \code{barycentric} for node layout or \code{leastsq}, \code{edge\_leastsq} or \code{barycentric} for element layout; FESOM2 element data need the element bottoms and no ice-shelf cavities (\cref{sec:mesh-elem-bottoms}). Refused for \code{fesom14}, whose velocities on the levels are always linear in depth. Recorded as the output attribute \code{uv\_vertical = "linear"}; a resume must keep it (\cref{sec:out-restart}). \\
 sigma\_layer & int & surface & 2-D layered input: which vertical layer to track (\code{fesom14}: a 0-based kept level). \\
 sigma\_mean & bool & \code{false} & FESOM-C and \code{fesom14} 2-D: thickness-weighted vertical mean instead of one layer. \\
-max\_levels & int & all & Keep the first $N$ vertical interfaces from the surface; must be $\ge 2$ in 3-D. \\
+max\_levels & int & all & Keep the first $N$ vertical interfaces from the surface; must be $\ge 2$ in 3-D. On a 3-D side-velocity mesh, a value smaller than the mesh's full interface count is refused. \\
 sample\_vars & list & \code{[]} & Node-based scalar fields to sample along trajectories (e.g.\ \code{temp}, \code{salt}). \\
 track\_failure\_reason & bool & \code{false} & Record why each particle died or changed status (\cref{sec:life-reason}); enabled automatically when configured physics modules require reasons. \\
 \bottomrule
@@ -71,7 +71,7 @@ max\_wall\_minutes & float & \code{null} & Wall budget of one job in minutes (CL
 stop\_every & int & \code{null} & $N\ge 1$ (CLI \code{--stop-every}): stop each job at the first global step after its start that is a multiple of $N$, with a complete checkpoint and exit status 75. \\
 output\_flush\_every & int & \code{0} & NetCDF only: flush every $N$ records so the file is readable mid-run. \\
 output\_float32 & bool & \code{false} & Write the trajectory record variables (\code{lon}, \code{lat}, \code{z}, \code{vel\_*}, sampled fields and written float module properties) in float32, half the bytes; computation, \code{time}, release variables, restarts and statistics stay float64; part of the run record, so a resume cannot flip it (\cref{sec:out-schema}). \\
-uv\_interp & str & \code{leastsq} & \code{leastsq} (element centres), \code{edge\_leastsq} (containing element and edge neighbours) or \code{barycentric} (vertex blend; required for node velocities) (\cref{ch:hvel}); \code{nemo\_cgrid} follows from \conf{mesh.nemo\_grid: cgrid}. \\
+uv\_interp & str & \code{leastsq} & \code{leastsq} (element centres), \code{edge\_leastsq} (containing element and edge neighbours), \code{barycentric} (vertex blend; required for node velocities) (\cref{ch:hvel}), or \code{side} (flux scheme on quadrilateral cell sides; set automatically for \conf{mesh.nemo\_grid: cgrid}; \cref{sec:mesh-sides}). \\
 edge\_leastsq\_bc & str & \code{freeslip} & Wall ghost of \code{edge\_leastsq}: \code{freeslip} or \code{noslip}. \\
 elem\_search & str & \code{local} & Containing element: \code{local} (search each step) or \code{walk} (track across edges; \cref{sec:loc-walk}). \\
 w\_interp & str & \code{leastsq} & 3-D vertical-velocity horizontal combine: \code{nearest}/\code{leastsq}/\code{barycentric}/\code{idw}. \\
@@ -142,8 +142,8 @@ grid\_hash\_cell\_size & float (deg) & \code{null} & Explicit hash cell; overrid
 healpix\_zoom & int & \code{null} & HEALPix: zoom level when the store carries no grid attributes. \\
 healpix\_geometry & str & \code{dual} & HEALPix: \code{dual} (nodes at pixel centres) or \code{pixel} (elements are pixels; 2-D). \\
 crop\_bbox & [W, E, S, N] & \code{null} & HEALPix: crop to a box; $W>E$ crosses the dateline. \\
-nemo\_grid & str & \code{tpoint} & NEMO: \code{tpoint} (quadrilaterals of T-points, 2-D, grids aligned with east and north) or \code{cgrid} (exact C-grid, 2-D and 3-D; sets \conf{uv\_interp: nemo\_cgrid}). \\
-nemo\_partial\_cells & str & \code{shrunk} & NEMO C-grid, 3-D: depth in metres inside a partial bottom cell, \code{shrunk} (NEMO $\le$ 4.2) or \code{porous} (NEMO 5). \\
+nemo\_grid & str & \code{tpoint} & NEMO reader option (\code{MeshConfig.options}): \code{tpoint} (quadrilaterals of T-points, 2-D, grids aligned with east and north) or \code{cgrid} (exact C-grid, 2-D and 3-D; sets \conf{uv\_interp: side}). \\
+nemo\_partial\_cells & str & \code{shrunk} & NEMO reader option (\code{MeshConfig.options}), 3-D C-grid: depth in metres inside a partial bottom cell, \code{shrunk} (NEMO $\le$ 4.2) or \code{porous} (NEMO 5); recorded in output as \code{partial\_cells}. \\
 levels & path or list & \code{null} & HEALPix: the $K$ interface depths (not the layer mid-depths), a level-table path or an inline list; needed in 3-D unless the store carries its own table, and every vertical axis is then checked against them (\cref{sec:vert-coord}); in 2-D it sets the node depths when the store has no bathymetry variable. \\
 \bottomrule
 \end{longtable}
@@ -154,6 +154,7 @@ levels & path or list & \code{null} & HEALPix: the $K$ interface depths (not the
 \normalfont Key & Type & Default & Description \\
 \midrule \endhead
 ncinput & str & required & Velocity input: a file, a Zarr store, or (FESOM2) a directory of per-variable files; \code{fesom14}: a file, a directory or a glob, the files grouped by the variables they hold (\cref{sec:input-reader}). \\
+ncinput\_u & str & \code{""} & Separate $u$-velocity file, accepted by readers whose \fn{open\_dataset} takes \code{u\_path} (NEMO: overrides grid-U). \\
 ncinput\_v & str & \code{""} & Separate $v$-velocity file, if not in \conf{ncinput} (NEMO: overrides grid-V; HEALPix: $v$'s own store, checked against the main store's time axis and cells). \\
 ncinput\_w & str & \code{""} & Separate vertical-velocity file (3-D), if applicable (HEALPix: a $w$-only store, e.g. written by \code{utils/reconstruct\_w\_healpix.py}). \\
 ncinput\_eta & str & \code{""} & HEALPix: separate sea-surface-height store. \\
@@ -395,7 +396,7 @@ and leaves every output byte-identical to a run without the section; any non-map
 Unlike the five core sections, \conf{modules} is validated strictly at load (in \code{kelp run} and
 \code{kelp info}) and again before any output is created: unknown module names, unknown keys, wrong types,
 non-finite numbers, conflicting single-writer resources, resource cycles, disallowed capability-matrix rows
-(such as \code{rk45}, NEMO C-grid 3-D, or 2-D runs for \code{buoyancy} and \code{dvm}), absorbing boundary
+(such as \code{rk45}, 3-D side-velocity meshes, or 2-D runs for \code{buoyancy} and \code{dvm}), absorbing boundary
 outcomes in backward 3-D runs, status proposals of a \code{post\_step} kernel in backward runs that the module
 does not declare reversible, and written properties whose name is also in \conf{mode.sample\_vars} are all refused
 before any output exists. Compiled drivers are written into \code{\$KELP\_GENERATED\_DIR}, else
@@ -615,7 +616,7 @@ seed & int & \code{numerics.\allowbreak diffusion.seed} & Unsigned integer seed 
 \end{longtable}
 
 \subsection*{\texttt{modules.bgc\_traits} --- super-individual weight and mortality}
-Built-in module id~38 (\cref{sec:col-bgc-traits}); 2-D and 3-D runs on the default capability row (refused on FESOM-C sigma, 3-D NEMO C-grid, and \code{rk45}; primary scalars also refuse \code{pchip}, NEMO C-grid, and HEALPix \code{pixel}). Carries per-particle weight \code{bgc\_n} (initialized on all slots from the fifth seed column or \conf{n0}) decaying exponentially on \code{ALIVE} particles; exactly one mortality source (\conf{m0}, \conf{m0\_median}/\conf{m0\_sigma\_ln}, or a rate field) is required. Keys given as \code{null} count as unset.
+Built-in module id~38 (\cref{sec:col-bgc-traits}); 2-D and 3-D runs on the default capability row (refused on FESOM-C sigma, 3-D side-velocity meshes, and \code{rk45}; primary scalars also refuse \code{pchip}, side-velocity meshes, and HEALPix \code{pixel}). Carries per-particle weight \code{bgc\_n} (initialized on all slots from the fifth seed column or \conf{n0}) decaying exponentially on \code{ALIVE} particles; exactly one mortality source (\conf{m0}, \conf{m0\_median}/\conf{m0\_sigma\_ln}, or a rate field) is required. Keys given as \code{null} count as unset.
 
 \begin{longtable}{@{}>{\ttfamily\footnotesize\raggedright\arraybackslash}p{0.20\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.10\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.15\linewidth} >{\footnotesize\raggedright\arraybackslash}p{0.45\linewidth}@{}}
 \toprule

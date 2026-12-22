@@ -34,8 +34,9 @@ element centroids: the alternative monthly-mean FESOM2 velocities \conf{u} and
 and is interpolated by the barycentric scheme of \cref{ch:hvel}; an element-layout
 field carries one value per element and is interpolated by either least-squares scheme or,
 through area-weighted vertex values, the barycentric scheme of the same chapter. The \fn{VelocityField} records which layout applies in
-its \code{uv\_layout} attribute, and the engine selects the matching stencil
-accordingly.
+its \code{uv\_layout} attribute (\code{"element"}, \code{"node"} or \code{"side"}), and the engine selects the matching stencil
+accordingly. A \emph{side-layout} field stores one normal velocity per side of each quadrilateral cell, as
+on an Arakawa C-grid (\cref{sec:mesh-sides}), and is interpolated with the flux scheme (\conf{uv\_interp: side}).
 
 \begin{figure}[t]
 \centering
@@ -263,7 +264,7 @@ FESOM-C & model nodes & triangles, quadrilaterals & element (node when stored so
 HEALPix, dual & wet pixel centres & corner cells: quadrilaterals, some triangles & node & z-level & \num{6371000} \\
 HEALPix, pixel & pixel corners & wet pixels (quadrilaterals) & element & two-dim. & \num{6371000} \\
 NEMO, T-point & wet T-points & quadrilaterals of four wet T-points & node & two-dim. & \num{6371000} \\
-NEMO, C-grid & F-points & wet T-cells (quadrilaterals) & cell faces & z-level & \num{6371000} \\
+NEMO, C-grid & F-points & wet T-cells (quadrilaterals) & side & z-level & \num{6371000} \\
 \bottomrule
 \end{tabular}
 \caption{Mesh sources. The radius is the default of \conf{mesh.r\_earth}; it enters the fallback
@@ -303,14 +304,14 @@ of east and north.
 \paragraph{NEMO, exact C-grid.} With \conf{mesh.nemo\_grid: cgrid} the mesh is the model's own
 staggered grid: the nodes are the F-points, the elements the wet T-cells with their four F-point
 corners, and the velocities stay on the cell faces ($u$ on the east face, $v$ on the north face), where
-they are interpolated with the flux scheme of \citet{delandmeter2019parcels} (\conf{uv\_interp: nemo\_cgrid},
-set by the key). The fluxes use the model's face widths \code{e2u}, \code{e1v}, so no flow crosses a
+they are interpolated with the flux scheme of \citet{delandmeter2019parcels} (\conf{uv\_interp: side},
+set by the key; \cref{sec:mesh-sides}). The fluxes use the model's face widths \code{e2u}, \code{e1v}, so no flow crosses a
 closed face and the model's discrete continuity carries over; land has zero velocity, and one ring of
 dry cells around the wet region holds a particle that reaches the coast, alive and at rest. The layout
 of the raster --- east-west halo columns, a T- or F-point-pivot north fold, with or without the halo, or
 a crop with open edges --- is read from the coordinates, and every raster is brought to one canonical
-form, so the seam and the fold are interior edges. Three-dimensional runs use z-levels with partial
-bottom cells and a vertical velocity recomputed from the continuity of the face fluxes; the step runs in
+form, so the seam and the fold become ordinary interior sides of \fn{Mesh.sides}. Three-dimensional runs use z-levels with partial
+bottom cells and a vertical velocity recomputed from the continuity of the side fluxes; the step runs in
 a fractional level coordinate. The grid may be rotated (\cref{ch:frame}). The user page
 \code{docs/nemo.md} lists the inputs, the refused options and the validation.
 
@@ -357,9 +358,10 @@ quadrilaterals whose four T-points are wet; one land point removes the quadrilat
 \fn{build\_healpix\_dual\_mesh}, \fn{build\_healpix\_pixel\_mesh} and \fn{HealpixReader.load\_mesh}
 (\srcfile{readers/healpix.py}); \fn{build\_structured\_mesh} and \fn{c\_grid\_to\_t}
 (\srcfile{readers/structured.py}); the NEMO reader in the package \srcfile{readers/nemo/}
-(\srcfile{reader.py}; the raster layouts in \srcfile{\_layout.py}, \fn{build\_nemo\_cgrid\_mesh} in
-\srcfile{\_mesh.py}, partial cells and $\Wvel$ in \srcfile{\_vertical.py}) and the C-grid numerics in
-\srcfile{numerics/nemo\_cgrid.py}.}
+(\srcfile{reader.py}, \srcfile{\_declare.py}; the raster layouts in \srcfile{\_layout.py},
+\fn{build\_nemo\_cgrid\_mesh} in \srcfile{\_mesh.py}, vertical checks and partial levels in
+\srcfile{\_vertical.py}); the side-grid data structure and numerics in \srcfile{core/side\_grid.py},
+\srcfile{readers/\_sides.py} and \srcfile{numerics/side\_velocity.py}.}
 
 \section{The FESOM~1.4 mesh}\label{sec:mesh-fesom14}
 
@@ -465,6 +467,79 @@ of the same file; the ASCII files are parsed by \fn{read\_ascii\_mesh}
 (\srcfile{readers/fesom14/\_polygons.py});
 the validity predicate \fn{is\_data} and \fn{wet\_mask\_levelwise} (\srcfile{readers/fesom14/\_layout.py});
 the Euler rotation \fn{euler\_matrix} (\srcfile{core/rotation.py}).}
+
+
+\section{Velocities on the sides of quadrilateral cells}\label{sec:mesh-sides}
+
+A structured Arakawa C-grid model stores normal velocity components on the sides of quadrilateral tracer cells.
+In \textsf{KELP}, such a grid enters the engine as an ordinary unstructured quadrilateral mesh with one
+additional field, \code{Mesh.sides}, holding a \fn{SideGrid} (\srcfile{core/side\_grid.py}). The tracking
+core, interpolators, integrators and statistics know nothing of rows, columns, halos, seams, folds or tiles;
+those exist only inside the reader while it builds the mesh and gathers each velocity record.
+
+\paragraph{Cells, sides and signs.} Each wet tracer cell is a quadrilateral element whose four corner nodes in
+\code{elem\_nodes} sit in the order SW, SE, NE, NW in the cell's own $(\xi,\eta)$ axes ($+\xi$ from W to E,
+$+\eta$ from S to N). Wet cells occupy indices $0,\dots,n_{\mathrm{wet}}-1$, optionally followed by dry cells
+with \code{cell\_levels} equal to zero (zero velocity). For each cell, \code{cell\_sides} of shape $(E,4)$
+lists the integer identifiers of its four sides in the order W, E, S, N ($-1$ in dry cells), and
+\code{cell\_side\_sign} of shape $(E,4)$ holds $+1$ or $-1$ ($0$ in dry cells) such that
+$\text{\code{cell\_side\_sign}}[e,k]\cdot u[\text{side}]$ is the normal speed along the cell's own $+\xi$
+axis (sides W and E) or $+\eta$ axis (sides S and N). A velocity record stores all sides in a single
+one-dimensional array $u$ of shape $(S,)$ or $(K,S)$ (with an empty $v$ array of the same dtype,
+\code{uv\_layout = "side"}, and zero on land sides), so even a tile joint where an east side of one cell
+meets a north side of another needs no separate handling. Optional arrays \code{side\_width} of shape $(S,)$
+and \code{cell\_area} of shape $(E,)$ carry the model's face lengths and cell areas; in three dimensions,
+\code{SideGrid.vertical} holds a \fn{ZLevelSides} with the reference interface depths \code{zw} (matching
+\code{mesh.sigma}), each cell's bottom thickness \code{cell\_bottom\_e3}, the single partial level
+\code{side\_kb} and thickness \code{side\_e3} of each side, and \code{cell\_metres} (\code{"shrunk"} or
+\code{"porous"}, recorded in the trajectory output as \code{partial\_cells}).
+
+\paragraph{Seams and folds as interior sides.} Periodic seams, east--west halos, bipolar north folds and
+multi-tile joints are resolved by the reader into canonical side identifiers and signs, using the shared
+helpers \fn{compact\_sides}, \fn{gather} and \fn{w\_from\_side\_fluxes} (\srcfile{readers/\_sides.py}).
+Two cells across a seam or fold name the same side identifier with opposite outward signs, so the seam or
+fold behaves as an ordinary interior side during localization, interpolation and continuity reconstruction.
+At mesh load, \fn{check\_side\_grid} checks array shapes and ranges, verifies that wet cells precede dry
+cells, have four different corner nodes and carry positive finite areas and widths, ensures every side belongs to one or two wet cells, and
+checks that any two cells sharing a side name the same two corner nodes with opposite outward signs; two
+distinct single-cell sides may lie on the same pair of corner nodes only when the reader marks both as dry
+(for instance beside a dry pivot of a T-fold). Reader-private arrays needed to gather records live in the
+opaque slot \code{Mesh.reader\_data}.
+
+\paragraph{Refused options.} A reader whose declaration (\fn{ReaderDeclaration} in
+\srcfile{readers/\_declare.py}) sets \code{velocity\_layout} to \code{"side"} selects
+\conf{numerics.uv\_interp: side} automatically; naming another interpolator is refused. Before any output
+file is created, \fn{refuse\_run} (\srcfile{side\_checks.py}) --- called by \fn{run\_tracking},
+\code{kelp info} and \fn{FlowSampler} --- enforces the allow-list for side-velocity runs. Refused are:
+integrators other than \code{euler}, \code{rk2} and \code{rk4} (hence \code{rk45});
+\conf{numerics.temporal\_reconstruction} other than \code{linear} (hence \code{pchip}); horizontal diffusion
+schemes other than \code{uniform} (hence \code{em} and \code{m1}), and any diffusion in three dimensions;
+beaching (\conf{numerics.beaching.enabled}); \conf{numerics.elem\_search: walk} in three dimensions (it is
+supported in two dimensions); \conf{mode.uv\_vertical: linear}; \conf{mode.max\_levels} smaller than the
+mesh's full interface count in three dimensions; and three-dimensional runs on a mesh without
+\code{sides.vertical} or with a vertical grid other than \fn{ZLevelSides}. Each reader may add its own
+refusals through \fn{check\_run} (for example, the NEMO reader refuses three-dimensional T-point runs
+and mesh files without the partial-cell thicknesses). \fn{check\_layout} further verifies that the
+reader declaration, \code{Mesh.sides} and the probed record layout agree, and in three dimensions that
+\code{mesh.sigma} equals \code{sides.vertical.zw}. Physics modules follow the capability matrix
+(\cref{sec:mod-capabilities}, where row \code{side\_3d} refuses all modules in three dimensions on side
+meshes, and primary passive scalars are refused on side meshes). The seeding helpers \fn{generate\_grid} and
+\fn{generate\_around\_point} retain only points that fall inside wet cells (\code{cell\_levels > 0}).
+
+\paragraph{Adding another C-grid reader.} Because the core reads only \code{Mesh.sides},
+\code{VelocityField.uv\_layout = "side"} and the optional reader hooks (\fn{ReaderDeclaration},
+\fn{check\_run}, \fn{mesh\_layout}, \fn{variable\_files}), supporting another structured C-grid ocean model
+with fixed z-levels requires only a reader module and its registration in \srcfile{readers/\_\_init\_\_.py},
+with no change to the tracking core, integrators or statistics. The reader contract, declaration hooks and
+helper functions are documented in \code{docs/writing\_a\_cgrid\_reader.md}.
+
+\codeanchor{\raggedright \fn{SideGrid}, \fn{ZLevelSides} and \fn{check\_side\_grid}
+(\srcfile{core/side\_grid.py}); \fn{compact\_sides}, \fn{gather} and \fn{w\_from\_side\_fluxes}
+(\srcfile{readers/\_sides.py}); \fn{MeshOption} and \fn{ReaderDeclaration}
+(\srcfile{readers/\_declare.py}); \fn{refuse\_run} and \fn{check\_layout} (\srcfile{side\_checks.py});
+\fn{interp\_side\_single}, \fn{interp\_side\_velocity}, \fn{interp\_side\_velocity\_3d},
+\fn{side\_step\_3d}, \fn{sample\_side\_cells}, \fn{level\_coord}, \fn{cell\_thickness} and
+\fn{cell\_floor} (\srcfile{numerics/side\_velocity.py}).}
 
 
 \section{Convex quadrilaterals and derived tables}\label{sec:mesh-derived}

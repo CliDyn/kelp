@@ -71,7 +71,7 @@ numerics:
   checkpoint_freq: 0          # restart checkpoint every N steps (needs output_path)
   # output_flush_every: 0     # NetCDF: buffer N records then flush so the file reads mid-run; 0 = keep open
 
-  # uv_interp: leastsq        # leastsq (default; element-layout u/v only) / barycentric / edge_leastsq
+  # uv_interp: leastsq        # leastsq (default; element-layout u/v only) / barycentric / edge_leastsq / side (auto for C-grid)
   # edge_leastsq_bc: freeslip # edge_leastsq boundary ghosts: freeslip / noslip (inert for other methods)
   # elem_search: local        # local (default) / walk (track the containing element across edges;
                               #   pays off on unfused runs: element-layout barycentric, edge_leastsq;

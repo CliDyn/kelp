@@ -13,7 +13,7 @@ adaptation workflow. The run itself follows **kelp-run**; the YAML mechanics
 
 Use `mesh.nemo_grid: cgrid` (exact C-grid, 2-D and 3-D) for any real NEMO
 output. The default `tpoint` path is 2-D, E/N-aligned grids only.
-`numerics.uv_interp` follows from `nemo_cgrid`: do not set another interpolator.
+`numerics.uv_interp` is set to `side` automatically: do not set another interpolator.
 
 ## Input checklist
 
@@ -35,7 +35,8 @@ output. The default `tpoint` path is 2-D, E/N-aligned grids only.
    time (each file may carry its own epoch; the joined axis must be strictly
    increasing).
 4. **Halo / fold / crop**: nothing to set. The layout is detected from the
-   coordinates and printed at load and by `kelp info` (`nemo_cgrid_layout`): read that line.
+   coordinates, printed at load and by `kelp info` (`mesh layout:`), and written
+   as the output attribute `mesh_layout`: read that line.
    A crop (the file's `Iperio/NFold/NFtype` attributes claim more than the raster
    has) gets OPEN edges: a particle that reaches one is absorbed and ends
    `OUT_OF_BOUNDS` or `INTERPOLATION_FAILED`; count both as exits.
@@ -95,7 +96,8 @@ column's floor, where the velocity is zero).
 - **A `sample_vars` typo** is caught at the startup probe, not silently dropped.
 - **Refused combinations**: rk45, `temporal_reconstruction: pchip`, em/m1,
   any diffusion in 3-D, beaching, `elem_search: walk` in 3-D,
-  `Fdrift3D` with `tpoint`. Euler / RK2 / RK4 only.
+  `mode.uv_vertical: linear`, `mode.max_levels` below the mesh's full interface
+  count in 3-D, and `Fdrift3D` with `tpoint`. Euler / RK2 / RK4 only.
 - **Particles on land are not handled**: filter post hoc (the final or any
   position in a dry column / below the floor; velocity stays zero).
 - **Discrete mode** (`temporal_interp: false`): `dt` must equal the record step.
