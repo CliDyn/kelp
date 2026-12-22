@@ -23,7 +23,7 @@ The topic documentation for users is one level up, in `docs/` (entry point
 |---|---|
 | [config.md](config.md) | `core/config.py`; also the grid-hash cell rule and the exact nearest-node guard (internals of `core/mesh.py` and the fused kernels) and `core/shared_fields.py` |
 | [mesh.md](mesh.md) | `core/geometry.py`, `core/mesh.py` |
-| [core.md](core.md) | `core/particles.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
+| [core.md](core.md) | `core/particles.py`, `core/properties.py`, `core/release.py`, `core/particles_gen.py`, `core/io.py`, `core/rotation.py` |
 | [writers.md](writers.md) | `writers.py` |
 | [numerics.md](numerics.md) | `numerics/interpolate.py`, `numerics/vertical_uv.py`, `numerics/vertical.py`, `numerics/vertical_sigma.py`, `numerics/diffusion.py`, `numerics/beaching.py`, `numerics/sampling.py`, `numerics/nemo_cgrid.py`, `w_reconstruct.py`, `w_reconstruct_healpix.py` |
 | [integrators.md](integrators.md) | `numerics/integrators.py`, `numerics/temporal_reconstruct.py`; the 3-D step of `numerics/nemo_cgrid.py` |
@@ -59,11 +59,20 @@ Paths are below `src/kelp/`.
   in [integrators.md](integrators.md); the local projection, the vertex weights and
   the seam-safe projection origin as the interpolators use them in
   [numerics.md](numerics.md).
-- **`core/particles.py`** — `ParticleState` (immutable: `.replace()` returns a new
-  state), `ParticleStatus` (ALIVE, BEACHED, OUTSIDE, NOT_RELEASED, and EXPIRED,
-  which only `time.max_age_days` produces),
+- **`core/particles.py`** — `ParticleState` (immutable: `.replace()` and
+  `.with_extras()` return a new state), `ParticleStatus` (ALIVE, BEACHED,
+  OUTSIDE, NOT_RELEASED, and EXPIRED, which only `time.max_age_days` produces),
   `FailureReason`. A new optional per-particle array goes into `_OPTIONAL_ARRAYS`;
-  split a state with `.subset()`, never field by field. Notes: [core.md](core.md).
+  per-particle properties live in `extras` (`Extras` mapping, carried by
+  `replace`/`subset`/`snapshot`); split a state with `.subset()`, never field by
+  field. Notes: [core.md](core.md).
+- **`core/properties.py`** — per-particle properties: `PropertySpec`, `Extras`
+  (read-only sorted mapping of property name to `(P,)` array), `WET_STREAK`,
+  `check_property_specs`, `build_extras`, `restart_variable`. Imports only the
+  standard library and NumPy; vector properties (`shape_tail != ()`) are not
+  supported yet. Notes: [core.md](core.md); restart persistence in
+  [writers.md](writers.md); `run_single_realization(..., properties=...)` and
+  `wet_streak` carry in [tracking.md](tracking.md).
 - **`core/particles_gen.py`** — seeding: a regular grid over the mesh, or a
   metric-scaled circle around a point; raises when no candidate lies inside the
   mesh. Notes: [core.md](core.md); the grid-hash cell pin that survives search
@@ -375,11 +384,12 @@ core/geometry.py          ← standalone
 core/io.py                ← standalone (VelocityField, LazyLerpField)
 core/rotation.py          ← standalone
 core/shared_fields.py     ← standalone (mmap/flock snapshot cache)
-core/particles.py         ← standalone (lazy: particles_gen)
+core/properties.py        ← standalone (PropertySpec, Extras, WET_STREAK)
+core/particles.py         ← properties (lazy: particles_gen)
 core/mesh.py              ← geometry
 core/particles_gen.py     ← geometry, mesh, particles
 core/release.py           ← particles
-writers.py                ← particles (netCDF4 / zarr)
+writers.py                ← particles, properties (netCDF4 / zarr)
 w_reconstruct.py          ← geometry (refuses FESOM 1.4 meshes by their metadata, no import)
 w_reconstruct_healpix.py  ← geometry (lazy: readers.healpix for healpy); numba optional
 numerics/temporal_reconstruct.py ← io
@@ -402,7 +412,7 @@ readers/healpix.py        ← geometry, mesh, readers helpers (lazy: io, rotatio
 readers/structured.py     ← mesh
 readers/nemo/             ← reader.py: io, mesh, readers helpers, structured, _layout, _mesh, _vertical
                             (lazy: fesom2 rotation helpers, rotation); _mesh: mesh, _layout, _vertical (scipy)
-tracking.py               ← config, geometry, io, mesh, particles, release, diffusion,
+tracking.py               ← config, geometry, io, mesh, particles, properties, release, diffusion,
                             integrators, vertical_uv, readers (lazy: writers, shared_fields, beaching,
                             sampling, nemo_cgrid, temporal_reconstruct, rotation, readers.fesom2, __version__)
 visualization/*           ← core.geometry, core.mesh, core.particles (lazy: rotation)

@@ -21,7 +21,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from threading import Event, Thread
 from dataclasses import replace as _dc_replace
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -35,6 +35,8 @@ from .core.geometry import DEG2RAD
 from .core.io import LazyLerpField, VelocityField
 from .core.mesh import Mesh, find_containing_elements, find_nearest_nodes
 from .core.particles import ParticleState, make_state, ParticleStatus, count_by_status
+from .core.properties import (WET_STREAK, PropertySpec, build_extras,
+                              check_property_specs)
 from .core.release import (activate_released, expire_aged, expired_hidden,
                            mask_dormant_for_record, mask_inactive_velocity)
 from .numerics.vertical_uv import (check_depth_linear_record,
@@ -2394,6 +2396,7 @@ def _run_single_realization(
     stop_every: Optional[int] = None,
     stop_flag=None,
     record_t_g0: Optional[float] = None,
+    properties: Sequence[PropertySpec] = (),
     _resources: ExitStack,
 ) -> TrajectoryRecord:
     """Run one realization of particle tracking.
@@ -2544,7 +2547,11 @@ def _run_single_realization(
     start_wet_streak : np.ndarray or None
         Initial beaching consecutive-wet-step counter (int32 ``(P,)``).
         Used by ``load_restart`` to resume the resuspension state bit-for-bit.
-        ``None`` → all-zeros.
+        ``None`` → ``init_state.extras["wet_streak"]`` when the state
+        carries it, else all-zeros.  With beaching enabled the run carries
+        the streak as the core property ``state.extras["wet_streak"]`` and
+        every checkpoint writes it from there (``restart_wet_streak``); with
+        beaching off a given streak is dropped.
     run_record : str or None
         Resume mode (:func:`kelp.resume.run_record`, the canonical JSON that
         identifies the run): ``restart_path`` is then required, with or
@@ -2578,6 +2585,19 @@ def _run_single_realization(
         recomputed from the call's start, so the labels and release times of
         a resumed call are those of the uncut run for any ``dt``.  ``None``
         (default): recomputed.
+    properties : sequence of kelp.core.properties.PropertySpec
+        Per-particle properties of the run (``()``, the default: none).
+        Checked with ``check_property_specs`` (a reserved name such as
+        ``wet_streak`` is refused).  Each starts from
+        ``init_state.extras[name]`` when given (its dtype must be the
+        spec's), else from ``spec.initial``; rides in ``state.extras``
+        through every step unchanged and is checkpointed as
+        ``restart_extra_<name>``.  Refused before any output: an
+        ``init_state.extras`` key that is not declared (other than
+        ``wet_streak``), and, in a resumed call (``start_step_i > 0``), a
+        declared property missing from ``init_state.extras`` (pass the
+        state of ``load_restart`` and the same ``properties``).  No
+        trajectory variable is written for a property.
 
     Returns
     -------
@@ -2830,9 +2850,12 @@ def _run_single_realization(
     # the maximum particle age also retires stranded particles when they can
     # be resuspended (BEACHED is final under resuspension: never)
     expire_beached = bool(beach_enabled and beach_cfg.resuspension != "never")
-    wet_streak = (np.asarray(start_wet_streak, dtype=np.int32).copy()
-                  if start_wet_streak is not None
-                  else np.zeros(init_state.n_particles, dtype=np.int32))
+    # -- Per-particle properties (state.extras), fixed for the whole call:
+    # the module properties and, exactly when beaching is on, the core
+    # property wet_streak.  Refusals before any output.
+    run_extras = _start_extras(init_state, properties, start_wet_streak,
+                               beach_enabled=beach_enabled,
+                               resumed=int(start_step_i) > 0)
     if output_sample_vars is None:
         output_sample_vars = sample_vars
     stats_only = (set(stats.read_vars()) - set(output_sample_vars or ())
@@ -2948,6 +2971,7 @@ def _run_single_realization(
         z=init_state.z.copy(),
         status=init_state.status.copy(),
         nearest_node=init_state.nearest_node.copy(),
+        extras=run_extras,
     )
     if (mesh.metadata or {}).get("exact_nearest", False):
         # a checkpoint written before the guard carries approximate anchors;
@@ -3197,7 +3221,6 @@ def _run_single_realization(
                      else (int(step) + 1) // _rec_every)
             return dict(writer=writer, stats=stats, restart_path=restart_path,
                         state=state, step_i=int(step), file_idx=int(fidx),
-                        wet_streak=wet_streak if beach_enabled else None,
                         rotation_angles=getattr(mesh, "rotation_angles", None),
                         particle_offset=particle_offset, uv_vertical=uv_vertical_option,
                         max_age_steps=max_age_steps, run_record=run_record,
@@ -3538,10 +3561,13 @@ def _run_single_realization(
         # Runs after the integrator step, BEFORE sim_time advance / record.
         # Dormant unless beaching is enabled.
         if beach_enabled:
+            # the streak rides in state.extras; the hook returns a new array
+            # (evaluate_beaching copies its input), stored with with_extras
             state, wet_streak = _apply_beaching_hook(
-                state, prev_status, mesh, vel, beach_run_cfg, wet_streak,
-                realization_id, global_step_i, dt,
+                state, prev_status, mesh, vel, beach_run_cfg,
+                state.extras["wet_streak"], realization_id, global_step_i, dt,
             )
+            state = state.with_extras(wet_streak=wet_streak)
         _t_beach_end = _time.perf_counter() if verbose else 0.0
 
         # Advance simulation time (temporal interp path)
@@ -3724,7 +3750,6 @@ def _run_single_realization(
             writer.write_checkpoint(
                 state, global_step_i,
                 file_idx if use_tinterp else ckpt_file_idx,
-                wet_streak=wet_streak if beach_enabled else None,
                 rotation_angles=getattr(mesh, "rotation_angles", None),
                 release_step=state.release_step)
         # In-run statistics checkpoint (with or without a writer): generation
@@ -3734,7 +3759,6 @@ def _run_single_realization(
             _statistics_checkpoint(
                 stats, restart_path, state, global_step_i,
                 file_idx if use_tinterp else ckpt_file_idx,
-                wet_streak=wet_streak if beach_enabled else None,
                 rotation_angles=getattr(mesh, "rotation_angles", None),
                 particle_offset=particle_offset, uv_vertical=uv_vertical_option,
                 max_age_steps=max_age_steps)
@@ -3874,7 +3898,6 @@ def _run_single_realization(
             and last_global_step_i is not None):
         writer.write_checkpoint(
             state, last_global_step_i, last_file_idx,
-            wet_streak=wet_streak if beach_enabled else None,
             rotation_angles=getattr(mesh, "rotation_angles", None),
             release_step=state.release_step)
 
@@ -3889,7 +3912,6 @@ def _run_single_realization(
             if stats_paired_step != last_global_step_i:
                 _statistics_checkpoint(
                     stats, restart_path, state, last_global_step_i, last_file_idx,
-                    wet_streak=wet_streak if beach_enabled else None,
                     rotation_angles=getattr(mesh, "rotation_angles", None),
                     particle_offset=particle_offset, uv_vertical=uv_vertical_option,
                     max_age_steps=max_age_steps)
@@ -3902,6 +3924,34 @@ def _run_single_realization(
     return record
 
 
+def _start_extras(init_state, properties, start_wet_streak, *, beach_enabled,
+                  resumed) -> Dict[str, np.ndarray]:
+    """The ``state.extras`` a call starts with (fresh arrays; the caller's
+    state is not changed).
+
+    Module properties: ``check_property_specs(properties)`` (a spec named
+    ``wet_streak`` is refused there), then ``build_extras`` from
+    ``init_state.extras`` without ``wet_streak`` (an undeclared key is
+    refused; in a resumed call a declared property missing from the state
+    too).  The core property ``wet_streak``, exactly when beaching is on:
+    ``start_wet_streak``, else ``init_state.extras["wet_streak"]``, else
+    zeros, as int32; with beaching off a given streak is dropped (1.3.0
+    writes no ``restart_wet_streak`` then).
+    """
+    specs = check_property_specs(properties)
+    given = {k: v for k, v in init_state.extras.items() if k != WET_STREAK.name}
+    extras = build_extras(specs, init_state.n_particles, given=given, resumed=resumed)
+    if beach_enabled:
+        if start_wet_streak is not None:
+            src = start_wet_streak
+        else:
+            src = init_state.extras.get(WET_STREAK.name)
+        extras[WET_STREAK.name] = (
+            np.asarray(src, dtype=np.int32).copy() if src is not None
+            else np.zeros(init_state.n_particles, dtype=np.int32))
+    return extras
+
+
 @functools.wraps(_run_single_realization)
 def run_single_realization(*args, **kwargs) -> TrajectoryRecord:
     # Join the reader before the caller can close a writer or dataset.
@@ -3909,7 +3959,7 @@ def run_single_realization(*args, **kwargs) -> TrajectoryRecord:
         return _run_single_realization(*args, _resources=resources, **kwargs)
 
 
-def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_streak,
+def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *,
                            rotation_angles, particle_offset, uv_vertical,
                            max_age_steps=None):
     """One statistics checkpoint: ``stats.commit(step_i)`` (generation N
@@ -3917,19 +3967,20 @@ def _statistics_checkpoint(stats, restart_path, state, step_i, file_idx, *, wet_
     file + ``os.replace``), then ``stats.retire_previous()`` (N-1 removed only
     now).  ``file_idx`` is the index the writer's checkpoint at the same site
     stores; ``max_age_steps`` goes to the restart file (attribute
-    ``restart_max_age_steps``, none without the key)."""
+    ``restart_max_age_steps``, none without the key).  The beaching streak
+    and the module properties come from ``state.extras``."""
     from .writers import write_restart_file
     payload = stats.commit(step_i)
     for line in stats.generation_lines():
         print(line)
-    write_restart_file(restart_path, state, step_i, file_idx, wet_streak=wet_streak,
+    write_restart_file(restart_path, state, step_i, file_idx,
                        rotation_angles=rotation_angles, release_step=state.release_step,
                        particle_offset=particle_offset, uv_vertical=uv_vertical,
                        statistics=payload, max_age_steps=max_age_steps)
     stats.retire_previous()
 
 
-def _resume_checkpoint(*, writer, stats, restart_path, state, step_i, file_idx, wet_streak,
+def _resume_checkpoint(*, writer, stats, restart_path, state, step_i, file_idx,
                        rotation_angles, particle_offset, uv_vertical, max_age_steps,
                        run_record, n_records, sim_time, t_g0) -> float:
     """One checkpoint of a run in resume mode, in this order:
@@ -3945,7 +3996,8 @@ def _resume_checkpoint(*, writer, stats, restart_path, state, step_i, file_idx, 
 
     ``step_i = -1`` is the checkpoint of a fresh call in which no step ran
     (the statistics commit covers no step).  ``writer`` and ``stats`` may be
-    ``None``.  Returns the seconds it took.
+    ``None``.  The beaching streak and the module properties come from
+    ``state.extras``.  Returns the seconds it took.
     """
     from .writers import write_restart_file
     t0 = _time.perf_counter()
@@ -3956,7 +4008,7 @@ def _resume_checkpoint(*, writer, stats, restart_path, state, step_i, file_idx, 
         payload = stats.commit(int(step_i) if step_i >= 0 else None)
         for line in stats.generation_lines():
             print(line)
-    write_restart_file(restart_path, state, int(step_i), int(file_idx), wet_streak=wet_streak,
+    write_restart_file(restart_path, state, int(step_i), int(file_idx),
                        rotation_angles=rotation_angles, release_step=state.release_step,
                        particle_offset=particle_offset, uv_vertical=uv_vertical,
                        statistics=payload, max_age_steps=max_age_steps,

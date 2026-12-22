@@ -4,11 +4,13 @@ Pure NumPy, no JAX dependency.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import Optional
+from typing import Mapping, Optional
 
 import numpy as np
+
+from .properties import Extras
 
 
 # ---------------------------------------------------------------------------
@@ -207,6 +209,14 @@ class ParticleState:
         resumed chain writes the same ``release_*`` output variables
         (output format 2).  ``None`` = not known (a restart written before
         format 2).
+    extras : Mapping[str, np.ndarray]
+        The run's per-particle properties (``kelp.core.properties``): a
+        read-only :class:`~kelp.core.properties.Extras` of name to ``(P,)``
+        array, keys sorted; empty (default) for a run that declares none.
+        A plain mapping given here is converted.  Rides through
+        ``replace`` (the same arrays), ``subset`` (sliced copies) and
+        ``snapshot`` (copies, under ``"extras"``, only when not empty);
+        updated only through :meth:`with_extras`, which returns a new state.
     """
     lon: np.ndarray
     lat: np.ndarray
@@ -222,10 +232,55 @@ class ParticleState:
     release_lon: Optional[np.ndarray] = None
     release_lat: Optional[np.ndarray] = None
     release_z: Optional[np.ndarray] = None
+    extras: Mapping[str, np.ndarray] = field(default_factory=Extras)
 
     #: every optional per-particle array (``replace``/``snapshot``/``subset``)
     _OPTIONAL_ARRAYS = ("u", "v", "w", "failure_reason", "release_step",
                         "elem", "release_lon", "release_lat", "release_z")
+
+    def __post_init__(self) -> None:
+        if type(self.extras) is not Extras:
+            self.extras = Extras(self.extras)
+        if self.extras:
+            n = np.shape(self.lon)[0]
+            for name, a in self.extras.items():
+                if np.ndim(a) != 1 or np.shape(a)[0] != n:
+                    raise ValueError(
+                        f"ParticleState: property {name!r} has the shape "
+                        f"{np.shape(a)}; it must be 1-D with one value per "
+                        f"particle (length {n})")
+
+    def with_extras(self, **arrays: np.ndarray) -> "ParticleState":
+        """A new state whose properties ``arrays`` (existing names only) are
+        replaced; every other field and property is the same object.  Each
+        array must have the dtype and shape of the one it replaces and is
+        taken as given (not copied); this state is left unchanged.
+
+        Raises
+        ------
+        ValueError
+            A name the state does not carry, or another dtype or shape.
+        """
+        if not arrays:
+            return self
+        merged = dict(self.extras)
+        for name, a in arrays.items():
+            if name not in merged:
+                raise ValueError(
+                    f"with_extras: property {name!r} is not carried by the state "
+                    f"(carried: {sorted(merged)}); properties are fixed when "
+                    "the run starts")
+            old = merged[name]
+            if not isinstance(a, np.ndarray) or a.dtype != old.dtype:
+                raise ValueError(
+                    f"with_extras: property {name!r} is given with the dtype "
+                    f"{getattr(a, 'dtype', type(a).__name__)}, carried as {old.dtype}")
+            if a.shape != old.shape:
+                raise ValueError(
+                    f"with_extras: property {name!r} is given with the shape "
+                    f"{a.shape}, carried as {old.shape}")
+            merged[name] = a
+        return self.replace(extras=Extras(merged))
 
     @property
     def n_particles(self) -> int:
@@ -248,12 +303,16 @@ class ParticleState:
             a = getattr(self, name)
             if a is not None:
                 d[name] = a.copy()
+        if self.extras:
+            d["extras"] = {name: np.array(a, copy=True)
+                           for name, a in self.extras.items()}
         return d
 
     def subset(self, index) -> "ParticleState":
         """A new state holding only the particles ``index`` selects (an index
         array, a boolean mask or a slice), every per-particle array sliced
-        the same way — required and optional, ``None`` staying ``None``.
+        the same way — required and optional, ``None`` staying ``None``,
+        and every property of ``extras``.
         Use it instead of slicing fields one by one: a hand-written field
         list silently misses fields added later (the release arrays of
         output format 2, review 2026-10-13)."""
@@ -262,6 +321,8 @@ class ParticleState:
         for name in self._OPTIONAL_ARRAYS:
             a = getattr(self, name)
             kw[name] = None if a is None else np.asarray(a)[index].copy()
+        kw["extras"] = Extras({name: np.asarray(a)[index].copy()
+                               for name, a in self.extras.items()})
         return ParticleState(**kw)
 
     def save(self, path: str) -> None:
@@ -382,6 +443,7 @@ class ParticleState:
             "release_lon": self.release_lon,
             "release_lat": self.release_lat,
             "release_z": self.release_z,
+            "extras": self.extras,
         }
         fields.update(kwargs)
         return ParticleState(**fields)

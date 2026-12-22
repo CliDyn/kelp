@@ -177,9 +177,15 @@ wet_streak >= min_wet_steps
 ```
 
 so with `min_wet_steps` greater than one a particle must stay wet for several steps
-before it lifts off. The counter is carried across the whole run and saved in
-restart checkpoints, so a resumed run continues counting exactly where it left off.
-It is reset to zero whenever a particle is released or is no longer beached.
+before it lifts off. When beaching is enabled, `wet_streak` is carried in the
+particle state as its core per-particle property (`state.extras["wet_streak"]`,
+`int32`, `src/kelp/core/properties.py:WET_STREAK`) and saved in restart
+checkpoints as `restart_wet_streak`, so a resumed run continues counting exactly
+where it left off. For direct API callers, `load_restart` still returns the
+counter under `r["wet_streak"]` rather than in `r["state"].extras`, and
+`start_wet_streak=` still works and takes precedence over
+`init_state.extras["wet_streak"]`. It is reset to zero whenever a particle is
+released or is no longer beached.
 
 Stochastic release applies, to the *re-wetted* beached particles only, the same
 kind of memoryless probability as stochastic stranding:
@@ -275,8 +281,10 @@ returns two boolean arrays — `to_beach` (ALIVE particles to strand) and `to_re
 A clean division of labour runs through both phases: **`evaluate_beaching` only
 *decides*** — it computes the boolean arrays and never touches particle status. **The
 hook *applies*** the decisions, writing BEACHED into the `to_beach` rows and ALIVE
-into the `to_release` rows. The `wet_streak` counter is loop-carried by the tracking
-loop and written into restart checkpoints.
+into the `to_release` rows. The tracking loop stores the updated `wet_streak` array
+back into `state.extras["wet_streak"]` via `state.with_extras(wet_streak=...)`
+(leaving earlier states unmutated), and every checkpoint writes it from there as
+`restart_wet_streak`.
 
 Two practical notes:
 

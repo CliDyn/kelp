@@ -899,11 +899,18 @@ checkpoints; it always holds just the latest. What it stores: the particle state
 (positions, status, nearest node, and failure reason if present), the release
 positions (`restart_release_lon/lat/z`, in the mesh frame like the positions),
 the simulation step index `step_i`, the file index `file_idx` the run had
-reached, the beaching wet-step counter `wet_streak` (only when beaching is
-active), the release steps of a delayed release (`restart_release_step`), the
-carried containing elements of an edge-walk run (`restart_elem`), and the
-mesh's coordinate-frame rotation angles (only for a rotated run). The
-non-applicable pieces are simply not written. A run with `time.max_age_days`
+reached, the beaching wet-step counter `restart_wet_streak` (`int32`, read from
+`state.extras["wet_streak"]` when beaching is active, or overridden by an
+explicit `wet_streak=` keyword), the release steps of a delayed release
+(`restart_release_step`), the carried containing elements of an edge-walk run
+(`restart_elem`), any other per-particle properties in `state.extras`
+(`src/kelp/core/properties.py:PropertySpec`, stored after the other optional
+arrays in sorted name order as `restart_extra_<name>` in their own dtype — one
+of `float64`, `float32`, `int64`, `int32`, `int8`, `uint8`), and the mesh's
+coordinate-frame rotation angles (only for a rotated run). The non-applicable
+pieces are simply not written, so runs without module properties write the same
+variables, in the same order, with the same `restart_optional` attribute as
+1.3.0. A run with `time.max_age_days`
 adds no per-particle array: a particle's age follows from its release step and
 the global step, so the restart carries only the resolved number of steps,
 `max_age_steps` — the global attribute of that name on a trajectory file with
@@ -918,15 +925,36 @@ it raises `ValueError` ("No valid restart checkpoint"). (Format 1 created the
 block when the file was opened, so a file without a checkpoint held 9.97e36 in
 NetCDF and 0 in Zarr there.) Every checkpoint lists the optional arrays it
 wrote in the attribute `restart_optional`, and `load_restart` reads only those,
-so a rewrite without, say, `failure_reason` never returns the array an earlier
-checkpoint left; a geographic checkpoint also removes rotation angles an earlier
-one left. Every per-particle array is checked against the particle count
-before the validity flag is cleared: a wrong-length call raises and leaves the
-previous checkpoint valid.
+so a rewrite without, say, `failure_reason` or a previously stored
+`restart_extra_<name>` leaves the old variable in an embedded store while
+dropping it from `restart_optional`, and the loader ignores it (a file without
+`restart_optional` loads no `restart_extra_*` properties); a geographic
+checkpoint also removes rotation angles an earlier one left. Every per-particle
+array's length, every module property's dtype (`float64`, `float32`, `int64`,
+`int32`, `int8`, `uint8`), and — on an embedded store — any change of a
+property's dtype between two checkpoints are checked before the previous
+checkpoint is touched: a bad call raises `ValueError` naming the property and
+leaves the previous checkpoint valid. On NetCDF (both embedded checkpoints and
+standalone restarts), each `restart_extra_<name>` variable is created without
+pre-filling (`fill_value=False`); a default `netCDF4` read of an `int32` or
+`float64` property can still return masked values equal to the netCDF default
+fill, so a user reading such a variable directly with `netCDF4` should call
+`set_auto_mask(False)` (as `load_restart` does). When merging shards,
+`utils/concat_trajectories.py` drops `restart_extra_*` arrays like every other
+`restart_*` array.
 
 `load_restart(path)` returns all of that as a dictionary, or raises if the file
 holds no valid checkpoint; the state it returns carries `release_lon`,
-`release_lat` and `release_z` when the restart has them. The resume recipe is
+`release_lat` and `release_z` when the restart has them, and attaches every
+listed `restart_extra_<name>` property to `state.extras` in its stored dtype.
+`restart_wet_streak` is still returned only under `r["wet_streak"]` and is not
+placed into `r["state"].extras`, so existing chain-driver calls
+(`start_wet_streak=r["wet_streak"]`, `write_restart_file(..., wet_streak=...)`)
+stay valid unchanged (`start_wet_streak=` takes precedence over
+`init_state.extras["wet_streak"]`). A direct call that declares `properties=`
+on `run_single_realization` passes the same `properties=` on resume: any
+declared property missing from the restart, or any undeclared property present
+in it, is refused before any output. The resume recipe is
 three steps: load the restart, **validate the coordinate frame** against the
 mesh you are about to run on, then hand the state to `run_single_realization`
 with `start_step_i` set to continue from where it left off and the time
@@ -991,7 +1019,7 @@ The release positions need no extra step: they ride in the state, so every
 segment writes the same `release_*` variables. A driver that splits a restart
 state into parts — for example a pulsed run split into independent shards
 through its restart — slices it with `ParticleState.subset(index)`, which
-slices every per-particle array, the release positions included. Slicing the
+slices every per-particle array, the release positions and `extras` included. Slicing the
 fields one by one misses fields added later; `write_release` and
 `write_restart_file` refuse arrays whose length differs from the particle
 count.

@@ -5,6 +5,30 @@ All notable changes to KELP are recorded here. The format follows
 [Semantic Versioning](https://semver.org/). Public history starts with 0.9.0;
 the tracker was developed privately from 2026-06.
 
+## [Unreleased]
+
+### Added
+
+- Per-particle properties (`kelp.core.properties`: `PropertySpec`, `Extras`,
+  `WET_STREAK`, `check_property_specs`, `build_extras`, `restart_variable`)
+  carried in `ParticleState.extras` (a read-only sorted mapping of `(P,)`
+  arrays, empty by default; preserved by `replace`, `subset` and `snapshot`,
+  and updated via `with_extras`) and declared on the Python API
+  `run_single_realization(..., properties=...)`. The beaching counter
+  `wet_streak` is now carried in `state.extras["wet_streak"]` whenever beaching
+  is enabled, while keeping its 1.3.0 restart variable `restart_wet_streak`,
+  `load_restart(...)["wet_streak"]` return key, and `start_wet_streak=` /
+  `wet_streak=` keyword compatibility. Module properties checkpoint in both
+  embedded backends and standalone restart files as `restart_extra_<name>` in
+  their own dtype (`float64`, `float32`, `int64`, `int32`, `int8`, `uint8`;
+  listed in `restart_optional`, created with `fill_value=False` on NetCDF;
+  unsupported dtypes, wrong lengths and dtype changes refused before touching a
+  previous checkpoint), resume through `load_restart` (missing or undeclared
+  properties refused before any output), and are dropped by
+  `utils/concat_trajectories.py` like every other `restart_*` array. Runs
+  without properties remain byte-identical to 1.3.0, and 1.3.0 restarts still
+  load.
+
 ## [1.3.1] - 2026-12-14
 
 ### Changed

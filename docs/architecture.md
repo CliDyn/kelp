@@ -297,7 +297,7 @@ sequenceDiagram
         L->>S: step(state, vel, mesh, dt, time_dir, ...)
         S-->>L: new ParticleState (interp → integrate → diffusion kick)
         L->>B: beaching hook (if enabled)
-        B-->>L: state, wet_streak
+        B-->>L: state, wet_streak (stored in state.extras via with_extras)
         opt statistics section
             L->>L: stats.update(state before, state after, global step[, fields])
         end
@@ -392,7 +392,8 @@ Authoritative definition: `src/kelp/core/particles.py:ParticleState`.
 
 `ParticleState` is the only structure that changes during the loop, and it
 changes by replacement, not mutation: each integrator step returns a new
-`ParticleState` built with `.replace()`, leaving the previous one intact (this
+`ParticleState` built with `.replace()` (and per-particle properties are
+updated with `.with_extras()`), leaving the previous one intact (this
 is what lets the beaching hook compare against the pre-step status cheaply).
 
 | field | shape | meaning |
@@ -406,6 +407,7 @@ is what lets the beaching hook compare against the pre-step status cheaply).
 | `elem` | `(P,)` int32 or `None` | carried containing element (`elem_search: walk`); `None` otherwise |
 | `release_step` | `(P,)` int32 or `None` | delayed-release activation step; `None` without a delayed release |
 | `release_lon`, `release_lat`, `release_z` | `(P,)` float64 or `None` | release position in the mesh frame, set when the run starts at global step 0, checkpointed; written (geographic) as the output's `release_*` variables. `None` only for a state resumed from a restart older than output format 2 |
+| `extras` | read-only `Extras` mapping of `str` to `(P,)` array | per-particle properties (`src/kelp/core/properties.py:PropertySpec`), empty by default; carried by `replace`, `subset` and `snapshot` (added under `"extras"` only when non-empty) and updated only via `with_extras` (returns a new state). Holds `wet_streak` (`int32`) when beaching is enabled and any properties declared through `run_single_realization(..., properties=...)`; checkpointed in restarts, not written as trajectory variables |
 
 A `ParticleState` is seeded from the initial-position file at the start of the
 run and is the object passed into, and returned from, every integrator step.

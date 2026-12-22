@@ -1,0 +1,239 @@
+"""Per-particle properties: named ``(P,)`` arrays a run carries in
+``ParticleState.extras``.
+
+A property is declared by a :class:`PropertySpec` (name, dtype, initial
+value and descriptive attributes).  The state carries the run's properties
+in :class:`Extras`, a read-only mapping with sorted keys, through every step
+function (``ParticleState.replace``), ``subset`` and ``snapshot``; the only
+update path is ``ParticleState.with_extras``, which returns a new state.
+The restart files checkpoint every property (``restart_variable`` gives the
+variable name), so a resumed or sharded run continues them exactly.
+
+The core property ``wet_streak`` (:data:`WET_STREAK`: the consecutive wet
+steps of a stranded particle) is carried exactly when beaching is enabled;
+its name is reserved for module specs.
+
+This module imports only the standard library and numpy; the writers, the
+statistics and the tracking layer import it, never the reverse.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Dict, Iterable, Iterator, Mapping, Optional, Sequence, Tuple, Union
+
+import numpy as np
+
+#: dtypes a property may have (numpy names)
+PROPERTY_DTYPES = ("float64", "float32", "int64", "int32", "int8", "uint8")
+#: prefix of a module property's restart variable
+RESTART_EXTRA_PREFIX = "restart_extra_"
+#: the core properties and the restart variable each keeps from 1.3.0
+CORE_RESTART_NAMES = {"wet_streak": "restart_wet_streak"}
+#: names a property may not take: the trajectory schema (a superset of the
+#: trajectory writer's reserved variable names) and the core properties
+RESERVED_NAMES = frozenset({
+    "lon", "lat", "z", "time", "status", "trajectory", "obs", "_scalar",
+    "vel_u", "vel_v", "vel_w", "failure_reason",
+    "release_lon", "release_lat", "release_z", "release_time", "release_step",
+    "nearest_node", "u", "v", "w", "elem", "age",
+}) | frozenset(CORE_RESTART_NAMES)
+
+_NAME = re.compile(r"[a-z][a-z0-9_]{0,47}")
+
+
+@dataclass(frozen=True)
+class PropertySpec:
+    """Declaration of one per-particle property.
+
+    Attributes
+    ----------
+    name : str
+        ``[a-z][a-z0-9_]{0,47}``; not in :data:`RESERVED_NAMES`, not
+        starting with ``restart_``.
+    dtype : str
+        One of :data:`PROPERTY_DTYPES`.
+    shape_tail : tuple of int
+        Only ``()`` (one value per particle).
+    initial : int or float
+        The value every particle starts with (see :func:`check_property_specs`
+        for the rule by dtype).
+    units, standard_name, long_name : str or None
+        Descriptive attributes.
+    """
+    name: str
+    dtype: str
+    shape_tail: Tuple[int, ...] = ()
+    initial: Union[int, float] = 0
+    units: Optional[str] = None
+    standard_name: Optional[str] = None
+    long_name: Optional[str] = None
+
+
+#: the core property of the beaching model, carried exactly when beaching is on
+WET_STREAK = PropertySpec("wet_streak", "int32", initial=0,
+                          long_name="consecutive wet steps of a stranded particle")
+
+
+class Extras(Mapping):
+    """Read-only mapping of property name to ``(P,)`` array, keys sorted.
+
+    Built from a mapping or from ``(name, array)`` pairs; the arrays are
+    kept as given (not copied).  No item assignment, no deletion; picklable
+    and deep-copyable.  Compare two mappings key by key with
+    ``numpy.array_equal``: ``==`` on two non-empty mappings compares arrays
+    and raises for arrays longer than one.
+    """
+
+    __slots__ = ("_data",)
+
+    def __init__(self, items: Union[Mapping, Iterable, None] = None) -> None:
+        pairs = dict(items or ())
+        for key in pairs:
+            if not isinstance(key, str):
+                raise TypeError(f"Extras: property name {key!r} is not a str")
+        self._data = {k: pairs[k] for k in sorted(pairs)}
+
+    def __getitem__(self, key: str) -> np.ndarray:
+        return self._data[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __repr__(self) -> str:
+        inner = ", ".join(f"{k!r}: {np.asarray(v).dtype}[{np.shape(v)}]"
+                          for k, v in self._data.items())
+        return f"Extras({{{inner}}})"
+
+    def __getstate__(self):
+        return self._data
+
+    def __setstate__(self, data) -> None:
+        self._data = dict(data)
+
+
+def _initial_refusal(spec: PropertySpec) -> Optional[str]:
+    """Why ``spec.initial`` does not fit ``spec.dtype`` (None: it fits)."""
+    x = spec.initial
+    if isinstance(x, (bool, np.bool_)):
+        return "a boolean is not a number of the property's dtype"
+    if not isinstance(x, (int, float, np.integer, np.floating)):
+        return f"a {type(x).__name__} is not a number"
+    dt = np.dtype(spec.dtype)
+    if dt.kind in "iu":
+        if isinstance(x, (float, np.floating)):
+            xf = float(x)
+            if not np.isfinite(xf) or not xf.is_integer():
+                return "an integer dtype takes a finite whole number"
+            xi = int(xf)
+        else:
+            xi = int(x)
+        info = np.iinfo(dt)
+        if not info.min <= xi <= info.max:
+            return f"outside [{int(info.min)}, {int(info.max)}]"
+        return None
+    try:
+        xf = float(x)
+    except OverflowError:
+        return "not finite as a float"
+    if not np.isfinite(xf):
+        return "a float dtype takes a finite number"
+    with np.errstate(over="ignore"):
+        cast = dt.type(xf)
+    if not np.isfinite(cast):
+        return f"not finite after the cast to {spec.dtype}"
+    return None
+
+
+def check_property_specs(specs: Iterable[PropertySpec]) -> Tuple[PropertySpec, ...]:
+    """Check module property specs; return them sorted by name.
+
+    Refused (``ValueError`` naming the property and the rule): a name that
+    does not match ``[a-z][a-z0-9_]{0,47}``, a reserved name
+    (:data:`RESERVED_NAMES`, ``wet_streak`` included: the core property is
+    never passed here), a name starting with ``restart_``, a name declared
+    twice, a dtype not in :data:`PROPERTY_DTYPES`, ``shape_tail != ()``, and
+    an ``initial`` that does not fit the dtype: a boolean for any dtype; for
+    an integer dtype anything but a finite whole number inside the dtype's
+    range; for a float dtype anything not finite before and after the cast
+    (``0.1`` for ``float32`` is accepted although it rounds).
+    """
+    out = []
+    seen = set()
+    for spec in specs:
+        if not isinstance(spec, PropertySpec):
+            raise TypeError(f"check_property_specs: {spec!r} is not a PropertySpec")
+        name = spec.name
+        where = f"property {name!r}"
+        if not isinstance(name, str) or not _NAME.fullmatch(name):
+            raise ValueError(f"{where}: the name must match [a-z][a-z0-9_]{{0,47}}")
+        if name in RESERVED_NAMES:
+            raise ValueError(f"{where}: the name is reserved (a trajectory variable or "
+                             "a core property)")
+        if name.startswith("restart_"):
+            raise ValueError(f"{where}: the name may not start with 'restart_'")
+        if name in seen:
+            raise ValueError(f"{where} is declared more than once")
+        seen.add(name)
+        if not isinstance(spec.dtype, str) or spec.dtype not in PROPERTY_DTYPES:
+            raise ValueError(f"{where}: dtype {spec.dtype!r}; valid: "
+                             f"{', '.join(PROPERTY_DTYPES)}")
+        if tuple(spec.shape_tail) != ():
+            raise ValueError(f"{where}: shape_tail {tuple(spec.shape_tail)}; valid: () "
+                             "(one value per particle)")
+        why = _initial_refusal(spec)
+        if why is not None:
+            raise ValueError(f"{where}: initial {spec.initial!r} does not fit the dtype "
+                             f"{spec.dtype}: {why}")
+        out.append(spec)
+    return tuple(sorted(out, key=lambda s: s.name))
+
+
+def restart_variable(name: str) -> str:
+    """The restart variable of property ``name``: the 1.3.0 name of a core
+    property (``restart_wet_streak``), else ``restart_extra_<name>``."""
+    return CORE_RESTART_NAMES.get(name, RESTART_EXTRA_PREFIX + name)
+
+
+def build_extras(specs: Sequence[PropertySpec], n: int, *,
+                 given: Mapping[str, np.ndarray], resumed: bool) -> Dict[str, np.ndarray]:
+    """One fresh ``(n,)`` array per spec, in the order of ``specs``.
+
+    A property in ``given`` is copied (its dtype must be the spec's and its
+    length ``n``); else it is filled with ``spec.initial``.  Refused
+    (``ValueError`` naming the property): a key of ``given`` no spec
+    declares; and, when ``resumed`` (the run continues from a restart), a
+    declared property absent from ``given``.
+    """
+    declared = {s.name for s in specs}
+    for key in given:
+        if key not in declared:
+            raise ValueError(f"property {key!r} is in the initial state or the restart "
+                             "but not declared by the run; declare it or drop it")
+    out: Dict[str, np.ndarray] = {}
+    for spec in specs:
+        dt = np.dtype(spec.dtype)
+        if spec.name in given:
+            a = np.asarray(given[spec.name])
+            if a.dtype != dt:
+                raise ValueError(f"property {spec.name!r} is given with the dtype "
+                                 f"{a.dtype}, declared {dt}")
+            if a.shape != (int(n),):
+                raise ValueError(f"property {spec.name!r} is given with the shape "
+                                 f"{a.shape}; the length must be {int(n)} (one value "
+                                 "per particle)")
+            out[spec.name] = a.copy()
+        elif resumed:
+            raise ValueError(f"property {spec.name!r} is declared but missing from the "
+                             "restart the run continues from")
+        else:
+            out[spec.name] = np.full(int(n), spec.initial, dtype=dt)
+    return out
+
+
+__all__ = ["PROPERTY_DTYPES", "RESTART_EXTRA_PREFIX", "RESERVED_NAMES",
+           "CORE_RESTART_NAMES", "PropertySpec", "WET_STREAK", "Extras",
+           "check_property_specs", "restart_variable", "build_extras"]

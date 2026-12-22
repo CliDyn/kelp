@@ -60,7 +60,10 @@ Format 2 schema::
         restart_step_i, restart_file_idx       int32 scalars
       optional, when the state carries them:
         restart_failure_reason, restart_release_step, restart_elem,
-        restart_wet_streak, restart_release_lon/lat/z
+        restart_release_lon/lat/z, restart_wet_streak
+      then one restart_extra_<name>(trajectory) per module property of
+      ``state.extras`` (``kelp.core.properties``), in its own dtype and in
+      name order; ``restart_optional`` lists every optional array present
 
 Record precision: ``TrajectoryWriter(..., float32=True)`` (config
 ``numerics.output_float32``) writes the per-record float variables (``lon``,
@@ -94,6 +97,8 @@ import os
 import numpy as np
 
 from .core.particles import ParticleState, ParticleStatus
+from .core.properties import (CORE_RESTART_NAMES, PROPERTY_DTYPES,
+                              RESTART_EXTRA_PREFIX, Extras, restart_variable)
 
 
 #: Trajectory output format written by this module (global attribute
@@ -263,6 +268,20 @@ def _check_checkpoint(state, wet_streak, release_step, n):
                     ("wet_streak", wet_streak)):
         if a is not None:
             _check_length(f"write_checkpoint: {name}", a, n)
+    for name, a in state.extras.items():
+        _check_length(f"write_checkpoint: property {name!r}", a, n)
+    _check_extra_kinds(state, "write_checkpoint")
+
+
+def _check_extra_kinds(state, where):
+    """Refuse a module property whose dtype is not one of
+    ``PROPERTY_DTYPES`` (reachable only by assigning ``extras`` after the
+    state was built), before anything is written."""
+    for name, a in _module_extras(state):
+        if a.dtype.name not in PROPERTY_DTYPES:
+            raise ValueError(
+                f"{where}: property {name!r} has the dtype {a.dtype}; a "
+                f"property is one of {', '.join(PROPERTY_DTYPES)}")
 
 
 def _check_release_triplet(state, where):
@@ -422,7 +441,36 @@ def _restart_optional_present(state, release_step, wet_streak):
                   "restart_release_z"]
     if wet_streak is not None:
         names.append("restart_wet_streak")
+    names += [restart_variable(name) for name, _ in _module_extras(state)]
     return names
+
+
+def _module_extras(state):
+    """``(name, array)`` of every module property of ``state.extras`` (the
+    core properties, e.g. ``wet_streak``, excluded), in name order; written
+    as ``restart_extra_<name>`` after every 1.3.0 restart array."""
+    return [(name, np.asarray(a)) for name, a in sorted(state.extras.items())
+            if name not in CORE_RESTART_NAMES]
+
+
+def _resolve_wet_streak(state, wet_streak):
+    """The beaching streak a checkpoint writes: the ``wet_streak`` keyword
+    when given (it wins, the rule of ``release_step``), else
+    ``state.extras["wet_streak"]``, else ``None``."""
+    return wet_streak if wet_streak is not None else state.extras.get("wet_streak")
+
+
+def _check_extra_dtypes(state, existing_dtype):
+    """Refuse a module property whose restart variable already exists with
+    another dtype (``existing_dtype(name)`` gives the stored dtype or
+    ``None``) — before the validity flag is cleared, never a silent cast."""
+    for name, a in _module_extras(state):
+        old = existing_dtype(restart_variable(name))
+        if old is not None and np.dtype(old) != a.dtype:
+            raise ValueError(
+                f"write_checkpoint: property {name!r} is given as {a.dtype}, "
+                f"the store holds {restart_variable(name)} as {np.dtype(old)}; "
+                "a property keeps its dtype for the whole run")
 
 
 # ---------------------------------------------------------------------------
@@ -867,6 +915,8 @@ class _NetCDF4Backend:
     def _write_checkpoint_payload(self, state, step_i, file_idx, wet_streak,
                                   rotation_angles, release_step):
         self._ensure_restart_block()
+        _check_extra_dtypes(state, lambda v: (
+            self._ds.variables[v].dtype if v in self._ds.variables else None))
         # Invalidate FIRST and validate LAST: an interrupted rewrite (an
         # exception, a killed process) must leave restart_valid = 0, never
         # a mixture of two steps under a valid flag (review 2026-09-22).
@@ -910,6 +960,15 @@ class _NetCDF4Backend:
                     "restart_wet_streak", "i4", ("trajectory",),
                 )
             self._ds.variables["restart_wet_streak"][:] = wet_streak
+        # module properties, each in its own dtype, created without
+        # pre-filling (fill_value=False, as the statistics arrays of a
+        # standalone restart)
+        for name, arr in _module_extras(state):
+            var = restart_variable(name)
+            if var not in self._ds.variables:
+                self._ds.createVariable(var, arr.dtype, ("trajectory",),
+                                        fill_value=False)
+            self._ds.variables[var][:] = arr
         # Rotated-frame: store the mesh angles the (rotated) state lives in
         # as scalar global attrs, mirroring how _meta is written at open();
         # a geographic checkpoint removes angles a previous one left.
@@ -1416,6 +1475,8 @@ class _ZarrBackend:
         # consistent with the trajectory data on disk.
         self._flush_block()
         self._ensure_restart_block()
+        _check_extra_dtypes(state, lambda v: (
+            self._store[v].dtype if v in self._store else None))
         # Invalidate FIRST and validate LAST (see the NetCDF writer).
         self._store["restart_valid"][0] = 0
         self._store["restart_lon"][:] = state.lon
@@ -1462,6 +1523,14 @@ class _ZarrBackend:
                     dtype="i4", dimension_names=("trajectory",),
                 )
             self._store["restart_wet_streak"][:] = wet_streak
+        # module properties, each in its own dtype
+        for name, arr in _module_extras(state):
+            var = restart_variable(name)
+            if var not in self._store:
+                self._store.create_array(
+                    var, shape=(self._np,), dtype=arr.dtype,
+                    dimension_names=("trajectory",))
+            self._store[var][:] = arr
         # Rotated-frame: store the mesh angles the (rotated) state lives in
         # as group attrs, mirroring how _meta is written at open(); a
         # geographic checkpoint removes angles a previous one left.
@@ -1824,7 +1893,15 @@ class TrajectoryWriter:
         ``wet_streak`` (optional, int32 ``(P,)``) is the beaching
         consecutive-wet-step counter; persisted lazily as
         ``restart_wet_streak`` only when supplied (mirrors
-        ``restart_failure_reason``).  ``None`` → no beaching array written.
+        ``restart_failure_reason``).  ``None`` → ``state.extras["wet_streak"]``
+        when the state carries it, else no beaching array written; a given
+        keyword wins over the state.
+
+        Every other property of ``state.extras`` (``kelp.core.properties``)
+        is stored as ``restart_extra_<name>`` in its own dtype, in name order
+        after every other restart array, and listed in ``restart_optional``;
+        a property whose variable already exists with another dtype is
+        refused (``ValueError``) before the previous checkpoint is touched.
 
         ``release_step`` (optional, int32 ``(P,)``) is the delayed-release
         per-particle activation step (TODO 2.5); persisted lazily as
@@ -1849,11 +1926,13 @@ class TrajectoryWriter:
         # they would never activate.  An explicit kwarg overrides.
         if release_step is None:
             release_step = state.release_step
+        # the beaching streak: the keyword wins over state.extras
+        wet = _resolve_wet_streak(state, wet_streak)
         # lengths checked before the validity flag is cleared: a bad call
         # leaves the previous checkpoint valid
-        _check_checkpoint(state, wet_streak, release_step, self.n_particles)
+        _check_checkpoint(state, wet, release_step, self.n_particles)
         self._backend.write_checkpoint(
-            state, step_i, file_idx, wet_streak, rotation_angles, release_step)
+            state, step_i, file_idx, wet, rotation_angles, release_step)
 
     def set_global_attr(self, name: str, value) -> None:
         """Write a single global attribute on the open file.
@@ -2018,8 +2097,13 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
 
     Parameters mirror ``write_checkpoint``: ``state`` (ParticleState), the
     global ``step_i`` and ``file_idx`` bookkeeping, plus the optional beaching
-    ``wet_streak``, the rotated-frame ``rotation_angles`` (alpha, beta, gamma),
-    and the delayed-release ``release_step`` (falls back to ``state.release_step``).
+    ``wet_streak`` (falls back to ``state.extras["wet_streak"]``), the
+    rotated-frame ``rotation_angles`` (alpha, beta, gamma), and the
+    delayed-release ``release_step`` (falls back to ``state.release_step``).
+    Every other property of ``state.extras`` is stored as
+    ``restart_extra_<name>`` in its own dtype (created with
+    ``fill_value=False``), in name order after every other per-particle
+    array, and listed in ``restart_optional``.
     ``particle_offset`` (a shard's first global particle index, the key of its
     random draws) is stored as the attribute ``restart_particle_offset``.
     ``uv_vertical`` (the run's ``mode.uv_vertical``) is stored as the
@@ -2063,6 +2147,7 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
     import netCDF4
     P = int(np.asarray(state.lon).shape[0])
     _check_release_triplet(state, "write_restart_file")
+    _check_extra_kinds(state, "write_restart_file")
     # Written to a temporary sibling and renamed into place only after a
     # clean close: an interrupted write never replaces (or destroys) the
     # previous restart at ``path`` (review 2026-09-22).
@@ -2070,9 +2155,11 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
     ds = netCDF4.Dataset(tmp, "w")
     ok = False
 
-    def _put(name, dtype, val):
+    def _put(name, dtype, val, fill=None):
         arr = _check_length(f"write_restart_file: {name}", val, P)
-        ds.createVariable(name, dtype, ("trajectory",))[:] = arr
+        ds.createVariable(name, dtype, ("trajectory",), fill_value=fill)[:] = arr
+
+    wet_streak = _resolve_wet_streak(state, wet_streak)
 
     try:
         ds.createDimension("trajectory", P)
@@ -2106,6 +2193,8 @@ def write_restart_file(path: str, state, step_i: int, file_idx: int, *,
                 _put(name, "f8", arr)
         if wet_streak is not None:
             _put("restart_wet_streak", "i4", wet_streak)
+        for name, arr in _module_extras(state):
+            _put(restart_variable(name), arr.dtype, arr, fill=False)
         if rotation_angles is not None:
             a, b, g = (float(x) for x in rotation_angles)
             ds.setncattr("restart_rotation_alpha", a)
@@ -2255,7 +2344,11 @@ def load_restart(path: str) -> dict:
         tracking) is attached to ``state.elem`` when stored, and the release
         positions (``restart_release_lon/lat/z``, mesh frame) to
         ``state.release_lon/lat/z`` (``None`` for a restart written before
-        output format 2).
+        output format 2).  The module properties (every
+        ``restart_extra_<name>`` named in ``restart_optional``; none for a
+        file without the attribute) are attached to ``state.extras``, each in
+        its stored dtype; the beaching streak is returned only under
+        ``wet_streak``, never in ``state.extras``.
 
     Raises
     ------
@@ -2277,14 +2370,16 @@ def load_restart(path: str) -> dict:
     statistics = None
     resume = None
     release = {}
+    extras = {}
     if fmt == "zarr":
         import zarr
         store = zarr.open_group(path, mode="r")
         # an unwritten zarr i4 reads its fill value 0 (= invalid)
         if "restart_valid" not in store or store["restart_valid"][0] != 1:
             raise ValueError(f"No valid restart checkpoint in {path}")
-        listed = (set(str(store.attrs["restart_optional"]).split())
-                  if "restart_optional" in store.attrs else None)
+        words = (str(store.attrs["restart_optional"]).split()
+                 if "restart_optional" in store.attrs else None)
+        listed = None if words is None else set(words)
 
         def _has(name):
             return name in store and (listed is None or name in listed)
@@ -2313,6 +2408,10 @@ def load_restart(path: str) -> dict:
             if _has(f"restart_release_{k}"):
                 release[k] = np.array(store[f"restart_release_{k}"][:],
                                       dtype=np.float64)
+        for word in words or ():
+            if word.startswith(RESTART_EXTRA_PREFIX):
+                extras[word[len(RESTART_EXTRA_PREFIX):]] = np.asarray(
+                    store[word][:])
         if "restart_rotation_alpha" in store.attrs:
             rotation_angles = (
                 float(store.attrs["restart_rotation_alpha"]),
@@ -2341,8 +2440,9 @@ def load_restart(path: str) -> dict:
                     if "restart_valid" in ds.variables else np.zeros(1))
             if flag.size < 1 or int(flag[0]) != 1:
                 raise ValueError(f"No valid restart checkpoint in {path}")
-            listed = (set(str(ds.getncattr("restart_optional")).split())
-                      if "restart_optional" in ds.ncattrs() else None)
+            words = (str(ds.getncattr("restart_optional")).split()
+                     if "restart_optional" in ds.ncattrs() else None)
+            listed = None if words is None else set(words)
 
             def _has(name):
                 return (name in ds.variables
@@ -2375,6 +2475,11 @@ def load_restart(path: str) -> dict:
                     release[k] = np.array(
                         ds.variables[f"restart_release_{k}"][:],
                         dtype=np.float64)
+            for word in words or ():
+                if word.startswith(RESTART_EXTRA_PREFIX):
+                    var = ds.variables[word]
+                    var.set_auto_maskandscale(False)
+                    extras[word[len(RESTART_EXTRA_PREFIX):]] = np.array(var[:])
             if "restart_rotation_alpha" in ds.ncattrs():
                 rotation_angles = (
                     float(ds.getncattr("restart_rotation_alpha")),
@@ -2406,6 +2511,7 @@ def load_restart(path: str) -> dict:
         release_lon=release.get("lon"),
         release_lat=release.get("lat"),
         release_z=release.get("z"),
+        extras=Extras(extras),
     )
     return {"state": state, "step_i": step_i, "file_idx": file_idx,
             "wet_streak": wet_streak, "rotation_angles": rotation_angles,

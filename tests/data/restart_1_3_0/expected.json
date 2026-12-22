@@ -1,0 +1,85 @@
+{
+ "embedded_beach.nc": {
+  "failure_reason": [
+   0,
+   0
+  ],
+  "file_idx": 1,
+  "lat": [
+   1.55,
+   2.45
+  ],
+  "lon": [
+   1.451620463336866,
+   2.55162135247852
+  ],
+  "release_step": null,
+  "restart_optional": [
+   "restart_failure_reason",
+   "restart_release_lon",
+   "restart_release_lat",
+   "restart_release_z",
+   "restart_wet_streak"
+  ],
+  "status": [
+   2,
+   2
+  ],
+  "step_i": 1,
+  "wet_streak": [
+   1,
+   1
+  ],
+  "z": [
+   0.0,
+   0.0
+  ]
+ },
+ "standalone_beach.nc": {
+  "failure_reason": [
+   0,
+   0,
+   0
+  ],
+  "file_idx": 2,
+  "lat": [
+   1.55,
+   2.45,
+   1.2
+  ],
+  "lon": [
+   1.451620463336866,
+   2.55162135247852,
+   3.053240451505303
+  ],
+  "release_step": [
+   0,
+   0,
+   1
+  ],
+  "restart_optional": [
+   "restart_failure_reason",
+   "restart_release_step",
+   "restart_release_lon",
+   "restart_release_lat",
+   "restart_release_z",
+   "restart_wet_streak"
+  ],
+  "status": [
+   2,
+   2,
+   1
+  ],
+  "step_i": 2,
+  "wet_streak": [
+   2,
+   2,
+   0
+  ],
+  "z": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ }
+}

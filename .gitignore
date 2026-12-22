@@ -13,6 +13,7 @@ tests/plots_3d/
 *.png
 *.nc
 !tests/fixtures/*.nc
+!tests/data/restart_1_3_0/*.nc
 *.DS_Store
 tmp/
 work/
